@@ -98,7 +98,9 @@ enum EnvironmentGate {
     /// The pin threw before it answered. `World.LandChannel.GetLandObject` had
     /// no land channel to answer with, or answered null and
     /// `GenericParcelOwnerPermission` (PermissionsModule.cs 1138-1153) read
-    /// `parcel.LandData.OwnerID` off it with no null test.
+    /// `parcel.LandData.OwnerID` off it with no null test — the second throw
+    /// only once a permissions module subscribes, `Scene.Permissions.cs` 953
+    /// making the handler optional.
     Gone,
 }
 
@@ -199,14 +201,40 @@ fn environment_gone_host(function: &str) -> SceneAnswer {
     )
 }
 
-/// The pin's null land channel throwing out of `GetEnvironment`
-/// (`EnvironmentModule.cs` 987-994), as Q461's `gone_land_channel` answers it.
+/// The pin's null land channel, which Q461's `gone_land_channel` states for the
+/// getter: `m_landChannel` is assigned only inside `RegionLoaded`
+/// (`EnvironmentModule.cs` 144) and dereferenced with no null check at 989, so
+/// a position-form read before the region loads throws. This row reaches the
+/// same read twice more, in the two setters at 20904 and 20964 on
+/// `World.LandChannel` rather than on the module's own field, and then hands
+/// what it answers to [`Self::environment_gate`], whose second arm is a null
+/// land object: the pin's `GetLandObject` answers null for a position outside
+/// the land list and `GenericParcelOwnerPermission` reads `parcel.LandData`
+/// off it at `PermissionsModule.cs` 1140 with no test of its own. Two throws
+/// and one refusal, because the pin answers a script neither and the text names
+/// the read both make. Q461's wording word for word, so a readout names the same
+/// thing whichever row reached it.
 fn environment_gone_land(function: &str) -> SceneAnswer {
     SceneAnswer::Failed(
         format!(
-            "{function}: the region has no land channel, which the pin's null land channel throws on"
+            "{function}: the region holds no land channel, which the pin's parcel lookup throws on"
         )
         .into(),
+    )
+}
+
+/// The pin's null environment, the module installed and holding none, which
+/// Q461's `gone_environment` states for its region forms and this row reaches
+/// inside `GetEnvironment(pos)`: that ends at the same `m_scene.RegionEnvironment
+/// ?? m_DefaultEnv` (993) and answers null when the parcel carries no
+/// environment of its own and neither slot has one, so `GetDayLength(pos)`
+/// dereferences it at 1099-1102 and the four sun and moon forms after it do the
+/// same. The port's `None` is those two slots empty. Q461's wording word for
+/// word, for the same reason [`Self::environment_gone_land`] keeps its own.
+fn environment_gone_module(function: &str) -> SceneAnswer {
+    SceneAnswer::Failed(
+        format!("{function}: the environment module holds no environment, which the pin throws on")
+            .into(),
     )
 }
 
@@ -239,6 +267,16 @@ impl Scene {
     /// here exactly as
     /// [`parcel_owner_permission`](crate::parcels::edit::parcel_owner_permission)
     /// documents for that pair (TB233, section 5 question 11 of the plan).
+    ///
+    /// The receiver is not a module. `World.Permissions` is the scene's own
+    /// `ScenePermissions` (`SceneBase.cs` 168-169, built unconditionally at
+    /// `Scene.cs` 1277), and its `CanEditParcelProperties`
+    /// (`Scene.Permissions.cs` 942-953) is a fan-out over
+    /// `OnEditParcelProperties` that answers `true` when nothing subscribes, at
+    /// 953. `DefaultPermissionsModule` subscribes at `PermissionsModule.cs` 273
+    /// and its private handler is 1405-1411. [`PermissionMode`] carries both
+    /// arms — `NoModule` is the no-subscriber one and answers `true` the same
+    /// way — so a test that wants this gate to refuse has to ask for `Enforce`.
     fn environment_gate(&self, agent: Uuid, position: [f32; 3]) -> EnvironmentGate {
         let Some(map) = self.parcels.clone() else {
             // The pin's `World.LandChannel` before `RegionLoaded` assigned it,
@@ -256,7 +294,7 @@ impl Scene {
         let (administrator, _estate_staff, _estate, _resell) = self.edit_answers(&map, agent);
         let allowed = crate::parcels::edit::parcel_owner_permission(
             agent,
-            &parcel,
+            parcel,
             0,
             administrator,
             self.permission_mode,
@@ -324,27 +362,26 @@ impl Scene {
                 continue;
             };
             match param {
-                // The six position forms share one shape and one refusal, and
-                // two arms reach it. The first is no parcel map at all, which
-                // the pin meets as `World.LandChannel` being null before
+                // The six position forms share one shape and two refusals, both
+                // of them Q461's. The first is no parcel map at all, which the
+                // pin meets as `World.LandChannel` being null before
                 // `RegionLoaded` assigned it (`EnvironmentModule.cs` 144-149)
                 // and throws on `m_landChannel.GetLandObject` at 989. The
-                // second is the module answering `None`, which is its own
-                // documented null: a parcel the map cannot answer for and
-                // neither the region nor the default slot filled. A parcel the
-                // map answers for but whose cell carries no environment is not
-                // one of them — the pin falls back at 993 and the module falls
-                // back the same way — so neither arm is a parcel without an
-                // environment. The pin throws out of `GetEnvironment` in both
-                // arms and loses the list built so far with it, so the two are
-                // one refusal here, as Q461's `day_cycle_position` makes them.
+                // second is the module answering `None`, which is the pin
+                // answering null at 993 when both of its slots are empty. A
+                // parcel the map cannot answer for is neither: the pin falls
+                // back at 993 and the module falls back the same way, and so
+                // does one whose cell carries no environment. In both arms the
+                // pin throws at the caller, which dereferences the null, and
+                // loses the list built so far with it — so each is a
+                // whole-call refusal, as Q461's `day_cycle_position` makes them.
                 ENV_DAY_LENGTH => {
                     let Some(parcels) = parcels else {
                         return environment_gone_land("llGetEnvironment");
                     };
                     match module.get_day_length_at(parcels, position) {
                         Some(value) => out.push(ListValue::Int(value)),
-                        None => return environment_gone_land("llGetEnvironment"),
+                        None => return environment_gone_module("llGetEnvironment"),
                     }
                 }
                 ENV_DAY_OFFSET => {
@@ -353,7 +390,7 @@ impl Scene {
                     };
                     match module.get_day_offset_at(parcels, position) {
                         Some(value) => out.push(ListValue::Int(value)),
-                        None => return environment_gone_land("llGetEnvironment"),
+                        None => return environment_gone_module("llGetEnvironment"),
                     }
                 }
                 // 20832-20840: the rotation, then the scale, then the direction.
@@ -364,10 +401,10 @@ impl Scene {
                         return environment_gone_land("llGetEnvironment");
                     };
                     let Some(rotation) = module.get_sun_rot_at(parcels, position, now) else {
-                        return environment_gone_land("llGetEnvironment");
+                        return environment_gone_module("llGetEnvironment");
                     };
                     let Some(direction) = module.get_sun_dir_at(parcels, position, now) else {
-                        return environment_gone_land("llGetEnvironment");
+                        return environment_gone_module("llGetEnvironment");
                     };
                     out.push(ListValue::Rotation(rotation));
                     out.push(ListValue::Float(1.0));
@@ -381,10 +418,10 @@ impl Scene {
                         return environment_gone_land("llGetEnvironment");
                     };
                     let Some(rotation) = module.get_moon_rot_at(parcels, position, now) else {
-                        return environment_gone_land("llGetEnvironment");
+                        return environment_gone_module("llGetEnvironment");
                     };
                     let Some(direction) = module.get_moon_dir_at(parcels, position, now) else {
-                        return environment_gone_land("llGetEnvironment");
+                        return environment_gone_module("llGetEnvironment");
                     };
                     out.push(ListValue::Rotation(rotation));
                     out.push(ListValue::Float(0.5));
@@ -473,7 +510,7 @@ impl Scene {
         };
         match self.environment_gate(owner, position) {
             EnvironmentGate::Open => {}
-            EnvironmentGate::Gone => return environment_gone_host("llSetEnvironment"),
+            EnvironmentGate::Gone => return environment_gone_land("llSetEnvironment"),
             // 20905-20908.
             EnvironmentGate::Refused => {
                 return SceneAnswer::ValueDelayed {
@@ -514,19 +551,18 @@ impl Scene {
                 ENV_DAY_LENGTH => {
                     if let Some(value) = convert_to_int32(&entries[index + 1])
                         .filter(|value| (DAY_LENGTH_MIN..=DAY_LENGTH_MAX).contains(value))
+                        && let Some(environment) = module.get_region_environment_mut()
                     {
-                        if let Some(environment) = module.get_region_environment_mut() {
-                            environment.day_length = value;
-                            changed = true;
-                        }
+                        environment.day_length = value;
+                        changed = true;
                     }
                 }
                 ENV_DAY_OFFSET => {
-                    if let Some(value) = convert_to_int32(&entries[index + 1]) {
-                        if let Some(environment) = module.get_region_environment_mut() {
-                            environment.day_offset = value;
-                            changed = true;
-                        }
+                    if let Some(value) = convert_to_int32(&entries[index + 1])
+                        && let Some(environment) = module.get_region_environment_mut()
+                    {
+                        environment.day_offset = value;
+                        changed = true;
                     }
                 }
                 _ => {
@@ -586,7 +622,7 @@ impl Scene {
         };
         match self.environment_gate(owner, position) {
             EnvironmentGate::Open => {}
-            EnvironmentGate::Gone => return environment_gone_host("llReplaceEnvironment"),
+            EnvironmentGate::Gone => return environment_gone_land("llReplaceEnvironment"),
             // 20965-20968.
             EnvironmentGate::Refused => {
                 return SceneAnswer::ValueDelayed {
@@ -628,11 +664,11 @@ impl Scene {
                 changed = true;
             }
         }
-        if day_offset != -1 {
-            if let Some(environment) = module.get_region_environment_mut() {
-                environment.day_offset = day_offset;
-                changed = true;
-            }
+        if day_offset != -1
+            && let Some(environment) = module.get_region_environment_mut()
+        {
+            environment.day_offset = day_offset;
+            changed = true;
         }
         drop(module);
         if changed {

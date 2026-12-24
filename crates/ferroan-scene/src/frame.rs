@@ -34393,6 +34393,7 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod environment_replay;
     mod estate_bans;
     mod estate_flag_write;
     mod frame_names_replay;

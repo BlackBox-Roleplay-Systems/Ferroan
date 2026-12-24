@@ -241,7 +241,8 @@ pub use environment::{
     store_region_environment,
 };
 pub use environment_door::{
-    SETTINGS_SAVE_JOBS, SettingsSaveInbox, SettingsSaveJob, SharedEnvironment,
+    ENVIRONMENT_STORE_JOBS, EnvironmentStoreInbox, EnvironmentStoreJob, SETTINGS_SAVE_JOBS,
+    SettingsSaveInbox, SettingsSaveJob, SharedEnvironment,
 };
 pub use environment_module::{
     DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule,

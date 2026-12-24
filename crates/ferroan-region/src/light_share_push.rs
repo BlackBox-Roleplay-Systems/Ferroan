@@ -888,4 +888,160 @@ mod tests {
         );
         pool.close().await;
     }
+
+    /// The module the two script setters mutate: `RegionLoaded`
+    /// (`EnvironmentModule.cs` 118-210) ran with no store and no asset, so the
+    /// default resolved through the null-asset branch to the fresh environment at
+    /// 170 and `get_region_environment` answers it. This is the state a region with
+    /// no stored row is in when a script calls `llSetEnvironment`, and the object
+    /// the pin's 20910 takes, assigns on in place and hands to `StoreOnRegion`
+    /// (20951) — so the store below takes the `m_DefaultEnv` half, which
+    /// [docs/found/Q462.md](../../../docs/found/Q462.md)'s ninth bullet records as
+    /// the state the pin's two fields end up naming the same object.
+    async fn loaded_module() -> EnvironmentModule {
+        let mut module = module();
+        module
+            .region_loaded(None, |_id: Uuid| std::future::ready(None::<Vec<u8>>))
+            .await
+            .expect("the load");
+        module
+    }
+
+    /// Q462's completion (20951-20952 and 20988-20989): the environment the script
+    /// setters mutated, stored as the region's and then walked, in the pin's order.
+    /// The block the viewer receives is the stored row read back through
+    /// `ToLightShare` (330-348), as `the_from_light_share_completion_stores_then_
+    /// refreshes`'s is, and not the word that went in.
+    #[tokio::test]
+    async fn the_script_completion_stores_then_refreshes() {
+        let (_dir, connection) = copied_store();
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let report = store_region_environment(&frame, &caps, &environment, &pool)
+            .await
+            .unwrap();
+        assert_eq!(report.light_share, 1);
+        assert_eq!(report.light_share_reset, 0, "the row is there");
+        let expected = {
+            let module_guard = environment.lock().await;
+            ferroan_scene::light_share::light_share_block(&module_guard.to_light_share()).to_vec()
+        };
+        let messages = generic_messages(&feed);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].method_data.method, b"Windlight\0".to_vec());
+        assert_eq!(messages[0].param_list[0].parameter, expected);
+        assert!(
+            environment.lock().await.region_environment().is_some(),
+            "20951 stored the row"
+        );
+        pool.close().await;
+    }
+
+    /// Q462's region worker end to end: a job on the queue the region takes once at
+    /// startup (`startup.rs` 1769-1780), run by [`spawn_environment_store_worker`],
+    /// stored, walked, and the caller's `done` answered.
+    ///
+    /// The queue is the test's own and not the frame's, and the reason is that the
+    /// frame admits a job only from the two scene handlers, which need a parcel map
+    /// and a part and are `crates/ferroan-scene`'s to build. The frame's own bound
+    /// and its `region.environment-stores` readout are
+    /// `the_store_queue_holds_four_and_refuses_the_fifth` in
+    /// `crates/ferroan-scene/src/frame/tests/environment_replay.rs`, and the two
+    /// halves meet at this receiver's type: `EnvironmentStoreJob` carries no payload
+    /// but the caller's answer, so a job the test sends is the job the frame would
+    /// have sent.
+    #[tokio::test]
+    async fn the_environment_store_worker_stores_walks_and_answers() {
+        let (_dir, connection) = copied_store();
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let (tx, rx) = tokio::sync::mpsc::channel(ferroan_scene::ENVIRONMENT_STORE_JOBS);
+        let worker = spawn_environment_store_worker(
+            Arc::clone(&frame),
+            caps,
+            Arc::clone(&environment),
+            rx,
+            Some(store),
+        );
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        tx.send(EnvironmentStoreJob {
+            done: Some(done_tx),
+        })
+        .await
+        .unwrap();
+        let outcome = done.await.expect("the worker answers the job");
+        assert!(
+            outcome.is_ok(),
+            "the store and the walk answered an error: {outcome:?}"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_some(),
+            "the job stored the row"
+        );
+        assert_eq!(
+            generic_messages(&feed).len(),
+            1,
+            "20952's refresh reached the seated viewer"
+        );
+        // The task ends when the queue closes, which is when the frame's scene —
+        // the only holder of the sender — is dropped.
+        drop(tx);
+        worker.await.expect("the worker ends with the queue");
+    }
+
+    /// The worker's arm where the store could not run: a region with no object store
+    /// configured still gets the walk and still answers `Ok`, because the pin's
+    /// `StoreOnRegion` catches its own failure at 244-247 and 20952's
+    /// `WindlightRefresh(0)` runs regardless. A worker that answered `Err` before
+    /// the walk would send the viewers nothing where the pin sends them the current
+    /// environment, which is the divergence [docs/found/Q462.md]'s eighth bullet
+    /// records rather than reproduces.
+    #[tokio::test]
+    async fn the_environment_store_worker_walks_with_no_store_configured() {
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let (tx, rx) = tokio::sync::mpsc::channel(ferroan_scene::ENVIRONMENT_STORE_JOBS);
+        let worker = spawn_environment_store_worker(
+            Arc::clone(&frame),
+            caps,
+            Arc::clone(&environment),
+            rx,
+            None,
+        );
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        tx.send(EnvironmentStoreJob {
+            done: Some(done_tx),
+        })
+        .await
+        .unwrap();
+        let outcome = done.await.expect("the worker answers the job");
+        assert!(
+            outcome.is_ok(),
+            "no store is not a failure the script sees: {outcome:?}"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_none(),
+            "nothing was stored, which is the arm's whole point"
+        );
+        assert_eq!(
+            generic_messages(&feed).len(),
+            1,
+            "the walk ran whatever the store did"
+        );
+        drop(tx);
+        worker.await.expect("the worker ends with the queue");
+    }
 }
