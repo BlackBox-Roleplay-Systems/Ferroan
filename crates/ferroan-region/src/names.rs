@@ -501,6 +501,60 @@ mod tests {
         );
     }
 
+    /// The third element, `ud.HomeURL`, which `GetUser`'s GridUser branch
+    /// stores as `host.URI` (`UserManagementModule.cs` 1066 at Pin10) over
+    /// `OSHHTPHost.URI` (`GridInfo.cs` 240 and 253-260): the scheme the parsed
+    /// url carried, the host and the port, with no path and no trailing slash,
+    /// and the constructor's own default port - 443 for `secureHTTP`, 80 for
+    /// neither - where the url carried none. `name_from` drops it, so this is
+    /// the only reading of it, and `GetUserUUI` (972-978) hands it back inside
+    /// the identifier the set-home chain refuses (Q658b).
+    #[test]
+    fn another_grid_gives_the_uri_getuser_stores_as_home_url() {
+        let home = home("http://grid.example:8002");
+        for (url, host_and_port, home_url) in [
+            (
+                "https://other.example/",
+                "other.example:443",
+                "https://other.example:443",
+            ),
+            (
+                "https://other.example:8443",
+                "other.example:8443",
+                "https://other.example:8443",
+            ),
+            (
+                "http://other.example",
+                "other.example:80",
+                "http://other.example:80",
+            ),
+            (
+                "http://other.example:8002",
+                "other.example:8002",
+                "http://other.example:8002",
+            ),
+        ] {
+            let id = format!("{ID};{url};Bob Jones");
+            assert_eq!(
+                home.grid_user_names(&id),
+                Some((
+                    "Bob.Jones".to_owned(),
+                    format!("@{host_and_port}"),
+                    home_url.to_owned(),
+                )),
+                "{url}"
+            );
+            // The same identifier through `name_from`, which answers the two
+            // names and nothing else - the pair it answered before Q658b joined
+            // the two readings into one.
+            assert_eq!(
+                home.name_from(&id),
+                Some(UserName::new("Bob.Jones", format!("@{host_and_port}"))),
+                "{url}"
+            );
+        }
+    }
+
     #[test]
     fn a_bad_url_or_name_leaves_the_id_unknown() {
         let home = home("http://grid.example:8002");

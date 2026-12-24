@@ -50,8 +50,12 @@ const LOOK: [f32; 3] = [64.0, 72.0, 1.57];
 /// stands.
 const STANDING: [f32; 3] = [100.0, 200.0, 22.0];
 
-/// The refusal counter is process-global, so the two tests that read it take
-/// this lock in turn, as the script-rez bound test does.
+/// The refusal counter is process-global and monotonic, so the three tests
+/// that read it take this lock in turn, as the script-rez bound test does,
+/// and each compares a **delta** and not the count: the cap test below raises
+/// it by one, and libtest does not order the three, so an absolute zero would
+/// pass or fail on which ran first. The lock is what keeps the cap test from
+/// raising it between one test's capture and its own assertion.
 static SET_HOME_METRICS: Mutex<()> = Mutex::new(());
 
 /// `ferroan_limit_hits_total{limit="<id>",action="refuse"}`.
@@ -164,6 +168,7 @@ fn one_job(scene: &mut Scene, feed: &crate::terse::ViewerFeed) -> SetHomeJob {
 #[test]
 fn a_scene_with_no_parcel_map_answers_the_bare_failure() {
     let _guard = SET_HOME_METRICS.lock().unwrap();
+    let before = refusals(REGION_SET_HOME_JOBS);
     let (mut scene, feed) = set_home_scene();
     scene.parcels = None;
 
@@ -181,7 +186,7 @@ fn a_scene_with_no_parcel_map_answers_the_bare_failure() {
     );
     assert_eq!(
         refusals(REGION_SET_HOME_JOBS),
-        0,
+        before,
         "the pin's own refusal is not a Ferroan bound"
     );
 }
@@ -191,6 +196,7 @@ fn a_scene_with_no_parcel_map_answers_the_bare_failure() {
 #[test]
 fn a_position_the_map_holds_no_parcel_for_answers_the_bare_failure() {
     let _guard = SET_HOME_METRICS.lock().unwrap();
+    let before = refusals(REGION_SET_HOME_JOBS);
     let (mut scene, feed) = set_home_scene();
 
     request(&mut scene, OFF);
@@ -198,7 +204,11 @@ fn a_position_the_map_holds_no_parcel_for_answers_the_bare_failure() {
     assert_eq!(alerts(&feed), [SET_HOME_FAILED]);
     assert!(drain(&mut scene).is_empty());
     assert_eq!(scene.set_home_waiting.load(Ordering::Acquire), 0);
-    assert_eq!(refusals(REGION_SET_HOME_JOBS), 0);
+    assert_eq!(
+        refusals(REGION_SET_HOME_JOBS),
+        before,
+        "the pin's own refusal is not a Ferroan bound"
+    );
 }
 
 /// An admitted request: nothing is answered until the worker runs, and the job

@@ -739,9 +739,10 @@ pub(super) struct Scene {
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _set_home_hold: Option<tokio::sync::mpsc::Receiver<crate::set_home::SetHomeJob>>,
     /// Set-home requests accepted and not yet taken by the set-home worker —
-    /// the `region.set-home-jobs` count. A [`SetHomeSlot`] is reserved before
-    /// the frame snapshots the parcel; [`crate::set_home::SetHomeInbox`] frees
-    /// one as the worker takes the job.
+    /// the `region.set-home-jobs` count. A [`SetHomeSlot`] is reserved *after*
+    /// the frame has read the parcel at the request's position and tested for
+    /// a telehub, so a request the pin turns away spends none;
+    /// [`crate::set_home::SetHomeInbox`] frees one as the worker takes the job.
     pub(super) set_home_waiting: Arc<AtomicUsize>,
     /// Cache-missed notecard fetches bound for the region's notecard worker
     /// (Q375).
@@ -1073,9 +1074,10 @@ impl Drop for BuySlot {
 }
 
 /// One `region.set-home-jobs` slot, the [`BuySlot`] pattern for the set-home
-/// queue (Q658b). The frame reserves it before it snapshots the parcel at the
-/// request's position, so a refused caller allocates nothing. Dropping it —
-/// the request refused, or the queue dropped the job — frees the slot;
+/// queue (Q658b). The frame reserves it after the parcel lookup and the
+/// telehub test at the request's position, so a request the pin turns away
+/// allocates nothing and spends no slot. Dropping it — the request refused, or
+/// the queue dropped the job — frees the slot;
 /// [`SetHomeSlot::keep`] hands it to the queued job, whose
 /// [`crate::set_home::SetHomeInbox`] frees it when the set-home worker takes
 /// the job.
