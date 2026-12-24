@@ -342,6 +342,123 @@ impl AttachmentsModule {
     pub fn unsubscribe_from_client_events(&self) {}
 }
 
+/// `Constants.MaxAgentAttachments`
+/// (`Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`): the
+/// count `AttachObjectInternal` 703 tests, and the bound
+/// [`REGION_ATTACHMENTS`] reports (`crates/ferroan-diag/src/catalog.rs`). A
+/// presence holds at most this many attachments and the attach that takes it
+/// from one fewer is admitted, because 703 refuses when what would remain
+/// already reaches the count (Q571c).
+pub(crate) const MAX_AGENT_ATTACHMENTS: usize = 38;
+
+/// `AttachmentPoint.LastValid`, the bound 671 tests. The enum lives in the
+/// OpenMetaverse build Tranquillity ships and not in the pin's source tree, so
+/// the value is read off the pin's own bytes through
+/// `tools/attachments-oracle`: `LastValid` is a second member at 55, beside
+/// `HindRightFoot`, and the report fixture records 55 twice for exactly that
+/// reason (`fixtures/attachments/report.txt`, the two `enum 55` rows). A point
+/// above it is refused, which is what makes 671 reachable at all: the mask at
+/// 632 leaves 0 to 127, and the stored point 653 falls back to can reach 255.
+pub(crate) const LAST_VALID_POINT: u8 = 55;
+
+/// `AttachmentPoint.Default` (0), the point the packet's zero means "wear
+/// wherever the object says" (649–654).
+pub(crate) const DEFAULT_POINT: u8 = 0;
+
+/// `AttachmentPoint.LeftHand` (5), the fallback 667 sticks a pointless object
+/// on with a zero offset.
+pub(crate) const LEFT_HAND_POINT: u8 = 5;
+
+/// The append bit the viewer's `AttachmentPt` carries and 1485–1486 splits
+/// off, and the mask 632 and 1486 both apply.
+pub(crate) const APPEND_BIT: u8 = 0x80;
+pub(crate) const POINT_MASK: u8 = 0x7f;
+
+/// `AttachmentPoint.HUDCenter2` (31) and `HUDBottomRight` (38), the inclusive
+/// range `SceneObjectGroup.HasPrivateAttachmentPoint` (467–473) tests, and
+/// what makes 1156's kill reach every other client.
+const HUD_FIRST_POINT: u8 = 31;
+const HUD_LAST_POINT: u8 = 38;
+
+/// Whether `point` is a private HUD point
+/// (`SceneObjectGroup.HasPrivateAttachmentPoint`, 467–473): the inclusive
+/// `HUDCenter2` to `HUDBottomRight` range. A group worn at one of them is
+/// perceivable by its wearer alone, and `AttachToAgent` 1156–1169 kills it for
+/// every other client (Q571c).
+pub(crate) fn is_private_attachment_point(point: u8) -> bool {
+    (HUD_FIRST_POINT..=HUD_LAST_POINT).contains(&point)
+}
+
+/// The point `AttachObjectInternal` resolved and the offset it pairs with it:
+/// the two values 710–711 write and 728 hands to `AttachToAgent`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ResolvedPoint {
+    /// The resolved attachment point, already past 671's `LastValid` test.
+    pub point: u8,
+    /// The offset the chain settled on: the group's absolute position, the
+    /// zero of a different point, or the stored `AttachedPos`.
+    pub pos: [f32; 3],
+}
+
+/// `AttachObjectInternal`'s point-resolution chain (632–675), in the pin's
+/// order and with the pin's five steps (Q571c). `asked` is the packet's
+/// `AttachmentPt` before the mask; `stored` is `group.AttachmentPoint`, the
+/// root's one-byte `Shape.State`; `last` is `RootPart.Shape.LastAttachPoint`;
+/// `attached` is `RootPart.AttachedPos` and `absolute` is
+/// `group.AbsolutePosition`, the two positions the chain reads (628, 646,
+/// 660).
+///
+/// `Err` is 671's refusal, carrying the point the four steps above left above
+/// `LastValid` — the value the pin logs at 673 and not the one the packet
+/// asked for, which is the stored point 653 fell back to when that is what
+/// broke the bound. The log is the module's own line and not a wire or a log
+/// contract, so the caller writes it and this function stays pure. The mask at
+/// 632 is the caller's too at 1486, and applying it here as well is what the
+/// pin does: 1486 masks before the call and 632 masks again inside it, so a
+/// point the split leaves above 127 never reaches the chain.
+pub(crate) fn resolve_point(
+    asked: u8,
+    stored: u8,
+    last: u8,
+    attached: [f32; 3],
+    absolute: [f32; 3],
+) -> Result<ResolvedPoint, u8> {
+    // 632: `attachmentPt &= 0x7f`.
+    let mut point = asked & POINT_MASK;
+    // 628: `Vector3 attachPos = group.AbsolutePosition`.
+    let mut pos = absolute;
+    // 637–640: a different point zeroes the offset, so the object appears on
+    // the point and not at an unknown location.
+    if point != DEFAULT_POINT && point != stored {
+        pos = [0.0; 3];
+    }
+    // 644–647: the same point as the stored last one restores the saved
+    // position.
+    if point != DEFAULT_POINT && point == last {
+        pos = attached;
+    }
+    // 650–654: point 0 means the client chose to wear, and falls back to the
+    // stored point.
+    if point == DEFAULT_POINT {
+        point = stored;
+    }
+    // 657–661: then to wherever it was last attached, with that position.
+    if point == DEFAULT_POINT {
+        point = last;
+        pos = attached;
+    }
+    // 664–669: then to the left hand with a zero offset.
+    if point == DEFAULT_POINT {
+        point = LEFT_HAND_POINT;
+        pos = [0.0; 3];
+    }
+    // 671–675: `LastValid` refuses what the four steps above left above it.
+    if point > LAST_VALID_POINT {
+        return Err(point);
+    }
+    Ok(ResolvedPoint { point, pos })
+}
+
 /// The `AttachmentPoint` names the report's `Attach Point` row prints
 /// (`GetAttachmentsReport` 245 stringifies the group's point through the
 /// enum's `ToString`). The enum lives in the OpenMetaverse build Tranquillity
@@ -523,6 +640,49 @@ mod tests {
             overflow,
             [100u32, 200, 255, 256, 300].into_iter().collect(),
             "the recorded overflow values"
+        );
+        // The constants this crate reads off the enum are bound to that recorded
+        // table here, where they are declared, and not only repeated as literals
+        // beside the behavior they drive: the loop above ties each recorded
+        // number to the pin's name, so these five tie each name to the constant.
+        // `AttachmentPoint` lives in the OpenMetaverse build and not in the pin's
+        // source tree, which is why the table is the witness for all five.
+        assert_eq!(
+            attachment_point_name(HUD_FIRST_POINT),
+            "HUDCenter2",
+            "SceneObjectGroup.cs's HasPrivateAttachmentPoint 467–473 opens at the pin's HUDCenter2"
+        );
+        assert_eq!(
+            attachment_point_name(HUD_LAST_POINT),
+            "HUDBottomRight",
+            "and closes at the pin's HUDBottomRight"
+        );
+        assert_eq!(
+            LAST_VALID_POINT,
+            *defined
+                .iter()
+                .max()
+                .expect("the table records a defined value"),
+            "671's bound is the pin's highest defined member, and 55 is that \
+             member rather than a number typed here"
+        );
+        // 667's fallback and 649–654's "wear wherever the object says" are
+        // named off the same recorded table, for the reason the first pass
+        // raised: `frame/tests/attach.rs` reads the fallback's expected point
+        // from `LEFT_HAND_POINT` and not from a literal, so an assertion tied
+        // only there would pass on a wrong constant. Tying both here is what
+        // makes that assertion a witness, and it covers `DEFAULT_POINT`'s other
+        // readers too — 632's and 649's steps and the appearance write's
+        // unreachable arm — which no literal at a call site can reach.
+        assert_eq!(
+            attachment_point_name(DEFAULT_POINT),
+            "Default",
+            "649–654's asked-zero is the pin's AttachmentPoint.Default"
+        );
+        assert_eq!(
+            attachment_point_name(LEFT_HAND_POINT),
+            "LeftHand",
+            "667's fallback is the pin's AttachmentPoint.LeftHand"
         );
     }
 

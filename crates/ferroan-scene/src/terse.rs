@@ -425,10 +425,17 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
 /// from that byte: `IsAttachmentCheckFull` is the physics test and does not
 /// choose this position, and a tree keeps its species in `Shape.State` while
 /// still writing `AbsolutePosition` (Q571a).
+///
+/// `is_root` is `SceneObjectPart.IsRoot` (144–148), which stays true for a worn
+/// object. It is not `part.parent_id != 0`: the pin's `ParentID` word carries
+/// the wearer's local id on a worn root (`AttachmentsModule.cs` 1144), so a
+/// selector read off that word would send the link offset for a root the pin
+/// poses at its `AttachedPos` (Q571c).
 pub fn prim_block(
     part: &crate::ObjectPart,
     attachment_point: u8,
     is_attachment: bool,
+    is_root: bool,
 ) -> [u8; PRIM_TERSE_LEN] {
     let mut out = [0u8; PRIM_TERSE_LEN];
     out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
@@ -439,12 +446,14 @@ pub fn prim_block(
     // position selector: `RelativePosition` reads the group's `IsAttachment`,
     // so a worn root writes `AttachedPos` and every other root writes
     // `AbsolutePosition`, whatever the state byte holds (Q571a).
-    let position = if part.parent_id != 0 {
-        part.offset
-    } else if is_attachment {
-        part.attached_pos
+    let position = if is_root {
+        if is_attachment {
+            part.attached_pos
+        } else {
+            part.group_position
+        }
     } else {
-        part.group_position
+        part.offset
     };
     for (index, component) in position.into_iter().enumerate() {
         let at = 6 + index * 4;
@@ -1385,11 +1394,14 @@ impl ViewerFeed {
                 // An animation rides on the full update. A terse-only word does not.
                 if classified.field == Some(FieldPacket::Terse) && !classified.animations {
                     let point = self.objects.attachment_point(queued.local_id);
-                    // `RelativePosition`'s selector, read for the group the part
-                    // belongs to: a worn root writes `AttachedPos` (Q571a).
+                    // `RelativePosition`'s selectors, read for the group the part
+                    // belongs to: a worn root writes `AttachedPos` (Q571a), and
+                    // rootness is `IsRoot`, which stays true for a worn object
+                    // (Q571c).
                     let is_attachment = self.objects.is_attachment(queued.local_id);
+                    let is_root = self.objects.root_local(queued.local_id) == Some(queued.local_id);
                     return Some(ViewerUpdate::PrimTerse {
-                        block: prim_block(&view.part, point, is_attachment),
+                        block: prim_block(&view.part, point, is_attachment, is_root),
                         texture_entry: texture_section(&view.part, queued.flags),
                     });
                 }
@@ -1573,7 +1585,7 @@ mod tests {
         part.shape.state = 0;
         part.group_position = [128.0, 130.0, 22.25];
         part.rotation = [0.0, 0.0, 0.0, 1.0];
-        let block = prim_block(&part, 0, false);
+        let block = prim_block(&part, 0, false, true);
         assert_eq!(u32::from_le_bytes(block[0..4].try_into().unwrap()), 7);
         assert_eq!(block[4], 0);
         assert_eq!(block[5], 0);
@@ -1603,7 +1615,7 @@ mod tests {
         part.shape.state = 3;
         part.group_position = [10.0, 20.0, 30.0];
         part.attached_pos = [0.0, 0.0, 0.0];
-        let block = prim_block(&part, part.shape.state, false);
+        let block = prim_block(&part, part.shape.state, false, true);
         assert_eq!(block[4], 0x30);
         assert_eq!(
             [
