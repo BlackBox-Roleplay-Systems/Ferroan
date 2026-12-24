@@ -108,6 +108,7 @@ impl std::fmt::Debug for Fail {
 fn main() -> Result<(), Fail> {
     println!("cargo:rerun-if-env-changed=FERROAN_SLUA_ARCHIVE");
     println!("cargo:rerun-if-env-changed=FERROAN_REF");
+    println!("cargo:rerun-if-env-changed=FERROAN_TYPECHECK_ONLY");
     println!("cargo:rerun-if-env-changed=CMAKE_GENERATOR");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CONFORMANCE");
     println!("cargo:rerun-if-changed=build.rs");
@@ -120,6 +121,20 @@ fn main() -> Result<(), Fail> {
     let out = env_path("OUT_DIR")?;
     let manifest = env_path("CARGO_MANIFEST_DIR")?;
     generate_bindings(&manifest, &out)?;
+    // `cargo xtask check --windows` (Q818) type-checks this crate for a
+    // Windows target from a host with no Microsoft compiler. Under
+    // `FERROAN_TYPECHECK_ONLY` the build stops here, after the generated
+    // bindings above, which are the only artifacts this crate's Rust code
+    // includes, and skips the whole native chain below. A real build cannot
+    // come of it: the skip emits no `link_static` directives, so linking this
+    // crate against the engine fails, and the warning below names the skip.
+    if env::var_os("FERROAN_TYPECHECK_ONLY").is_some() {
+        println!(
+            "cargo:warning=FERROAN_TYPECHECK_ONLY is set: the SLua engine is not built and the \
+             shim is not compiled. This is a type check only; linking this crate fails."
+        );
+        return Ok(());
+    }
     let src = out.join("slua-src");
     let build = out.join("slua-build");
     let source_tag = obtain(&out, &src)?;

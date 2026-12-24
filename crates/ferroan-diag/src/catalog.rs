@@ -939,6 +939,10 @@ pub const LIVE_HG_REPLY_BYTES: &str = "live.hg-reply-bytes";
 /// schema server's `mysql` client (Q37a1b): the read stops at the bound and
 /// refuses past it.
 pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
+/// One `global.json` blob the hypergrid cross leg reads out of the pin to
+/// override the NGC 1.2 revision's `sdk` stanza (Q37a1c): the read refuses
+/// past the bound, so nothing oversized reaches the clone.
+pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 pub const GATE_MANIFEST: &str = "gate.manifest";
