@@ -53,14 +53,17 @@
 //!
 //! # What this module carries
 //!
-//! The listener's own auth and the bodies of seven methods.
+//! The listener's own auth and the bodies named below.
 //! `admin_create_region` is P5.75's (Q689), ported in
 //! [`crate::create_region`], and the listener runs it when a
 //! [`crate::create_region::CreateContext`] is attached; `admin_alert_user`,
 //! `admin_broadcast`, `admin_dialog`, `admin_get_opensim_version` and
 //! `admin_get_agent_count` are P5.75b's (Q691, `RemoteAdminPlugin.cs`
-//! 401–481 and 2365–2400), and `admin_reset_land` is P5.76b's (Q696),
-//! which [`RemoteAdmin::reset_land`] ports. Every other name in
+//! 401–481 and 2365–2400), `admin_reset_land` is P5.76b's (Q696),
+//! which [`RemoteAdmin::reset_land`] ports, and `admin_delete_region`,
+//! `admin_close_region`, `admin_modify_region` and `admin_region_query` are
+//! P5.75a's (Q690), each body citing its own `RemoteAdminPlugin.cs` range.
+//! Every other name in
 //! [`METHOD_NAMES`] belongs to a later row: P5.76 lists agents and
 //! teleports, P5.76a manages users, P5.77 loads and saves an OAR, P5.77b
 //! reads the access list and runs a console command, and P5.77a does the
