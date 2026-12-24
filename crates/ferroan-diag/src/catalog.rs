@@ -812,6 +812,30 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Inventory saves of worn attachments the frame has accepted and the region's
+/// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
+/// job is one worn attachment leaving the scene, and `AttachmentsModule`
+/// posts one from each of the three exits an avatar leaves by:
+/// `DeRezAttachments` (546 at Pin10 `7dbaf74dd6`, raised by `Scene.RemoveClient`
+/// 4083 on a logout), `DeleteAttachmentsFromScene` (576, raised by
+/// `ScenePresence.HasMovedAway` 7590 and 7626 on a teleport away) and
+/// `DetachSingleAttachmentToInv` (916, raised by packets 113 and 397). The pin
+/// runs `UpdateKnownItem` (1028) synchronously on the module's own thread and
+/// Ferroan's frame thread does not block on HTTP (D6), so the hand-off is this
+/// queue and its depth is the bound. A logout fills it — one job per attachment
+/// the wearer has on, up to `Constants.MaxAgentAttachments` (38) per presence —
+/// so the depth is decided from outside and a job past the bound is dropped
+/// with this readout. What the dropped job leaves behind is the item's stored
+/// asset and permissions as they were before the attachment was worn, not a
+/// lost object: the group has already left the scene and the presence's list.
+/// A channel whose receiver the region took and dropped without spawning a
+/// worker — the case when the inventory service URI is missing — and a scene
+/// that holds no save channel at all are **not** this bound and no queue depth
+/// was measured for either, so those two drop the job with their own log line
+/// instead of borrowing this id and an invented observed value, as
+/// `region.item-delete-jobs` and `region.take-jobs` do for the same two arms of
+/// their own queues.
+pub const REGION_ATTACHMENT_SAVE_JOBS: &str = "region.attachment-save-jobs";
 /// Attachments one presence wears (`region.attachments`, Q571c). The count is
 /// the pin's `Constants.MaxAgentAttachments` (38,
 /// `Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the

@@ -262,7 +262,11 @@ pub(super) const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// `so.RemoveScriptsPermissions(4 | 2048)` (898): take and camera control,
 /// the two bits the pin's own comment names ("take controls and camera
 /// control"). `SlConst`'s `PERM_CONTROL_CAMERA` is 2048 and the take bit 4.
-const SCRIPT_PERMISSIONS_TO_REMOVE: i32 = 4 | 2048;
+/// `pub(super)` because the inventory detach (`scene_attachment_save.rs`,
+/// Q571h) runs the same call at `AttachmentsModule.cs` 927, which is before
+/// its temp-branch return and so takes the two bits from a temp attachment
+/// too.
+pub(super) const SCRIPT_PERMISSIONS_TO_REMOVE: i32 = 4 | 2048;
 
 impl Scene {
     // --- the ground detach (Q571d) ------------------------------------------
@@ -545,8 +549,10 @@ impl Scene {
     /// `sp.ControllingClient?.SendClearFollowCamProperties(so.UUID)` — the
     /// group's own uuid, the id `llSetCameraParams` sent, and packet 160.
     /// Ferroan's `send` swallows an absent viewer the way the pin's `?.`
-    /// swallows an absent client.
-    fn send_clear_follow_cam_properties(&self, agent: Uuid, root: u32) {
+    /// swallows an absent client. `pub(super)` because the inventory detach
+    /// (`scene_attachment_save.rs`, Q571h) raises the same call at
+    /// `AttachmentsModule.cs` 928.
+    pub(super) fn send_clear_follow_cam_properties(&self, agent: Uuid, root: u32) {
         let Some(object) = self.objects.view(root).map(|view| view.part.uuid) else {
             return;
         };
