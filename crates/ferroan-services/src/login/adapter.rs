@@ -159,7 +159,14 @@ fn region_row(region: &GridRegion) -> RegionRow {
 /// can answer — a throw into the pin's catch. Ferroan answers null and the
 /// login proceeds with the region fields at their defaults;
 /// `docs/found/Q36g1.md` records the corner, which no recording reaches.
-fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
+///
+/// The map image connector reads the same endpoint the same way
+/// (`MapAddServerConnector.cs`'s `ExternalEndPoint.Address`), with one
+/// difference in what a null means there: the pin's NRE lands in the
+/// connector's catch and answers "Unexpected server error", so mapimage's
+/// grid check maps every `None` to that verdict rather than proceeding the
+/// way login does.
+pub(crate) fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
     let host = region.external_host_name.as_deref()?;
     if host.trim().is_empty() {
         return None;
