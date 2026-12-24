@@ -85,10 +85,11 @@
 //! never crosses the wire (`HypergridHandlers.cs` 132-139 drops it). The
 //! fixture records both failure texts; Q37a2 judges them.
 //!
-//! What is recorded and not replayed: the gatekeeper probes, the console
-//! operations and the dumps are the pin's own C# behaviour. Q37b1/Q37b2
-//! port the gatekeeper surface and replay against this fixture. The replay
-//! that runs today is
+//! What is recorded and not replayed: the console operations and the dumps
+//! are the pin's own C# behaviour and stay for the rows that port them. The
+//! gatekeeper probes are replayed by Q37a2a, from the services crate's own
+//! gatekeeper tests and from `ferroan-robust`'s registration test. The
+//! replay that runs today is
 //! `crates/ferroan-robust/tests/hg_baseline.rs`: `/helo` and grid info —
 //! the surfaces P0.12 and Q29e put in Ferroan — against the mount
 //! `ferroan-robust` serves, `mount_root_and_status`: the merged root
@@ -912,8 +913,7 @@ fn console_step(label: &str, command: &str, output: &str, band: Band, ports: &Po
 }
 
 /// The gatekeeper probe and the malformed body, per grid: the seven
-/// replayable steps and the three `link_region` baselines Q37b1/Q37b2 will
-/// replay when the gatekeeper surface is ported.
+/// replayable steps and the three `link_region` baselines Q37a2a replays.
 fn record_http_surface(
     region_name: &str,
     public: u16,

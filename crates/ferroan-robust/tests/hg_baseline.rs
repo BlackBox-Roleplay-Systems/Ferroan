@@ -15,13 +15,15 @@
 //! headers and the reply bytes — the same discipline
 //! `tests/grid_info.rs` carries for the plain grid.
 //!
-//! What the fixture records and this test does not replay: the gatekeeper's
-//! `link_region` probes, the console `link-region` operations and the
-//! `regions` dumps. Those are the pin's own C# behaviour, recorded for
-//! Q37b1/Q37b2 to replay when the gatekeeper surface is ported; Ferroan
-//! serves no gatekeeper at this pin, and the reply's struct members ride in
-//! ordinal key order because the live member order changes every process —
-//! the rule `fixtures/grid/gridinfo.json` already carries.
+//! What the fixture records and this test does not replay: the console
+//! `link-region` operations, which Q37a2b carries, and the `regions` dumps.
+//! The gatekeeper's `link_region` probes are replayed, though not from
+//! here: `crates/ferroan-services/src/grid/gatekeeper/tests.rs` compares all
+//! six recorded replies through the port's own document builders, and
+//! `tests/gatekeeper_registration.rs` posts grid a's "unknown name" request
+//! to the shipped binary and compares the reply's bytes. The replies' struct
+//! members ride in ordinal key order because the live member order changes
+//! every process — the rule `fixtures/grid/gridinfo.json` already carries.
 //!
 //! The `ini` projection is the config Ferroan reads: `/helo` answers when
 //! `[HeloService]` is present (C# switches on the `[ServiceList]` entry
