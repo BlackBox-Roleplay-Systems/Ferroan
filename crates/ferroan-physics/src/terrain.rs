@@ -358,10 +358,12 @@ mod tests {
     #[test]
     fn a_field_span_reads_what_its_padded_samples_already_hold() {
         let heights = [0.0f32, 4.0, 8.0, 8.0, 20.0, 32.0];
-        let from_map = super::GroundSpan::from_heightmap(3, 2, &heights).expect("region heightmap");
-        let padded = pad_heightfield(3, 2, &heights).expect("pad");
+        let (width, height) = (3i32, 2i32);
+        let from_map =
+            super::GroundSpan::from_heightmap(width, height, &heights).expect("region heightmap");
+        let padded = pad_heightfield(width, height, &heights).expect("pad");
         // `from_heightmap`'s own stride: the longer side plus the pad row.
-        let stride = 3usize.max(2) + 1;
+        let stride = width.max(height) as usize + 1;
         assert_eq!(stride * stride, padded.len(), "the padded field is square");
         let from_field =
             super::GroundSpan::from_field(stride, std::sync::Arc::new(padded)).expect("field");
