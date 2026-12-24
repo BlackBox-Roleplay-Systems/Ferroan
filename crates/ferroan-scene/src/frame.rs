@@ -83,8 +83,8 @@ use ferroan_diag::{
     REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
     REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
     REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -345,6 +345,10 @@ mod scene_bot_identity;
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
 mod scene_estate_bans;
+// Q619: the estate allow list delta's frame half, beside the ban branch's for
+// the same rule and the same reason — the two branches are one worker's
+// 960–993 and 1067–1157 and one delta can carry both.
+mod scene_estate_access;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -413,6 +417,14 @@ mod scene_agent_rot;
 // `impl Scene`, as the row above: this file carries the declaration and the one
 // dispatch arm below that reaches them, and the account queue's two requests.
 mod scene_name_requests;
+// Q485's (P4.G9.11) own module, as the rows above: the row's two requests —
+// `llRequestAgentData` and `llRequestUserKey`, ids 48500-48501 — reach the same
+// account service Q484b's three do, so their bodies live in their own
+// `impl Scene` from the start, and this file carries the declaration, the one
+// dispatch arm below that reaches them, the fan-out's `skip` parameter and the
+// diag id the per-script bound reports on. The two `scene_ids` names arrive
+// through the glob at the top of this file (Q806), as every row's do.
+mod scene_agent_data;
 // Q445: this row's own child module — not a Q795 move. It holds the service
 // source's install pair (`TerrainFrame::set_service_source` for the region and
 // `Scene::install_service_source` for the request arm below), the only scene
@@ -9709,34 +9721,57 @@ fn answer(
             let _ = reply.send(scene.environment_region_day_length());
         }
         Request::EstateAccessDelta { agent, send, reply } => {
-            // The pin's worker sends the ban branch's alerts inline (1067
-            // onward, Q618) and the owner-only gate's (1208) before it
-            // reaches the flush, and the flush answers the allow-and-ban
-            // lists (877–884) before the manager list (886–889): the same
-            // order on the viewer's feed. The ban branch runs against the
-            // live estate model in `scene_estate_bans.rs` and answers its
-            // alerts and the two lists; the mirror takes the changed manager
-            // list, so the parcel edits' `IsEstateManagerOrOwner` read sees
-            // the new manager; the pin's single live `EstateSettings` needs
-            // no mirror because every read goes through the one object.
-            let ban = send
+            // The pin's worker sends the allow branch's alert inline (967,
+            // Q619), the ban branch's (1067 onward, Q618) and the owner-only
+            // gate's (1208) before it reaches the flush, and the flush answers
+            // the allow-and-ban lists (877–884) before the manager list
+            // (886–889): the same order on the viewer's feed. The two list
+            // branches run against the live estate model in
+            // `scene_estate_access.rs` and `scene_estate_bans.rs`, in the
+            // pin's order — the allow branch at 960 before the ban branch at
+            // 1067 — and each answers its own alerts and the flag for the
+            // flush's pair. The mirror takes the changed manager list, so the
+            // parcel edits' `IsEstateManagerOrOwner` read sees the new
+            // manager; the pin's single live `EstateSettings` needs no mirror
+            // because every read goes through the one object.
+            let invoice = send.invoice();
+            let mut alerts = Vec::new();
+            let mut queued = false;
+            if let Some(access) = &send.access {
+                let sends = scene.estate_access_list_delta(access);
+                alerts.extend(sends.alerts);
+                queued |= sends.queued;
+            }
+            let bans = send
                 .bans
                 .as_ref()
                 .map(|bans| scene.estate_ban_delta(agent, bans));
-            if let Some(ban) = &ban {
-                for text in &ban.alerts {
-                    scene.send(&agent, AvatarPacket::Alert(text.clone()));
-                }
+            if let Some(bans) = &bans {
+                alerts.extend(bans.alerts.iter().cloned());
+                queued |= bans.queued;
+            }
+            for text in &alerts {
+                scene.send(&agent, AvatarPacket::Alert(text.clone()));
             }
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
             }
-            if let Some(ban) = &ban {
-                for packet in &ban.replies {
-                    scene.send(
-                        &agent,
-                        AvatarPacket::EstateAccessList(Box::new(packet.clone())),
-                    );
+            // The pair the flush sends once per client (845, 877–884), built
+            // here and not in either branch: the second branch changes the
+            // lists the pair reads, and the pin's dictionary entry holds the
+            // client and not the packets. `queued` cannot be true without a
+            // payload, and every payload carries the request's one invoice.
+            if let Some(invoice) = queued.then_some(invoice).flatten() {
+                let estate = &scene.region_info.estate;
+                let packets = crate::estate::estate_allowed_or_ban_packets(
+                    agent,
+                    invoice,
+                    estate.estate_id,
+                    &estate.allowed,
+                    &estate.bans,
+                );
+                for packet in packets {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
             if let Some(list) = send.managers {
@@ -20520,6 +20555,13 @@ impl Scene {
             SCENE_REQUEST_USERNAME | SCENE_REQUEST_DISPLAY_NAME | SCENE_NAME2KEY => {
                 self.scene_name_requests(call)
             }
+            // Q485's two agent-data requests — `llRequestAgentData` and
+            // `llRequestUserKey` at ids 48500-48501. One arm and one call, as
+            // the rows above: the bodies are the `impl Scene` methods in
+            // `frame/scene_agent_data.rs`, and the two ids arrive through the
+            // glob at the top of this file (Q806), so this arm adds no name
+            // list to it.
+            SCENE_REQUEST_AGENT_DATA | SCENE_REQUEST_USER_KEY => self.scene_agent_data(call),
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -25859,7 +25901,7 @@ impl Scene {
                     }
                     _ => (read.answer_text(&card, self.notecard_cfg.line_cap), None),
                 };
-                self.notecard_fanout(asker_part, asker, query.as_bytes(), &text);
+                self.notecard_fanout(asker_part, None, asker, query.as_bytes(), &text);
                 return SceneAnswer::ValueDelayed {
                     value: SceneValue::Key(query.to_string().into_bytes()),
                     sleep_ms: q376_sleep(&self.notecard_cfg, &read, q376.as_ref(), true),
@@ -25943,8 +25985,22 @@ impl Scene {
     /// trailing eight bytes — which for a canonical key is the order the
     /// whole key reads as, the u128. An item the thread does not hold drops
     /// the post where the pin's `HasOrIsLoading` skips it (2157), and a gone
-    /// part posts nothing at all (2139).
-    fn notecard_fanout(&self, asker_part: u32, asker: Uuid, query: &[u8; 16], text: &str) {
+    /// part posts nothing at all (2139). The pin's own `skip` (2137, 2157) is
+    /// the second parameter: a script that must not hear this answer. Q485's
+    /// two requests pass their asker's item when the pending set no longer
+    /// owes it the query — `PostDataserverEvent`'s `TryRemove` reading
+    /// (19538-19546), whose comment gives the stance: a reply asked for before
+    /// a reset, a state change or an unload is not posted to the asker, while
+    /// every other script of the prim gets it all the same. Every caller but
+    /// Q485's two answer arms passes `None`, which skips nobody.
+    fn notecard_fanout(
+        &self,
+        asker_part: u32,
+        skip: Option<Uuid>,
+        asker: Uuid,
+        query: &[u8; 16],
+        text: &str,
+    ) {
         let Some(thread) = self.script_clock.thread.as_ref() else {
             return;
         };
@@ -25994,6 +26050,11 @@ impl Scene {
             return;
         }
         for item in scripts {
+            // The pin's skip (2157): the answer's asker, when it is no longer
+            // owed the reply. The prim's other scripts still hear it marked.
+            if Some(item.item_id) == skip {
+                continue;
+            }
             let post = DataserverPost {
                 other_script: item.item_id != asker,
                 key: *query,
@@ -26034,7 +26095,7 @@ impl Scene {
                 .cache(job.asset, Arc::clone(&card), now_ms);
         }
         let text = job.read.answer_text(&card, self.notecard_cfg.line_cap);
-        self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+        self.notecard_fanout(job.asker_part, None, job.asker, &job.query, &text);
     }
 
     // ── The Q376 synchronous and `os` notecard readers ───────────────────────
@@ -26548,7 +26609,7 @@ impl Scene {
                     "ferroan-scene: the count's pattern-timeout shout did not reach the script thread: {error}"
                 );
             }
-            self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+            self.notecard_fanout(job.asker_part, None, job.asker, &job.query, &text);
             return;
         }
         let Some((part, asker, reply)) = self.pending_sync_reply.take() else {
@@ -34448,6 +34509,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_data_scene_replay;
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
@@ -34479,6 +34541,7 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
     mod frame_names_replay;
@@ -34798,6 +34861,7 @@ mod tests {
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),
             name_queue: std::collections::VecDeque::new(),
+            open_agent_requests: HashMap::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -57526,6 +57590,7 @@ mod tests {
         let added = Uuid::from_u128(10);
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Estate Managers list is full".to_owned()),
+            access: None,
             managers: Some(crate::estate::EstateManagersReply {
                 invoice,
                 managers: vec![manager, added],
@@ -57596,6 +57661,7 @@ mod tests {
         // answer is read by variant, the way `packet_kinds` reads it.
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
+            access: None,
             managers: None,
             bans: None,
         };
@@ -58805,6 +58871,7 @@ mod tests {
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),
             name_queue: std::collections::VecDeque::new(),
+            open_agent_requests: HashMap::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),

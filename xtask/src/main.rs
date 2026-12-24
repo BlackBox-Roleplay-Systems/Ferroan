@@ -122,7 +122,10 @@
 //! `XInventoryService` and `AvatarService` on SQLite. `service-verify` runs the
 //! pin again and requires the same file. There is no HTTP, no port and no live
 //! harness: Robust reaches the account service in process, so the suite calls
-//! `CreateUser` directly.
+//! `CreateUser` directly. `service-replay mysql|postgres` runs that recording
+//! through Ferroan's account service on a throwaway container of one of the two
+//! SQL engines, with the account row still on SQLite because `AccountStore`
+//! refuses the other two.
 //!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
@@ -548,6 +551,7 @@ mod terrain_image_bmp;
 mod trailing_fixtures;
 mod twice;
 mod useraccount_oracle;
+mod useraccount_replay;
 mod xasset_live;
 mod yengine_globals;
 mod yengine_tokens;
@@ -644,6 +648,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory service-generate|service-verify
        cargo xtask inventory service-replay mysql|postgres
        cargo xtask useraccount service-generate|service-verify
+       cargo xtask useraccount service-replay mysql|postgres
        cargo xtask offlineim service-generate|service-verify
        cargo xtask offlineim parsers-generate|parsers-verify
        cargo xtask offlineim cross
@@ -1404,6 +1409,7 @@ fn main() -> ExitCode {
         ["inventory", "service-replay", backend] => inventory_replay::replay(backend),
         ["useraccount", "service-generate"] => useraccount_oracle::useraccount_service(true),
         ["useraccount", "service-verify"] => useraccount_oracle::useraccount_service(false),
+        ["useraccount", "service-replay", backend] => useraccount_replay::replay(backend),
         ["offlineim", "service-generate"] => offlineim_oracle::service(true),
         ["offlineim", "service-verify"] => offlineim_oracle::service(false),
         ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),

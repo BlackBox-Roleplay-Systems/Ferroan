@@ -62,7 +62,9 @@ pub use model::{Folder, Item};
 pub use open::InventoryError;
 pub use pgsql::PostgresInventoryStore;
 pub use service::{
-    CollectionView, FolderBase, FolderView, InventoryService, ItemBase, ItemView, MAX_PARENT_WALK,
+    ASSET_TYPE_BODY_PART, ASSET_TYPE_CLOTHING, ASSET_TYPE_LINK, CollectionView,
+    FOLDER_TYPE_BODY_PART, FOLDER_TYPE_CLOTHING, FOLDER_TYPE_CURRENT_OUTFIT, FolderBase,
+    FolderView, INV_TYPE_WEARABLE, InventoryService, ItemBase, ItemView, MAX_PARENT_WALK,
     MAX_PURGE_DEPTH,
 };
 pub use store::{InventoryStore, StoreError};

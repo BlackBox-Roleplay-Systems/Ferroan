@@ -1060,7 +1060,9 @@ mod tests {
     /// driven by the tests below rather than left on the error shape alone.
     mod methods {
         use super::*;
-        use crate::account::{AccountService, AccountStore, SystemClock as AccountSystemClock};
+        use crate::account::{
+            AccountPlugins, AccountService, AccountStore, SystemClock as AccountSystemClock,
+        };
         use crate::auth::hash::md5_text;
         use crate::auth::{AuthKind, AuthService, AuthStore};
         use crate::avatar::{AvatarService, AvatarStore};
@@ -1102,7 +1104,9 @@ mod tests {
                 "UserAccounts",
             )
             .expect("account store");
-            AccountService::open(store, Arc::new(AccountSystemClock))
+            // The login adapter reads accounts and never creates one, so it
+            // holds no plugins: `CreateUser` is not reachable from here.
+            AccountService::open(store, Arc::new(AccountSystemClock), AccountPlugins::none())
                 .await
                 .expect("account service")
         }

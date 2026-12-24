@@ -34,7 +34,7 @@ one behind named on stderr rather than silently.
 
 ## What it records
 
-Eleven cases, each a fresh set of principals this file chooses, over one run of
+Twelve cases, each a fresh set of principals this file chooses, over one run of
 one process. Every case names the three plugins the constructor also reads and
 no ini key is set for them, so `m_GridService`, `m_AuthenticationService` and
 `m_GridUserService` are null and the home-region branch takes its `else` at
@@ -53,9 +53,20 @@ no ini key is set for them, so `m_GridService`, `m_AuthenticationService` and
 | `model-not-found` | true | ini plugin | ini plugin | `Nobody Here` | the model lookup refused, falling back to the defaults |
 | `model-no-appearance` | true | ini plugin | ini plugin | `Bo Plain` | a model with no appearance rows of her own |
 | `model-established` | true | ini plugin | ini plugin | `Ada Entries` | the copy path: six items and six links copied into the new account |
+| `model-dressed` | true | ini plugin | ini plugin | `Ada Entries` | the two legs that resolve differently: a link wearable at slot 6 and an attached link at point 6 |
 
-The last four run after `default-entries-on` and `default-entries-off`, which
+The last five run after `default-entries-on` and `default-entries-off`, which
 are the accounts they name as models.
+
+The twelfth case seeds its model before it runs, because no `CreateUser` path
+puts an attachment or a link wearable into an appearance. `Dress` adds four items
+to her Clothing folder through the pin's own `AddItem`, sets slot 6 to a wearable
+that is a link and point 6 to an attachment that is one, and writes the
+appearance through `SetAppearance`. The record it seeds from goes onto the case as
+`seed`, and `crates/ferroan-services/tests/useraccount_service.rs` applies it from
+that record rather than from a second description of it, so a column the two sides
+disagree about shows up as a differing row rather than as a second account of the
+same item.
 
 Each case carries its attempts (principal, name, e-mail, model), each attempt's
 outcome and log lines, and the four tables after the case: the `UserAccounts`
@@ -110,10 +121,13 @@ are assigned by sorting the generated folder rows by `(folderName, type, agentID
 ordinal, a tie throws rather than guesses, and parent references are remapped
 through the same map. Items take the same shape under an `item-` prefix, because
 the inventory suite's items all carry ids that file chooses and this recording's
-do not; the sort key is `(inventoryName, assetType, flags, avatarID)`, which
-tells a wearable apart from the link pointing at it — they share a name and a
-flag and differ in `assetType` — and tells the same name apart across cases
-through the owner. An item's `parentFolderID` goes through the folder map and a
+do not; the sort key is `(inventoryName, assetType, flags, avatarID, creatorID)`,
+which tells a wearable apart from the link pointing at it — they share a name and
+a flag and differ in `assetType` — tells the same name apart across cases through
+the owner, and tells apart the two rows `model-dressed` makes of one attached
+link: the attachment leg resolves no link, so the copy of it and the current
+outfit link made for it carry all four of those the same and differ only in who
+made the row. An item's `parentFolderID` goes through the folder map and a
 link's `assetID` through the item map, so the two tables' placeholders stay
 connected: the `Default Shape` item and the link whose `assetID` is it carry the
 same `item-NN`.
@@ -146,10 +160,11 @@ reader sees.
 The rows come from the three files this program created, so no bound here is on
 outside input; each is a bound on what one run may accumulate before it refuses
 instead of growing. `MaxDumpRows` is 4096 per dump statement (a fresh principal
-gets 22 folders, 12 items and 10 appearance rows), `MaxLoggedLines` is 4096 per
-attempt (the heaviest case writes 18), `MaxAttempts` is 32, and `MaxFixtureBytes`
-is 16 MiB, which bounds the one value that does arrive from outside the process,
-the fixture `verify` reads, before the read.
+gets 22 folders, 12 items and 10 appearance rows, and the largest case,
+`model-dressed`, dumps 22, 16 and 12), `MaxLoggedLines` is 4096 per attempt (the
+heaviest case writes 22), `MaxAttempts` is 32, and `MaxFixtureBytes` is 16 MiB,
+which bounds the one value that does arrive from outside the process, the fixture
+`verify` reads, before the read.
 
 ```sh
 cargo xtask useraccount service-generate
