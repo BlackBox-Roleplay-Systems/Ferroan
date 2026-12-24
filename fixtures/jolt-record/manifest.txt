@@ -108,3 +108,5 @@ mouselook-hold-out
 mouselook-bank
 motorcycle
 sled
+sailboat
+sailboat-calm
