@@ -20031,6 +20031,14 @@ mod tests {
     /// body-vs-body report has. The four user-data words are what
     /// `JoltScene.cs` 3351-3362 reads to tell an avatar from a body and one
     /// avatar from another, and this is the only recording that carries them.
+    ///
+    /// Gated with the bit compare that is its only reader (D150 pins the
+    /// compare to linux-x64), as `PushBeat` is: on every other host the
+    /// reports would carry fields nothing reads, and the Windows lib-test
+    /// check fails on exactly that. The parser's own structural asserts
+    /// (beat order, beat count, field presence) run before the scene on the
+    /// host that compares the bits; the other hosts check the scene's output.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[derive(Debug)]
     struct RecordedAvatarReport {
         phase: SceneContactPhase,
@@ -20046,6 +20054,9 @@ mod tests {
         impulse: u32,
     }
 
+    /// Gated with the struct it returns and the compare that reads it, for
+    /// the reason the struct's own comment gives.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn parse_avatar_report(case: &str, line: &str) -> RecordedAvatarReport {
         let mut phase: Option<SceneContactPhase> = None;
         let mut a: Option<u32> = None;
@@ -20280,13 +20291,15 @@ mod tests {
     /// are not bound here; what the character writers set themselves is, and so
     /// is the reader's own distinction: a character report has no body on side
     /// A and names the avatar by one id on both of its words (3204-3206).
+    ///
+    /// The recording is not a parameter here, so the gated-out
+    /// `RecordedAvatarReport` has no reader on this host to leave behind. The
+    /// beat count the parameter used to check bound nothing: `parse_beats`
+    /// fixes the recorded beats at the header's `beats` and `run_avatar_case`
+    /// pushes one entry per beat of the same `beats`, so the two lengths were
+    /// equal by construction on every host.
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    fn compare_avatar_reports(
-        case: &str,
-        want: &[(usize, Vec<RecordedAvatarReport>)],
-        got: &[Vec<SceneContactReport>],
-    ) {
-        assert_eq!(got.len(), want.len(), "{case}: beat count");
+    fn compare_avatar_reports(case: &str, got: &[Vec<SceneContactReport>]) {
         let reports: Vec<&SceneContactReport> = got.iter().flatten().collect();
         assert!(!reports.is_empty(), "{case}: no report arrived");
         for report in reports {
@@ -20379,6 +20392,10 @@ mod tests {
             "0",
             "the standing case is the unsubscribed one the gate suppresses"
         );
+        // The recorded reports bind and compare only on the host D150 pins the
+        // bit compare to; every other host runs the same scene and checks its
+        // output, for the reason `RecordedAvatarReport`'s comment gives.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let standing_want = parse_beats(standing, "standing", beats, parse_avatar_report);
         let standing_got = run_avatar_case(
             platform_half,
@@ -20395,7 +20412,10 @@ mod tests {
             Vec::new(),
             beats,
         );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         compare_avatar_reports("standing", &standing_want, &standing_got);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        compare_avatar_reports("standing", &standing_got);
 
         // `stepping`: the same avatar subscribed, at rest, then walked, then
         // lifted clear. The lift is two `walk_beats` in, which is what the case
@@ -20418,6 +20438,7 @@ mod tests {
             rest_z
         );
         let lift_at = walk_beats * 2;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let stepping_want = parse_beats(stepping, "stepping", beats, parse_avatar_report);
         let stepping_got = run_avatar_case(
             platform_half,
@@ -20448,7 +20469,10 @@ mod tests {
             ],
             beats,
         );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         compare_avatar_reports("stepping", &stepping_want, &stepping_got);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        compare_avatar_reports("stepping", &stepping_got);
 
         // `pair`: two avatars close enough that their capsules overlap and the
         // registry collides them.
@@ -20469,6 +20493,7 @@ mod tests {
             second_pos[0] - first_pos[0],
             avatar.radius
         );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let pair_want = parse_beats(pair, "pair", beats, parse_avatar_report);
         let pair_got = run_avatar_case(
             platform_half,
@@ -20494,7 +20519,10 @@ mod tests {
             Vec::new(),
             beats,
         );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         compare_avatar_reports("pair", &pair_want, &pair_got);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        compare_avatar_reports("pair", &pair_got);
     }
 
     /// The provider parameters and the two providers of the listener
