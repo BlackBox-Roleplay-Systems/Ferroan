@@ -1891,7 +1891,8 @@ async fn agent_host(region: &Value) -> AgentsHost {
 /// call, which is the one place a tick cannot land between the store and the
 /// read. The child is not held here: `seat_view_child` seats it with its actor
 /// already waiting, which is why `Second Child`'s Z of 2 survived every tick
-/// and only the roots ever failed.
+/// and why only a root — the one presence `arrive` gives a fresh actor — can
+/// fail here.
 async fn hold_recorded_seat(
     frame: &TerrainFrame,
     agent: Uuid,
