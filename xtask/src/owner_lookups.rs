@@ -3,8 +3,13 @@
 
 //! `cargo xtask live owner-lookups` proves the region's owner lookups against
 //! the pinned Robust services: `getaccount`, Groups V2 `GETGROUP` (remote and
-//! the same SQLite row), and `getuserforalias` on MySQL. Response bodies stay
-//! in the scratch run. They are not republished.
+//! the same SQLite row), `getuserforalias` on MySQL, and — in the
+//! `groups-connector` phase Q748 adds — the nine region-side group calls over
+//! one SQLite file with the pinned Robust answering the Remote connector and
+//! the in-process service answering the Local one, so the two connectors'
+//! agreement is measured and the two places the pin's own connectors disagree
+//! are measured too. Response bodies stay in the scratch run. They are not
+//! republished.
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn run() -> Result<String, String> {
@@ -26,9 +31,11 @@ pub(crate) fn run() -> Result<String, String> {
     thread::sleep(Duration::from_secs(1));
     groups(&run)?;
     thread::sleep(Duration::from_secs(1));
+    groups_connector(&run)?;
+    thread::sleep(Duration::from_secs(1));
     alias(&run)?;
     Ok(format!(
-        "owner-lookups: account, group and alias match Pin9; replies in {}",
+        "owner-lookups: account, group, groups connector and alias match Pin9; replies in {}",
         run.display()
     ))
 }
@@ -308,6 +315,751 @@ async fn groups_local(db: &str) -> Result<ferroan_region::groups::GroupsClient, 
     ferroan_region::groups::GroupsClient::open(&config)
         .await
         .map_err(|error| error.to_string())
+}
+
+/// One answer the two connectors must give alike, which is the row's claim.
+/// The error strings are compared with the value, so a connector that refuses
+/// where the other answers is a failure and not a pass.
+#[cfg(target_os = "linux")]
+fn alike<T: PartialEq + std::fmt::Debug>(
+    name: &str,
+    local: Result<T, ferroan_region::grid::GridError>,
+    remote: Result<T, ferroan_region::grid::GridError>,
+) -> Result<T, String> {
+    let local = local.map_err(|error| error.to_string());
+    let remote = remote.map_err(|error| error.to_string());
+    if local != remote {
+        return Err(format!(
+            "{name}: the local connector answered {local:?} and the remote {remote:?}"
+        ));
+    }
+    local
+}
+
+/// Two lists the pin's store answers with no `ORDER BY` — `RetrieveRoles` and
+/// the role-member query beside it — compared after a sort, so a plan order
+/// that differs between the two readers is not a failure. The fixture README
+/// records the flip on the C# side alone, in about one run in ten.
+#[cfg(target_os = "linux")]
+fn alike_lists<K: Ord + std::fmt::Debug>(
+    name: &str,
+    local: Vec<K>,
+    remote: Vec<K>,
+) -> Result<(), String> {
+    let (mut local, mut remote) = (local, remote);
+    local.sort_unstable();
+    remote.sort_unstable();
+    if local != remote {
+        return Err(format!(
+            "{name}: the local connector answered {local:?} and the remote {remote:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// One group's roles as a comparable key — the role id, the name, the powers
+/// and the member count — so a Local and a Remote answer can be compared
+/// without the store's plan order mattering: the pin's role statements carry no
+/// `ORDER BY`, and `fixtures/groups/README.md` records the order flipping in
+/// about one run in ten on the C# side alone.
+#[cfg(target_os = "linux")]
+async fn role_keys(
+    client: &ferroan_region::groups::GroupsClient,
+    group: uuid::Uuid,
+) -> Result<Vec<(u128, String, u64, i32)>, String> {
+    client
+        .group_roles(uuid::Uuid::nil(), group)
+        .await
+        .map(|roles| {
+            roles
+                .into_iter()
+                .map(|role| (role.role_id.as_u128(), role.name, role.powers, role.members))
+                .collect()
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// One agent's role-member pairs in one group, as a comparable key: the role id
+/// and the member's principal text.
+#[cfg(target_os = "linux")]
+async fn member_keys(
+    client: &ferroan_region::groups::GroupsClient,
+    group: uuid::Uuid,
+    agent: uuid::Uuid,
+) -> Result<Vec<(u128, String)>, String> {
+    client
+        .group_role_members(agent, group)
+        .await
+        .map(|pairs| {
+            pairs
+                .into_iter()
+                .map(|pair| (pair.role_id.as_u128(), pair.member_id))
+                .collect()
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// The rows the search's rules turn on and the recorded seed does not carry.
+/// The seed's two groups are unlisted, so `ShowInList = 1` is set on both, and
+/// then come the four the rules are about: a proxy, which carries a
+/// `Location`; a group with no member; an unlisted group with a member; and a
+/// group whose name carries the two `LIKE` metacharacters the store escapes.
+/// The rules are `SQLiteGroupsData.RetrieveGroups` (74-82) — `ShowInList = 1`
+/// in every statement, and a `lower(Name) LIKE` match of the escaped pattern
+/// wrapped in `%` on both sides with `ESCAPE '\'` — and
+/// `GroupsService.FindGroups` (264-300), which drops the proxies and the
+/// groups with no member. `fixtures/groups/README.md` describes the same six
+/// groups the service fixture's own seed carries.
+#[cfg(target_os = "linux")]
+const SEARCH_SEED: &str = r#"
+UPDATE os_groups_groups SET ShowInList=1 WHERE Name IN ('East','West');
+INSERT INTO os_groups_groups(GroupID,Name,Location,ShowInList,FounderID,InsigniaID,OwnerRoleID) VALUES
+ ('00000000-0000-0000-0000-00000000000c','Proxy Group','grid.example',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000'),
+ ('00000000-0000-0000-0000-00000000000d','Bare Group','',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000'),
+ ('00000000-0000-0000-0000-00000000000e','Hidden Group','',0,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000'),
+ ('00000000-0000-0000-0000-00000000000f','Sale 100% _off','',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000');
+INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) VALUES
+ ('00000000-0000-0000-0000-00000000000c','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000000'),
+ ('00000000-0000-0000-0000-00000000000e','00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000000'),
+ ('00000000-0000-0000-0000-00000000000f','00000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000000');
+"#;
+
+/// Q748's evidence: the nine region-side calls over one SQLite file, with the
+/// pinned C# Robust answering the Remote connector and the in-process service
+/// answering the Local one, so that "Local and remote connector give the same
+/// answers" is measured and not asserted. Where the pin's own two connectors
+/// disagree — an empty search, and an update of a group with no row — the
+/// disagreement is measured on both sides and expected, because reproducing it
+/// is what the row asks for (`docs/found/Q748.md` records the run).
+///
+/// The writes are sequenced so that one side writes at a time: the create goes
+/// through the Local connector and both read it, the update and the three role
+/// calls go through the Remote connector and both read them. A write through
+/// one process is visible to the other because both open the same file.
+#[cfg(target_os = "linux")]
+fn groups_connector(run: &std::path::Path) -> Result<(), String> {
+    use std::fs;
+    use std::io::Write;
+    use std::process::Command;
+    use uuid::Uuid;
+
+    let fixture = crate::repo_root().join("fixtures");
+    let db = run.join("groups-connector.db");
+    fs::copy(fixture.join("db/sqlite/os_groups_Store.db"), &db)
+        .map_err(|error| error.to_string())?;
+    let seed = fs::read_to_string(fixture.join("group-memberships/seed.sql"))
+        .map_err(|error| error.to_string())?;
+    for sql in [seed, SEARCH_SEED.to_string()] {
+        let mut child = Command::new("sqlite3")
+            .arg("-bail")
+            .arg(&db)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        child
+            .stdin
+            .as_mut()
+            .ok_or("sqlite3 has no stdin")?
+            .write_all(sql.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let output = child
+            .wait_with_output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "could not seed the groups store: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+    }
+    let port = crate::ports::alloc_dynamic()?;
+    let db_text = db.to_str().ok_or("groups database path is not utf-8")?;
+    let ini = format!(
+        "[Const]\nBaseHostname=127.0.0.1\nPrivatePort={port}\nPublicPort={port}\n\
+         [Startup]\nRegistryLocation=.\nConsoleHistoryFileEnabled=false\n\
+         EnableRobustSelfsignedCertSupport=false\n\
+         [Network]\nport={port}\nbind_ip_address=127.0.0.1\n\
+         [ServiceList]\nGroupsServiceConnector={port}/OpenSim.Addons.Groups.dll:GroupsServiceRobustConnector\n\
+         [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+         ConnectionString=\"URI=file:{db_text}\"\n"
+    );
+    let mut server = start_robust(run, "groups-connector", &ini)?;
+    crate::assets::wait_service(
+        &mut server,
+        "groups",
+        port,
+        &run.join("groups-connector-robust.log"),
+    )?;
+    let east = Uuid::from_u128(10);
+    let founder = Uuid::from_u128(2);
+    let member = Uuid::from_u128(1);
+    let outsider = Uuid::from_u128(7);
+    let new_role = Uuid::from_u128(0x50);
+    let refused_role = Uuid::from_u128(0x51);
+    let missing = Uuid::from_u128(99);
+    let created_name = "Q748 test group";
+    // The same readiness the `groups` phase takes: the service answers a record
+    // before the phase's own calls start, and this one request goes direct to
+    // Robust, so the capture below holds only the phase's calls.
+    wait_direct(
+        port,
+        "/groups",
+        &format!(
+            "GroupID={east}&RequestingAgentID={}&METHOD=GETGROUP",
+            Uuid::nil()
+        ),
+        &east.to_string(),
+    )?;
+    let capture = run.join("groups-connector.cap");
+    let (front, proxies) = proxy(port, &capture)?;
+    let remote = groups_remote(front.port())?;
+
+    let created = proxies.block_on(async {
+        let local = groups_local(db_text).await?;
+        let fail = |why: String| -> Result<Uuid, String> { Err(why) };
+
+        // The reads both connectors answer from the same rows.
+        alike(
+            "the record by id",
+            local.group_record(Uuid::nil(), east, None).await,
+            remote.group_record(Uuid::nil(), east, None).await,
+        )?
+        .ok_or_else(|| "East has no record".to_string())?;
+        alike(
+            "the record by name",
+            local
+                .group_record(Uuid::nil(), Uuid::nil(), Some("East"))
+                .await,
+            remote
+                .group_record(Uuid::nil(), Uuid::nil(), Some("East"))
+                .await,
+        )?;
+        // A zero id with no name answers none on both sides, and the remote one
+        // sends nothing (`GroupsServiceRemoteConnector.cs` 138-139).
+        alike(
+            "no id and no name",
+            local.group_record(Uuid::nil(), Uuid::nil(), None).await,
+            remote.group_record(Uuid::nil(), Uuid::nil(), None).await,
+        )?;
+        // An empty name is not a name on the remote side and is a lookup on the
+        // local one; neither finds a row, so both answer none.
+        alike(
+            "an empty name",
+            local.group_record(Uuid::nil(), Uuid::nil(), Some("")).await,
+            remote
+                .group_record(Uuid::nil(), Uuid::nil(), Some(""))
+                .await,
+        )?;
+
+        // The search, with its visibility and location rules.
+        for query in [
+            "East",
+            "east",
+            "100%",
+            "_off",
+            "Sale",
+            "Proxy",
+            "Bare",
+            "Hidden",
+            "NoSuchGroup",
+        ] {
+            alike(
+                &format!("the search for {query:?}"),
+                local.find_groups(Uuid::nil(), query).await,
+                remote.find_groups(Uuid::nil(), query).await,
+            )?;
+        }
+        let hits = local
+            .find_groups(Uuid::nil(), "")
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut names: Vec<String> = hits.iter().map(|hit| hit.group_name.clone()).collect();
+        // Sorted, because `RetrieveGroups` carries no `ORDER BY` on either side.
+        names.sort_unstable();
+        if names
+            != [
+                "East".to_owned(),
+                "Sale 100% _off".to_owned(),
+                "West".to_owned(),
+            ]
+        {
+            return fail(format!(
+                "the empty search listed {names:?}; the proxy, the memberless group \
+                 and the unlisted one are dropped and the shown ones are listed"
+            ));
+        }
+        if local
+            .find_groups(Uuid::nil(), "100%")
+            .await
+            .map_err(|e| e.to_string())?
+            .len()
+            != 1
+            || local
+                .find_groups(Uuid::nil(), "_off")
+                .await
+                .map_err(|e| e.to_string())?
+                .len()
+                != 1
+        {
+            return fail("the two LIKE metacharacters were not escaped".to_string());
+        }
+
+        alike_lists(
+            "the seeded roles",
+            role_keys(&local, east).await?,
+            role_keys(&remote, east).await?,
+        )?;
+        alike_lists(
+            "the seeded role members",
+            member_keys(&local, east, member).await?,
+            member_keys(&remote, east, member).await?,
+        )?;
+        // An outsider reads only the members of a visible role, and none of the
+        // seeded roles carries `MemberVisible`.
+        alike_lists(
+            "an outsider's role members",
+            member_keys(&local, east, outsider).await?,
+            member_keys(&remote, east, outsider).await?,
+        )?;
+
+        // The create, through the Local connector, read back by both.
+        let (created, reason) = local
+            .create_group(
+                founder,
+                created_name,
+                "The Q748 charter",
+                true,
+                Uuid::nil(),
+                250,
+                true,
+                false,
+                false,
+                founder,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !reason.is_empty() || created.is_nil() {
+            return fail(format!("the create answered {reason:?} and {created}"));
+        }
+        let local_three = role_keys(&local, created).await?;
+        alike_lists(
+            "the three roles after a create",
+            local_three.clone(),
+            role_keys(&remote, created).await?,
+        )?;
+        let mut names: Vec<&str> = local_three
+            .iter()
+            .map(|(_, name, _, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        if names != ["Everyone", "Officers", "Owners"] {
+            return fail(format!("the create left {names:?}"));
+        }
+        for (_, name, powers, members) in &local_three {
+            // `add_agent_to_group_row` (1793-1801) adds the founder to Everyone
+            // and to the role it is given, so the create leaves it holding
+            // Everyone and Owners; TB331 is the Officers row, which the pin's
+            // dead second membership call never stores.
+            let expected = match name.as_str() {
+                "Everyone" => (ferroan_services::groups::DEFAULT_EVERYONE_POWERS, 1),
+                "Officers" => (ferroan_services::groups::OFFICERS_POWERS, 0),
+                "Owners" => (ferroan_services::groups::OWNER_POWERS, 1),
+                other => return fail(format!("the create left a {other} role")),
+            };
+            if (*powers, *members) != expected {
+                return fail(format!(
+                    "the {name} role carries {powers} powers and {members} members, \
+                     expected {expected:?} (TB331: the dead second membership call \
+                     leaves the founder out of Officers)"
+                ));
+            }
+        }
+        alike(
+            "the created record",
+            local.group_record(Uuid::nil(), created, None).await,
+            remote.group_record(Uuid::nil(), created, None).await,
+        )?
+        .ok_or_else(|| "the created group has no record".to_string())?;
+        alike(
+            "the search for the created group",
+            local.find_groups(Uuid::nil(), created_name).await,
+            remote.find_groups(Uuid::nil(), created_name).await,
+        )?;
+
+        // The update and the three role calls, through the Remote connector,
+        // read back by both.
+        if !remote
+            .update_group(
+                founder,
+                created,
+                "The Q748 charter v2",
+                false,
+                Uuid::from_u128(0xb3),
+                750,
+                false,
+                true,
+                true,
+            )
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the update of the created group was refused".to_string());
+        }
+        let after = alike(
+            "the updated record",
+            local.group_record(Uuid::nil(), created, None).await,
+            remote.group_record(Uuid::nil(), created, None).await,
+        )?
+        .ok_or_else(|| "the updated group has no record".to_string())?;
+        if after.charter != "The Q748 charter v2"
+            || after.membership_fee != 750
+            || after.show_in_list
+            || after.open_enrollment
+            || after.group_picture != Uuid::from_u128(0xb3)
+        {
+            return fail(format!("the update left {after:?}"));
+        }
+        if !remote
+            .add_group_role(
+                founder,
+                created,
+                new_role,
+                "Helpers",
+                "The Q748 role",
+                "Helper",
+                8,
+            )
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the owner's role create was refused".to_string());
+        }
+        alike_lists(
+            "the roles after the create",
+            role_keys(&local, created).await?,
+            role_keys(&remote, created).await?,
+        )?;
+        if !remote
+            .update_group_role(
+                founder,
+                created,
+                new_role,
+                "Helpers renamed",
+                "The Q748 role",
+                "Helper",
+                16,
+            )
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the owner's role update was refused".to_string());
+        }
+        let helpers = local
+            .group_roles(Uuid::nil(), created)
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|role| role.role_id == new_role)
+            .ok_or("the new role is gone")?;
+        if helpers.name != "Helpers renamed" || helpers.powers != 16 {
+            return fail(format!("the role update left {helpers:?}"));
+        }
+        remote
+            .remove_group_role(founder, created, new_role)
+            .await
+            .map_err(|error| error.to_string())?;
+        alike_lists(
+            "the roles after the delete",
+            role_keys(&local, created).await?,
+            role_keys(&remote, created).await?,
+        )?;
+        if local
+            .group_roles(Uuid::nil(), created)
+            .await
+            .map_err(|error| error.to_string())?
+            .iter()
+            .any(|role| role.role_id == new_role)
+        {
+            return fail("the deleted role is still there".to_string());
+        }
+
+        // Every refusal by power, on both connectors: agent seven holds no role
+        // in the created group, so `CreateRole` and `DeleteRole` are both out
+        // of reach (`GroupsService.cs` 385-398 and 434-464).
+        if remote
+            .add_group_role(outsider, created, refused_role, "Sneaky", "d", "t", 8)
+            .await
+            .map_err(|error| error.to_string())?
+            || local
+                .add_group_role(outsider, created, refused_role, "Sneaky", "d", "t", 8)
+                .await
+                .map_err(|error| error.to_string())?
+        {
+            return fail("an outsider created a role".to_string());
+        }
+        if remote
+            .update_group_role(outsider, created, new_role, "Sneaky", "d", "t", 8)
+            .await
+            .map_err(|error| error.to_string())?
+            || local
+                .update_group_role(outsider, created, new_role, "Sneaky", "d", "t", 8)
+                .await
+                .map_err(|error| error.to_string())?
+        {
+            return fail("an outsider changed a role".to_string());
+        }
+        // The delete answers nothing whatever happened, and `HandleRemoveRole`
+        // writes `"true"` even for a refused one (515-531), so the refusal is
+        // read off the rows and not off the reply: agent seven holds no role in
+        // the created group, so `DeleteRole` is out of reach and the Officers
+        // role survives both connectors' attempt at it.
+        let officers = local
+            .group_roles(Uuid::nil(), created)
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|role| role.name == "Officers")
+            .ok_or_else(|| "the created group has no Officers role".to_string())?
+            .role_id;
+        remote
+            .remove_group_role(outsider, created, officers)
+            .await
+            .map_err(|error| error.to_string())?;
+        local
+            .remove_group_role(outsider, created, officers)
+            .await
+            .map_err(|error| error.to_string())?;
+        alike_lists(
+            "the roles after a refused delete",
+            role_keys(&local, created).await?,
+            role_keys(&remote, created).await?,
+        )?;
+        let left = local
+            .group_roles(Uuid::nil(), created)
+            .await
+            .map_err(|error| error.to_string())?;
+        if left.len() != 3 || !left.iter().any(|role| role.role_id == officers) {
+            return fail("the refused delete deleted a role".to_string());
+        }
+
+        // The two places the pin's own connectors disagree, measured on both.
+        // An empty search: the remote connector answers no hits without sending
+        // a request (160-161), and the local one lists every shown group with a
+        // member, because the store's empty pattern is `ShowInList = 1` alone.
+        if !remote
+            .find_groups(Uuid::nil(), "")
+            .await
+            .map_err(|e| e.to_string())?
+            .is_empty()
+        {
+            return fail("the remote connector answered hits for an empty search".to_string());
+        }
+        if local
+            .find_groups(Uuid::nil(), "")
+            .await
+            .map_err(|e| e.to_string())?
+            .is_empty()
+        {
+            return fail("the local connector answered no hits for an empty search".to_string());
+        }
+        // An update of a group with no row: the local module answers true
+        // whatever the service did (152-158), and the remote one answers false
+        // because `HandleAddOrUpdateGroup` re-reads the record and writes
+        // `NullResult("Internal Error")` (279-288).
+        if local
+            .update_group(
+                founder,
+                missing,
+                "x",
+                false,
+                Uuid::nil(),
+                0,
+                true,
+                true,
+                true,
+            )
+            .await
+            .map_err(|error| error.to_string())?
+        {
+        } else {
+            return fail("the local connector refused an update of a missing group".to_string());
+        }
+        if remote
+            .update_group(
+                founder,
+                missing,
+                "x",
+                false,
+                Uuid::nil(),
+                0,
+                true,
+                true,
+                true,
+            )
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the remote connector answered an update of a missing group".to_string());
+        }
+        // The evidence file, so a reader can see the reply the assertions above
+        // read: the created group's record in the pin's own fifteen-key form.
+        let record = alike(
+            "the created record for the file",
+            local.group_record(Uuid::nil(), created, None).await,
+            remote.group_record(Uuid::nil(), created, None).await,
+        )?
+        .ok_or_else(|| "the created group has no record".to_string())?;
+        std::fs::write(
+            run.join("group-connector-created.xml"),
+            ferroan_http::build_xml_response(&ferroan_services::groups::group_record(&record))
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        local.close().await;
+        Ok(created)
+    })?;
+    proxies.finish()?;
+    drop(server);
+
+    // The forms the Remote connector posted, in order: the METHOD of every
+    // request it made, and the exact body of eleven of them. A call the
+    // connector did not make, or made twice or out of order, is a failure here
+    // even when both answers above agree, and the bodies are the pin's
+    // insertion order — `GroupsServiceRemoteConnector.cs` 79-455 with
+    // `MakeRequest`'s `METHOD` last (711) — rendered by
+    // `ServerUtils.BuildQueryString` (355-412), which takes no `=` for an empty
+    // value and encodes a space as `+`.
+    let rows = exchanges(&capture)?;
+    let posted: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            row.1
+                .split('&')
+                .find_map(|term| term.strip_prefix("METHOD="))
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    let expected = [
+        // The record by id and by name. A zero id with no name, and an empty
+        // name, send nothing (138-139, 144).
+        "GETGROUP",
+        "GETGROUP",
+        // The nine search queries.
+        "FINDGROUPS",
+        "FINDGROUPS",
+        "FINDGROUPS",
+        "FINDGROUPS",
+        "FINDGROUPS",
+        "FINDGROUPS",
+        "FINDGROUPS",
+        "FINDGROUPS",
+        "FINDGROUPS",
+        // The seeded roles, and the role members of a member and of an outsider.
+        "GETGROUPROLES",
+        "GETROLEMEMBERS",
+        "GETROLEMEMBERS",
+        // The create's three roles, its record and its search.
+        "GETGROUPROLES",
+        "GETGROUP",
+        "FINDGROUPS",
+        // The update, the three role calls and the two refusals by power, each
+        // read back by both connectors.
+        "PUTGROUP",
+        "GETGROUP",
+        "PUTROLE",
+        "GETGROUPROLES",
+        "PUTROLE",
+        "REMOVEROLE",
+        "GETGROUPROLES",
+        "PUTROLE",
+        "PUTROLE",
+        "REMOVEROLE",
+        "GETGROUPROLES",
+        // The update of a group with no row, which is the second answer the two
+        // connectors give differently. The empty search sends nothing (160-161).
+        "PUTGROUP",
+        // The created record, read once more for the evidence file.
+        "GETGROUP",
+    ];
+    if posted != expected {
+        return Err(format!(
+            "the connector posted {} requests {posted:?}; expected {} {expected:?}",
+            posted.len(),
+            expected.len()
+        ));
+    }
+    let zero = Uuid::nil().to_string();
+    for (index, form) in [
+        (
+            0,
+            format!("GroupID={east}&RequestingAgentID={zero}&METHOD=GETGROUP"),
+        ),
+        (
+            1,
+            format!("Name=East&RequestingAgentID={zero}&METHOD=GETGROUP"),
+        ),
+        (
+            2,
+            format!("Query=East&RequestingAgentID={zero}&METHOD=FINDGROUPS"),
+        ),
+        (
+            11,
+            format!("GroupID={east}&RequestingAgentID={zero}&METHOD=GETGROUPROLES"),
+        ),
+        (
+            12,
+            format!("GroupID={east}&RequestingAgentID={member}&METHOD=GETROLEMEMBERS"),
+        ),
+        (
+            17,
+            format!(
+                "AllowPublish=True&Charter=The+Q748+charter+v2&FounderID={zero}&FounderUUI&GroupID={created}&GroupName&InsigniaID={}&MaturePublish=True&MembershipFee=750&OpenEnrollment=False&OwnerRoleID={zero}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP",
+                Uuid::from_u128(0xb3),
+            ),
+        ),
+        (
+            19,
+            format!(
+                "GroupID={created}&RoleID={new_role}&Name=Helpers&Description=The+Q748+role&Title=Helper&Powers=8&RequestingAgentID={founder}&OP=ADD&METHOD=PUTROLE"
+            ),
+        ),
+        (
+            21,
+            format!(
+                "GroupID={created}&RoleID={new_role}&Name=Helpers+renamed&Description=The+Q748+role&Title=Helper&Powers=16&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTROLE"
+            ),
+        ),
+        (
+            22,
+            format!(
+                "GroupID={created}&RoleID={new_role}&RequestingAgentID={founder}&METHOD=REMOVEROLE"
+            ),
+        ),
+        (
+            24,
+            format!(
+                "GroupID={created}&RoleID={refused_role}&Name=Sneaky&Description=d&Title=t&Powers=8&RequestingAgentID={outsider}&OP=ADD&METHOD=PUTROLE"
+            ),
+        ),
+        (
+            28,
+            format!(
+                "AllowPublish=True&Charter=x&FounderID={zero}&FounderUUI&GroupID={missing}&GroupName&InsigniaID={zero}&MaturePublish=True&MembershipFee=0&OpenEnrollment=True&OwnerRoleID={zero}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP"
+            ),
+        ),
+    ] {
+        let row = rows
+            .get(index)
+            .ok_or_else(|| format!("the capture holds {index} fewer requests than the run made"))?;
+        if row.1 != form {
+            return Err(format!(
+                "request {index} ({}) was {:?}; expected {form:?}",
+                posted[index], row.1
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
