@@ -42,10 +42,11 @@
 //! quadrant offsets, same masking through `(uint)childTile.x` that lands a
 //! negative coordinate's parent at a negative file name — and replaces the
 //! timer and the fire-and-forget thread with one bounded task: a channel of
-//! [`ZoomQueue::CAPACITY`] items (`mapimage.zoom-queue`, a soft drop), the
-//! fuse arming on the first enqueue after idle, and the task ending when
-//! the service drops its sender, so the background work ends with the
-//! process (checklist 4).
+//! [`ZoomQueue::CAPACITY`] items with a collect round that stops at the same
+//! depth (`mapimage.zoom-queue`, a soft drop on the channel), the fuse
+//! arming on the first enqueue after idle, and the task ending when the
+//! service drops its sender, so the background work ends with the process
+//! (checklist 4).
 //!
 //! The pin's `Enqueue` doc comment claims "Every incoming tile resets the
 //! fuse", but the code does not: each enqueue calls `timer.Start()`, and a
@@ -73,6 +74,15 @@ use ferroan_diag::{Kind, MAPIMAGE_TILE_FILE_BYTES, MAPIMAGE_ZOOM_QUEUE};
 
 use super::service::{MapImageService, encode_q80, is_jpeg_maptile, lock};
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The deepest round any worker has handed to [`process`], so the tests can
+/// witness `mapimage.zoom-queue` bounding the retained work as well as the
+/// waiting channel. Test-only scaffolding, like [`ZoomQueue::spawn_with_handle`].
+#[cfg(test)]
+static PEAK_BATCH: AtomicUsize = AtomicUsize::new(0);
+
 /// What the worker touches: the tiles root and the pin's file lock, both
 /// shared with the service. The worker does not hold the service itself.
 pub(crate) struct ZoomState {
@@ -88,7 +98,10 @@ impl ZoomQueue {
     /// `mapimage.zoom-queue`: the pin's queue is an unbounded dictionary,
     /// and the port's is a channel of this depth. A tile arriving past it
     /// drops with the readout: the level-1 tile is still stored and served,
-    /// only its zoom parents miss this tile, so the drop is soft.
+    /// only its zoom parents miss this tile, so the drop is soft. The same
+    /// depth bounds one collect round: at it the round stops collecting and
+    /// the items left in the channel ride the drain pass after the batch,
+    /// so no single round retains more than the cap.
     pub const CAPACITY: usize = 1024;
 
     /// The pin's fuse: `new(5000)` on the queue's timer, the recording's
@@ -148,6 +161,9 @@ impl ZoomQueue {
 /// fuse collects a batch, the batch is processed, and anything that arrived
 /// during the processing is picked up before the worker goes quiet again —
 /// the port's approximation of the pin's `do { ... } while (triggered)`.
+/// The collect stops at `ZoomQueue::CAPACITY`, the depth the channel holds,
+/// so a round retains at most the cap and the items still in the channel
+/// ride the drain pass after the batch.
 async fn worker(mut rx: Receiver<(Uuid, i32, i32)>, state: Arc<ZoomState>, fuse: Duration) {
     loop {
         let Some(first) = rx.recv().await else {
@@ -158,6 +174,17 @@ async fn worker(mut rx: Receiver<(Uuid, i32, i32)>, state: Arc<ZoomState>, fuse:
         let deadline = tokio::time::Instant::now() + fuse;
         let mut batch = vec![first];
         loop {
+            if batch.len() >= ZoomQueue::CAPACITY {
+                // `mapimage.zoom-queue` bounds the round as well as the
+                // channel: a burst keeps arriving while the fuse is still
+                // burning, and without this stop the drained items would
+                // pile up past the documented depth with no readout. The
+                // round breaks full, processes, and the drain pass picks
+                // up the rest — nothing is dropped here, and an arrival
+                // past the full channel still drops with the readout at
+                // the send.
+                break;
+            }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(remaining, rx.recv()).await {
                 Ok(Some(item)) => batch.push(item),
@@ -191,6 +218,8 @@ async fn worker(mut rx: Receiver<(Uuid, i32, i32)>, state: Arc<ZoomState>, fuse:
 /// sorted order; the scopes touch disjoint folders, so the order is not
 /// observable.
 fn process(state: &ZoomState, batch: &[(Uuid, i32, i32)]) {
+    #[cfg(test)]
+    PEAK_BATCH.fetch_max(batch.len(), Ordering::Relaxed);
     let mut by_scope: BTreeMap<Uuid, HashSet<(i32, i32)>> = BTreeMap::new();
     for &(scope, x, y) in batch {
         by_scope.entry(scope).or_default().insert((x, y));
@@ -545,6 +574,53 @@ mod tests {
         }
         drop(queue);
         // The whole batch still processes once the channel closes.
+        handle.await.expect("the worker task ends cleanly");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_collect_round_stops_at_its_cap_and_the_rest_rides_the_drain() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q30-roundcap");
+        let scope = Uuid::nil();
+        let scope_folder = dir.path().join(scope.to_string());
+        // A stored level-1 child, so the armed coordinate's walk leaves a
+        // file the test can witness.
+        write_tile(&scope_folder, 1, 0, 0, [10, 20, 30, 255]);
+        let st = state(dir.path());
+        let (queue, handle) = ZoomQueue::spawn_with_handle(Arc::clone(&st), Duration::from_secs(2));
+        PEAK_BATCH.store(0, Ordering::Relaxed);
+
+        // One coordinate arms the fuse; 1499 more arrive while the worker
+        // still collects — past the point the round may keep more, and past
+        // the channel's depth into the drop readout. The enqueue loop is
+        // synchronous, so on this single-threaded runtime the whole burst
+        // lands before the worker's first recv.
+        queue.enqueue(scope, 0, 0);
+        for i in 1..1500 {
+            queue.enqueue(scope, i, 0);
+        }
+
+        // The armed coordinate's level-2 parent appears: the round processed
+        // it. The round stopped at the cap even though more items were in
+        // flight — the deepest round handed to `process` never passes it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let parent = scope_folder.join("map-2-0-0-objects.jpg");
+        while !parent.is_file() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the worker never wrote the level-2 parent"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let peak = PEAK_BATCH.load(Ordering::Relaxed);
+        assert!(
+            peak <= ZoomQueue::CAPACITY,
+            "a collect round retained {peak} items, past the queue's cap of {}",
+            ZoomQueue::CAPACITY
+        );
+
+        // Dropping the queue ends the worker; the drained rest is done
+        // before the exit.
+        drop(queue);
         handle.await.expect("the worker task ends cleanly");
     }
 }
