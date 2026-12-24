@@ -59,4 +59,4 @@ has left the scene and the wearer's list by the time it does. The snapshot's two
 writes are pinned against a parent word and an attached position no default
 carries, so a dropped write reddens rather than cancelling out. The worker's own
 half is tested over the real HTTP path in
-[`ferroan-region`](../../../ferroan-region/README.md).
+[`ferroan-region`](../../ferroan-region/README.md).
