@@ -1333,20 +1333,25 @@ fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
     part.shape.scale = link.scale;
 }
 
-/// The ground detach's three writes to the root's own part:
+/// The ground detach's four writes to the root's own part:
 /// `RootPart.Shape.LastAttachPoint` (`AttachmentsModule.cs` 863),
-/// `AbsolutePosition`'s `m_rootPart.GroupPosition` (975) and
+/// `rootPart.SetParentLocalId(0)` (873), `AbsolutePosition`'s
+/// `m_rootPart.GroupPosition` (975) and
 /// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880), the last of which is
 /// the pin's bare `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209) and
-/// schedules nothing of its own.
+/// schedules nothing of its own. The 873 reset returns the word 1144 gave a
+/// worn root — the wearer's local id — to the world root's 0, so the next
+/// full update sends 0 and not the stale wearer's (Q571c).
 fn ground_root_writes(part: &mut ObjectPart, point: u8, pos: [f32; 3]) {
     part.shape.last_attach_point = point;
+    part.parent_id = 0;
     part.group_position = pos;
     part.flags &= !TEMPORARY_ON_REZ;
 }
 
 /// [`StoredScene::attach_to_agent`]'s four root writes, the mirror of
-/// [`ground_root_writes`] with the parent added and `last_attach_point`
+/// [`ground_root_writes`] with the parent set to the wearer's local id where
+/// that resets it to 0, `attached_pos` added and `last_attach_point`
 /// dropped. The source shows why: the wear writes `AttachmentPoint` at 710 and
 /// 1146, and that property is `Shape.State` alone (`SceneObjectGroup.cs`
 /// 450–457). `LastAttachPoint` has three writers and the attach path reaches
@@ -9057,12 +9062,12 @@ impl StoredScene {
 
     /// `SceneObjectGroup.ClearPartAttachmentData` (476–490) whole — 478's
     /// `AttachmentPoint = 0` leg over the root, and 488–489's every-part clear
-    /// behind the tree skip at 480–484 — together with the three writes the
+    /// behind the tree skip at 480–484 — together with the four writes the
     /// ground detach makes to the group around it (`AttachmentsModule.cs` 863,
-    /// 874 and 880): one edit pass over those four, which land inside one lock
-    /// with no read between them.
+    /// 873, 874 and 880): one edit pass over those five, which land inside one
+    /// lock with no read between them.
     /// The 882 dirty mark the door raises after the pass is not one of the
-    /// four; the caller's account of the door counts it, and so counts five.
+    /// five; the caller's account of the door counts it, and so counts six.
     ///
     /// `point` is the attachment point the root carried before the lift, which
     /// the pin saves into `RootPart.Shape.LastAttachPoint` (863) from
@@ -9080,10 +9085,11 @@ impl StoredScene {
     /// avatars' `sitSOGmoved` (986–989) has no sitter on a group that stops
     /// being an attachment, and `TriggerParcelPrimCountTainted` (998) is the
     /// parcel row's "not fired" stance (Q649). `rootPart.SetParentLocalId(0)`
-    /// (873) is a no-op on a root, whose parent is already 0, and
-    /// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880) is the bit clear
-    /// below — the pin's `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209),
-    /// which schedules no update of its own.
+    /// (873) is the parent reset among the four — a worn root carries the
+    /// wearer's local id there from 1144's write, and the reset returns the
+    /// world root's word to 0 — and `rootPart.RemFlag(PrimFlags.TemporaryOnRez)`
+    /// (880) is the bit clear below — the pin's `m_flags &= ~flag`
+    /// (SceneObjectPart.cs 3206–3209), which schedules no update of its own.
     ///
     /// The mark the pin's `so.ApplyPhysics()` (882) leaves is the dirty set
     /// the frame's physics sync reads (`take_physics_dirty`), and the `Rezzed`
@@ -9098,7 +9104,7 @@ impl StoredScene {
         };
         // "Don't zap trees" (480–484) skips the every-part clear alone: 478's
         // `AttachmentPoint = 0` runs above it, so a tree's root loses its byte
-        // while its children keep theirs, and the three writes the ground
+        // while its children keep theirs, and the four writes the ground
         // detach makes land either way.
         let tree = back.root_part_mut().is_some_and(|part| {
             part.shape.pcode == crate::rez::PCODE_TREE
@@ -9145,7 +9151,7 @@ impl StoredScene {
     /// `ground_root_writes` clears for the detach). The pin spreads these over
     /// 711, 1144, 1147, 1148 and 1180 with reads between two of them; this
     /// makes them one pass, as [`Self::detach_to_ground`] does for the detach's
-    /// five, because all of them land with no read of the root between and the
+    /// six, because all of them land with no read of the root between and the
     /// point byte the chain resolved is already past 671's test.
     ///
     /// 1145's `so.AttachedAvatar = sp.UUID` and 1150's
@@ -15345,8 +15351,8 @@ mod detach_tests {
         scene.view(local_id).expect("the live view").part
     }
 
-    /// 863, 869, 874 and 880 on an admitted group, plus 882's mark: the three
-    /// root writes, every part's state byte and the physics dirty set.
+    /// 863, 869, 873, 874 and 880 on an admitted group, plus 882's mark: the
+    /// four root writes, every part's state byte and the physics dirty set.
     #[test]
     fn the_ground_detach_writes_the_root_and_zeroes_every_part_state() {
         let (scene, root_id, child_id) = worn_group(9);
@@ -15367,10 +15373,40 @@ mod detach_tests {
         // oracle's `stamped`/`not-stamped` split on all nine group cases.
     }
 
+    /// 873's reset end to end (Q571c's review fix): [`StoredScene::attach_to_agent`]
+    /// gives the root the wearer's local id — 1144's write — and the ground
+    /// detach returns the word to 0, so the root's block on the next full
+    /// update carries the world root's word and not the stale wearer's:
+    /// `from_store` reads the stored word for a root (7731). The admitted
+    /// fixture alone cannot show this — its roots are admitted with the word
+    /// already 0 — so the wear goes through the door that writes it.
+    #[test]
+    fn the_ground_detach_resets_a_worn_roots_parent_word() {
+        let (scene, root_id, child_id) = worn_group(9);
+        let wearer = 900;
+        assert!(scene.attach_to_agent(root_id, [1.0, 2.0, 3.0], wearer));
+        assert_eq!(
+            part(&scene, root_id).parent_id,
+            wearer,
+            "1144's write lands"
+        );
+        assert!(scene.detach_to_ground(root_id, 4, [66.5, 64.0, 25.0]));
+        let root = part(&scene, root_id);
+        assert_eq!(root.parent_id, 0, "873's reset");
+        // The wire word: the detached group is no attachment, so the block
+        // reads the stored word for the root (7731) — 0, not the wearer's.
+        let child = part(&scene, child_id);
+        let flags = LinksetUpdateFlags::from_parts(&root, std::slice::from_ref(&*child));
+        let block = StoredPrimUpdate::from_store(&root, &flags, root_id, root_id, false, None)
+            .unwrap()
+            .block_for(root.owner_id);
+        assert_eq!(block.parent_id, 0, "the root's wire word");
+    }
+
     /// "Don't zap trees" (480–484) skips the every-part clear alone. 478's
     /// `AttachmentPoint = 0` writes `m_rootPart.Shape.State` (450–457) above
     /// it, so a tree's root loses its byte while the children keep the ones
-    /// that name their species, and the three root writes land anyway.
+    /// that name their species, and the four root writes land anyway.
     #[test]
     fn the_ground_detach_zaps_a_tree_root_and_keeps_its_children() {
         let (scene, root_id, child_id) = worn_group(crate::rez::PCODE_TREE);
@@ -15386,7 +15422,7 @@ mod detach_tests {
     }
 
     /// The runtime arm: a rezzed solo the runtime layer holds takes the same
-    /// three writes and its own state clear, which the admitted fixture cannot
+    /// four writes and its own state clear, which the admitted fixture cannot
     /// reach.
     #[test]
     fn the_ground_detach_writes_a_runtime_solo() {

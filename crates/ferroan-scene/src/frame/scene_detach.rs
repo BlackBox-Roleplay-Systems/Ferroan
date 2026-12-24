@@ -326,11 +326,13 @@ impl Scene {
     /// nothing to resume, and the script thread's resume has no asynchronous
     /// door for the frame thread to call (D6).
     ///
-    /// `rootPart.SetParentLocalId(0)` (873) is a no-op on a root, whose parent
-    /// is already 0, and `so.AbsolutePosition = absolutePos` (874) lands as the
-    /// root's `group_position` inside the scene's `detach_to_ground` door,
-    /// which makes the 863, 869, 874, 880 and 882 writes in a single pass,
-    /// because all five land inside one lock with no read between them.
+    /// `rootPart.SetParentLocalId(0)` (873) is the parent reset — a worn root
+    /// carries the wearer's local id there from 1144's write, and the door
+    /// returns the word to 0 — and `so.AbsolutePosition = absolutePos` (874)
+    /// lands as the root's `group_position` inside the scene's
+    /// `detach_to_ground` door, which makes the 863, 869, 873, 874, 880 and
+    /// 882 writes in a single pass, because all six land inside one lock with
+    /// no read between them.
     pub(super) fn detach_single_attachment_to_ground_at(
         &mut self,
         agent: Uuid,
@@ -417,8 +419,9 @@ impl Scene {
         // 866: `so.FromItemID = UUID.Zero`.
         self.objects.clear_from_item(root);
         // 863's write, 869's `ClearPartAttachmentData` every-part state clear,
-        // 874's position, 880's `RemFlag(PrimFlags.TemporaryOnRez)` and 882's
-        // `ApplyPhysics` mark, in one pass.
+        // 873's `SetParentLocalId(0)` parent reset, 874's position, 880's
+        // `RemFlag(PrimFlags.TemporaryOnRez)` and 882's `ApplyPhysics` mark,
+        // in one pass.
         self.objects.detach_to_ground(root, point, absolute_pos);
         // 875–878: `UpdateGroupRotationR`, only when the rotation is not
         // identity — the 818 form's is, so a packet drop never writes one.

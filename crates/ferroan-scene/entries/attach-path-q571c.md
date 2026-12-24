@@ -105,7 +105,7 @@ and the save arm on a temp one, and both are absent after it.
 `AttachToAgent`'s writes land in one pass through
 `StoredScene::attach_to_agent` — the parent 1144 gives the root, the group
 position 1148, `AttachedPos` 1147 and the `TemporaryOnRez` clear 1180 — as
-`detach_to_ground` does for the detach's five, and the seat 1152 with the point
+`detach_to_ground` does for the detach's six, and the seat 1152 with the point
 byte 1146 and the flag 1149 goes with it, ahead of that pass and of 1130's
 storage delete. The pin's order is the reverse and cannot be, because its own
 test at 703 runs before both halves and its list cannot fill between them; this
