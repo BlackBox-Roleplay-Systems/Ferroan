@@ -561,6 +561,17 @@ async fn stage_listeners(
         name: config.name.clone(),
         frame: terrain.clone(),
     };
+    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
+    // through its scene, so all three are the configuration's own reads:
+    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
+    // (RegionInfo.cs 703, whose shipped default is the zero id) and
+    // `[GridUserService] GridUserServerURI`, the last behind the client the
+    // region already builds for startup registration below.
+    let admin_services = || ferroan_region::remote_admin::AdminServices {
+        accounts_uri: config.user_account_server_uri.clone(),
+        scope_id: config.scope_id,
+        grid_user: GridUserClient::new(&config.grid_user_server_uri),
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound. The
@@ -572,7 +583,8 @@ async fn stage_listeners(
         BindPolicy::Shared => Some(Arc::new(
             RemoteAdmin::new(&config.remote_admin)?
                 .with_create_context(create_context.clone())
-                .with_region(admin_region()),
+                .with_region(admin_region())
+                .with_services(admin_services()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -589,7 +601,8 @@ async fn stage_listeners(
                 Arc::new(
                     RemoteAdmin::new(&config.remote_admin)?
                         .with_create_context(create_context.clone())
-                        .with_region(admin_region()),
+                        .with_region(admin_region())
+                        .with_services(admin_services()),
                 ),
                 *address,
                 *port,
