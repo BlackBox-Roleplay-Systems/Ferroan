@@ -5530,6 +5530,74 @@ mod tests {
         task.abort();
     }
 
+    /// Several agents in one `BAN`, which the tests above never send: every one
+    /// of them names a single avatar or none. `GroupsServiceRemoteConnector.ChangeGroupBans`
+    /// (394) joins the array with `string.Join(",", AgentIDs ?? [])` and
+    /// filters nothing, and `BuildQueryString` then encodes the value, so each
+    /// comma of the join arrives as `%2c` — the encoding a captured form body
+    /// shows on the wire at `fixtures/region-parity/exchanges.json`'s
+    /// `griduser-loggedout` request. The groups fixture cannot show it: its
+    /// bodies are the oracle's own literal text
+    /// (`tools/groups-oracle/GroupsServiceCases.cs` 876-892) posted straight to
+    /// the handler, so the two steps that carry more than one entry —
+    /// `ban case distinct` and `ban whitespace entries` — pin the *service's*
+    /// split at `HandleBan` 571, not this join. This is the case that tells the
+    /// join apart from a space, an ampersand or a filtered one, in both
+    /// directions and with an empty entry the sender keeps and only the
+    /// receiver drops.
+    #[tokio::test]
+    async fn the_ban_write_joins_several_agents_with_one_comma() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let first = pin_id(0xc4);
+        let second = pin_id(0xc5);
+        let third = pin_id(0xc6);
+        let joined = recorded("ban case distinct");
+        let (client, posts, task) = stub_robust(move |_| joined.clone()).await;
+        let three = [first.to_string(), second.to_string(), third.to_string()];
+
+        assert!(
+            client
+                .change_group_bans(owner, east, true, &three)
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .change_group_bans(owner, east, false, &three)
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .change_group_bans(
+                    owner,
+                    east,
+                    true,
+                    &[first.to_string(), String::new(), second.to_string()]
+                )
+                .await
+                .unwrap()
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 3);
+        let head = format!("GroupID={east}&RequestingAgentID={owner}&");
+        assert_eq!(
+            posts[0],
+            format!("{head}OP=ADD&AgentIDs={first}%2c{second}%2c{third}&METHOD=BAN")
+        );
+        assert_eq!(
+            posts[1],
+            format!("{head}OP=DELETE&AgentIDs={first}%2c{second}%2c{third}&METHOD=BAN")
+        );
+        assert_eq!(
+            posts[2],
+            format!("{head}OP=ADD&AgentIDs={first}%2c%2c{second}&METHOD=BAN")
+        );
+        task.abort();
+    }
+
     /// `GETNOTICES` for one notice: the eleven keys of
     /// `GroupsDataUtils.GroupNoticeInfo` (501-510) — the nine of
     /// `GroupNoticeData` (471-489) plus `GroupID` and `Message` — and the
