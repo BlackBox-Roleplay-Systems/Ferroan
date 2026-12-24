@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 //! Q462's recording, replayed: all 71 of its cases driven through the frame's
 //! own request channel and compared against the answer the pin gave.
 //!
@@ -21,6 +24,19 @@
 //! unknown parameters — the D39 gap [Q491] records for `llParcelMediaCommandList`
 //! and [docs/found/Q462.md] records for this row.
 //!
+//! One thing this rig does that a live region does not need saying out loud: it
+//! drains the frame's environment-store queue after every case, because nothing
+//! else will. A region spawns one worker for that queue at startup and takes the
+//! jobs as they come; a test frame spawns none, and the recording drives 33
+//! writer cases, 30 of them from the owner's part, against the four
+//! [`region.environment-stores`] bounds. Leaving them queued would not change a
+//! single answer, since both setters answer `ENV_OK` whatever the store did, but
+//! every admission past the fourth would refuse and report on a
+//! **process-global** counter, and [`super::environment_replay`] reads that same
+//! counter as a before/after delta in this binary. Draining is what the worker
+//! does, so it is the faithful rig and the quiet one.
+//!
+//! [`region.environment-stores`]: ../../../../../docs/limits/region.environment-stores.md
 //! [Q491]: ../../../../../docs/found/Q491.md
 //! [docs/found/Q462.md]: ../../../../../docs/found/Q462.md
 
@@ -1080,6 +1096,30 @@ fn env_rec_drive(frame: &TerrainFrame, owner: u128, call: &EnvCall) -> SceneAnsw
     }
 }
 
+/// Take the frame's environment-store queue out of it, once, the way a region's
+/// startup hands the receiver to its one worker. The replay drains it after every
+/// case and no region worker is running here, so the four-slot bound is never
+/// reached and no refusal is published onto the counter
+/// [`super::environment_replay`] reads as a delta — the module header gives the
+/// reason.
+fn env_rec_take_store_queue(
+    frame: &TerrainFrame,
+) -> crate::environment_door::EnvironmentStoreInbox {
+    frame
+        .environment_store_inbox()
+        .expect("the frame built the queue")
+}
+
+/// Everything the queue holds, as the region's worker would take it. A getter
+/// admits nothing, so this is a no-op on one and a drain on a writer.
+fn env_rec_drain_stores(inbox: &mut crate::environment_door::EnvironmentStoreInbox) -> usize {
+    let mut drained = 0;
+    while inbox.try_recv().is_ok() {
+        drained += 1;
+    }
+    drained
+}
+
 fn env_rec_value<'a>(answer: &'a SceneAnswer, name: &str) -> &'a SceneValue {
     match answer {
         SceneAnswer::Value(value) => value,
@@ -1175,8 +1215,10 @@ fn the_recording_replays_every_case_against_the_frame() {
         .expect("the post")
         .blocking_wait()
         .expect("the frame answers the post");
+    let mut store_queue = env_rec_take_store_queue(&frame);
 
     let mut driven = 0usize;
+    let mut stored = 0usize;
     let mut section_shouts = 0usize;
     for section in &sections {
         let owner = section.part_owner;
@@ -1306,6 +1348,10 @@ fn the_recording_replays_every_case_against_the_frame() {
                     );
                 }
             }
+            // Drained after every case rather than once at the end: the bound is
+            // four and a section admits more than that, so a single drain at the
+            // end would already have refused.
+            stored += env_rec_drain_stores(&mut store_queue);
             driven += 1;
         }
     }
@@ -1313,6 +1359,14 @@ fn the_recording_replays_every_case_against_the_frame() {
     assert_eq!(
         driven, 71,
         "the replay drove {driven} cases, and the recording carries 71"
+    );
+    // The replay's own writers reached the admit path. A setter that stopped
+    // calling `admit_environment_store` would still answer every recorded return
+    // code, because the pin answers `ENV_OK` whatever the store did, and this is
+    // the one line in the file that says it did not.
+    assert!(
+        stored > 0,
+        "the replay drained no store at all, so no setter admitted one"
     );
     // The debug channel is counted and not matched one for one, for the reason
     // the module's own header gives: `SceneAnswer::ValueDelayed` carries one
@@ -1344,6 +1398,10 @@ fn the_recording_rig_admits_the_owner_and_refuses_the_stranger() {
         .expect("the post")
         .blocking_wait()
         .expect("the frame answers the post");
+    // Three admitted writes sit under the four-slot bound today, but the bound is
+    // not this test's to depend on and a fourth would refuse onto a counter the
+    // sibling file reads. Drain as the replay does.
+    let mut store_queue = env_rec_take_store_queue(&frame);
 
     let refused = sections
         .iter()
@@ -1396,5 +1454,6 @@ fn the_recording_rig_admits_the_owner_and_refuses_the_stranger() {
             ENV_REC_OK,
             "the owner's part was refused on a parcel it owns"
         );
+        env_rec_drain_stores(&mut store_queue);
     }
 }
