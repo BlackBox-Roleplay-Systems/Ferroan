@@ -2303,6 +2303,30 @@ async fn stage_circuits(
     Ok((outcome, terrain_hold, restart_requested))
 }
 
+/// Q819: why a start that ran its stop to its end answers, and the only place
+/// that answer is composed.
+///
+/// `stage_shutdown`'s last statement calls this instead of writing the choice
+/// itself. The reason is a test's, and it is worth stating because the test is
+/// small: by the time the stop has run, the restart receiver has been consumed
+/// by [`wait_for_an_end`] and all that is left is the boolean the stage above
+/// returned, so the mapping is one `if` over one `bool` that no caller can
+/// observe — [`stage_shutdown`] takes thirty arguments and [`serve`] binds the
+/// region's listeners, and neither is reachable from a test. Naming it makes the
+/// mapping's own mutation, "every end is a shut down", redden rather than
+/// compile, and the binary looping never is the row's central behaviour.
+///
+/// What it does not witness is the link into it: that the boolean this receives
+/// is the one [`wait_for_an_end`] recorded. `docs/found/Q819.md` carries that
+/// gap with the reason it is not closed here.
+fn end_of_stop(restart: bool) -> RegionEnd {
+    if restart {
+        RegionEnd::Restart
+    } else {
+        RegionEnd::ShutDown
+    }
+}
+
 /// The shutdown: the workers' abort cascade, the deregistration,
 /// the three servers' joins, the chat route's close and the final
 /// backup, reported through `finish_region`.
@@ -2492,16 +2516,13 @@ async fn stage_shutdown(
     // the binary may start the region again. What this stop leaves is
     // enumerated in `ferroan_region::region_restart`'s module doc, and the
     // loop's leak test counts it over twenty starts.
-    Ok(if restart {
-        RegionEnd::Restart
-    } else {
-        RegionEnd::ShutDown
-    })
+    Ok(end_of_stop(restart))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::wait_for_an_end;
+    use super::{end_of_stop, wait_for_an_end};
+    use ferroan_region::region_restart::RegionEnd;
     use tokio::sync::watch;
 
     /// A shutdown task that has run to completion, so its arm of the nested
@@ -2581,6 +2602,37 @@ mod tests {
         assert!(
             requested,
             "a request with no signal standing was not recorded as one"
+        );
+    }
+
+    /// Q819: the two answers a start that ran its stop to its end gives, driven
+    /// through the function that stop calls to compose it.
+    ///
+    /// `end_of_stop` is `stage_shutdown`'s last statement, and driving it here is
+    /// the whole of what a test can drive: `stage_shutdown` takes thirty
+    /// arguments and `serve` binds the region's listeners, so neither is reachable
+    /// from this crate's tests and the mapping would otherwise be witnessed by
+    /// compilation alone. The mutation this reddens is the mapping's own —
+    /// answering `ShutDown` for both — and the consequence is the binary looping
+    /// never, which is the behaviour the row is about.
+    ///
+    /// The link into it is not witnessed, and the reason is recorded rather than
+    /// left to the reader: the boolean this receives is the one `wait_for_an_end`
+    /// recorded and `stage_circuits` returned as its third element, and no test
+    /// drives either function's caller. `docs/found/Q819.md` carries the gap.
+    #[test]
+    fn a_complete_stop_answers_the_way_the_binary_acts_on() {
+        assert_eq!(
+            end_of_stop(true),
+            RegionEnd::Restart,
+            "a start that took a restart request answered as if none had been, \
+             so the binary leaves and the region never starts again"
+        );
+        assert_eq!(
+            end_of_stop(false),
+            RegionEnd::ShutDown,
+            "a start that took no request answered as if one had, so the binary \
+             runs the region a second time over a stop nobody asked to repeat"
         );
     }
 }
