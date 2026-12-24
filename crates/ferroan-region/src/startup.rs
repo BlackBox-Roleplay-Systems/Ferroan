@@ -144,10 +144,21 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &teleport_hub,
     )
     .await?;
+    // Q675: the region's one map upload worker. It draws the tile from a
+    // reading the frame thread answers (`ferroan_scene`'s
+    // `map_tile_snapshot`), cuts it into 256 m cells, encodes each at quality
+    // 95 and posts them; the registration request `stage_register` raises is
+    // its first drawing and the refresh interval its later ones. A module that
+    // is off starts nothing and arms no timer, and a region with no frame has
+    // nothing to draw.
+    let mut map_upload = terrain
+        .as_ref()
+        .and_then(|frame| config.map_image.spawn(frame.clone()));
     let (grid, terrain, stop_http, stop_metrics, stop_remote_admin) = stage_register(
         &config,
         &mut simulation,
         &mut object_backup,
+        &mut map_upload,
         &mut child_drive,
         &mut take_drive,
         &mut buy_drive,
@@ -194,6 +205,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         grid,
         &mut simulation,
         &mut object_backup,
+        &mut map_upload,
         &mut child_drive,
         &mut take_drive,
         &mut buy_drive,
@@ -1957,6 +1969,7 @@ async fn stage_register(
     config: &RegionConfig,
     mut simulation: &mut SimulationState,
     mut object_backup: &mut Option<LiveBackup>,
+    map_upload: &mut Option<tokio::task::JoinHandle<()>>,
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -1993,7 +2006,21 @@ async fn stage_register(
     RunError,
 > {
     let grid = GridClient::new(&config);
+    // Q675: `Scene.RegisterRegionWithGrid` (2401-2426) reaches
+    // `RegenerateMaptile` (6427-6431) before it registers with the grid, and
+    // `WorldMapModule.GenerateMaptile` (1547) uploads the tile it drew. The
+    // request is a permit on the worker's own notify, so nothing here waits for
+    // a tile and the grid registration does not; a refusal is logged by
+    // `request` itself, and a module that is off has nothing to log, as the
+    // pin's `AddRegion` gate (132-133) returns before any line.
+    config.map_image.request();
     if let Err(error) = grid.register(&config).await {
+        // The map upload worker goes with it: a tile in flight is abandoned the
+        // way the pin's timer thread dies with the process.
+        if let Some(task) = map_upload.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = child_drive.as_mut() {
             task.abort();
             let _ = task.await;
@@ -2205,6 +2232,7 @@ async fn stage_shutdown(
     grid: GridClient,
     mut simulation: &mut SimulationState,
     mut object_backup: &mut Option<LiveBackup>,
+    map_upload: &mut Option<tokio::task::JoinHandle<()>>,
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2230,6 +2258,13 @@ async fn stage_shutdown(
     outcome: Result<(), RunError>,
     terrain_hold: Option<Arc<TerrainFrame>>,
 ) -> Result<(), RunError> {
+    // The map upload worker goes with it (Q675): a tile in flight is abandoned
+    // the way the pin's timer thread dies with the process, and the refresh
+    // timer that armed it stops with the task.
+    if let Some(task) = map_upload.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
     if let Some(task) = child_drive.as_mut() {
         task.abort();
         let _ = task.await;

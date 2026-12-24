@@ -154,6 +154,18 @@ pub struct RegionConfig {
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
+    /// The region's map image service module (P5.59, Q675): `[Modules]
+    /// MapImageService` naming `MapImageServiceModule`, the `[MapImageService]`
+    /// section, its `RefreshTime` and `LocalServiceModule`, its
+    /// `MapImageServerURI`, and the `AuthType` credentials `BaseServiceConnector`
+    /// reads over `["Network", section]`. The field starts
+    /// [`MapImageService::off`](crate::map_upload::MapImageService::off); a
+    /// section that names a module Ferroan cannot load is off with the pin's
+    /// warning, and an empty or unusable `MapImageServerURI` stops startup as
+    /// the other service URIs do. `serve` spawns its one worker from it before
+    /// the stages start, `stage_register` raises the registration request and
+    /// `stage_shutdown` aborts the worker.
+    pub map_image: crate::map_upload::MapImageService,
     /// The region's experience connector, as the shipped includes select it:
     /// `Grid.ini` 29 and `GridHypergrid.ini` 35 load the remote connector a
     /// grid region uses, `Standalone.ini` 26 and 134–135 the local connector
@@ -918,6 +930,7 @@ impl RegionConfig {
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
+            map_image: crate::map_upload::MapImageService::from_config(server)?,
             experience: crate::experience::ExperienceClient::off(),
             grid_home,
             estate_store: estate_connection(server),
