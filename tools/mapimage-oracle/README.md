@@ -72,6 +72,6 @@ fails it.
 The task clones the pin under the worktree's `.scratch` and does not use the
 shared reference checkout directly. The shared `~/Git/reference` checkout is a
 shallow clone, which fails the build in Nerdbank.GitVersioning; point
-`FERROAN_REF` at a deep clone (on this host,
-`/home/cinder/.cache/ferroan-oracle-src`) the way [docs/found/Q264.md](../../docs/found/Q264.md)
+`FERROAN_REF` at a deep clone (on this host, the durable full Pin10 clone in
+the task cache, `ferroan-oracle-src`) the way [docs/found/Q264.md](../../docs/found/Q264.md)
 records for other rows. It does not start the live harness.
