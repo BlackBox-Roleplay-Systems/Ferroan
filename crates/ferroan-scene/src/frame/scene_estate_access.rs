@@ -159,7 +159,7 @@ impl Scene {
                 // `RemoveBan` (448–452) at 987: every row with the id, a miss
                 // and no alert.
                 estate.bans.retain(|ban| ban.banned != delta.target);
-                // 988 and 991–992: the changed settings and the queued reply.
+                // 988 and 990–991: the changed settings and the queued reply.
                 // The store swap waits on P2.0e4.w4; the reopen is P5.16e.
                 queued = delta.need_reply;
             }
