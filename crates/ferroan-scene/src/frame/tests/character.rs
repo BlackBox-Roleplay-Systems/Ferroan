@@ -1363,11 +1363,7 @@ fn slope_cells(base: f32, slope: f32) -> Vec<f32> {
 
 /// The body both rigs above share: a worker over `cells`, the scene's map over
 /// the same cells, and one presence arrived 3 m above the cell under its seat.
-fn plane_rig_over(
-    agent: u128,
-    cells: Vec<f32>,
-    seat: f32,
-) -> (Physics, Scene, Uuid, Heightmap) {
+fn plane_rig_over(agent: u128, cells: Vec<f32>, seat: f32) -> (Physics, Scene, Uuid, Heightmap) {
     let config =
         Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
@@ -1512,7 +1508,9 @@ fn the_plane_of_the_contact_it_lands_on_reaches_the_terse_update() {
          still answer for this avatar"
     );
     assert!(
-        airborne.iter().any(|(plane, _)| *plane == crate::terse::UNIT_W),
+        airborne
+            .iter()
+            .any(|(plane, _)| *plane == crate::terse::UNIT_W),
         "the avatar was lifted 3 m clear of the terrain and still carries a \
          plane: {airborne:?}"
     );
@@ -1640,8 +1638,7 @@ fn the_plane_of_a_slope_is_tilted_and_its_w_is_the_projection() {
     const ARRIVAL_X: f32 = 104.0;
     const FRAMES: u32 = 40;
 
-    let (physics, mut scene, agent, mut map) =
-        slope_rig(0x153e_0004, BASE, SLOPE, ARRIVAL_X);
+    let (physics, mut scene, agent, mut map) = slope_rig(0x153e_0004, BASE, SLOPE, ARRIVAL_X);
     let mut run = Vec::with_capacity(FRAMES as usize);
     for frame in 0..FRAMES {
         run.push(plane_frame(&physics, &mut scene, &mut map, agent, frame));
@@ -1716,10 +1713,14 @@ fn the_plane_of_a_slope_is_tilted_and_its_w_is_the_projection() {
          {last:?}"
     );
 
-    // And the W is the projection and not the height. The cell under the avatar is
-    // more than 15 m above what the plane says, which is the whole difference this
-    // test exists to measure: read the W as a ground height and a viewer standing
-    // on this slope is told it is 15 m below its feet.
+    // And the W is the projection and not the height. The projection does not move
+    // with the contact point: the avatar's X cancels out of it, so the W reads as a
+    // height near the foot of the slope and not as the height under the avatar, and
+    // the gap between the two grows by `SLOPE` for every metre the avatar walks up.
+    // That is the whole difference this test exists to measure: read the W as a
+    // ground height and a viewer standing on this slope is told the ground is below
+    // its feet by however far up the slope it stands. The assertion below is the
+    // floor the rig guarantees and not a figure this run answers.
     let pose = scene.presences.get(&agent).expect("the presence").pose;
     let cell = map.cell_height(pose.position[0] as i32, pose.position[1] as i32);
     assert!(
@@ -1834,10 +1835,7 @@ fn an_answered_plane_that_is_not_finite_is_refused() {
             created: Vec::new(),
             refused: Vec::new(),
             states: Vec::new(),
-            planes: vec![
-                (local_id, [f32::NAN; 4]),
-                (local_id, [0.0, 0.0, 1.0, 3.0]),
-            ],
+            planes: vec![(local_id, [f32::NAN; 4]), (local_id, [0.0, 0.0, 1.0, 3.0])],
         },
         APPLY_NOW_MS,
     );
