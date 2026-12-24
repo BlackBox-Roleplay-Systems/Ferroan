@@ -2080,14 +2080,6 @@ impl RemoteAdmin {
     }
 }
 
-/// The member's value when the request struct holds it and it is not null: the
-/// pin's `Contains(name) && requestData[name] != null` guard (2274, 2276, 2283)
-/// in one place. The null is the deserializer's — a `<nil/>` boxes as null, and
-/// so does a member whose text is empty or all whitespace ([`uncaptured_text`]
-/// records the rule); [`Value::parse`] carries the boxings and
-/// `reset-land.json`'s empty and whitespace faces record the skip. A repeated
-/// member name never reaches here — [`MethodCall::parse`] refuses the body the
-/// way the pin's deserializer does — so the first hit is the only hit.
 /// `CheckRegionParams` (2460–2473): at least one usable region parameter, or the
 /// one throw in this file whose failure carries a member into the reply.
 ///
@@ -2111,6 +2103,14 @@ fn check_region_params(members: &[(String, Value)]) -> Result<(), Throw> {
     })
 }
 
+/// The member's value when the request struct holds it and it is not null: the
+/// pin's `Contains(name) && requestData[name] != null` guard (2274, 2276, 2283)
+/// in one place. The null is the deserializer's — a `<nil/>` boxes as null, and
+/// so does a member whose text is empty or all whitespace ([`uncaptured_text`]
+/// records the rule); [`Value::parse`] carries the boxings and
+/// `reset-land.json`'s empty and whitespace faces record the skip. A repeated
+/// member name never reaches here — [`MethodCall::parse`] refuses the body the
+/// way the pin's deserializer does — so the first hit is the only hit.
 fn member_value<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
     members
         .iter()
