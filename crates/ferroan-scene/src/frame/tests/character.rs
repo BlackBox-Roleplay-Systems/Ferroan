@@ -1600,8 +1600,10 @@ fn walk_sample(label: &str, got: &SceneCharacterState, want: &WalkSample) {
 /// beat and not at `FRAME_TIME`, because the recording's steps are 1/11 s and
 /// the frame's are not: a beat of 0.0909 against 1/11 drifts about 1.6 mm over
 /// the run's 55 beats, which is past the bits this compare closes. The
-/// production `take_physics_heartbeat`, which posts `FRAME_TIME` and runs the
-/// same three legs plus the acknowledgment, is what the test below runs.
+/// production door `take_physics_heartbeat` runs the same four at `FRAME_TIME` —
+/// the reconcile, the post, the write-back and the acknowledgment — and carries
+/// the frame's held rays and bodies with them. The test calls the four directly
+/// and posts an empty held list, the recording's run carrying neither.
 #[test]
 fn a_frame_walks_its_avatar_state_for_state_against_the_recording() {
     const FIXTURE: &str = include_str!("../../../../../fixtures/jolt-record/avatar-walk.txt");
