@@ -1360,10 +1360,13 @@ mod tests {
     /// payload and neither the manager nor the ban bits ever do, the two flags
     /// and `needReply` come from the bits alone, and the branch reads no
     /// permission at all — so unlike the ban add's target read (1068) there is
-    /// nothing here for a permissions world to answer, and no row's alert can
-    /// come from the allow bits. What the payload commits is the frame's claim
+    /// nothing here for a permissions world to answer, and no alert can come
+    /// from the allow bits alone. What the payload commits is the frame's claim
     /// (`crates/ferroan-scene/src/frame/tests/estate_access.rs`); here the
-    /// shape and the silence are the claim.
+    /// shape and the silence are the claim. The last leg is the one combination
+    /// no recorded row carries: a manager bit joining an allow bit, where the
+    /// owner-only gate (1206–1210) refuses the actor *after* the allow branch
+    /// has run, and the refusal carries the payload beside its alert.
     #[test]
     fn estate_access_delta_allow_bits_route_the_payload() {
         let owner = Uuid::from_u128(1);
@@ -1432,6 +1435,55 @@ mod tests {
         assert!(send.access.expect("the manager's add routes").add);
         let send = gate.estate_access_delta(stranger, invoice, ALLOW_ADD as i16, target);
         assert_eq!(send, EstateDeltaSend::default(), "the stranger is dropped");
+
+        // The owner-only gate fires when a manager bit joins the allow bits,
+        // and it runs *after* the allow branch (1206–1210, whose guard is the
+        // manager bits alone), so the refusal carries the payload the branch
+        // already committed and queued: the pin's `continue` there leaves the
+        // reply for the flush (990–991), the shape Q618's entry records for the
+        // ban bits. No recorded row carries this combination — the fixture's
+        // allow table has no manager bit and the frame replay asserts that — so
+        // the carry is pinned here and nowhere else, and dropping `access` from
+        // that return would leave the suite green.
+        let send = gate.estate_access_delta(
+            manager,
+            invoice,
+            ALLOW_ADD as i16 | MANAGER_ADD as i16,
+            target,
+        );
+        assert_eq!(send.alert.as_deref(), Some(PERMISSIONS_ALERT));
+        let access = send.access.expect("the refusal carries the allow payload");
+        assert_eq!((access.invoice, access.target), (invoice, target));
+        assert!(access.add && !access.remove, "the add's flags");
+        assert!(access.need_reply, "919: the reply bit is clear");
+        assert!(
+            send.bans.is_none() && send.managers.is_none(),
+            "the refusal carries no ban payload and no manager reply"
+        );
+
+        let send = gate.estate_access_delta(
+            manager,
+            invoice,
+            ALLOW_REMOVE as i16 | MANAGER_REMOVE as i16,
+            target,
+        );
+        let access = send.access.expect("the remove bit rides the refusal too");
+        assert!(!access.add && access.remove, "the remove's flags");
+
+        // The owner passes the same gate, so the same bits commit the allow
+        // entry and the manager add beside it with no alert. A fresh gate: the
+        // leg above committed nothing, but the one before it committed
+        // `target` onto the manager list.
+        let gate = sample(false, false, false, false);
+        let other = Uuid::from_u128(11);
+        let send =
+            gate.estate_access_delta(owner, invoice, ALLOW_ADD as i16 | MANAGER_ADD as i16, other);
+        assert_eq!(send.alert, None, "the owner is not refused");
+        assert!(send.access.expect("the owner's add routes").add);
+        assert_eq!(
+            send.managers.expect("the manager add commits").managers,
+            vec![manager, other]
+        );
 
         // The owner drop (816–817) is not a gate and runs before the bits, so
         // naming the estate owner as the target answers nothing on either
