@@ -602,13 +602,13 @@ fn push_of(tuning: &AvatarTuning, avatar: &Avatar, latched: bool) -> ([f32; 3], 
 ///
 /// `Body::step_physics` leaves one field of the body this leg does not write:
 /// `last_finite`, whose only reader is the finite guard in `handle_movement`
-/// (`motion.rs` 1052-1060), which restores it when the pose handed to it is not
+/// (`motion.rs` 1069-1077), which restores it when the pose handed to it is not
 /// finite. That guard cannot fire for an avatar this leg owns, because a drained
 /// state whose position or velocity is not finite never reaches the pose;
 /// [`state_is_usable`] refuses it. The inbound path that reaches the guard is
-/// not gated on the pose owner either (`frame/inbound.rs` 891 calls
+/// not gated on the pose owner either (`frame/inbound.rs` 910 calls
 /// `Body::apply` for every presence), so it records the drained position into
-/// `last_finite` at `motion.rs` 1059 on every update whose movement half runs.
+/// `last_finite` at `motion.rs` 1076 on every update whose movement half runs.
 /// The field can therefore lag only across the frames an update carries no
 /// significant movement, and nothing reads it there.
 ///

@@ -44330,7 +44330,7 @@ mod tests {
     /// `viewers` entry, so it has no UDP session and no caps. The grid presence
     /// and grid-user reports are unreachable for it structurally: both report
     /// call sites sit inside a circuit's login loop
-    /// (`crates/ferroan-region/src/main.rs` 2076, 2124) and a presence with no
+    /// (`crates/ferroan-region/src/main.rs` 2080, 2128) and a presence with no
     /// viewer has no circuit to reach them, which is what the two detectors
     /// also do by hand — `PresenceDetector.OnMakeRootAgent` and
     /// `ActivityDetector`'s each return on `sp.IsNPC` before reporting

@@ -1107,7 +1107,7 @@ fn region_extent_follows_the_map() {
 /// post, the frame's own drain and the frame's own `tick`.
 ///
 /// The rig is the order `run`'s loop runs every frame
-/// (`crates/ferroan-scene/src/frame/run.rs` 306-342: `drain_inbound`,
+/// (`crates/ferroan-scene/src/frame/run.rs` 440-476: `drain_inbound`,
 /// `hand_to_physics`, `take_physics_heartbeat` under `scene.physics_enabled`,
 /// then `tick`), with the last three driven by hand. The frame *thread* is not
 /// driven because its own loop needs an attached viewer and a bot's pose is not
@@ -1969,7 +1969,7 @@ fn a_same_region_position_set_reaches_the_character_and_survives_the_drain() {
 /// module sets `pose_owner` by hand or calls [`PoseOwner::resolve`] with a bool
 /// of its own, so none of them can see the two doors that hand `open_scene` its
 /// `region_ini`: the region binary calls [`TerrainFrame::with_region_ini`]
-/// (`crates/ferroan-region/src/main.rs` 971), and every other door — including
+/// (`crates/ferroan-region/src/main.rs` 855), and every other door — including
 /// the region's own test helpers and [`TerrainFrame::start`] — hands
 /// [`TerrainFrame::with_object_settings`] a config a test built. Swapping the two
 /// literals at those calls would leave all of them green, either moving every

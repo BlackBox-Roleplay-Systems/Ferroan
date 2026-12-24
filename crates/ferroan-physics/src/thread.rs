@@ -679,7 +679,7 @@ struct Share {
     /// Viewer camera rays. Not [`REQUEST_QUEUE`]. Depth [`CAMERA_RAY_BACKLOG`].
     camera: SyncSender<PendingRay>,
     camera_budget_ms: f64,
-    /// `[Jolt] PhysicsSit` (`JoltConfig.cs`, parsed at `jolt_config.rs` 556),
+    /// `[Jolt] PhysicsSit` (`JoltConfig.cs`, parsed at `jolt_config.rs` 589),
     /// which `JoltScene.SitAvatar` gates its dispatch on (2481–2490 at Pin10).
     /// Read once at start and held here: the frame asks the handle, as it asks
     /// [`Physics::supports_camera_ray`], rather than re-parsing the ini.
@@ -3869,7 +3869,7 @@ mod tests {
 
     /// `[Jolt] PhysicsSit` reaches the handle, and the handle is the source the
     /// frame copies into `scene.physics_sit_gate` once at start
-    /// (`ferroan-scene`'s `run.rs` 317) — the gate `JoltScene.SitAvatar`
+    /// (`ferroan-scene`'s `run.rs` 322) — the gate `JoltScene.SitAvatar`
     /// dispatches on (`JoltScene.cs` 2481–2490 at Pin10) and answers 0 with
     /// when it is off. The key absent is the shipped `true`, the default the
     /// config oracle dumps against the pin's own C# reader; an explicit `true`
