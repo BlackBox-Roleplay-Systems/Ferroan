@@ -1736,3 +1736,49 @@ pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
 /// what the build writes and only what the harness reads back to report a
 /// failure; 1 MiB is several times the 146-object compile's own output.
 pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
+
+/// Characters a money-store id may hold, one `varchar(36)` cell
+/// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
+/// `sender`, `receiver`, `objectUUID`, `regionHandle`, `regionUUID` and `secure`,
+/// every `userinfo.user` and `pass`, and every `totalsales.UUID`, `user` and
+/// `objectUUID`. MySQL counts `varchar(n)` in characters and all four money
+/// tables are `CHARSET=utf8`, so this counts characters. The pin binds whatever
+/// it is given and lets `sql_mode` decide; under the default
+/// `STRICT_TRANS_TABLES` an over-length value is an error the manager does not
+/// catch, so the call faults either way.
+pub const MONEY_UUID_CHARS: &str = "money.uuid-chars";
+
+/// Characters in `transactions.commonName`, `varchar(128)`
+/// (`money.common-name-chars`, Q38a). Added at Rev.6 by
+/// `UpdateTransactionsTable5` 680–684. No pin counterpart: the pin binds the
+/// string it is given.
+pub const MONEY_COMMON_NAME_CHARS: &str = "money.common-name-chars";
+
+/// Characters in a money `varchar(255)` cell (`money.text-chars`, Q38a):
+/// `transactions.objectName`, added at Rev.8 by
+/// `UpdateTransactionsTable7` 751–755, `transactions.description`, and
+/// `userinfo.serverurl`, added at Rev.3 by `UpdateUserInfoTable2` 601–609.
+pub const MONEY_TEXT_CHARS: &str = "money.text-chars";
+
+/// Characters in `userinfo.avatar`, `varchar(50)` (`money.avatar-chars`, Q38a).
+/// `MySQLMoneyManager.cs` 338.
+pub const MONEY_AVATAR_CHARS: &str = "money.avatar-chars";
+
+/// Characters in `userinfo.simip`, `varchar(64)` (`money.simip-chars`, Q38a).
+/// `MySQLMoneyManager.cs` 337.
+pub const MONEY_SIM_IP_CHARS: &str = "money.simip-chars";
+
+/// Rows one `FetchTransaction(string, int, int, uint, uint)` page may return
+/// (`money.trans-page-rows`, Q38a). The pin loops `for (int i = 0; i < retNum;
+/// i++)` at `MySQLMoneyManager.cs` 1532 and keeps every row it reads, with no
+/// cap on `retNum`; its only caller, `MoneyDBService.cs` 443, passes 1.
+pub const MONEY_TRANS_PAGE_ROWS: &str = "money.trans-page-rows";
+
+/// Rows one money version step or one `totalsales` rebuild may read into memory
+/// (`money.migrate-rows`, Q38a). `UpdateBalancesTable1` 427,
+/// `UpdateUserInfoTable1` 537, `UpdateTransactionsTable6` 709,
+/// `UpdateTransactionsTable10` 821 and `initTotalSalesTable` 1196 each size a
+/// `string[,]` from a `SELECT COUNT(*)` and then read every cell of every row,
+/// so the database decides how much one open materialises. Ferroan streams the
+/// same rows and refuses the row that would pass this count.
+pub const MONEY_MIGRATE_ROWS: &str = "money.migrate-rows";
