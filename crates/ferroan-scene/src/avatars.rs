@@ -382,15 +382,18 @@ pub enum AvatarPacket {
     /// category, which this circuit does not model — the task outbox carries
     /// it as it carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
     RemoveInventoryItem(Box<ferroan_protocol::msgs::RemoveInventoryItem>),
-    /// `SendClearFollowCamProperties` (160, Q571d): the scripted camera
-    /// parameters a detached object set are cleared, which
-    /// `AttachmentsModule.ClearScriptedCamera` (911–914) does through
+    /// `SendClearFollowCamProperties` (160): the scripted camera parameters an
+    /// object set are cleared, and two rows send it. Q571d's ground detach
+    /// clears them through `AttachmentsModule.ClearScriptedCamera`
+    /// (911–914), which does
     /// `sp.ControllingClient?.SendClearFollowCamProperties(so.UUID)` — the
-    /// group's uuid, the id `llSetCameraParams` sent. The pin writes it on the
-    /// `Task` category and the template marks 160 `Trusted Unencoded`, and
-    /// the packet class sets no header field, so the circuit's reliable and
-    /// plain defaults are the wire's. The packet carries no `AgentData`, so
-    /// there is no session to stamp.
+    /// group's uuid, the id `llSetCameraParams` sent, and an absent client
+    /// sends nothing. Q480c's `llClearCameraParams` sends the same packet to
+    /// the granting viewer on a granted call (`LSLSystemAPI.cs` 3678 at
+    /// Pin10). The pin writes it on the `Task` category and the template marks
+    /// 160 `Trusted Unencoded`, and the packet class sets no header field, so
+    /// the circuit's reliable and plain defaults are the wire's. The packet
+    /// carries no `AgentData`, so there is no session to stamp.
     ClearFollowCamProperties(Box<ferroan_protocol::msgs::ClearFollowCamProperties>),
     /// `LLClientView.SendGenericMessage` (Q569d, 1335-1408): one viewer's
     /// `GenericMessage` (261) — the light-share push's `Windlight` and
@@ -416,6 +419,18 @@ pub enum AvatarPacket {
     /// packet with `OutPacket` on the task category (7006), so the circuit
     /// encodes it reliable and zero-coded as the template marks 57.
     ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
+    /// `LLClientView.SendSetFollowCamProperties` (Q480c, 13103-13121): one
+    /// viewer's `SetFollowCamProperties` (159), the object's root UUID and
+    /// the camera parameter pairs a granted `llSetCameraParams` built
+    /// (`LSLSystemAPI.cs` 3666). C# writes it with `OutPacket` on the
+    /// `Task` category (13120) and the template marks 159 `Trusted
+    /// Unencoded` (`message_template.msg` 3632), so the circuit carries it
+    /// reliable and plain, as the pin's own packet class does. The packet
+    /// carries no `AgentData`, so there is no session to stamp. Its clearer,
+    /// 160, is [`AvatarPacket::ClearFollowCamProperties`] further up: Q480c's
+    /// `llClearCameraParams` and Q571d's ground detach both send it, and it
+    /// keeps the position Q571d gave it.
+    SetFollowCamProperties(Box<ferroan_protocol::msgs::SetFollowCamProperties>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

@@ -39,6 +39,7 @@ pub mod land_properties;
 // loads `[LoginService] LibraryService`. The region re-exports it; the fetch
 // caps keep reading `crate::library`.
 pub use ferroan_services::library;
+pub mod landmark_drive;
 pub mod light_share_push;
 pub mod lsl_http;
 pub mod names;
@@ -54,6 +55,7 @@ pub mod parcel_id;
 pub mod parcel_properties;
 pub mod region_info_write;
 pub mod region_scripts;
+pub mod region_stop;
 pub mod remote_admin;
 pub mod remote_asset;
 pub mod remote_load_drive;

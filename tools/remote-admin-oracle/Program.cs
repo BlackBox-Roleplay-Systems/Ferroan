@@ -183,6 +183,7 @@ static class Program
 
         var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
+            ["agents.json"] = Json(AgentCases(revision)),
             ["auth.json"] = Json(AuthCases(revision)),
             ["http.json"] = Json(HttpCases(revision)),
             ["methods.json"] = Json(MethodCases(root, revision)),
@@ -4223,6 +4224,789 @@ static class Program
             throw error.InnerException;
         }
     }
+
+
+    // ------------------------------------------------------------- agents
+
+    /// <summary>
+    /// The culture <c>agents.json</c> is recorded under, fixed here so the
+    /// recording is the same on every host.
+    ///
+    /// <para>
+    /// It is the invariant culture and not en-US, which is what the two other
+    /// pinned sections in this file choose, and the difference is the row's own
+    /// evidence. <c>ParseFloat</c> 2420 is the one-argument <c>float.TryParse</c>,
+    /// which reads the culture's symbol words, and the two candidates answer
+    /// opposite ways on them: measured on this host's .NET 10.0.15 over
+    /// <c>NumberStyles.Float | NumberStyles.AllowThousands</c>, the invariant
+    /// culture's <c>PositiveInfinitySymbol</c> is the ASCII word
+    /// <c>Infinity</c>, so it takes <c>Infinity</c>, <c>infinity</c>,
+    /// <c>INFInity</c>, <c>+Infinity</c> and <c>-Infinity</c> and refuses
+    /// U+221E and <c>-U+221E</c>, while en-US's is U+221E and its
+    /// <c>NegativeInfinitySymbol</c> <c>-U+221E</c>, so it refuses every ASCII
+    /// word and takes both symbols. Ferroan's
+    /// <c>region_info_write::parse_double_en_us</c> is on the en-US side of that
+    /// pair, so under the invariant culture the recording and the port diverge on
+    /// exactly those four texts and under en-US they would agree — the fixture
+    /// would stop witnessing the divergence
+    /// <c>docs/decisions/D-Q693-the-teleport-floats-keep-the-en-us-symbol-words.md</c>
+    /// records, the crate entry's sentence about the symbol words, and
+    /// <c>the_two_symbol_faces_diverge_and_this_pins_what_ships</c> in
+    /// <c>remote_admin.rs</c>. The group and the decimal separator are the same
+    /// under both, so the recorded <c>1,024</c> case does not turn on the choice.
+    /// </para>
+    /// </summary>
+    static readonly CultureInfo s_agentCulture = CultureInfo.InvariantCulture;
+
+    /// <summary>
+    /// The P5.76 recording (Q693): `XmlRpcGetAgentsMethod` 2145-2208 and
+    /// `XmlRpcTeleportAgentMethod` 2210-2263, run through the plugin's own
+    /// `InvokeXmlRpcMethod` against a real pinned `Scene` that holds presences,
+    /// and serialized exactly as `BaseHttpServer.HandleXmlRpcRequests`
+    /// serializes it.
+    ///
+    /// <para>
+    /// Two regions. The first holds one root presence, the shape the row names,
+    /// and carries the recording transfer module so the teleport's resolved
+    /// handle, position, look and flags are observable rather than answered by
+    /// the scene's null-module return at 5385-5389. The second holds a root and
+    /// a child, because the `IsChildAgent` filter at 2172-2173 is one of the
+    /// behaviors the row names and an all-root region cannot tell a filter that
+    /// works from one that does not.
+    /// </para>
+    ///
+    /// <para>
+    /// Every id, name and circuit value is fixed, so the reply bytes are
+    /// reproducible between the generate and the verify runs. The position, the
+    /// look and the velocity are what the pinned scene gives the presence: they
+    /// are recorded as the pin answers them, not as a Ferroan reading of them.
+    /// </para>
+    /// </summary>
+    static JsonNode AgentCases(string revision)
+    {
+        // The pinned scene loads its services by bare assembly name, and that
+        // name resolves against the process's current directory, not against the
+        // directory the executable is in. `SceneHelpers.StartPresenceService`
+        // (SceneHelpers.cs 311-329) hands
+        // `OpenSim.Services.PresenceService.dll:PresenceService` to
+        // `LocalPresenceServicesConnector.Initialise`, which reaches
+        // `ServerUtils.LoadPlugin` and so `Assembly.LoadFrom(dllName)`
+        // (ServerUtils.cs 240); a bare name the current directory does not hold
+        // answers null there and the connector throws its
+        // "Unable to proceed. Please make sure your ini files in config-include
+        // are updated according to .example's" (LocalPresenceServiceConnector.cs
+        // 78-83), which reads like a configuration fault and is not one. The
+        // xtask runs the oracle with the repository root as its current directory
+        // (xtask/src/http_oracle.rs 219), and the DLLs are beside the executable
+        // under `.scratch/remote-admin-oracle/artifacts/bin/RemoteAdminOracle/
+        // release`, so the directory is set here for the rest of the process.
+        // Every path this program writes is absolute — the fixture directory
+        // arrives as an argument and the checkout root comes from the
+        // environment — so nothing else reads the current directory, and it is
+        // left set rather than restored because a connector initialised later in
+        // a scene's life would load the same bare names again.
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        // The culture is pinned for the length of this recording and the ambient
+        // one goes back before the method returns. `MessageCases` runs after this
+        // one in the same outputs initializer and captures `CurrentCulture` as the
+        // culture the version text formatted under — the ambient one, not this
+        // section's — so leaving the pinned culture set here would rewrite
+        // messages.json's `culture` member as a side effect of this row, the way
+        // `CreateRegionCases` restores its own for the same reason. Measured: with
+        // the pin in place and the locale forced to en-US, messages.json comes out
+        // byte-identical to the committed file (docs/found/Q693.md).
+        var ambientCulture = CultureInfo.CurrentCulture;
+        var ambientUICulture = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentCulture = s_agentCulture;
+        CultureInfo.CurrentUICulture = s_agentCulture;
+        TestHelpers.DisableLogging();
+        FireAndForgetMethod previous = Util.FireAndForgetMethod;
+        Util.FireAndForgetMethod = FireAndForgetMethod.RegressionTest;
+        try
+        {
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                // The culture the grouped-number cases below were recorded under,
+                // read off the pinned culture and not off the ambient one, so the
+                // three members cannot drift from what the cases ran under.
+                // `ParseFloat` 2420 is the one-argument `float.TryParse`, which
+                // carries `NumberStyles.Float | NumberStyles.AllowThousands` and
+                // reads the group and the decimal separator off the *current*
+                // culture, so `1,024` is 1024 under an invariant or an en-US
+                // culture and 1.024 under a German one. The reply's own position
+                // spellings and the teleport's recorded coordinates depend on the
+                // same culture, and `cargo xtask remote-admin verify` compares the
+                // whole file byte for byte, so a run on a machine whose culture
+                // parts company would fail the verify leg on bytes this row never
+                // chose. Why the pinned culture is the invariant one and not en-US
+                // is on `s_agentCulture`.
+                ["culture"] = s_agentCulture.Name,
+                ["group_separator"] = s_agentCulture.NumberFormat
+                    .NumberGroupSeparator,
+                ["decimal_separator"] = s_agentCulture.NumberFormat
+                    .NumberDecimalSeparator,
+            };
+            var region = FixtureRegion(
+                "Ferroan Agents", AgentRegion, "Admin", "Viewer", child: false);
+            var second = FixtureRegion(
+                "Ferroan Neighbour", ChildRegion, "Second", "Root", child: true);
+            root["regions"] = new JsonArray
+            {
+                FixtureRegionNode(region),
+                FixtureRegionNode(second),
+            };
+            var cases = new JsonArray();
+            foreach (var test in AgentCaseList(region, second))
+                cases.Add(AgentCaseNode(test));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            Util.FireAndForgetMethod = previous;
+            CultureInfo.CurrentCulture = ambientCulture;
+            CultureInfo.CurrentUICulture = ambientUICulture;
+        }
+    }
+
+    /// <summary>One recorded call: a method name, a request, and the reply.</summary>
+    sealed class AgentCall
+    {
+        public string Label = "";
+        public string Method = "";
+        public byte[] Body = [];
+        /// <summary>The pinned region the call runs against.</summary>
+        public AgentHost Region = null!;
+    }
+
+    /// <summary>One pinned region and the presences seated on it.</summary>
+    sealed class AgentHost
+    {
+        public Scene Scene = null!;
+        public UUID Agent = UUID.Zero;
+        public string First = "";
+        public string Last = "";
+        public UUID Child = UUID.Zero;
+    }
+
+    static readonly UUID AgentRegion = UUID.Parse("00000693-0000-4000-8000-000000000001");
+    static readonly UUID ChildRegion = UUID.Parse("00000693-0000-4000-8000-000000000002");
+    static readonly UUID AgentOne = UUID.Parse("00000693-0000-4000-8000-0000000000a1");
+    static readonly UUID AgentTwo = UUID.Parse("00000693-0000-4000-8000-0000000000a2");
+    static readonly UUID AgentChild = UUID.Parse("00000693-0000-4000-8000-0000000000c1");
+    static readonly UUID AgentAbsent = UUID.Parse("00000693-0000-4000-8000-0000000000ff");
+
+    /// <summary>
+    /// The parcel this recording fixes for its roots, in place of the one the
+    /// pin randomises. The root parcel's <c>LandData.GlobalID</c> is
+    /// <c>UUID.Random()</c> (`LandManagementModule.cs` 1275) and a presence
+    /// reads its parcel off the land object it overlaps
+    /// (`ScenePresence.cs` 2431), so <c>current_parcel_id</c> — one of the
+    /// sixteen members 2179 adds — would differ between two runs of this
+    /// program and <c>agents.json</c> could never verify. Fixing it was the
+    /// parent row's business and not a test of it: Q693 recorded that the row
+    /// shows the member carries the presence's current parcel as a uuid text.
+    /// Q693a's replay is not what guards that value: its frame's parcel map
+    /// comes out of the recorded block's own <c>parcel</c>, so both operands
+    /// are one fixture and a drifted constant reddens nothing here. The
+    /// replay guards Ferroan's stamping wiring; <c>verify</c> guards the
+    /// value, and <c>SeatRoot</c>'s two legs throw rather than record a parcel
+    /// no land object holds. A child reports nil, per <c>SeatChild</c>.
+    /// </summary>
+    static readonly UUID ParcelFixed = UUID.Parse("00000693-0000-4000-8000-000000000b00");
+
+    /// <summary>
+    /// One pinned region with its presences seated, the way
+    /// `tools/pin3-oracle` builds one: `SceneHelpers.SetupScene` for the scene,
+    /// `SceneHelpers.AddScenePresence` for a root, which runs the login sequence
+    /// and `CompleteMovement`, so the presence is a root by the time the method
+    /// body reads it, and `SceneHelpers.AddChildScenePresence` for a child,
+    /// which runs stages 1-2 alone and never promotes it. The two doors are
+    /// `SeatRoot` and `SeatChild`; the child's own carries why it is not the
+    /// root login with the flag put back.
+    /// </summary>
+    static AgentHost FixtureRegion(string name, UUID id, string first, string last, bool child)
+    {
+        var scene = new SceneHelpers().SetupScene(name, id, 1000, 1000);
+        var transfers = DispatchProxy.Create<IEntityTransferModule, RecordingTransfer>();
+        scene.RegisterModuleInterface(transfers);
+        // No double for the grid service. `Scene.GridService` is read once while
+        // the scene is built, exactly as `EntityTransferModule` is at Scene.cs
+        // 1704, so registering one here does not reach the property: the fixture
+        // records what the scene actually holds, `RegionGridServicesConnector`
+        // (`RegionGridServiceConnector.cs` 296-304), and that is the service the
+        // teleport's name resolution runs through. A stub would have replaced a
+        // measurement of the pin with a measurement of the stub, and the three
+        // cases that turn on it — a foreign name resolving, an absent and an
+        // empty name throwing — would then have proved nothing about the pin.
+        // Scene.cs 1704 reads the interface once while the scene is built, so
+        // the property still holds null by the time a test registers one; the
+        // property has a private setter and the body under test reads the
+        // property, so it is set here and nowhere else.
+        typeof(Scene).GetProperty(nameof(Scene.EntityTransferModule))!.SetValue(scene, transfers);
+        var held = new AgentHost { Scene = scene, First = first, Last = last };
+        held.Agent = SeatRoot(scene, id == AgentRegion ? AgentOne : AgentTwo, first, last);
+        if (child)
+            held.Child = SeatChild(scene, AgentChild, "Second", "Child");
+        return held;
+    }
+
+    /// <summary>
+    /// Seats one root presence through the four-stage login, whose stage 3
+    /// promotes it, and then fixes the parcel it landed on.
+    /// </summary>
+    static UUID SeatRoot(Scene scene, UUID agent, string first, string last)
+    {
+        var circuit = SceneHelpers.GenerateAgentData(agent);
+        circuit.firstname = first;
+        circuit.lastname = last;
+        var presence = SceneHelpers.AddScenePresence(scene, circuit);
+        // The parcel, fixed rather than randomised. The land object the presence
+        // overlaps takes the constant through the property the pin's own
+        // assignment uses (`LandManagementModule.cs` 1275 assigns
+        // `GlobalID`), and the presence's stored copy is set to the same
+        // constant the way 2431 sets it from that land object, so the two agree
+        // and the presence genuinely reports a parcel that exists in its scene.
+        // The field is set by reflection rather than through
+        // `currentParcelUUID`'s public setter because the setter moves the old
+        // value into `m_previusParcelUUID` and 226 then runs `ParcelCrossCheck`,
+        // which is a login-sequence leg this recording does not ask for.
+        // `docs/found/Q693.md` names this as the one value the recording fixes
+        // and why.
+        // Both legs below throw rather than fall through, because
+        // `AgentPresenceNodes` records the root's `parcel` as this constant and
+        // nothing else: a leg that misses would put in the fixture a parcel
+        // the seated presence never reported and no land object holds, and
+        // `verify` could not catch it, regenerating the same bytes from the same
+        // code. A throw makes the assumption a witness instead — `generate` and
+        // `verify` both staying green is the proof that neither leg misses at
+        // this revision, and a pin move that renames the field or leaves the
+        // seated position outside the land fails the run loudly.
+        var land = scene.LandChannel.GetLandObject(
+            presence.AbsolutePosition.X, presence.AbsolutePosition.Y);
+        if (land?.LandData is null)
+            throw new InvalidOperationException(
+                $"the presence seated at {presence.AbsolutePosition} overlaps no land object "
+                + $"with land data, so the parcel {ParcelFixed} the fixture records is not one "
+                + "the scene holds");
+        land.LandData.GlobalID = ParcelFixed;
+        var parcel = typeof(ScenePresence).GetField(
+                         "m_currentParcelUUID", BindingFlags.NonPublic | BindingFlags.Instance)
+                     ?? throw new InvalidOperationException(
+                         "ScenePresence has no non-public m_currentParcelUUID field at this "
+                         + "revision, so the parcel the fixture records is not the one the "
+                         + "presence reports");
+        parcel.SetValue(presence, ParcelFixed);
+        return agent;
+    }
+
+    /// <summary>
+    /// Seats one child presence through the pin's own child door,
+    /// `SceneHelpers.AddChildScenePresence` (591-598), which sets `acd.child`
+    /// and runs stages 1-2 alone — `NewUserConnection` and `AddNewAgent`, never
+    /// stage 3's `CompleteMovement`. The presence is therefore flagged a child
+    /// by the seat itself and not by a reflection putting a flag back, and it
+    /// holds the parcel a child really holds.
+    ///
+    /// **Why not the root login with the flag put back.** This recording seated
+    /// its child that way until Q693a, and the state it recorded was not one the
+    /// pin's child code produces. `AddScenePresence` runs `CompleteMovement`,
+    /// which stamps `m_currentParcelUUID` from the land object the presence
+    /// overlaps (2431); `MakeChildAgent` then zeroes that field (1800), and a
+    /// child never runs `CompleteMovement` again, so the parcel a real child
+    /// holds is the field initial's nil uuid (197). Putting the flag back after
+    /// a root login recorded a child that keeps a parcel, and the reflective
+    /// write of `m_currentParcelUUID` had to put the constant there as well for
+    /// the two legs to agree.
+    ///
+    /// That matters beyond fidelity, because it is the one member of the
+    /// sixteen a Ferroan child cannot answer. Ferroan's child door
+    /// (`TerrainFrame::seat_view_child`) inserts a fresh avatar with no parcel
+    /// stamp, and its demotion (`Request::MakeChild`) sets `avatar.parcel =
+    /// None` on the pin's own authority — `MakeChildAgent`'s "we dont have land
+    /// information for child" at 1796, the four zeroing assignments at
+    /// 1797-1800 — so a byte-exact replay of the
+    /// child's row needs the child to report nil, which is what the pin's child
+    /// door records and what the root login did not.
+    ///
+    /// `MessageRegion` in this same file has seated its children this way since
+    /// Q691, and its comment names the reason: "the counter and the filters read
+    /// the seat's own flag". `FixtureRegion`'s own summary already claimed it
+    /// here — "seated with `AddNewAgent` alone, which leaves `IsChildAgent` at
+    /// the constructor's true … and never promotes it" — and the code did not
+    /// do it; this makes the three agree. docs/found/Q693a.md carries the
+    /// measurement and the bytes the change moves.
+    /// </summary>
+    static UUID SeatChild(Scene scene, UUID agent, string first, string last)
+    {
+        var circuit = SceneHelpers.GenerateAgentData(agent);
+        circuit.firstname = first;
+        circuit.lastname = last;
+        SceneHelpers.AddChildScenePresence(scene, circuit);
+        return agent;
+    }
+
+    static JsonNode FixtureRegionNode(AgentHost region) => new JsonObject
+    {
+        ["name"] = region.Scene.Name,
+        ["id"] = region.Scene.RegionInfo.RegionID.ToString(),
+        ["handle"] = region.Scene.RegionInfo.RegionHandle.ToString(),
+        ["scope_id"] = region.Scene.RegionInfo.ScopeID.ToString(),
+        ["root_agent"] = region.Agent.ToString(),
+        ["root_name"] = $"{region.First} {region.Last}",
+        ["child_agent"] = region.Child.ToString(),
+        // The seated presences and everything the agent list echoes off them.
+        // `messages.json`'s block of the same name carries `agent`, `name` and
+        // `is_child_agent` and no more, because Q691's five bodies never echo a
+        // pose; this one has to carry the rest. The nine float members 2176-2198
+        // adds, the three flags and the type are readable nowhere else but the
+        // replies and the transfer lines a replay is compared against, so
+        // seating a mirror off those would make every one of them
+        // self-confirming. `parcel` moved here from the region for the same
+        // reason and no other: with the child seated through the pin's own
+        // child door the two presences no longer report one parcel, so a region
+        // level constant would have been a claim about the child that the
+        // child's own row contradicts. See `SeatChild` and `AgentPresenceNodes`.
+        ["presences"] = new JsonArray(AgentPresenceNodes(region).ToArray()),
+        // What the scene actually holds for the two services the teleport's
+        // destination leg reads, and for the client the presence controls. The
+        // reply cannot show these: `Scene.RequestTeleportLocation` answers a
+        // null transfer module at 5385-5389 without a trace, and a foreign
+        // region name reaching `Teleport` and answering `SendTeleportFailed`
+        // both leave the same `success` true at 2262. Naming the three here is
+        // what tells the two apart, and it says what the recording stands on —
+        // one double and one of the pin's own — rather than leaving a reader to
+        // assume both are doubles.
+        ["grid_service"] = region.Scene.GridService?.GetType().FullName ?? "<null>",
+        ["entity_transfer"] =
+            region.Scene.EntityTransferModule?.GetType().FullName ?? "<null>",
+        ["controlling_client"] = region.Scene.GetScenePresence(region.Agent)?.ControllingClient
+                ?.GetType().FullName ?? "<null>",
+    };
+
+    /// <summary>
+    /// One recorded presence per seated agent, the root first, each read off the
+    /// `ScenePresence` the scene holds and not off anything the oracle set: the
+    /// block is the measurement a replay seats from, so a value the seat did not
+    /// produce cannot enter it. Every member here is a field of that presence:
+    /// the sixteen the body reads at 2176-2198, and `IsChildAgent`, the filter's
+    /// own flag at 2172 — save the two name parts, which no body reads: `Name` is
+    /// their format (1200-1202), and a replay seats the parts and lets Ferroan
+    /// make the text, so the parts are what the block has to carry.
+    ///
+    /// This runs while the scene still holds its seated state: `AgentCases`
+    /// builds `regions` before it drives a single case, so the block records the
+    /// positions the teleports move *from* and the replay seats those.
+    /// </summary>
+    static IEnumerable<JsonNode> AgentPresenceNodes(AgentHost region)
+    {
+        foreach (var agent in new[] { region.Agent, region.Child })
+        {
+            if (agent == UUID.Zero)
+            {
+                // `AgentHost.Child` starts at the nil uuid and a region with no
+                // child never assigns it, so this is that region and not a seat
+                // that failed.
+                continue;
+            }
+            var presence = region.Scene.GetScenePresence(agent)
+                ?? throw new InvalidOperationException(
+                    $"the scene {region.Scene.Name} holds no presence for {agent}, so the "
+                    + "presences block would record an agent the region does not seat");
+            yield return new JsonObject
+            {
+                // The three `messages.json` carries, under its own names and in
+                // its own order, so the two blocks of the same name read alike.
+                ["agent"] = presence.UUID.ToString(),
+                ["name"] = presence.Name,
+                // The two parts `Name` formats, beside it. `ScenePresence.cs`
+                // 1200-1202 reads them off the controlling client and formats
+                // the third, so the two are the fields the presence holds and
+                // the third is derived from them. A replay seats a presence
+                // through its viewer's look and Ferroan re-formats the two into
+                // the row's name, so the parts are what a seat reads; taking
+                // them back out of `Name` would compare the format against
+                // itself and prove nothing about either part.
+                ["first_name"] = presence.Firstname,
+                ["last_name"] = presence.Lastname,
+                ["is_child_agent"] = presence.IsChildAgent,
+                // The eight that carry the other fourteen members of the
+                // sixteen: the three vectors are three each, and `agent` and
+                // `name` above carry the id and the name themselves.
+                // `presence_type` is the row's `type` and `parcel` its
+                // `current_parcel_id`.
+                ["presence_type"] = presence.PresenceType.ToString(),
+                ["parcel"] = presence.currentParcelUUID.ToString(),
+                ["position"] = Vector3Node(presence.AbsolutePosition),
+                ["look_at"] = Vector3Node(presence.Lookat),
+                ["velocity"] = Vector3Node(presence.Velocity),
+                ["flying"] = presence.Flying,
+                ["sit_on_ground"] = presence.SitGround,
+                ["sit_on_object"] = presence.IsSatOnObject,
+            };
+        }
+    }
+
+    /// <summary>
+    /// One `Vector3` as the three JSON numbers of the pin's own floats.
+    /// </summary>
+    static JsonNode Vector3Node(Vector3 vector) =>
+        new JsonArray(Num(vector.X), Num(vector.Y), Num(vector.Z));
+
+    /// <summary>
+    /// One float as a JSON number, written as the shortest round-trip text of
+    /// the `double` the `Single` is exactly equal to.
+    ///
+    /// The widening is what keeps the text exact in both directions. `25.960001f`
+    /// is `25.96000099182129` as a `double`, and that text reads back as the
+    /// same `Single` and no other; the `Single`'s own shortest spelling
+    /// `25.960001` is a different `double` and would have to be rounded twice to
+    /// reach a `Single`, which is the rounding this recording does not need and
+    /// cannot afford, since the reply's `pos_z` is compared byte for byte.
+    /// `fixtures/arrival/manifest.json` carries a recorded arrival position the
+    /// same way, at `25.96000099182129`.
+    /// </summary>
+    static JsonNode Num(float value) =>
+        JsonNode.Parse(((double)value).ToString("R", CultureInfo.InvariantCulture))!;
+
+    static JsonNode AgentCaseNode(AgentCall test)
+    {
+        var plugin = AgentPlugin(test.Region);
+        var request = Parse(test.Body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+        RecordingTransfer.Calls.Clear();
+        var reply = InvokeBody(plugin, request, caller, test.Method);
+        var bytes = Serialize(reply);
+        return new JsonObject
+        {
+            ["label"] = test.Label,
+            ["method"] = test.Method,
+            // Which pinned region the call ran against, by name. A Ferroan region
+            // process hosts one scene, so a case that names the other region
+            // answers this row's not-found text and not the recording's list;
+            // the field is what lets a comparison tell the two apart instead of
+            // reading a name out of the request text.
+            ["region"] = test.Region.Scene.Name,
+            ["request"] = Encoding.UTF8.GetString(test.Body),
+            ["transfers"] = new JsonArray(
+                RecordingTransfer.Calls.Select(line => (JsonNode)line).ToArray()),
+            ["reply_hex"] = Convert.ToHexStringLower(bytes),
+            ["reply"] = Encoding.UTF8.GetString(bytes),
+            ["reply_members"] = Members(reply),
+        };
+    }
+
+    static IEnumerable<AgentCall> AgentCaseList(AgentHost region, AgentHost second)
+    {
+        const string password = "s3cret-pass";
+        byte[] Own(string name) => Call("admin_get_agents",
+            ("password", password), ("region_name", name));
+
+        // --- admin_get_agents: the region parameter (2156, 2475-2505) --------
+        yield return new AgentCall
+        {
+            Label = "no region parameter at all",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Call("admin_get_agents", ("password", password)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id names this region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Call("admin_get_agents",
+                ("password", password), ("region_id", region.Scene.RegionInfo.RegionID.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name names this region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Own(region.Scene.Name),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name differs only in case",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            // TryGetScene(string) is a dictionary hit (SceneManager.cs 363-366),
+            // so the comparison is ordinal and a case that differs misses.
+            Body = Own(region.Scene.Name.ToLowerInvariant()),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id names no region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Call("admin_get_agents",
+                ("password", password), ("region_id", AgentAbsent.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id is not a uuid at all",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            // 2482's (UUID)(string) is OpenMetaverse's explicit operator, which
+            // answers the nil uuid on text it refuses rather than throwing, so
+            // the lookup is of the nil uuid and not a cast fault.
+            Body = Call("admin_get_agents", ("password", password), ("region_id", "not-a-uuid")),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id is empty and the name names this region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            // 2479-2480's IsNullOrEmpty test fails on an empty value, so the branch
+            // falls through to the name rather than answering a not-found.
+            Body = Call("admin_get_agents",
+                ("password", password),
+                ("region_id", ""),
+                ("region_name", region.Scene.Name)),
+        };
+
+        // --- admin_get_agents: the agent list (2158-2206) -------------------
+        yield return new AgentCall
+        {
+            Label = "the one root presence is listed",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Own(region.Scene.Name),
+        };
+
+        // --- admin_get_agents: include_children (2150-2153, 2172-2173) ------
+        foreach (var (label, value) in new[]
+                 {
+                     ("include_children is true", "true"),
+                     ("include_children is TRUE", "TRUE"),
+                     ("include_children is surrounded by white space", " true "),
+                     ("include_children is a text that does not parse", "yes"),
+                     ("include_children is empty", ""),
+                 })
+        {
+            yield return new AgentCall
+            {
+                Label = $"the region with a child and {label}",
+                Method = "XmlRpcGetAgentsMethod",
+                Region = second,
+                Body = Call("admin_get_agents",
+                    ("password", password),
+                    ("region_name", second.Scene.Name),
+                    ("include_children", value)),
+            };
+        }
+        yield return new AgentCall
+        {
+            Label = "the region with a child and no include_children key",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = second,
+            Body = Own(second.Scene.Name),
+        };
+
+        // --- admin_teleport_agent: the agent parameter (2220-2245) ----------
+        yield return new AgentCall
+        {
+            Label = "no agent parameter at all",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent", ("password", password)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent id is not a uuid",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_id", "not-a-uuid")),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent id names no presence in this simulator",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_id", AgentAbsent.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent id names the root presence",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent name matches",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", region.First),
+                ("agent_last_name", region.Last),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent name differs in case",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // SceneGraph.GetScenePresence(firstName, lastName) 1027-1037
+            // compares with CurrentCultureIgnoreCase, so the case does not
+            // matter here even though the region name's does.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", region.First.ToUpperInvariant()),
+                ("agent_last_name", region.Last.ToUpperInvariant()),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent name matches no presence",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", "Nobody"),
+                ("agent_last_name", "Here"),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "only the first name is given",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // 2220 needs both keys; one alone falls to the id branch at 2231 and
+            // then to the throw at 2245.
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_first_name", region.First)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the child presence is not a root the teleport can take",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = second,
+            // TryGetRootScenePresenceByName 505-517 requires !IsChildAgent, so a
+            // child that matches the name is not the answer even where a root
+            // would be.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", "Second"),
+                ("agent_last_name", "Child"),
+                ("region_name", second.Scene.Name)),
+        };
+
+        // --- admin_teleport_agent: ParseFloat (2248-2256, 2413-2429) -------
+        yield return new AgentCall
+        {
+            Label = "pos_x is not a float",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name),
+                ("pos_x", "abc")),
+        };
+        yield return new AgentCall
+        {
+            Label = "lookat_y is a grouped double",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // 2420 is the one-argument `float.TryParse`, which carries
+            // `NumberStyles.Float | NumberStyles.AllowThousands` and reads the
+            // group and the decimal separator off the current culture the top
+            // level records, so `1,024` reaches `EntityTransferModule.Teleport`
+            // as 1024 and this case records the grouped reading and not a throw.
+            // The group size of three the invariant `NumberFormatInfo` carries is
+            // not in the recording, and docs/found/Q693.md names it as a reading
+            // of the styles rather than a measurement.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name),
+                ("lookat_y", "1,024")),
+        };
+        yield return new AgentCall
+        {
+            Label = "the position is given and the look is not",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // 2251-2256 defaults each component the request does not name to the
+            // presence's own value, so the recorded call carries the given x and
+            // the presence's y and z.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name),
+                ("pos_x", "10.5"),
+                ("pos_y", "20.25"),
+                ("pos_z", "30.125")),
+        };
+
+        // --- admin_teleport_agent: the destination (2258-2259, 5403-5416) ---
+        yield return new AgentCall
+        {
+            Label = "no region name at all",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // The recording does not agree with the reading this case was written
+            // from, and docs/found/Q693.md records both halves. The reply is the
+            // plugin's catch at 232-239 writing `Object reference not set to an
+            // instance of an object.` with `success` false and no transfer, so the
+            // throw is inside the name resolution at 5406-5410 and not in the
+            // `TeleportFailed` leg at 5412-5416 a null text was read to reach:
+            // `RegionURI(null)` is invalid (RegionURI.cs 109-110), but the null
+            // reference leaves the body before 5412. Which line inside the
+            // resolution throws the recording does not say, and this case does not
+            // claim it.
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_id", region.Agent.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name is another region's",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", second.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name is empty",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", "")),
+        };
+    }
+
+    /// <summary>
+    /// The plugin with the region attached: allocated without a constructor, as
+    /// `Plugin` does, with `m_application` set beside the two fields the checks
+    /// read. `m_application` is what 2156, 2224 and 2238 reach through, and only
+    /// its `SceneManager` is read by either body.
+    /// </summary>
+    static object AgentPlugin(AgentHost region)
+    {
+        var plugin = Plugin("s3cret-pass", []);
+        var manager = new SceneManager();
+        manager.Add(region.Scene);
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, new FixtureApplication(manager));
+        return plugin;
+    }
 }
 
 /// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>
@@ -4686,12 +5470,12 @@ sealed class StubConsole : ICommandConsole
     public void SetCntrCHandler(OnCntrCCelegate handler) { }
 }
 /// <summary>
-/// The <c>IOpenSimBase</c> the P5.75b bodies read (Q691). Only
-/// <c>SceneManager</c> is reached — the root lookup at
-/// <c>SceneManager.cs</c> 469-481, the scene walk at 519-524 behind the two
-/// broadcast bodies and <c>GetSceneFromRegionParams</c> 2475-2505 — so every
-/// other member throws, and a body that reached one is recorded as a failure
-/// rather than guessed at. The plugin's own constructor needs a whole
+/// The <c>IOpenSimBase</c> the P5.75b and P5.76 bodies read (Q691, Q693). Only
+/// <c>SceneManager</c> is reached — the root lookups at
+/// <c>SceneManager.cs</c> 469-480 and 505-517, the scene walk at 519-524 behind
+/// the two broadcast bodies and <c>GetSceneFromRegionParams</c> 2475-2505, which
+/// the agent list reads too — so every other member throws, and a body that
+/// reached one is recorded as a failure rather than guessed at. The plugin's own constructor needs a whole
 /// application and binds an HTTP server; none of the five bodies reaches that
 /// half, and the version body answers the <c>m_openSimVersion</c> field
 /// <c>Initialise</c> set from <c>openSim.GetVersionText()</c> (86) rather than
@@ -4721,4 +5505,53 @@ sealed class FixtureApplication(SceneManager manager) : IOpenSimBase
 
     public bool PopulateRegionEstateInfo(OpenSim.Framework.RegionInfo regInfo) =>
         throw new NotSupportedException();
+}
+
+/// <summary>
+/// The transfer module the recording scene holds, so
+/// <c>Scene.RequestTeleportLocation</c> 5418 reaches a module and the resolved
+/// handle, the position, the look and the flags are recorded. Without one the
+/// scene answers at 5385-5389 and none of the four is observable, which would
+/// leave <c>ParseFloat</c>'s defaults and the region-name resolution unproven.
+///
+/// <para>
+/// A dispatch proxy over the pinned interface, because the interface carries
+/// twenty members and this row reaches one: <c>Teleport</c>. The calls land in a
+/// static list because <c>DispatchProxy.Create</c> does not hand back the
+/// instance it wrapped, and the oracle records one case at a time on one thread,
+/// clearing the list before each.
+/// </para>
+///
+/// <para>
+/// Not sealed: <c>DispatchProxy.Create</c> derives from the proxy type it is
+/// given, and a sealed one is rejected before the scene is reached —
+/// "The base type 'RecordingTransfer' cannot be sealed".
+/// </para>
+/// </summary>
+class RecordingTransfer : DispatchProxy
+{
+    public static readonly List<string> Calls = [];
+
+    protected override object Invoke(MethodInfo targetMethod, object[] args)
+    {
+        if (targetMethod.Name != "Teleport")
+            throw new NotSupportedException(targetMethod.Name);
+        var agent = (ScenePresence)args[0]!;
+        var handle = (ulong)args[1]!;
+        var position = (Vector3)args[2]!;
+        var lookAt = (Vector3)args[3]!;
+        var flags = (uint)args[4]!;
+        Calls.Add(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Teleport {agent.UUID} {handle} {Text(position.X)} {Text(position.Y)} {Text(position.Z)} " +
+            $"{Text(lookAt.X)} {Text(lookAt.Y)} {Text(lookAt.Z)} {flags}"));
+        return null;
+    }
+
+    /// <summary>
+    /// One coordinate as the pinned runtime's shortest round trip under the
+    /// invariant culture, which is the spelling the reply's own position members
+    /// carry, so a comparison between the two is exact rather than textual.
+    /// </summary>
+    static string Text(float value) => value.ToString(CultureInfo.InvariantCulture);
 }

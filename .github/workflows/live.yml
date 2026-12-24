@@ -47,6 +47,11 @@ jobs:
     timeout-minutes: 15
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      # Q810: a job hands its step outputs to its dependents only under a name
+      # declared here, so without this line `script_oracle_compile`'s `if:`
+      # reads empty, the job never runs on any event, and the gate reads
+      # `skipped` and passes.
+      script_oracle: ${{ steps.scope.outputs.script_oracle }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -95,11 +100,16 @@ jobs:
     runs-on: ubuntu-latest
     # Q591d split the old `scenarios_region` job into this job and two
     # others, balanced on the per-command times measured for
-    # docs/found/Q591d.md. These 11 archive commands are 1728 s of the
-    # 5499 s the 53 measured locally, a 0.314 share, so the oracle step
+    # docs/found/Q591d.md. Those 11 measured archive commands are 1728 s of
+    # the 5499 s the 53 measured locally, a 0.314 share, so the oracle step
     # is estimated at 0.314 of the old job's worst measured step (5587 s)
     # plus the 155 s setup maximum, a 31.8 min wall; the 1.5 headroom the
-    # sizing has always carried makes 50. `iar-save verify` runs before
+    # sizing has always carried makes 50, and it is unchanged by the
+    # twelfth. `oar-objects verify` (Q219a) joined the step after that
+    # measurement and is not in the 1728 s: 11 s locally with a warm build
+    # directory, and 64 s for the generate that wrote its fixture end to end
+    # with the build. It references the same `OpenSim.Region.CoreModules` as
+    # the step's other archive oracles. `iar-save verify` runs before
     # `iar-save crosscheck`, the pair that shares one build directory.
     timeout-minutes: 50
     steps:
@@ -121,6 +131,7 @@ jobs:
           set -euo pipefail
           cargo xtask oar verify
           cargo xtask oar-owners verify
+          cargo xtask oar-objects verify
           cargo xtask oar-parcels verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
@@ -200,11 +211,15 @@ jobs:
     if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     # Q591d sized this from the per-command measurement in
-    # docs/found/Q591d.md: these 27 parcel, sit, physics and object
+    # docs/found/Q591d.md: these 27 measured parcel, sit, physics and object
     # commands are 1889 s of the 5499 s, a 0.344 share, a 34.6 min wall
     # estimate on the same 5587 s step and 155 s setup; the 1.5 headroom
     # makes 55. `jolt config-verify` runs before `jolt file-verify`, the
-    # pair that shares one build directory.
+    # pair that shares one build directory. The job carries a 28th command
+    # since that measurement, `parcel-ownership verify` (Q746), which has no
+    # measured weight of its own: the 1889 s, the 5499 s and the 0.344 share
+    # are the 53 measured commands' figures, and this job's wall is that
+    # estimate plus the new command's own time.
     timeout-minutes: 55
     steps:
       - name: Check out source
@@ -244,11 +259,13 @@ jobs:
           cargo xtask autoreturn verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
+          cargo xtask parcel-ownership verify
           cargo xtask object-media verify
           cargo xtask wind verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
+          cargo xtask physics-sit verify
           cargo xtask remote-admin verify
           cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify
@@ -272,6 +289,12 @@ jobs:
     # share (0.133) of the old oracle step plus setup, with headroom;
     # the scaled estimate lands under the 30-minute floor. The table and
     # the arithmetic are in docs/found/Q591c.md.
+    # Q813a adds `useraccount service-verify` to the step below. Measured
+    # locally on the build host, cold artifacts 57 s and warm 15 s, against
+    # the 16.9 min the arithmetic above estimates for this job, so the
+    # added step leaves the estimate under the 30-minute floor; the figure
+    # is a local measurement on a warm NuGet cache with the pin checkout
+    # already present, not a CI one, and is recorded in docs/found/Q813.md.
     timeout-minutes: 30
     steps:
       - name: Check out source
@@ -309,6 +332,7 @@ jobs:
           cargo xtask friends parse-verify
           cargo xtask xmlrpc verify
           cargo xtask offlineim parsers-verify
+          cargo xtask useraccount service-verify
       - name: Upload live logs and diagnostic dumps
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -525,16 +549,25 @@ jobs:
     # on the green maximum run would have reached 48m00s. The same 1.5
     # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.45, rounded up).
     # Its table is in docs/found/Q591c.md.
-    # Q28g adds a 27th step, `Check login with the Rust inventory service`,
-    # the avatar step's shape one flag over: this worktree measured it at
-    # 1m45s and 2m35s warm on a loaded box, and CI measured the sibling
-    # avatar step at 0m39s to 0m56s over the 36 runs above. The cancelled
-    # run's 46.30 min estimate plus the larger local measurement, 48.88 min,
-    # times the same 1.5 headroom makes 75 (48.88 x 1.5 = 73.32, rounded
-    # up); the CI anchor makes 70.85, also 75. The re-sizing is Q28g's and
-    # its record is docs/found/Q28g.md; the table above stays the 26-step
-    # sample's.
-    timeout-minutes: 75
+    #
+    # Q36g2 adds two steps after `Check login with the Rust avatar service`,
+    # the step that records the `AvatarAppearance` body both of them read: the
+    # Rust login over the C# regions, and the same over the Ferroan region.
+    # Measured on a 64-CPU box with warm caches, 54 s and 2m49s — 3.7 min.
+    # Q28g adds one more, `Check login with the Rust inventory service`, the
+    # avatar step's shape one flag over: measured at 1m45s and 2m35s warm on a
+    # loaded box, against the sibling avatar step's 0m39s to 0m56s over the 36
+    # runs above. The cancelled run's 46.30 min estimate plus the larger local
+    # measurements of all three, 52.58 min, times the same 1.5 headroom makes
+    # 80 (52.58 x 1.5 = 78.87, rounded up to the next five); the CI anchor
+    # makes 78.9, also 80. Both figures are local measurements and not CI
+    # history, the runner is slower than this box, and `docs/found/Q36g2.md`
+    # and `docs/found/Q28g.md` carry the runs' own lines beside them. The
+    # re-sizing is this merge's; the table above stays the 26-step sample's.
+    # `Record the hypergrid pair baselines` (Q37a1b) adds one more step at
+    # 1m29s; the branch's own derivation from its pre-Q36g2 base carried the
+    # merged set to 80 as well, and the two derivations agree. The limit stays 80.
+    timeout-minutes: 80
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -568,6 +601,28 @@ jobs:
         run: cargo xtask live run login grid
       - name: Check login with the Rust avatar service
         run: cargo xtask live run login grid --rust avatar
+      - name: Check login with the Rust login service
+        run: cargo xtask live run login grid --rust login
+      # What this step witnesses and what it does not. The Ferroan region's
+      # Presence report and logoutregion and its GridUser setposition go to
+      # the Rust listener, and a capturing proxy is bound in front of the
+      # presence half of it for the home region's whole lifetime (Q36g2), so
+      # both are read from that capture: the Presence report against
+      # fixtures/root-arrival/exchanges.json and the two logoutregion calls
+      # against fixtures/pin3/login-robustness.json. The GridUser setposition
+      # is the one exchange no capturing proxy of this run sits in front of, and
+      # the report line names its one witness: the settle probe, which read
+      # the stored LastPosition from that listener, compared its XY axes with
+      # the C# baseline and the row with the observed arrival the same
+      # observation recorded over UDP. The line names live compare griduser,
+      # which posts the same form to the pin's connector and compares it with
+      # C#, as the command that does that elsewhere; this step does not run
+      # it, and a later step of this job does. The grid
+      # http line carries the presence capture's count beside the four. The step
+      # still proves the login, the admission, the settle against the C# baseline
+      # and the logout on the Ferroan region.
+      - name: Check login with the Rust login service on the Ferroan region
+        run: cargo xtask live run login grid --region ferroan --rust login
       - name: Check login with the Rust inventory service
         run: cargo xtask live run login grid --rust inventory
       - name: Compare C# and Ferroan authentication services
@@ -606,6 +661,8 @@ jobs:
         run: cargo xtask live compare presence
       - name: Compare C# and Ferroan agent-preference services
         run: cargo xtask live compare agentprefs
+      - name: Record the hypergrid pair baselines
+        run: cargo xtask live hg-pair
       - name: Record the C# hop grid-user row
         run: cargo xtask live run hop grid
       - name: Check a region change with the Rust grid-user service
@@ -807,16 +864,62 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
+  # Q810: every recording set of the script oracle is a piece of one
+  # `internal static partial class Program`, so two sets that declare one member
+  # name stop the tool compiling and no merge conflict says so, because the two
+  # files never touched one line. Q493's `detected-identity` and Q495's
+  # `identity-getters` collided that way and the tool stopped building on main.
+  # `cargo xtask check` runs the census that catches the shape without .NET
+  # (`xtask/src/oracle_sets.rs`); this job is the compiler's own verdict, and it
+  # costs the build alone — no recording run, which is up to two hours for this
+  # tool. Measured on a 12-job lane host at the pin: 2 m 52 s cold, the build
+  # after the reference clone, and 44 s warm; the job's own setup is the step
+  # every other oracle job runs, so 30 minutes carries it with the same headroom
+  # the split jobs were given in Q591d.
+  #
+  # A pull request runs it only when its diff touches the tool, and a
+  # merge-queue batch for the same reason, so an unrelated pull request does not
+  # pay for the pinned reference and the .NET SDK. The gate below reads its
+  # result and refuses a run that failed, which is the one result meaning the
+  # tool does not compile.
+  script_oracle_compile:
+    name: live script oracle (compile)
+    needs: scope
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.scope.outputs.script_oracle == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up the live runner
+        uses: ./.github/actions/live-setup
+        with:
+          # The same keys the oracle jobs use: the publish tree is shared with
+          # `xtask/src/live.rs`'s callers, and a narrower Rust key would miss it.
+          tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
+          rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
+          rust-restore: rust-live-${{ runner.os }}-
+      - name: Compile the script oracle
+        # Builds `tools/script-oracle/ScriptOracle.csproj` against the pin and
+        # stops. The build log carries the compiler's own errors, so a collision
+        # this repository's census does not read is reported by name and line.
+        run: cargo xtask script-oracle build
+
   # The required live check. On a merge-queue batch, a push to main, a
   # schedule or a manual run it fails unless every live job succeeded. On a
   # pull request the eleven work jobs are skipped by design and the gate takes
   # a quick path: it succeeds when the scope job succeeded and every work job
   # was skipped, and its summary says the full live harness runs in the merge
-  # queue, on pushes to main, nightly and by hand. A draft starts nothing
-  # here; marking it ready re-runs the workflow.
+  # queue, on pushes to main, nightly and by hand. The script oracle's compile
+  # step (Q810) is not one of the eleven: it runs on a pull request only for a
+  # diff that touches the tool, so the gate accepts either of its two results
+  # and refuses a failure. A draft starts nothing here; marking it ready
+  # re-runs the workflow.
   live:
     name: live (ubuntu-latest)
-    needs: [scope, scenarios_archives, scenarios_terrain, scenarios_parcel, scenarios_services, scenarios_harness, ferrobot, memory, services_region, services_grid, services_assets, images]
+    needs: [scope, scenarios_archives, scenarios_terrain, scenarios_parcel, scenarios_services, scenarios_harness, ferrobot, memory, services_region, services_grid, services_assets, images, script_oracle_compile]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -855,4 +958,5 @@ jobs:
           SERVICES_GRID: ${{ needs.services_grid.result }}
           SERVICES_ASSETS: ${{ needs.services_assets.result }}
           IMAGES: ${{ needs.images.result }}
+          SCRIPT_ORACLE_COMPILE: ${{ needs.script_oracle_compile.result }}
         run: cargo xtask ci gate

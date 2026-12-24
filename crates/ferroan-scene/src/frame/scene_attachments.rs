@@ -343,7 +343,14 @@ impl Scene {
     /// (ScenePresence.cs 1200–1201): the NPC seat's look or the viewer's, as
     /// [`Self::presence_name`] joins them. A presence with neither answers the
     /// two empty texts, and no console word is empty, so it never matches.
-    fn presence_name_parts(&self, agent: Uuid, avatar: &Avatar) -> (String, String) {
+    ///
+    /// `pub(super)` for the remote admin's agent list (Q693, P5.76):
+    /// `XmlRpcGetAgentsMethod` 2170 spells `ScenePresence.Name` out and
+    /// `SceneGraph.GetScenePresence(firstName, lastName)` 1027–1037 compares the
+    /// two parts, and `Scene::presence_rows` in the parent module reads them
+    /// through this one accessor rather than carrying a third copy of the two
+    /// sources.
+    pub(super) fn presence_name_parts(&self, agent: Uuid, avatar: &Avatar) -> (String, String) {
         if let Some(seat) = &avatar.npc {
             return (seat.look.first_name.clone(), seat.look.last_name.clone());
         }

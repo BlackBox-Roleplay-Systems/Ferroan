@@ -804,7 +804,7 @@ struct MysqlContainer {
 impl Drop for MysqlContainer {
     fn drop(&mut self) {
         let _ = Command::new("docker")
-            .args(["rm", "-f", &self.name])
+            .args(["rm", "-f", "-v", &self.name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -814,7 +814,7 @@ impl Drop for MysqlContainer {
 fn start_mysql(ports: &RegionstoreRun) -> Result<MysqlContainer, String> {
     let name = &ports.mysql_name;
     let _ = Command::new("docker")
-        .args(["rm", "-f", name])
+        .args(["rm", "-f", "-v", name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -847,7 +847,7 @@ fn start_mysql(ports: &RegionstoreRun) -> Result<MysqlContainer, String> {
         .map_err(|error| format!("could not run docker: {error}"))?;
     if !status.success() {
         let _ = Command::new("docker")
-            .args(["rm", "-f", name])
+            .args(["rm", "-f", "-v", name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -888,7 +888,7 @@ struct PostgresContainer {
 impl Drop for PostgresContainer {
     fn drop(&mut self) {
         let _ = Command::new("docker")
-            .args(["rm", "-f", &self.name])
+            .args(["rm", "-f", "-v", &self.name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -898,7 +898,7 @@ impl Drop for PostgresContainer {
 fn start_postgres(ports: &RegionstoreRun) -> Result<PostgresContainer, String> {
     let name = &ports.postgres_name;
     let _ = Command::new("docker")
-        .args(["rm", "-f", name])
+        .args(["rm", "-f", "-v", name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -927,7 +927,7 @@ fn start_postgres(ports: &RegionstoreRun) -> Result<PostgresContainer, String> {
         .map_err(|error| format!("could not run docker: {error}"))?;
     if !status.success() {
         let _ = Command::new("docker")
-            .args(["rm", "-f", name])
+            .args(["rm", "-f", "-v", name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();

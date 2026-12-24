@@ -320,6 +320,11 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             request_type,
             return_ids,
         } => queued(frame.parcel_select_objects(agent, local_id, request_type, return_ids)),
+        SceneCall::ParcelRelease { local_id } => queued(frame.parcel_release(agent, local_id)),
+        SceneCall::ParcelReclaim { local_id } => queued(frame.parcel_reclaim(agent, local_id)),
+        SceneCall::ParcelDeedToGroup { local_id, group_id } => {
+            queued(frame.parcel_deed_to_group(agent, local_id, group_id))
+        }
         // `ObjectAttach` (112, Q571c): the local id the viewer asked to wear,
         // the packet's `AttachmentPoint` with its `0x80` append bit still on,
         // and the circuit's own agent, which the frame reads as the wearer. One
