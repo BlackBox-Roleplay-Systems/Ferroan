@@ -947,13 +947,13 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             }
         }
 
-        if let Some(linker) = &self.linker {
-            if let Some(region) = linker.link_region(scope, uri).await? {
-                if count == max_number {
-                    remove_at(&mut regions, count - 1)?;
-                }
-                regions.push(region);
+        if let Some(linker) = &self.linker
+            && let Some(region) = linker.link_region(scope, uri).await?
+        {
+            if count == max_number {
+                remove_at(&mut regions, count - 1)?;
             }
+            regions.push(region);
         }
 
         Ok(regions)
