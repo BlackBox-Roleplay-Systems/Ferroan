@@ -482,7 +482,11 @@ impl VehicleBody for VehicleStepProvider<'_, '_> {
 /// The wind at a region position from the wind module, which must answer without
 /// taking a lock (it is read inside the engine's collision steps). Allocation
 /// free. None when there is no module or the position is not finite.
-fn sample_wind(wind: Option<&dyn Fn(i32, i32, i32) -> Vec3>, pos: Vec3) -> Option<Vec3> {
+///
+/// `pub(crate)` for the native scene's own body (`native.rs`'s
+/// `NativeVehicleBody::try_get_wind`), which answers the same question from the
+/// wind it holds and must not spell the clamp and the floor a second time.
+pub(crate) fn sample_wind(wind: Option<&dyn Fn(i32, i32, i32) -> Vec3>, pos: Vec3) -> Option<Vec3> {
     let wind = wind?;
     if !pos[0].is_finite() || !pos[1].is_finite() || !pos[2].is_finite() {
         return None;
