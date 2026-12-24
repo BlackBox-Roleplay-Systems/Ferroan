@@ -125,3 +125,11 @@ pub use service::{
     OFFICERS_POWERS, OWNER_POWERS, REPLY_ROWS, RoleMemberRecord, RoleRecord,
 };
 pub use store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
+// The four record forms a hypergrid connector's answer holds, out of the
+// private reply-writing module. The oracle records each one through the pin's
+// own `GroupsDataUtils` counterpart, which the connector calls at
+// `GroupsServiceHGConnector.cs` 116, 139, 166 and 194, so the replay of
+// `fixtures/groups/hg-groups.json` renders a connector answer through these
+// and not through a second copy of the key list: the two copies could then
+// disagree with each other and both match a fixture nobody checks (Q37f1).
+pub use wire::{group_record, members_record, role_members_record, roles_record};
