@@ -146,3 +146,63 @@ pub(crate) fn settings_save_channel() -> (
     // The guard for the one writer task, sized by [`SETTINGS_SAVE_JOBS`].
     tokio::sync::mpsc::channel(SETTINGS_SAVE_JOBS)
 }
+
+/// Script-driven environment stores the frame has admitted and the region's
+/// environment worker has not taken yet (`region.environment-stores`, Q462).
+///
+/// The same four as [`SETTINGS_SAVE_JOBS`], for the same reason and a different
+/// queue: both are a *script* call whose pin-side form is a synchronous event
+/// invoke with no queue at all, so the bound is Ferroan's own in both cases, and
+/// a script in a loop can fill either. They are two queues and not one because
+/// the two workers hold different handles — the settings-save worker drains
+/// `RegionWriteJob`s and holds an `ObjectStore` and a region uuid, while this
+/// one holds the environment's own `Pool` and the region's `CapsRegistry`, which
+/// the light-share walk needs and the row writer does not. Sharing one queue
+/// would put a database write behind a viewer's estate write or the reverse, and
+/// neither caller can be made to wait for the other.
+pub const ENVIRONMENT_STORE_JOBS: usize = 4;
+
+/// One script-driven `StoreOnRegion` and `WindlightRefresh` the frame admitted
+/// (Q462).
+///
+/// The job carries **no payload but the caller's answer**, and that is the
+/// pin's shape rather than an omission. `llSetEnvironment` and
+/// `llReplaceEnvironment` mutate the object `GetRegionEnvironment()` returned
+/// (`LSLSystemAPI.cs` 20910, 20928, 20938 and 20970, 20977, 20982) and then hand
+/// *that same object* to `StoreOnRegion(env)` (20951, 20988). The module is the
+/// one owner of it, the frame has already assigned it under the guard when it
+/// admits the job, and the worker reads it back under the guard when it runs —
+/// so a copy on the job would be a second value the two halves could disagree
+/// about, which is the same objection [`SharedEnvironment`] carries for the
+/// module itself. A job that carried the day length and day offset would also
+/// have to say which of the module's two slots they landed on, and the module
+/// answers that itself.
+///
+/// `done` is the caller's answer: `Ok(())` once the row is stored and the
+/// refresh has been posted, `Err` with the store's own words when the read or
+/// the write failed, `Err` when the queue is full or closed and nothing was
+/// admitted, and `Ok` for a store the region skipped — no store configured, or
+/// a module whose `enabled` guard is false — which is what the settings save's
+/// own skipped save answers too. `None` admits the job with nobody waiting,
+/// which is the shape both of Q462's setters use: the pin's `StoreOnRegion` and
+/// `WindlightRefresh` return nothing the LSL call can carry, and
+/// `llSetEnvironment` answers `ENV_OK` whatever they do (20949-20954).
+#[derive(Debug)]
+pub struct EnvironmentStoreJob {
+    /// The caller's answer, as [`EnvironmentStoreJob`]'s own note gives.
+    pub done: Option<oneshot::Sender<Result<(), String>>>,
+}
+
+/// The queue the region's environment worker drains for the script-driven
+/// stores (Q462). Handed out once by
+/// [`TerrainFrame::environment_store_inbox`](crate::TerrainFrame::environment_store_inbox).
+pub type EnvironmentStoreInbox = tokio::sync::mpsc::Receiver<EnvironmentStoreJob>;
+
+/// The frame's environment-store queue and the handle side of it.
+pub(crate) fn environment_store_channel() -> (
+    tokio::sync::mpsc::Sender<EnvironmentStoreJob>,
+    EnvironmentStoreInbox,
+) {
+    // The guard for the one worker task, sized by [`ENVIRONMENT_STORE_JOBS`].
+    tokio::sync::mpsc::channel(ENVIRONMENT_STORE_JOBS)
+}

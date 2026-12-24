@@ -343,6 +343,15 @@ mod scene_environment_door;
 // reached from the child by full path and the three clock helpers it reads are
 // `ferroan_scripting`'s, imported there.
 mod scene_sun_moon_day;
+// Q462: the three environment names' frame half, in its own file per the
+// row's busy-file rule, beside Q461's and reading the same door Q803 exposed —
+// the first row to *write* through it, where Q461's fifteen names only read.
+// `frame.rs` carries the `mod` line, the three dispatch arms below, the
+// `environment_store_rx` field and the `environment_store_tx` field on `Scene`,
+// and adds no import: the module's and the parcel map's types are reached from
+// the child by full path and the one clock helper it reads is `ferroan_scripting`'s,
+// imported there.
+mod scene_environment_calls;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -4425,6 +4434,19 @@ pub struct TerrainFrame {
     /// frame thread; the handle keeps only the receiver, to hand the worker
     /// once through [`Self::settings_save_inbox`], as Q450d's script rez does.
     settings_save_rx: Mutex<Option<crate::environment_door::SettingsSaveInbox>>,
+    /// Script-driven environment stores [`Scene`] has admitted and the region's
+    /// environment worker has not taken yet (Q462), bounded by
+    /// [`ENVIRONMENT_STORE_JOBS`](crate::environment_door::ENVIRONMENT_STORE_JOBS)
+    /// and reporting `region.environment-stores` when it is full. A second queue
+    /// and not a second job on the settings-save queue above, because the two
+    /// workers hold different handles: the row writer holds an `ObjectStore` and
+    /// a region uuid, while this one holds the environment's own `Pool` and the
+    /// region's `CapsRegistry`, which the light-share walk needs and the row
+    /// writer does not. The sender lives on [`Scene`], because the admit runs on
+    /// the frame thread; the handle keeps only the receiver, to hand the worker
+    /// once through [`Self::environment_store_inbox`], as Q803's settings save
+    /// does.
+    environment_store_rx: Mutex<Option<crate::environment_door::EnvironmentStoreInbox>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -20300,6 +20322,13 @@ impl Scene {
             SCENE_GET_DAY_OFFSET => self.scene_get_day_offset(call),
             SCENE_GET_REGION_DAY_LENGTH => self.scene_get_region_day_length(),
             SCENE_GET_REGION_DAY_OFFSET => self.scene_get_region_day_offset(),
+            // Q462's three, in generated-id order as the arms above are: the
+            // getter reads the module's position forms and the seven literal
+            // sky arms, and the two setters write the day fields through Q803's
+            // door and admit a store-and-refresh job for the region's worker.
+            SCENE_GET_ENVIRONMENT => self.scene_get_environment(call),
+            SCENE_SET_ENVIRONMENT => self.scene_set_environment(call),
+            SCENE_REPLACE_ENVIRONMENT => self.scene_replace_environment(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -34504,6 +34533,8 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        let (environment_store_tx, _environment_store_hold) =
+            crate::environment_door::environment_store_channel();
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
             None,
@@ -34627,6 +34658,7 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
@@ -58512,6 +58544,8 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        let (environment_store_tx, _environment_store_hold) =
+            crate::environment_door::environment_store_channel();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -58634,6 +58668,7 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,

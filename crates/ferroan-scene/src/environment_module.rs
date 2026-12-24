@@ -444,6 +444,51 @@ impl EnvironmentModule {
         self.framets = 0.0;
     }
 
+    /// The store Q462's two script setters ask for: `StoreOnRegion(env)` where
+    /// `env` is the object [`Self::get_region_environment`] answers
+    /// (`LSLSystemAPI.cs` 20951 and 20988, the `env` each took at 20910 and
+    /// 20970).
+    ///
+    /// It is a method of the module and not a [`Self::store_on_region`] call a
+    /// caller makes, because the two borrows collide. `store_on_region` takes
+    /// `&mut self` and the object it must be handed is a field of that same
+    /// `self`, so no caller can hold both at once; inside the module the field
+    /// borrow and the store's `&mut self` are one borrow. The region's
+    /// environment worker is the only caller, and [`Self::get_region_environment_mut`]
+    /// is what the frame's setters reach for their writes.
+    ///
+    /// The object is taken out of its slot, stored, and the slot it came from
+    /// is then given the stored object back. That last step is the pin's
+    /// aliasing written out: `StoreOnRegion` assigns what it stored into
+    /// `m_scene.RegionEnvironment` (239) while `m_DefaultEnv` still names the
+    /// same object, so after a store of the default both of the pin's fields
+    /// answer the new row. A `default_env` left on its pre-store value would
+    /// answer the old one if the region's row were later nulled — which
+    /// `ResetEnvironmentSettings` does at 229-230, setting the counter to -1 —
+    /// and the pin would answer the stored environment there.
+    pub async fn store_region_environment(&mut self, pool: &Pool) {
+        // Neither slot is the state both setters answered `-1` on (20911,
+        // 20971) before admitting anything, so this never arrives with `None`.
+        // Answering it with the pin's null branch (226-231) would *remove* the
+        // region's row, and neither setter asks for a removal.
+        if self.get_region_environment().is_none() {
+            return;
+        }
+        let from_default = self.region_env.is_none();
+        let mut taken = if from_default {
+            self.default_env.take()
+        } else {
+            self.region_env.take()
+        };
+        let environment = taken.as_mut();
+        self.store_on_region(pool, environment).await;
+        if from_default && taken.is_some() {
+            // 239: the stored object becomes the region's, and the default
+            // keeps naming it.
+            self.default_env = self.region_env.clone();
+        }
+    }
+
     /// The store half of `ResetEnvironmentSettings` (250-257): the `Enabled`
     /// check, then `StoreOnRegion(null)`. The parameter is the pin's unused
     /// one — 228 removes the row of `regionID`, the module's own region, not
@@ -600,6 +645,32 @@ impl EnvironmentModule {
     /// `m_scene`.
     pub fn get_region_environment(&self) -> Option<&ViewerEnvironment> {
         self.region_env.as_ref().or(self.default_env.as_ref())
+    }
+
+    /// [`Self::get_region_environment`] mutably, and on the same two slots in
+    /// the same order: the stored row when the region has one and `m_DefaultEnv`
+    /// when it does not.
+    ///
+    /// The pin's two setters do not copy the environment, assign it back and
+    /// store the copy. `llSetEnvironment` takes `var env =
+    /// envModule.GetRegionEnvironment()` (`LSLSystemAPI.cs` 20910), assigns
+    /// `env.DayLength` and `env.DayOffset` on it in place (20928, 20938) and
+    /// hands the same object to `StoreOnRegion(env)` (20951);
+    /// `llReplaceEnvironment` does the same at 20970, 20977, 20982 and 20988.
+    /// Two consequences follow and this accessor carries both. A write reaches
+    /// the stored row and the default together, because they are the one object
+    /// the getter answers, so a region with no stored row mutates `m_DefaultEnv`
+    /// — the process static Q569c's note says one load serves for every region —
+    /// and a region with one does not touch its default. And nothing between the
+    /// two writes and the store can observe the old value, so the store's
+    /// read-modify-write sees the assignment and not a copy of the row before
+    /// it.
+    ///
+    /// `None` is the state [`Self::get_region_environment`] answers `None` for,
+    /// and the pin's body answers -1 on it (20911, 20971) before any write, so
+    /// a caller that has taken that refusal never reaches here with `None`.
+    pub fn get_region_environment_mut(&mut self) -> Option<&mut ViewerEnvironment> {
+        self.region_env.as_mut().or(self.default_env.as_mut())
     }
 
     /// `GetDayFractionTime` (1013-1018): `((now + DayOffset) % DayLength) /
