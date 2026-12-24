@@ -318,7 +318,7 @@ impl Scene {
     /// pairs), skips the ones `Convert.ToInt32` cannot take, and answers each
     /// named parameter's value.
     ///
-    /// Two of the eleven arms read the module and nine are literals the body
+    /// Four of the eleven arms read the module and seven are literals the body
     /// carries: `ENV_DAY_LENGTH` and `ENV_DAY_OFFSET` are the module's position
     /// forms, and `SKY_SUN` and `SKY_MOON` are the sun's and moon's rotation and
     /// direction at `pos` with the scale, brightness and default-texture words
