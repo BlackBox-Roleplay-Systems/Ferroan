@@ -256,8 +256,8 @@ use crate::set_appearance::{
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::{
-    ASSET_TYPE_LSL_TEXT, LinkMember, MediaFacts, PartFacts, ScriptFieldEdit, ScriptWriteEffect,
-    SitFacts, StoredScene,
+    ASSET_TYPE_LSL_TEXT, LinkMember, MediaFacts, MoveState, PartFacts, REGION_EDGE,
+    ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
 };
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -476,6 +476,14 @@ mod scene_agent_information;
 // request and its arm and the two literals below are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_targets;
+// Q466a's row (P4.G8.3a): the six script calls that drive a placed body —
+// move to target and its stop, buoyancy, hover, the hover stop and ground
+// repel — and the group fields and root buoyancy their stores leave. New
+// methods of this row land there and not in this file, which is busy; the
+// declarations, the three test requests and their arms, the two write-shape
+// enums, the six dispatch arms and the three literals below are the whole of
+// its edit here, as Q466's and Q483's rows did.
+mod scene_move_hover_buoyancy;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2420,6 +2428,16 @@ pub(crate) enum Request {
         bot: Uuid,
         reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
     },
+    /// Every `(root, value)` pair the `llSetBuoyancy` handler (Q466a)
+    /// forwarded to the worker's buoyancy seam, in call order. Test-only,
+    /// the [`Request::FloatOnWaterForwarded`] shape: the worker's seam keeps
+    /// the stored request until the region's drive reads it, and nothing in a
+    /// scene reads it back, so this record is the observation that the
+    /// forward ran.
+    #[cfg(test)]
+    BuoyancyForwarded {
+        reply: oneshot::Sender<Vec<(u32, f32)>>,
+    },
     /// The buy worker's prim-side removal (Q711): the task items the contents
     /// move created in the buyer's folder leave the root prim, as
     /// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028–2047)
@@ -2753,6 +2771,14 @@ pub(crate) enum Request {
         hold: bool,
         reply: oneshot::Sender<()>,
     },
+    /// Every `(root, write)` pair the `llSetHoverHeight`, `llGroundRepel` and
+    /// `llStopHover` handlers (Q466a) forwarded to the worker's hover seam,
+    /// in call order. Test-only, the [`Request::FloatOnWaterForwarded`]
+    /// shape.
+    #[cfg(test)]
+    HoverForwarded {
+        reply: oneshot::Sender<Vec<(u32, HoverWrite)>>,
+    },
     /// Install the HTTP-request door (Q372), or remove it with `None`.
     HttpRequestDoor {
         door: Option<Arc<dyn HttpRequestDoor>>,
@@ -2958,6 +2984,14 @@ pub(crate) enum Request {
     Motion {
         agent: Uuid,
         reply: oneshot::Sender<Option<Motion>>,
+    },
+    /// Every `(root, write)` pair the `llMoveToTarget` and
+    /// `llStopMoveToTarget` handlers (Q466a) forwarded to the worker's move
+    /// seam, in call order. Test-only, the [`Request::FloatOnWaterForwarded`]
+    /// shape.
+    #[cfg(test)]
+    MoveForwarded {
+        reply: oneshot::Sender<Vec<(u32, MoveWrite)>>,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
@@ -4017,6 +4051,41 @@ pub(crate) struct PartFlagState {
     pub physics: bool,
     pub phantom: bool,
     pub volume_detect: bool,
+}
+
+/// What one Q466a move handler forwarded to the worker's move seam
+/// ([`Request::MoveForwarded`]'s record): the pin's two write shapes, as
+/// `MoveToTarget` (`SceneObjectGroup.cs` 3663-3696) and `StopMoveToTarget`
+/// (3698-3720) leave the root's actor. Tests only.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MoveWrite {
+    /// `llMoveToTarget`'s three writes: `PIDTarget`, `PIDTau` and
+    /// `PIDActive = true`.
+    Arm { target: [f32; 3], tau: f32 },
+    /// `llStopMoveToTarget`'s one write: `PIDActive = false`, the remembered
+    /// target and tau staying.
+    Disarm,
+}
+
+/// What one Q466a hover handler forwarded to the worker's hover seam
+/// ([`Request::HoverForwarded`]'s record): the pin's two write shapes, as
+/// `SetHoverHeight` (`SceneObjectGroup.cs` 3866-3911) leaves the root's
+/// actor — a nonzero height the full set and the active flag, a zero height
+/// and `llStopHover` the cleared active flag alone. Tests only.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum HoverWrite {
+    /// The nonzero height's writes: `PIDHoverHeight`, `PIDHoverType`,
+    /// `PIDHoverTau`, `PIDHoverRepel`, then `PIDHoverActive = true`.
+    Set {
+        height: f32,
+        hover_type: u8,
+        tau: f32,
+        repel: bool,
+    },
+    /// The zero height's and the stop's write: `PIDHoverActive = false`.
+    Clear,
 }
 
 /// One prim the Q469 collision door raised an event for: the destination the
@@ -9440,6 +9509,10 @@ fn answer(
             let answer = scene.bot_state(bot);
             let _ = reply.send(answer);
         }
+        #[cfg(test)]
+        Request::BuoyancyForwarded { reply } => {
+            let _ = reply.send(scene.buoyancy_forwarded.clone());
+        }
         Request::BuyRemoveItems { root, item_ids } => {
             let removed = scene.objects.remove_task_items(root, &item_ids);
             if removed > 0 {
@@ -9830,6 +9903,10 @@ fn answer(
             scene.rez_follow_hold = hold;
             let _ = reply.send(());
         }
+        #[cfg(test)]
+        Request::HoverForwarded { reply } => {
+            let _ = reply.send(scene.hover_forwarded.clone());
+        }
         Request::HttpRequestDoor { door, reply } => {
             // The reset's release hook (Q372's review FIX), installed with
             // the door: the pin's `OnScriptReset` runs
@@ -10016,6 +10093,10 @@ fn answer(
         }
         Request::Motion { agent, reply } => {
             let _ = reply.send(presences.get(&agent).map(|avatar| avatar.body.view()));
+        }
+        #[cfg(test)]
+        Request::MoveForwarded { reply } => {
+            let _ = reply.send(scene.move_forwarded.clone());
         }
         Request::MoveToTarget {
             agent,
@@ -20102,6 +20183,21 @@ impl Scene {
             SCENE_TARGET_REMOVE => self.scene_target_remove(call),
             SCENE_ROT_TARGET => self.scene_rot_target(call),
             SCENE_ROT_TARGET_REMOVE => self.scene_rot_target_remove(call),
+
+            // Q466a's six drive calls (P4.G8.3a): move to target and its
+            // stop, buoyancy, hover, the hover stop and ground repel. Each
+            // answers the pin's `void` — the six LSL bodies at
+            // `LSLSystemAPI.cs` 2350-2429 return nothing — and the stop-move's
+            // terse update rides the stored scene's change path. The bodies,
+            // the group-field stores and the three test records are the row's
+            // own module `frame/scene_move_hover_buoyancy.rs`, and no body of
+            // one lives here.
+            SCENE_MOVE_TO_TARGET => self.scene_move_to_target(call, physics),
+            SCENE_STOP_MOVE_TO_TARGET => self.scene_stop_move_to_target(call, physics),
+            SCENE_SET_BUOYANCY => self.scene_set_buoyancy(call, physics),
+            SCENE_SET_HOVER_HEIGHT => self.scene_set_hover_height(call, physics),
+            SCENE_STOP_HOVER => self.scene_stop_hover(call, physics),
+            SCENE_GROUND_REPEL => self.scene_ground_repel(call, physics),
 
             SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
             SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
@@ -34394,6 +34490,7 @@ mod tests {
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
+    mod move_hover_buoyancy;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod notecard_sync_oracle_replay;
@@ -34583,6 +34680,9 @@ mod tests {
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
             vehicle_forwarded: Vec::new(),
+            move_forwarded: Vec::new(),
+            hover_forwarded: Vec::new(),
+            buoyancy_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -38685,7 +38785,10 @@ mod tests {
         // The record the sync wrote carries the overlay: a sync that found the
         // parts equal would have left the placed record at the 0.0 it was
         // written with, and this test would witness nothing.
-        let placed = scene.physics_placed.get(&root).expect("the sync recorded the root");
+        let placed = scene
+            .physics_placed
+            .get(&root)
+            .expect("the sync recorded the root");
         assert_eq!(
             placed[0]
                 .dynamics
@@ -58812,6 +58915,9 @@ mod tests {
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
             vehicle_forwarded: Vec::new(),
+            move_forwarded: Vec::new(),
+            hover_forwarded: Vec::new(),
+            buoyancy_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,

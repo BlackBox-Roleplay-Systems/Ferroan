@@ -477,6 +477,25 @@ pub(super) struct Scene {
     /// this is the only observation that the forward ran.
     #[cfg(test)]
     pub(super) vehicle_forwarded: Vec<(u32, VehicleForward)>,
+    /// Tests only: every `(root, write)` pair the `llMoveToTarget` and
+    /// `llStopMoveToTarget` handlers (Q466a) forwarded to the worker's move
+    /// seam, in call order. The worker's seam keeps the stored request until
+    /// the region's drive reads it, and nothing in a scene reads it back, so
+    /// like [`Scene::float_on_water_forwarded`]'s record this is the
+    /// observation that the handler ran the forward the pin's body runs.
+    #[cfg(test)]
+    pub(super) move_forwarded: Vec<(u32, MoveWrite)>,
+    /// Tests only: every `(root, write)` pair the `llSetHoverHeight`,
+    /// `llGroundRepel` and `llStopHover` handlers (Q466a) forwarded to the
+    /// worker's hover seam, in call order — the same standing as
+    /// [`Scene::move_forwarded`]'s, for the hover writes.
+    #[cfg(test)]
+    pub(super) hover_forwarded: Vec<(u32, HoverWrite)>,
+    /// Tests only: every `(root, value)` pair the `llSetBuoyancy` handler
+    /// (Q466a) forwarded to the worker's buoyancy seam, in call order — the
+    /// same standing as [`Scene::move_forwarded`]'s, for the actor writes.
+    #[cfg(test)]
+    pub(super) buoyancy_forwarded: Vec<(u32, f32)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     pub(super) allow_damage: bool,
