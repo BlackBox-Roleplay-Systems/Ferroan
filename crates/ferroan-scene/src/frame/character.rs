@@ -225,23 +225,20 @@ pub(crate) struct CharacterSeat {
     /// descriptor carried, because the worker holds exactly that, and [`apply`]
     /// moves it to the drained position on every answer. A pose that differs from
     /// it is a position set the worker has not seen, and the post carries it.
-    ///
-    /// `None` only while a create is unplaced, when there is no handle to carry
-    /// one.
-    pub(crate) held: Option<[f32; 3]>,
+    pub(crate) held: [f32; 3],
 }
 
 impl CharacterSeat {
     /// A seat asked for and not yet answered, at the position its descriptor
     /// carries — which is what the worker's character will hold, so the frame's
-    /// record of it starts true and not empty.
+    /// record of it is true from the moment the seat exists.
     #[must_use]
     pub(crate) fn asked(local_id: u32, position: [f32; 3]) -> Self {
         Self {
             handle: UNPLACED,
             local_id,
             latched: false,
-            held: Some(position),
+            held: position,
         }
     }
 
@@ -520,7 +517,7 @@ pub(crate) fn work_for(
         if !avatar.body.steps() {
             continue;
         }
-        if seat.held == Some(avatar.pose.position) {
+        if seat.held == avatar.pose.position {
             continue;
         }
         work.transforms.push(CharacterTransform {
@@ -713,7 +710,7 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer) {
         // What the worker's character now holds, which is the raw drained
         // position and not the clamped pose above: [`work_for`] compares the two
         // and a pose the clamp moved is a position set the next post carries.
-        seat.held = Some(state.position);
+        seat.held = state.position;
         avatar.body.finish_step(&mut avatar.pose, now);
     }
 }

@@ -394,13 +394,14 @@ pub struct CharacterWork {
     pub movement: Vec<CharacterMovement>,
 }
 
-/// One character operation the physics thread refused, and the id it names: a
-/// local id for a [`CharacterWork::create`] or a [`CharacterWork::create`]'s
-/// pushed intent, a handle for a [`CharacterWork::remove`], a
-/// [`CharacterWork::transform`] or a [`CharacterWork::movement`]. The frame
-/// logs one line per entry; the list is bounded by the work it answers, which
-/// is bounded by the region's presence count and, for a create, by
-/// `physics.scene-characters`.
+/// One character operation the physics thread refused, and the id it names. A
+/// refused [`CharacterWork::create`] carries the descriptor's local id, the one
+/// id the frame can name a presence by. Every other entry carries the handle the
+/// worker gave it, and a create's own pushed intent is one of them: the worker
+/// pushes that as a [`CharacterOp::Movement`] only once the create has answered
+/// with a handle to refuse. The frame logs one line per entry; the list is
+/// bounded by the work it answers, which is bounded by the region's presence
+/// count and, for a create, by `physics.scene-characters`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CharacterRefusal {
     /// The id the operation named.
