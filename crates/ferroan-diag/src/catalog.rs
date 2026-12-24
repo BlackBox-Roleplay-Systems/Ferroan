@@ -535,6 +535,11 @@ pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 /// same way.
 pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
+/// Sit queries the frame holds at once, queued for the physics worker or
+/// unanswered (Q199a). `JoltScene.SitAvatar`'s `Util.FireAndForget` dispatch
+/// caps nothing; a query past this bound is refused and answered the way a
+/// missed sit ray is, so no viewer waits on a seat that was never posted.
+pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
@@ -652,6 +657,32 @@ pub const OBJECT_BULK_UPDATE_TEXT: &str = "object.bulk-update-text";
 pub const OBJECT_DESCENDENTS_TEXT: &str = "object.descendents-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
+/// One wait in a runtime region stop that ran past its bound
+/// (`region.stop-bound`, Q805). The bound is
+/// `ferroan_region::region_stop::STOP_BOUND`, five seconds, and the route names
+/// the step. Six routes of the stop report this id, and the comment names all
+/// six because the first cut of this file named five — `save-queue` and
+/// `save-join` were bounded by a later commit on the same row, and a catalog
+/// that understates what an id reports sends a reader of a readout looking for
+/// a step that is not there: `staged-closes`
+/// (`child_drive::close_staged_closes`), `chat-route` (`StartChat::close`'s
+/// join of the delivery thread, whose task a crossing leaves owned by the stop's
+/// own slot rather than detached), `save-collect` (the frame's `force_backup`
+/// answer), `save-queue` (either send into the writer's bounded queue),
+/// `save-finish` (either answer from the writer) and `save-join` (the writer's
+/// own exit, which a crossing aborts rather than detaches). Two waits sit outside
+/// every bound, and both are named here rather than left implicit because a
+/// readout's reader should not have to guess which step cannot report: the
+/// admission aborts (`SimulationState::abort_every_admission`), which are
+/// unbounded because a crossing would drop the only handles to the admissions
+/// still running and lose the closes they own, and the frame's thread join, which
+/// no handle exposes.
+/// [docs/limits/region.stop-bound.md](../../../docs/limits/region.stop-bound.md)
+/// is the row that says so. The pin bounds nothing in this path — no timeout on
+/// `Scene.Close()`, no deadline on the XML-RPC handler (`RemoteAdminPlugin.cs`
+/// 974, 1027) — so this is a Ferroan bound and the wait is dropped rather than
+/// refused.
+pub const REGION_STOP_BOUND: &str = "region.stop-bound";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
@@ -807,6 +838,13 @@ pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
+/// One probe reply the hypergrid pair's recording reads from a grid's Robust
+/// (Q37a1b): the read stops at the bound and refuses past it.
+pub const LIVE_HG_REPLY_BYTES: &str = "live.hg-reply-bytes";
+/// One `regions` table dump the hypergrid pair's recording reads through the
+/// schema server's `mysql` client (Q37a1b): the read stops at the bound and
+/// refuses past it.
+pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 pub const GATE_MANIFEST: &str = "gate.manifest";

@@ -240,6 +240,13 @@ pub(super) struct Scene {
     /// started, read at the top of the run loop. `region_start_time` answers
     /// it and `region_up_time` the difference from now (Q460).
     pub(super) unix_start: i64,
+    /// The region's frame health (Q805): the same [`Arc`] the frame's handle
+    /// holds, so the run loop writes `Scene.m_lastFrameTick` and
+    /// `m_firstHeartbeat` (`Scene.cs` 1964, 1971–1972) and the root arrival
+    /// writes `m_LastLogin` (3476) on state a query outside the frame thread
+    /// reads. The two packet stamps are written by the circuit's counting
+    /// socket, not from here.
+    pub(super) health: Arc<crate::frame_health::FrameHealth>,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and
@@ -576,8 +583,30 @@ pub(super) struct Scene {
     /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
     /// once is delivered at once, and the worker queues no more than that.
     pub(super) camera_waiting: Vec<CameraWait>,
+    /// Sit queries the viewer's route queued for the worker and the loop has not
+    /// posted yet (Q199a). `JoltScene.SitAvatar`'s `FireAndForget` delegate has
+    /// no queue of its own; this is the frame's, drained by
+    /// [`super::physics_sit::submit_sit_rays`] on the loop's next turn.
+    pub(super) sit_out: Vec<super::physics_sit::SitRequest>,
+    /// Posted sit queries the worker has not answered yet. With [`Self::sit_out`]
+    /// bounded at [`super::physics_sit::SIT_INFLIGHT`] (`region.sit-inflight`):
+    /// the pin caps nothing, Ferroan does because the frame thread owns the
+    /// record and the answers arrive on a later turn.
+    pub(super) sit_waiting: Vec<super::physics_sit::SitWait>,
+    /// `[Jolt] PhysicsSit`, read from the worker's loaded config at start
+    /// (`JoltScene.cs` 2483–2484 at Pin10 gates the dispatch on it). False is
+    /// the base `PhysicsScene.SitAvatar`'s 0, and core then seats the avatar at
+    /// the clicked point itself.
+    pub(super) physics_sit_gate: bool,
     /// The prims placed in the worker's region scene, by root, as they were
-    /// placed.
+    /// placed and corrected to the worker's own answer after every sync that
+    /// placed fewer than it asked for, or that it did not answer because the
+    /// worker is gone (`run.rs`'s `reconcile_placed` and `worker_is_gone`,
+    /// Q199a): the sit route reads the record as the pin reads
+    /// `PhysActor != null` (`ScenePresence.cs` 3681–3692), so a claim the
+    /// worker refused must not survive in it, and an error a live worker
+    /// gave keeps the batch's claims — the worker may still hold those
+    /// bodies — until the next correction.
     pub(super) physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.

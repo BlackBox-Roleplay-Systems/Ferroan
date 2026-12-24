@@ -164,8 +164,20 @@ pub(crate) async fn save_groups(
     let Some(mysql) = pool.mysql() else {
         return Err(ObjectError::Store("connection is not MySQL".to_owned()));
     };
-    let region_text = uuid_text(region);
     let mut tx = mysql.begin().await.map_err(store)?;
+    save_groups_in(&mut tx, region, groups).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`save_groups`]'s writes over a transaction the caller opens and commits, so
+/// [`crate::write_backup_batch`] can run a batch's saves and removes in one.
+pub(crate) async fn save_groups_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    region: Uuid,
+    groups: &[ObjectGroup],
+) -> Result<(), ObjectError> {
+    let region_text = uuid_text(region);
     for group in groups {
         let Some(root) = group.parts.first() else {
             continue;
@@ -177,12 +189,11 @@ pub(crate) async fn save_groups(
             } else {
                 None
             };
-            insert_prim(&mut tx, part, &group_id, &region_text, start).await?;
-            insert_shape(&mut tx, part).await?;
-            replace_items(&mut tx, part).await?;
+            insert_prim(tx, part, &group_id, &region_text, start).await?;
+            insert_shape(tx, part).await?;
+            replace_items(tx, part).await?;
         }
     }
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 
@@ -196,27 +207,38 @@ pub(crate) async fn remove_group(pool: &Pool, group: Uuid) -> Result<(), ObjectE
         return Err(ObjectError::Store("connection is not MySQL".to_owned()));
     };
     let mut tx = mysql.begin().await.map_err(store)?;
+    remove_group_in(&mut tx, group).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`remove_group`]'s three deletes over a transaction the caller opens and
+/// commits, so [`crate::write_backup_batch`] can run them beside a batch's
+/// saves in one.
+pub(crate) async fn remove_group_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    group: Uuid,
+) -> Result<(), ObjectError> {
     let group_text = uuid_text(group);
     sqlx::query(
         "DELETE FROM primitems WHERE primID IN (SELECT UUID FROM prims WHERE SceneGroupID = ?)",
     )
     .bind(&group_text)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(store)?;
     sqlx::query(
         "DELETE FROM primshapes WHERE UUID IN (SELECT UUID FROM prims WHERE SceneGroupID = ?)",
     )
     .bind(&group_text)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(store)?;
     sqlx::query("DELETE FROM prims WHERE SceneGroupID = ?")
         .bind(&group_text)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(store)?;
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 

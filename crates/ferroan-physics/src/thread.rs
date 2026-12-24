@@ -678,6 +678,11 @@ struct Share {
     /// Viewer camera rays. Not [`REQUEST_QUEUE`]. Depth [`CAMERA_RAY_BACKLOG`].
     camera: SyncSender<PendingRay>,
     camera_budget_ms: f64,
+    /// `[Jolt] PhysicsSit` (`JoltConfig.cs`, parsed at `jolt_config.rs` 556),
+    /// which `JoltScene.SitAvatar` gates its dispatch on (2481–2490 at Pin10).
+    /// Read once at start and held here: the frame asks the handle, as it asks
+    /// [`Physics::supports_camera_ray`], rather than re-parsing the ini.
+    physics_sit: bool,
     wake: SyncSender<()>,
     stopping: Arc<AtomicBool>,
     heartbeat_seconds: f32,
@@ -844,6 +849,7 @@ impl Physics {
             heartbeats: heartbeats_tx,
             camera: camera_tx,
             camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
+            physics_sit: loaded.config.physics_sit,
             wake: wake_tx,
             stopping: Arc::clone(&stopping),
             heartbeat_seconds: loaded.heartbeat_seconds,
@@ -867,6 +873,33 @@ impl Physics {
             share,
             thread: Some(thread),
         })
+    }
+
+    /// Stop the worker thread and wait for it to leave, keeping this handle.
+    ///
+    /// Every call the handle makes afterwards is refused with
+    /// [`Refusal::Stopped`], the answer a region that has stopped stepping gives
+    /// and the one the frame's placement record reads as "the worker holds
+    /// nothing I can vouch for" (`ferroan-scene`'s `sync_prim_bodies`).
+    ///
+    /// [`Drop`] stops the thread the same way and detaches, because a region's
+    /// handle is dropped with the region and nobody is left to read an answer.
+    /// This joins instead, so a caller that stops the worker and then posts
+    /// gets the refusal from the closed channel and not from a race with the
+    /// thread's exit: the thread drains what is already posted and leaves, and
+    /// the join is what makes the refusal after it deterministic. Calling this
+    /// twice, or after a drop has taken the handle, changes nothing.
+    ///
+    /// The frame loop does not call it. A region's handle is owned by the frame
+    /// thread and lives and dies with it, so the worker reaches this state only
+    /// by leaving on its own; the arms that read it are driven through this
+    /// method rather than left undrivable.
+    pub fn stop(&mut self) {
+        self.share.stopping.store(true, Ordering::Release);
+        self.share.poke();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     /// The heartbeat passed to [`jolt_config::load`].
@@ -976,6 +1009,16 @@ impl Physics {
     #[must_use]
     pub fn supports_camera_ray(&self) -> bool {
         crate::camera_ray::supports_ray(self.share.camera_budget_ms)
+    }
+
+    /// `[Jolt] PhysicsSit`, the gate `JoltScene.SitAvatar` reads before it
+    /// dispatches (`JoltScene.cs` 2481–2490 at Pin10: `if (!_joltConfig.PhysicsSit)
+    /// return 0;`). Absent is true, as [`crate::jolt_config::JoltConfig::default`]
+    /// sets it. The frame reads it once per sit through [`Self::sit_ray_post`]'s
+    /// caller rather than per heartbeat, so the handle holds the parsed value.
+    #[must_use]
+    pub fn physics_sit(&self) -> bool {
+        self.share.physics_sit
     }
 
     /// Read the post-step pose.
@@ -1109,7 +1152,9 @@ impl Physics {
     /// (`ScenePresence.cs` 3695 at Pin10). The answer is what
     /// `PhysicsSitResponse` receives: the status, the part's id, and the seat
     /// offset and orientation relative to the part. The `[Jolt] PhysicsSit`
-    /// gate and core's own seating are the sit rows' (P3.78, P3.79).
+    /// gate is the caller's to read, through [`Self::physics_sit`] (Q199a), and
+    /// core's own seating is the scene's: this call blocks its caller until the
+    /// worker answers, which is what [`Self::sit_ray_post`] does not do.
     pub fn sit_ray(
         &self,
         local: u32,
@@ -1118,6 +1163,29 @@ impl Physics {
         av_offset: [f32; 3],
     ) -> Result<crate::sit_ray::SitResponse, Refusal> {
         self.share.sit_ray(local, camera, offset, av_offset)
+    }
+
+    /// `JoltScene.SitAvatar`'s dispatch as the pin runs it (2481–2490 at Pin10):
+    /// `Util.FireAndForget(delegate { new JoltSitAvatar(this).Sit(...); });
+    /// return 1;` — the sit ray goes to the worker and the caller is answered at
+    /// once. This is [`Self::sit_ray`]'s queue post without the wait: it returns
+    /// the receiver the worker answers on, and the frame's completion pass reads
+    /// it on a later tick (Q199a, P3.79a).
+    ///
+    /// A post that does not reach the worker answers on the receiver at once
+    /// with its own [`Refusal`], so the caller never waits and never holds a
+    /// record whose answer cannot come: a full [`REQUEST_QUEUE`] reports through
+    /// `physics.request-queue` inside [`Self::try_post`] and answers
+    /// [`Refusal::Full`], and a stopped worker answers [`Refusal::Stopped`].
+    /// The gate is the caller's, through [`Self::physics_sit`].
+    pub fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        self.share.sit_ray_post(local, camera, offset, av_offset)
     }
 
     /// Both ray-cast budgets' counters, as `GetCapacityStats`' ray fields answer
@@ -2788,6 +2856,34 @@ impl Share {
         })
     }
 
+    /// [`Physics::sit_ray_post`]'s half of `Share`: the queue post without the
+    /// wait. The sender is cloned before the job takes it, so a post that did
+    /// not land still answers on the receiver — the frame's record never holds a
+    /// job whose reply can never come.
+    fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        let (tx, rx) = mpsc::channel();
+        let job = Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply: tx.clone(),
+        };
+        match self.try_post(job) {
+            Ok(()) => rx,
+            Err(refusal) => {
+                let _ = tx.send(Err(refusal));
+                rx
+            }
+        }
+    }
+
     fn ray_budget_report(&self) -> Result<crate::ray_budget::RayBudgetReport, Refusal> {
         self.call(|reply| Job::RayBudgetReport { reply })
     }
@@ -3729,6 +3825,77 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// [`Physics::stop`] leaves the handle answering the refusal a stopped
+    /// region answers, and leaves it idempotent: the worker has joined, so the
+    /// post after it is the closed channel's refusal and not a race with the
+    /// thread's exit. The frame's placement record reads exactly this answer as
+    /// "the worker holds nothing I can vouch for", and a scene test drives that
+    /// arm through this method.
+    #[test]
+    fn a_stopped_handle_answers_the_refusal_and_stops_twice() {
+        let mut physics = Physics::for_frame(0.0909).expect("thread");
+        // A live handle answers, and the call the frame's sync makes is the one
+        // this proves about.
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), Vec::new()),
+            Ok(0),
+            "a live worker answers the sync"
+        );
+        physics.stop();
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), Vec::new())
+                .unwrap_err(),
+            NativeError::Refused(Refusal::Stopped),
+            "the stopped handle refuses the sync"
+        );
+        assert_eq!(
+            physics.scene_prim_states(&[1]).unwrap_err(),
+            NativeError::Refused(Refusal::Stopped),
+            "and every other scene call with it"
+        );
+        // A second stop has no handle left to join and changes no answer.
+        physics.stop();
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), Vec::new())
+                .unwrap_err(),
+            NativeError::Refused(Refusal::Stopped)
+        );
+    }
+
+    /// `[Jolt] PhysicsSit` reaches the handle, and the handle is the source the
+    /// frame copies into `scene.physics_sit_gate` once at start
+    /// (`ferroan-scene`'s `run.rs` 317) — the gate `JoltScene.SitAvatar`
+    /// dispatches on (`JoltScene.cs` 2481–2490 at Pin10) and answers 0 with
+    /// when it is off. The key absent is the shipped `true`, the default the
+    /// config oracle dumps against the pin's own C# reader; an explicit `true`
+    /// and `false` each reach the handle as themselves.
+    #[test]
+    fn the_handle_answers_the_physics_sit_gate_from_the_ini() {
+        // The ini `for_frame` builds carries no `[Jolt] PhysicsSit` key.
+        let mut physics = Physics::for_frame(0.0909).expect("thread");
+        assert!(
+            physics.physics_sit(),
+            "the key absent is the shipped default, true"
+        );
+        physics.stop();
+
+        for (raw, wanted) in [("false", false), ("true", true)] {
+            let config = Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsSit = {raw}\n"
+            ))
+            .expect("the ini parses");
+            let mut physics = Physics::start(&config, 0.0909).expect("thread");
+            assert_eq!(
+                physics.physics_sit(),
+                wanted,
+                "PhysicsSit = {raw} reaches the handle the frame reads"
+            );
+            physics.stop();
+        }
     }
 
     #[test]

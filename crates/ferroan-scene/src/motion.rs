@@ -688,6 +688,23 @@ impl Body {
         self.animator.sit_on_object();
     }
 
+    /// `PhysicsSitResponse`'s animation pair (`ScenePresence.cs` 3785–3790 at
+    /// Pin10, Q199a): the sit animation the sit ray's status picks, then
+    /// `SetMovementAnimations("SIT")`. A wide top plays `"SIT_GROUND"`, every
+    /// other seated status plays [`Body::sit_on_object`]'s `"SIT"`.
+    pub(crate) fn sit_on_object_named(&mut self, animation: &'static str) {
+        self.animator.sit_object_with(animation);
+    }
+
+    /// The animator's sit animation name (Q199a): what `PhysicsSitResponse`
+    /// (`ScenePresence.cs` 3785–3788 at Pin10) writes and the pin's own test
+    /// reads back off the presence. Nothing in a region reads it, so it exists
+    /// for the test only.
+    #[cfg(test)]
+    pub(crate) fn sit_animation(&self) -> &'static str {
+        self.animator.sit_animation()
+    }
+
     /// `HandleMoveToTargetUpdate` (`ScenePresence.cs` 3077–3210), the call
     /// `MoveToTarget` makes synchronously at 3304 with a tolerance of 0.5 and
     /// the one `ScenePresence.Update` makes per tick at 4088–4094 (that
