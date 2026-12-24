@@ -32,8 +32,35 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// Cite LSLSystemAPI.cs 1–7 and 9–37. The full Halcyon terms are also in
-// licenses/Halcyon.txt.
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1–7 and 9–37, which carry the Halcyon grant, and
+// Util.cs 1–26, which carries the OpenSimulator grant. The full Halcyon terms
+// are also in licenses/Halcyon.txt and the OpenSimulator terms in
+// licenses/OpenSimulator-BSD-3-Clause.txt.
 //
 // Source/Phlox.ScriptEngine/WallclockZone.cs 1-5 carries (c) 2026 Legion Builds
 // under the Mozilla Public License, v. 2.0 (the full text is in
@@ -51,15 +78,20 @@
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1883-1884 (llGetDate,
 //     llGetTimestamp), 1886 (the WallclockUtcNow seam), 1891-1914
-//     (WallclockTimeZone, llGetWallclock, llGetGMTclock, llGetUnixTime)
+//     (WallclockTimeZone, llGetWallclock, llGetGMTclock, llGetUnixTime),
+//     1915-1926 (llGetTimeOfDay, llGetRegionTimeOfDay) and 10163 (the
+//     TimeOfDay.TotalHours read llGetSunDirection's no-module fallback takes)
+//   Source/OpenSim.Framework/Util.cs (UnixTimeSinceEpochSecs 1136-1140)
 //   Source/Phlox.ScriptEngine/WallclockZone.cs 18-50 (the zone cache, Resolve
 //     and SecondsSinceMidnight)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // This file was changed: it keeps the five getters' answers and the zone's
 // resolve-once, unknown-is-UTC rules, carries the zone as chrono-tz's IANA
 // database where the pin reads the system's, and derives each answer from one
-// reading per call. It is not the script engine. Ferroan changes: Copyright
-// (c) 2026 Ferroan contributors,
+// reading per call. Q461 adds the three clock reads the sun, moon and day row
+// shares — the epoch seconds, the four-hour time of day and the day's hours —
+// each built the pin's own way, down to which tick count is divided. It is not
+// the script engine. Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The wall-clock answers of the Time row (Q510, P4.G12.13): the five
@@ -274,7 +306,7 @@ pub fn date_text(now: WallNow) -> String {
 /// `llGetRegionLightDir` — and nothing else here does. The row's other six
 /// names take no part: the two time-of-day names read the wall clock, and the
 /// four day-length and day-offset names answer a field of the environment
-/// (`GetDayLength` 1027-1030, `GetDayOffset` 1032-1035, `GetRegionDayLength`
+/// (`GetDayLength` 1027-1030, `GetDayOffset` 1033-1036, `GetRegionDayLength`
 /// 1063-1066, `GetRegionDayOffset` 1069-1072) without ever computing a
 /// fraction.
 ///
@@ -335,7 +367,7 @@ pub fn time_of_day_seconds(now: WallNow) -> f32 {
 }
 
 /// `DateTime.UtcNow.TimeOfDay.TotalHours`, the read `llGetSunDirection`'s
-/// no-module fallback takes (`LSLSystemAPI.cs` 10160 at Pin10): the day's ticks
+/// no-module fallback takes (`LSLSystemAPI.cs` 10163 at Pin10): the day's ticks
 /// over `TimeSpan.TicksPerHour`, 3.6e10.
 ///
 /// This divides the day's tick count and not the epoch's, and the difference is
