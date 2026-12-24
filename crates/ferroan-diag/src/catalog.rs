@@ -440,6 +440,12 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
+/// How many of one principal's logged-in sessions a single lost-logout
+/// recovery probes and clears (`grid.recovery-candidates`, Q812). The
+/// invocation's ledger holds one entry per login the bot made, so the bound is
+/// on the POSTs one failed settle may make rather than on the sessions it saw;
+/// the oldest entries past it are not probed and the drop is reported.
+pub const GRID_RECOVERY_CANDIDATES: &str = "grid.recovery-candidates";
 pub const REGION_PARCELS: &str = "region.parcels";
 /// The permission questions one `llRequestPermissions` may leave open against
 /// a granter's viewer (Q809, P4.12a;
@@ -497,8 +503,6 @@ pub const REGION_BAN_MARCH_DIRECTION: &str = "region.ban-march-direction";
 /// march refuses, reporting the cap and the step count.
 pub const REGION_BAN_MARCH_STEPS: &str = "region.ban-march-steps";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
-pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
-pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
 pub const GROUPS_REQUEST_BYTES: &str = "groups.request-bytes";
 pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
@@ -656,6 +660,24 @@ pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
 /// lossy copy on the frame thread. A body past it is answered the empty text the
 /// pin's null-asset branch posts, and reports here.
 pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
+/// The account lookups one region's queue holds and the region's account worker
+/// has not taken yet (Q484b). The pin blocks on its connector inside the script
+/// engine's own body, so it queues nothing; Ferroan's frame thread does no I/O
+/// (D39), so a lookup the two requests or `llName2Key` fall back to leaves the
+/// frame and a full queue answers it the way a missing account is answered —
+/// the query key with no event for the two requests, the zero key for
+/// `llName2Key` — and reports here.
+pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
+
+/// The places the frame holds for `llRequestUsername` and
+/// `llRequestDisplayName`'s outstanding account lookups, and the depth of the
+/// queue of requests waiting for one (Q484b). The pin counts every `RunAsync`
+/// body against `MAX_ASYNC_WORKERS` and queues the rest without bound; Ferroan's
+/// scene route takes a place when the frame accepts a lookup and gives it back
+/// when the answer lands, and a request past both bounds is answered the way a
+/// missing account is — the query key its 100 ms already owes and no event — and
+/// reports here.
+pub const REGION_NAME_REQUEST_PLACES: &str = "region.name-request-places";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -1052,6 +1074,8 @@ pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
 /// Contacts one character's update may note for `FinishCharacterContacts`.
 pub const PHYSICS_AVATAR_CONTACTS: &str = "physics.avatar-contacts";
+/// Contact reports one character may queue in one step.
+pub const PHYSICS_AVATAR_CONTACT_REPORTS: &str = "physics.avatar-contact-reports";
 /// Hits the avatar strike pass keeps from its two casts.
 pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.
@@ -1726,3 +1750,77 @@ pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
 /// decoder has already produced bounds the tool's own planes and not the
 /// allocation that bitmap came from.
 pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";
+
+/// The cache root the live harness resolves for the deterministic Jolt library
+/// a `--physics jolt` run overlays (Q153b). A rule rather than a capacity: one
+/// value is measured, the root the harness resolved, and the readout reports
+/// one value that broke the rule when the resolved root is not an absolute
+/// UTF-8 path. `FERROAN_JOLT_NATIVE_CACHE`, then `CARGO_TARGET_DIR`'s parent,
+/// then `$XDG_CACHE_HOME` or `$HOME` plus `ferroan/jolt-native`; a value
+/// that is set but empty counts as unset, and one that is set and not absolute
+/// is refused rather than resolved against the run's working directory, because
+/// the recipe writes a 2.7 MB library and a build tree into it and a relative
+/// root would put them wherever the harness was started.
+pub const LIVE_JOLT_CACHE_ROOT: &str = "live.jolt-cache-root";
+
+/// The bytes the live harness reads from any one file on the Jolt native path
+/// (Q153b): the record, the two recipe files the cache key is taken over, a
+/// cache entry and the file overlaid over the published region output. 8 MiB,
+/// against a recorded library of 2,709,968 bytes, the stock package file's
+/// 2,148,976 and an unstripped build's 3,349,616, so every file the path
+/// legitimately holds is under it and a substituted or truncated one is
+/// refused before its bytes are hashed or retained.
+pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
+
+/// The bytes the live harness retains from one run of the build recipe, its
+/// stdout and stderr together (Q153b). The recipe's own output goes to a log
+/// file in the cache directory rather than into a pipe, so nothing here bounds
+/// what the build writes and only what the harness reads back to report a
+/// failure; 1 MiB is several times the 146-object compile's own output.
+pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
+
+/// Characters a money-store id may hold, one `varchar(36)` cell
+/// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
+/// `sender`, `receiver`, `objectUUID`, `regionHandle`, `regionUUID` and `secure`,
+/// every `userinfo.user` and `pass`, and every `totalsales.UUID`, `user` and
+/// `objectUUID`. MySQL counts `varchar(n)` in characters and all four money
+/// tables are `CHARSET=utf8`, so this counts characters. The pin binds whatever
+/// it is given and lets `sql_mode` decide; under the default
+/// `STRICT_TRANS_TABLES` an over-length value is an error the manager does not
+/// catch, so the call faults either way.
+pub const MONEY_UUID_CHARS: &str = "money.uuid-chars";
+
+/// Characters in `transactions.commonName`, `varchar(128)`
+/// (`money.common-name-chars`, Q38a). Added at Rev.6 by
+/// `UpdateTransactionsTable5` 680–684. No pin counterpart: the pin binds the
+/// string it is given.
+pub const MONEY_COMMON_NAME_CHARS: &str = "money.common-name-chars";
+
+/// Characters in a money `varchar(255)` cell (`money.text-chars`, Q38a):
+/// `transactions.objectName`, added at Rev.8 by
+/// `UpdateTransactionsTable7` 751–755, `transactions.description`, and
+/// `userinfo.serverurl`, added at Rev.3 by `UpdateUserInfoTable2` 601–609.
+pub const MONEY_TEXT_CHARS: &str = "money.text-chars";
+
+/// Characters in `userinfo.avatar`, `varchar(50)` (`money.avatar-chars`, Q38a).
+/// `MySQLMoneyManager.cs` 338.
+pub const MONEY_AVATAR_CHARS: &str = "money.avatar-chars";
+
+/// Characters in `userinfo.simip`, `varchar(64)` (`money.simip-chars`, Q38a).
+/// `MySQLMoneyManager.cs` 337.
+pub const MONEY_SIM_IP_CHARS: &str = "money.simip-chars";
+
+/// Rows one `FetchTransaction(string, int, int, uint, uint)` page may return
+/// (`money.trans-page-rows`, Q38a). The pin loops `for (int i = 0; i < retNum;
+/// i++)` at `MySQLMoneyManager.cs` 1532 and keeps every row it reads, with no
+/// cap on `retNum`; its only caller, `MoneyDBService.cs` 443, passes 1.
+pub const MONEY_TRANS_PAGE_ROWS: &str = "money.trans-page-rows";
+
+/// Rows one money version step or one `totalsales` rebuild may read into memory
+/// (`money.migrate-rows`, Q38a). `UpdateBalancesTable1` 427,
+/// `UpdateUserInfoTable1` 537, `UpdateTransactionsTable6` 709,
+/// `UpdateTransactionsTable10` 821 and `initTotalSalesTable` 1196 each size a
+/// `string[,]` from a `SELECT COUNT(*)` and then read every cell of every row,
+/// so the database decides how much one open materialises. Ferroan streams the
+/// same rows and refuses the row that would pass this count.
+pub const MONEY_MIGRATE_ROWS: &str = "money.migrate-rows";

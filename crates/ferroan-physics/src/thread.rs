@@ -1436,10 +1436,13 @@ impl Physics {
         self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
     }
 
-    /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's Persist gate.
-    /// Its reader, `PushCharacterBodyContact` (3195), is unlanded — Q152
-    /// (P3.18c) landed its consumer half in `collision.rs` and no file of the
-    /// native layer; the flag rides the record until then.
+    /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the
+    /// Persist gate. Q814 (P3.14c2) lands its reader,
+    /// `PushCharacterBodyContact` (3195-3216), which forwards a `Persist` only
+    /// if the avatar or the touched body wants events; the flag lives on the
+    /// character's contact slot — the boxed block the character listener's user
+    /// data carries, which is why a callback can read it — and this is its
+    /// writer.
     pub fn set_scene_character_wants_contact_events(
         &self,
         handle: u32,
@@ -2105,6 +2108,16 @@ impl Physics {
     /// heartbeats since the last drain, in push order (`PushContact`,
     /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the ring;
     /// a report past its cap is counted as `physics.contacts` and not held.
+    ///
+    /// Since Q814 (P3.14c2) the ring also carries a character's own reports:
+    /// `PushCharacterBodyContact` (3195–3216) from `OnContactRemoved`'s `End`
+    /// (3152–3153) and from `FinishCharacterContacts`'s per-note call (3410),
+    /// and `PushCharacterCharacterContact` (3718–3739). Their side A is the
+    /// avatar and carries no body, so `SceneContactReport::a` reads 0 there —
+    /// `BodyId.Invalid` — and the four user-data fields name the two sides the
+    /// way `JoltScene.cs` 3351–3362 reads them. What a report is *for* (the
+    /// collision plane, the feet, the script collision events) is P3.15c
+    /// (Q153c), which consumes this door; nothing in this crate does.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_scene(|scene| Ok(scene.drain_contacts()))
     }

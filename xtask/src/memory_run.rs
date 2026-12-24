@@ -39,6 +39,7 @@ use super::{
     start_proxies, start_region_with, start_robust,
 };
 use crate::live;
+use crate::live_args::Physics;
 use crate::memory::{self, Meter, Sample};
 
 /// Bulk store sizes, as QR22 measured them (docs/TESTING.md).
@@ -400,7 +401,13 @@ fn start(
             viewer_cache: false,
             probe_parts: false,
             sit_store: false,
-            basic_physics: !ferroan,
+            // `live memory` measures the two servers on the C# regions'
+            // BasicPhysics form; the Ferroan side carries no selection.
+            physics: if ferroan {
+                Physics::Shipped
+            } else {
+                Physics::Basic
+            },
             groups_uri: None,
             objects_culling: false,
             teleport_probe: None,
