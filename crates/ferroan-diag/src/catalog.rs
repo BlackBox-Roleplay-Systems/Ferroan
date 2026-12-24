@@ -537,6 +537,30 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// packet and clears again.
 pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
+/// Land removals the frame's pending queue holds at once (Q224). One entry is
+/// one parcel's global id, waiting for the region task to run the pin's
+/// `RemoveLandObject`. The pin places no cap here: `LandManagementModule.Clear`
+/// (`LandManagementModule.cs` 874-897) collects every parcel's `GlobalID` into
+/// a list and fires `TriggerLandObjectRemoved` for each, so the count is the
+/// region's parcel count and the pin's own list is unbounded. Ferroan bounds it
+/// at the 65,536 `region.parcels` already puts on a region's stored parcels:
+/// one pass can remove no parcel the region does not hold. A refused excess is
+/// dropped with the warning the queue records, because a removal the writer
+/// never runs leaves a `land` row the next load reads back as a parcel the
+/// region no longer holds.
+pub const REGION_LAND_REMOVALS: &str = "region.land-removals";
+/// Parcel store writes the frame's pending list holds at once (Q224). One entry
+/// is one parcel's `StoreLandObject` write waiting for the region task, the list
+/// Q648's single slot became so that a divide's two parcels cannot drop one of
+/// each other behind a full writer channel. The pin holds no such queue: its
+/// store is a synchronous call on the edit's own thread, so the bound is
+/// Ferroan's and it is small — the list only grows while the writer's four-slot
+/// channel is full, and 64 entries are 32 divides' worth of stores behind a
+/// writer that has taken no message. A refused excess is dropped and reported
+/// here with the observed count; the parcel's `land` row then keeps the bytes it
+/// arrived with, which for a divide's cut leaves the region coming back
+/// undivided rather than as two overlapping rows.
+pub const REGION_LAND_STORES: &str = "region.land-stores";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
 /// one parcel id's snapshot of the land, its parsed x/y and the region access
 /// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.

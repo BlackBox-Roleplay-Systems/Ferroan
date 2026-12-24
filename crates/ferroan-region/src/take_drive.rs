@@ -480,6 +480,7 @@ async fn queue_store_deletes(
             delete: uuids,
         },
         land: None,
+        removals: Vec::new(),
         done: None,
         finish: false,
     };
@@ -1847,6 +1848,7 @@ mod tests {
                     delete: Vec::new(),
                 },
                 land: None,
+                removals: Vec::new(),
                 done: Some(tx),
                 finish: false,
             })
@@ -2176,8 +2178,8 @@ mod tests {
             .await
             .expect("the frame answers the backup");
         assert!(
-            answer.land.is_none(),
-            "object edits queue no default-parcel store write"
+            answer.land.is_empty(),
+            "object edits queue no parcel store write"
         );
         let batch = answer.batch;
         assert_eq!(
@@ -2196,6 +2198,7 @@ mod tests {
             .send(QueuedBackup {
                 batch,
                 land: None,
+                removals: Vec::new(),
                 done: Some(tx),
                 finish: false,
             })
