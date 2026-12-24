@@ -301,8 +301,8 @@ pub struct GridService<D: RegionStore + ?Sized, C: GridClock> {
     /// as a non-local host with the map search off, which is the null and the
     /// empty list those arms already answer.
     linker: Option<Arc<super::hypergrid_linker::HypergridLinker<D>>>,
-    /// The resolver `GetRegionByURI` (542), `GetLocalRegionByURI` (597) and
-    /// `GetRegionsByURI` (641) resolve a host through. [`SystemDns`] is the
+    /// The resolver `GetRegionByURI` (543), `GetLocalRegionByURI` (601) and
+    /// `GetRegionsByURI` (642) resolve a host through. [`SystemDns`] is the
     /// production one; [`with_dns_resolver`](Self::with_dns_resolver) replaces
     /// it for a test.
     dns: Arc<dyn DnsResolver>,
@@ -723,7 +723,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         }
         let mut local_grid = true;
         if uri.has_host() {
-            // 542–543: a host nothing resolves answers null before the linker
+            // 543–544: a host nothing resolves answers null before the linker
             // is asked.
             if !uri.resolve_dns(&*self.dns).await {
                 return Ok(None);
@@ -848,7 +848,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     ///
     /// The `LIKE` query at 655 runs before the `localGrid` branch, so it runs
     /// for a host-bearing URI too; the local branch discards its rows and the
-    /// remote one reads them as stored hyperlinks (692–717). A store refusal on
+    /// remote one reads them as stored hyperlinks (691–713). A store refusal on
     /// either path is the pin's and reaches the handler's catch.
     pub async fn get_regions_by_uri(
         &self,
@@ -923,7 +923,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             return Ok(regions);
         }
 
-        // 691–717: the rows a host-bearing URI's own map name found. A row
+        // 691–713: the rows a host-bearing URI's own map name found. A row
         // whose name holds no `://` is a local region and is skipped at 698,
         // and the list answers whatever was gathered when none matched, so the
         // linker is asked at 715 and its row joins the list at the end. A row
@@ -1203,7 +1203,7 @@ fn remove_at(regions: &mut Vec<GridRegion>, index: i32) -> Result<(), GridServic
 ///
 /// The comparison is `mapname.Equals(rname, InvariantCultureIgnoreCase)`.
 /// Folding both sides to lowercase agrees with it on ASCII and not outside it,
-/// which is what the local-match branch at 672 already does (D163).
+/// which is what the local-match branch at 674 already does (D163).
 fn linked_row_matches(row: &RegionData, mapname: &str) -> bool {
     linked_suffix(&row.region_name())
         .is_some_and(|suffix| suffix.to_lowercase() == mapname.to_lowercase())
@@ -2743,7 +2743,7 @@ mod tests {
         /// The address, as `Util.GetHostFromDNS` answers a literal.
         Literal(IpAddr),
         /// The pin's `return null`: an empty name, an address that is `Any`, or
-        /// a host nothing resolves (1799–1800).
+        /// a host nothing resolves (1777, 1786 and 1798).
         Null,
         /// The pin's `catch` at 1796–1799, and the deadline behind it.
         Refused,

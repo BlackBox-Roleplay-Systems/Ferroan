@@ -1073,7 +1073,7 @@ impl RegionUri {
 
     /// `ResolveDNS()` (476–489): with a host, look it up and store the address;
     /// the answer is the pin's `bool`, which every caller in `GridService.cs`
-    /// (541, 597, 641) tests before it goes on. `false` when there is no host,
+    /// (543, 601, 642) tests before it goes on. `false` when there is no host,
     /// when the host is not a valid address text and the lookup fails, or when
     /// the lookup is refused.
     ///
