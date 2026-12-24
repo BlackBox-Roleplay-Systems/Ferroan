@@ -980,10 +980,7 @@ async fn only_the_delete_reaches_the_object_door_a_stopped_frame_refuses() {
         .as_str()
         .expect("a request")
         .to_owned();
-    let Reply::Xml { body, .. } = world
-        .admin
-        .handle(request.as_bytes(), caller, false)
-        .await
+    let Reply::Xml { body, .. } = world.admin.handle(request.as_bytes(), caller, false).await
     else {
         panic!("a stopped frame still answers the dispatch");
     };
@@ -1008,10 +1005,7 @@ async fn only_the_delete_reaches_the_object_door_a_stopped_frame_refuses() {
         .as_str()
         .expect("a request")
         .to_owned();
-    let Reply::Xml { body, .. } = world
-        .admin
-        .handle(request.as_bytes(), caller, false)
-        .await
+    let Reply::Xml { body, .. } = world.admin.handle(request.as_bytes(), caller, false).await
     else {
         panic!("a stopped frame still answers the dispatch");
     };
