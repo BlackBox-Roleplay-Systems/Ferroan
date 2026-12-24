@@ -2990,6 +2990,7 @@ fn required_str<'a>(
 #[cfg(test)]
 mod tests {
     mod child_neighbours;
+    mod runtime_stop_kick;
     use super::*;
     use std::io::Write;
 
