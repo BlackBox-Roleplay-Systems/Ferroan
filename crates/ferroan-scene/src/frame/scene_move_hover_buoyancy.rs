@@ -1,4 +1,92 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1–7 and 9–37, and the contributor lines and BSD grant at
+// 1–26 of the two OpenSimulator files named below. The full Halcyon terms are
+// also in licenses/Halcyon.txt and the OpenSimulator terms in
+// licenses/OpenSimulator-BSD-3-Clause.txt.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 2350-2361 (llMoveToTarget),
+//     2363-2367 (llStopMoveToTarget), 2400-2404 (llSetBuoyancy),
+//     2406-2413 (llSetHoverHeight), 2415-2419 (llStopHover) and
+//     2420-2429 (llGroundRepel)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs 3663-3696
+//     (MoveToTarget), 3698-3720 (StopMoveToTarget) and 3866-3911
+//     (SetHoverHeight)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs 1730-1758
+//     (Buoyancy), 3776-3779 (SetBuoyancy), 2773-2776 (SetHoverHeight) and
+//     2778-2781 (StopHover)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: the six bodies keep the pin's order and its void answers, a
+// refusal included, because the pin's `return` is nothing a caller can see.
+// The guard they share is the actor the region placed for the part — the pin's
+// `PhysActor != null`, read here as [`StoredScene::holds_actor`], the same
+// admission `physics_prims` runs — and never the part's own `PrimFlags.Physics`
+// bit, which is the dynamic flag. Where the pin runs on the scene thread with
+// the actor in hand, the frame stores the group's remembered fields and
+// forwards the write to the physics worker over its three seams, so a part with
+// no worker stores and forwards nothing. The stored scene's pose and admission,
+// the worker's seams and the region's collidable setting are this repository's
+// own code and keep their own origins in their own files, so no further origin
+// enters this header.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Q466a's row (P4.G8.3a): the six script calls that drive a placed body —
