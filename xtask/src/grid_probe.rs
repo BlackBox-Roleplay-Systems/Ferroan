@@ -2762,8 +2762,7 @@ mod tests {
                 stub_row(&newest.to_string(), crate::live::ESTATE_OWNER),
             ],
             getagents_reply: Some(
-                "<html><head><title>502 Bad Gateway</title></head><body></body></html>"
-                    .to_string(),
+                "<html><head><title>502 Bad Gateway</title></head><body></body></html>".to_string(),
             ),
             ..Default::default()
         }));
@@ -2774,7 +2773,9 @@ mod tests {
         };
         let early = std::time::UNIX_EPOCH;
         context.ledger.record_at(owner(), older, early);
-        context.ledger.record_at(owner(), newest, early + Duration::from_secs(42));
+        context
+            .ledger
+            .record_at(owner(), newest, early + Duration::from_secs(42));
         let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
             .await
             .unwrap_err();
