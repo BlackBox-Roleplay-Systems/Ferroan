@@ -102,6 +102,17 @@ static class Program
     const int WaitForTheTimer = 45_000;
 
     /// <summary>
+    /// How long the oracle waits for that timer's callback to finish once its
+    /// dictionary entry is gone. LandManagementModule.cs 2589-2592 remove and
+    /// dispose the entry before they give movement back (2591) and send the
+    /// worn-off alert (2592), so the count reaching zero is the callback's
+    /// first statement and not its last. Five seconds is orders of magnitude
+    /// more than those two statements take, and running out fails the run
+    /// rather than recording a capture taken between them.
+    /// </summary>
+    const int AfterTheTimer = 5_000;
+
+    /// <summary>
     /// The <c>[Startup]</c> and <c>[Permissions]</c> keys
     /// <c>DefaultPermissionsModule.Initialise</c> and the <c>GodController</c>
     /// constructor (GodController.cs 62-127) read.
@@ -344,6 +355,12 @@ static class Program
                 while (timers.Count != 0 && Environment.TickCount64 < deadline)
                     Thread.Sleep(50);
                 timerFired = timers.Count == 0;
+                // The record below reads the send log and the movement flag,
+                // and 2591-2592 write neither until after the entry the wait
+                // above watched goes, so wait for the callback to finish
+                // before reading them.
+                if (timerFired && targetPresence is not null)
+                    WaitForTheCallback(log, targetPresence, "target");
             }
         }
         catch (Exception error)
@@ -581,6 +598,32 @@ static class Program
                 throw Unexpected(m);
         }
     });
+
+    /// <summary>
+    /// Waits for the pin's timer callback to have finished, which is not the
+    /// moment its dictionary entry goes: 2589-2592 remove and dispose that
+    /// entry and only then give movement back and send the worn-off alert. The
+    /// wait is on the observation the record reads, and is keyed on the channel
+    /// and the recipient rather than on the text, because within 2553-2629
+    /// <c>SendAgentAlertMessage</c> appears only at 2592 — so an entry of that
+    /// kind on the target's own client can be nothing else. The log's own lock
+    /// is what makes 2591 visible as well, it preceding 2592 on the writing
+    /// thread. Running out fails the run rather than recording a capture taken
+    /// between the two statements.
+    /// </summary>
+    static void WaitForTheCallback(SendLog log, ScenePresence target, string targetClient)
+    {
+        long settle = Environment.TickCount64 + AfterTheTimer;
+        while (Environment.TickCount64 < settle)
+        {
+            if (log.Has(targetClient, "agent-alert") && target.AllowMovement)
+                return;
+            Thread.Sleep(20);
+        }
+        throw new InvalidOperationException(
+            $"waitForTimer: the pin's timer callback had not reached 2591-2592 "
+            + $"within {AfterTheTimer} ms of its dictionary entry going");
+    }
 
     /// <summary>One named bit of a mask, so the fixture carries the name and the
     /// number the package gives it.</summary>
@@ -820,6 +863,19 @@ static class Program
                 entry[fields[i]] = fields[i + 1];
             lock (Gate)
                 Entries.Add(entry);
+        }
+
+        /// <summary>
+        /// Whether an entry of this kind reached this client. This is how a
+        /// thread that is not the pin's timer callback asks whether it has got
+        /// as far as 2592, and the lock is what orders that question against
+        /// the writes the callback made before it.
+        /// </summary>
+        public bool Has(string client, string kind)
+        {
+            lock (Gate)
+                return Entries.Exists(entry =>
+                    entry["client"] == client && entry["kind"] == kind);
         }
 
         public object[] Snapshot()

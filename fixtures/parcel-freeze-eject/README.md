@@ -90,7 +90,10 @@ half is:
   armed at 2573 is left orphaned — [TB435](../../docs/tranquillity-bugs/tb435-a-second-parcel-freeze-throws-on-the-timer-key.md).
 - `endTimer` runs the private `OnEndParcelFrozen` by reflection; `waitForTimer`
   waits the pin's own thirty seconds instead, with twenty as the early reading
-  and forty-five as the longest wait.
+  and forty-five as the longest wait. That wait ends on the callback's worn-off
+  alert reaching the target's own client and not on its dictionary entry going,
+  which 2589 does before 2591 and 2592 run, so the record below cannot be
+  captured between them; running out of the wait fails the run.
 - `settings` is null on every recorded case, so the `[Startup]` and
   `[Permissions]` keys the permissions module and the `GodController` read come
   from the record's defaults rather than from a per-case section.
