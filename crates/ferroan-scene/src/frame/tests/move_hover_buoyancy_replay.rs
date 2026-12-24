@@ -337,10 +337,9 @@ fn mh_recording() -> Vec<Section> {
                         let type_word = words
                             .next()
                             .unwrap_or_else(|| panic!("a state hover line has no type"));
-                        let hover_type =
-                            u8::from_str_radix(type_word, 10).unwrap_or_else(|error| {
-                                panic!("a state hover type is not a number: {type_word}: {error}")
-                            });
+                        let hover_type = type_word.parse::<u8>().unwrap_or_else(|error| {
+                            panic!("a state hover type is not a number: {type_word}: {error}")
+                        });
                         assert!(
                             hover_type <= 1,
                             "the recording holds hover type {hover_type}, outside the pin's two"

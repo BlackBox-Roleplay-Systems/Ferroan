@@ -134,8 +134,13 @@ impl Scene {
             target[0] = target[0].clamp(0.0, REGION_EDGE[0] - 0.01);
             target[1] = target[1].clamp(0.0, REGION_EDGE[1] - 0.01);
         }
-        if !(*tau > 0.0) {
-            // The silent-fail rule (3665-3667): 0, a negative, a NaN.
+        // The pin's guard is positive — `if (tau > 0)` (3667) — and a NaN
+        // fails that comparison as well, so the test is carried the pin's way
+        // round and the refusal negates a stored bool, the form the look-at
+        // strength uses (`target_body.rs` 783-789). The silent-fail rule
+        // (3665-3667): 0, a negative, a NaN.
+        let tau_positive = *tau > 0.0;
+        if !tau_positive {
             return gone;
         }
         if facts.attachment {
