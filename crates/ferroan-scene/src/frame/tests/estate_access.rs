@@ -309,8 +309,8 @@ fn the_cap_alerts_at_the_fiftieth_and_stores_nothing() {
     );
 
     // One below the cap: the add commits and the pair answers — as the
-    // pin's batches, 63 ids a packet (6509-6513), so the 500-id list is
-    // eight packets and the allow list one more.
+    // pin's batches, 63 ids a packet (6509-6513), so the 500-id allow list
+    // is eight packets and the empty ban list one more beside it (881-882).
     let mut scene = access_scene();
     scene.region_info.estate.allowed = full_list()[..ESTATE_ACCESS_LIMIT - 1].to_vec();
     let before = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_ACCESS, "refuse");
@@ -326,17 +326,25 @@ fn the_cap_alerts_at_the_fiftieth_and_stores_nothing() {
     assert_eq!(
         sends.replies.len(),
         9,
-        "the allow packet then the eight batches"
+        "the eight allow batches then the empty ban packet"
     );
-    let last = sends.replies.last().unwrap();
-    let (code, ids) = list_parts(last);
-    assert_eq!(code, "1");
+    // The allow list's own last batch: 500 ids at 63 a packet is seven full
+    // batches and this one, and its last id is the entry the add committed.
+    let (code, ids) = list_parts(&sends.replies[7]);
+    assert_eq!(code, "1", "the allow list's codex code");
     assert_eq!(ids.len(), 59, "the last batch's own count");
     assert_eq!(
         ids.last().unwrap(),
         &STRANGER.as_bytes().to_vec(),
         "the new entry is the list's last"
     );
+    // The ninth packet is the ban list beside it and empty, so the pair's
+    // tail is not another allow batch: the flush sends the allow list then
+    // the ban list (881-882), and a reader that took the last packet for the
+    // allow list's tail reads the wrong code and the wrong ids.
+    let (ban_code, ban_ids) = list_parts(&sends.replies[8]);
+    assert_eq!(ban_code, "4", "the ban list's codex code");
+    assert!(ban_ids.is_empty(), "the ban list is empty");
 }
 
 /// The refusal commits nothing at all: the ban row the add would have taken
