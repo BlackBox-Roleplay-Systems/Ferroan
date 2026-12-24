@@ -108,6 +108,7 @@ mod startup;
 use circuit_dispatch::dispatch;
 #[cfg(test)]
 use circuit_dispatch::dispatch_circuits;
+use ferroan_region::region_restart;
 #[cfg(test)]
 use scene_call::scene_call;
 use startup::serve;
@@ -164,11 +165,25 @@ fn run() -> Result<(), RunError> {
     let Some(load) = arguments()? else {
         return Ok(());
     };
-    let config = RegionConfig::load(&load)?;
+    let load = &load;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(config))
+    // Q819: the loop is the only thing here that changed. The runtime is built
+    // once and outlives every start, so `Handle::current` is the same for all of
+    // them and the services door and the grid lane, which capture it, are not
+    // left pointing at the threads of a runtime that has been dropped. The
+    // configuration is read inside the start, so an edit an operator made during
+    // the restart takes effect; the pin passes its process-level `Config` to
+    // `SetupScene` instead (`OpenSimBase.cs` 452) and does not re-read the ini,
+    // and `docs/found/Q819.md` records the divergence. An error from any start
+    // ends the process the way an error from the first one does, because the
+    // loop returns it unchanged and `main` prints it.
+    runtime.block_on(region_restart::run_starts(|| async move {
+        let config = RegionConfig::load(load)?;
+        serve(config).await
+    }))?;
+    Ok(())
 }
 
 fn arguments() -> Result<Option<RegionLoad>, RunError> {
@@ -7930,10 +7945,13 @@ mod tests {
     /// terrain's. The unreachable MySQL store behind the gate is what makes
     /// the wiring's absence fail fast: delete the `resolve_experience` call
     /// and startup stops on the terrain instead, which this test reddens on.
-    /// This is the only test that calls `serve`: it installs the
-    /// process-wide tracing subscriber once (`ferroan_log::install`'s
-    /// `try_init`), and a second caller would answer `AlreadyInstalled`
-    /// before reaching the gate.
+    /// This is the only test that calls `serve`. It used to be the only one
+    /// that *could*: `ferroan_log::install`'s `try_init` answered
+    /// `AlreadyInstalled` to a second caller before any stage ran. Q819 made
+    /// that install re-point the registry's one subscriber instead, so a
+    /// second caller now reaches the stages, and `serve` binds the region's
+    /// listeners in `stage_listeners` — the port below is the region's own —
+    /// so a second caller would take this one's.
     #[tokio::test]
     async fn serve_stops_on_a_remote_connector_that_cannot_name_its_service() {
         let server = ferroan_config::Config::parse(
@@ -7979,7 +7997,7 @@ mod tests {
                 );
             }
             Err(other) => panic!("startup stopped somewhere else: {other}"),
-            Ok(()) => panic!("a remote connector with no section started the region"),
+            Ok(end) => panic!("a remote connector with no section started the region: {end:?}"),
         }
     }
 
