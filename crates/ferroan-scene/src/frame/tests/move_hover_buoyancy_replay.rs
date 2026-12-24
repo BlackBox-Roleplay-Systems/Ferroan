@@ -30,7 +30,7 @@
 //! * `physical` — the part carries the `PrimFlags.Physics` bit and the frame's
 //!   worker runs, so every guard passes and the run walks the whole surface:
 //!   an arm, a replacement, the two silent fails (tau 0 and a NaN tau, `tau >
-//!   0` at 3665 being false for both and an earlier target staying), the
+//!   0` at 3667 being false for both and an earlier target staying), the
 //!   outside target whose X and Y clamp to `[0, size - 0.01]` while Z passes
 //!   untouched (2354-2358), an inside target kept as it came, a stop and a
 //!   re-arm, the hover's Ground and GroundAndWater forms, `llGroundRepel`'s

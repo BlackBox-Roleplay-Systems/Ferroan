@@ -35,11 +35,11 @@
 //   binding's void without an error and the script ran on past it.
 //
 //   What the script walks is the whole guard and store surface: an arm, a
-//   replacement, two silent fails (tau 0 and a NaN tau — `tau > 0` at 3665
+//   replacement, two silent fails (tau 0 and a NaN tau — `tau > 0` at 3667
 //   is false for both and an earlier target stays), an outside target whose X
 //   and Y Math.Clamp to [0, size - 0.01] while Z passes untouched
 //   (2354-2358: -5 to 0, 300 to 255.99, -3 stays -3 — the harness carries one
-//   region and no grid answer past it, so RegionExistsAt (2248-2255) answers
+//   region and no grid answer past it, so RegionExistsAt (2248-2254) answers
 //   false there and every outside target clamps, the answer the Ferroan frame
 //   gives with no grid client at all), an inside target kept as it came, a
 //   stop and a re-arm, the hover's Ground and GroundAndWater forms,
