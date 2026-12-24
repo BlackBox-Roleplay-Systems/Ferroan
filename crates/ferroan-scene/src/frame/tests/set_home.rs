@@ -10,10 +10,11 @@
 //!
 //! `parcels::set_home`'s tests carry the decision and the seventeen outcomes
 //! `fixtures/set-home/observations.json` recorded at the pin, and
-//! `region::set_home_drive`'s carry the worker's service half; neither reaches
-//! the wiring between them — the 255.5 substitution at the presence the scene
-//! holds, the two parcel reads that refuse before the queue is touched, the
-//! telehub test, the reservation and its two queue-send arms — so this does.
+//! `region::set_home_drive`'s carry the worker's half and its composition;
+//! neither reaches the wiring between them — the 255.5 substitution at the
+//! presence the scene holds and not at none, the two parcel reads that refuse
+//! before the queue is touched, the telehub test, the reservation and its two
+//! queue-send arms — so this does.
 //!
 //! The scene is the hand-built one the object tests build on, with its queue
 //! receiver held by the test: keeping it is the admitted case, filling it

@@ -390,6 +390,18 @@ fn user_identifier(agent: Uuid, row: &UserRow) -> UserIdentifier {
 mod tests {
     use super::*;
 
+    use ferroan_scene::{
+        AvatarLook, AvatarPacket, DeleteRights, SetHomeLand, ViewerLink,
+        parcels::set_home::{HOME_POSITION_SET, SET_HOME_FAILED, SET_HOME_NOT_ALLOWED},
+        terse::ViewerFeed,
+    };
+    use std::sync::{
+        Mutex,
+        atomic::Ordering,
+        atomic::{AtomicBool, AtomicUsize},
+    };
+    use tokio::sync::mpsc;
+
     /// 981: a last name the `StartsWith("@")` test does not find is a resident
     /// of this grid, and the identifier is the bare uuid the write takes.
     #[test]
@@ -470,6 +482,398 @@ mod tests {
         assert_eq!(
             group_powers(&groups, Uuid::nil(), Some(Uuid::nil())).await,
             0
+        );
+    }
+
+    // The composition, driven through [`spawn`] over a loopback stub for the two
+    // services the worker reads. The tests above carry the two reads on their
+    // own; nothing carried their composition — the account read answering both
+    // 1326 and the identifier's cache hit, the `local_grid_user` derivation at
+    // 1323-1324, the identifier read happening only inside the chain's allow,
+    // the write at 2684 carrying the region and the two vectors the job froze,
+    // and the alert owed to the viewer who asked. [`spawn`] is the entry point
+    // the region's startup calls, so the services are the ones `RegionConfig`
+    // wires and not ones the test assembles.
+
+    /// The viewer who asks, and one who does not. The alert owes the asker's
+    /// feed and nothing else, so the bystander is what catches an alert posted
+    /// to the wrong agent.
+    const ASKER: Uuid = Uuid::from_u128(0x658b_0001);
+    const BYSTANDER: Uuid = Uuid::from_u128(0x658b_0002);
+    /// An agent that is not the parcel's owner, which the stranger below is.
+    const OTHER: Uuid = Uuid::from_u128(0x658b_0003);
+    /// The region the parcel belongs to, which 2684 names as the home. It is
+    /// neither the region config's nor the frame's, so a write carrying either
+    /// other reads wrong here.
+    const REGION: Uuid = Uuid::from_u128(0x658b_0004);
+    /// The region's scope id, which the locality read posts as `ScopeID`.
+    const SCOPE: Uuid = Uuid::from_u128(0x658b_0005);
+    /// The job's own vectors, distinct from one another so a swapped pair cannot
+    /// read as either.
+    const POSITION: [f32; 3] = [128.0, 128.0, 22.0];
+    const LOOK_AT: [f32; 3] = [64.0, 72.0, 1.57];
+    /// Those two as the connector's shared `Set` encodes them
+    /// (`GridUserServicesConnector.cs` 165-170), which is what the write's cells
+    /// are compared against.
+    const POSITION_CELL: &str = "Position=%3c128%2c+128%2c+22%3e";
+    const LOOK_AT_CELL: &str = "LookAt=%3c64%2c+72%2c+1.57%3e";
+    /// A locality read that answered: `result` as a map, the one shape
+    /// `get_account` keeps, carrying the two names `account_name` reads. A last
+    /// name without the pin's `@` is what makes
+    /// [`user_identifier`] answer the resident's bare uuid (981).
+    const ACCOUNT_ANSWERED: (u16, &str) = (
+        200,
+        "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName>\
+         <LastName>Smith</LastName></result></ServerResponse>",
+    );
+    /// A write the service accepted, the reply shape the HTTP oracle captured for
+    /// the connector's sibling call.
+    const WRITE_ACCEPTED: (u16, &str) = (
+        200,
+        "<ServerResponse><result>Success</result></ServerResponse>",
+    );
+    /// A write the service refused, which the connector's `Set` catches and
+    /// answers false and which `set_home_written` turns into 2691's alert.
+    const WRITE_REFUSED: (u16, &str) = (
+        200,
+        "<ServerResponse><result>Failure</result></ServerResponse>",
+    );
+
+    /// One loopback responder for both services, recording every request's path
+    /// and body in arrival order. The two answers cannot be one body: the
+    /// locality read wants a `result` cell that is a map and the write wants one
+    /// that is the string `Success`, so the fallback dispatches on the path.
+    ///
+    /// Bind before serve, as `grid.rs`'s form test does: the listener reserves
+    /// the port and creates the backlog before `axum::serve` is spawned, so an
+    /// early connect queues rather than being refused, and the test needs no
+    /// readiness poll and no sleep.
+    async fn stub(
+        account: (u16, &'static str),
+        write: (u16, &'static str),
+    ) -> (
+        String,
+        Arc<Mutex<Vec<(String, String)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            seen.lock().unwrap().push((uri.path().to_owned(), body));
+            let answer = if uri.path() == "/accounts" {
+                account
+            } else {
+                write
+            };
+            async move {
+                (
+                    axum::http::StatusCode::from_u16(answer.0).unwrap(),
+                    answer.1,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (base, requests, serving)
+    }
+
+    /// The stock region [`spawn`] reads its services from: both service URIs on
+    /// the stub, a scope id, and no estate owner. Under the default
+    /// `serverside_object_permissions` (true, which is `Enforce`) the gate then
+    /// answers no for an agent that is neither the estate owner nor a grid god
+    /// (`StaffGate::is_god`), so the chain below admits through `land_owner` and
+    /// refuses through `local_grid_user`, and not through either staff arm.
+    fn config(base: &str) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.2\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI={base}\n\
+             [PresenceService]\nPresenceServerURI={base}\n\
+             [GridUserService]\nGridUserServerURI={base}\n\
+             [UserAccountService]\nUserAccountServerURI={base}\n\
+             [Map]\nGenerateMaptiles=false\n"
+        ))
+        .expect("the stub's server config parses");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Fixture Region]\nRegionUUID={REGION}\nScopeID={SCOPE}\n\
+             Location=1000,1000\nInternalAddress=127.0.0.2\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.2\n"
+        ))
+        .expect("the fixture region config parses");
+        RegionConfig::from_configs(&server, &regions).expect("the region config builds")
+    }
+
+    /// Seat one viewer the way the login flow leaves it, and hand back its feed.
+    /// `attach` is what puts the agent in the scene's viewer map, which
+    /// `Scene::send` reads, so a feed that was never attached receives nothing.
+    /// No presence is seated: [`TerrainFrame::set_home_alert`] reads none.
+    async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            rights: DeleteRights::default(),
+            viewer_god: false,
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Set".to_owned(),
+                last_name: "Home".to_owned(),
+                title: String::new(),
+                visual_params: Vec::new(),
+                texture: Vec::new(),
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+        };
+        frame
+            .attach(agent, link)
+            .expect("the viewer attaches")
+            .wait()
+            .await
+            .expect("the attach answers");
+        feed
+    }
+
+    /// The plain alerts one feed holds. Every set-home answer is one
+    /// (`AvatarPacket::AgentAlert`), so anything else on the feed is a packet
+    /// this worker has no business sending — the reader
+    /// `crates/ferroan-scene/src/frame/tests/set_home.rs` uses.
+    fn alerts(feed: &ViewerFeed) -> Vec<String> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => text,
+                _ => panic!("a set-home answer is a plain alert and nothing else"),
+            })
+            .collect()
+    }
+
+    /// The alert owes no reply, so [`answer`] returning does not mean the frame
+    /// thread has delivered it. A `Pending`-bearing request issued after it is a
+    /// FIFO fence on the one channel `TerrainFrame::request` sends, and the run
+    /// loop takes a single request at a time; `presence` reads the scene without
+    /// changing it.
+    async fn delivered(frame: &TerrainFrame, agent: Uuid) {
+        frame
+            .presence(agent)
+            .expect("the frame reads")
+            .wait()
+            .await
+            .expect("the read answers");
+    }
+
+    /// Start the worker over a queue of the test's own, as the frame's queue is
+    /// of the frame's. [`drive`] raises the slot counter as the frame raises it
+    /// when it queues, so the worker taking the job back is what proves the slot
+    /// was freed.
+    fn worker(
+        config: &RegionConfig,
+        frame: Arc<TerrainFrame>,
+    ) -> (
+        mpsc::Sender<SetHomeJob>,
+        tokio::task::JoinHandle<()>,
+        Arc<AtomicUsize>,
+    ) {
+        let (tx, rx) = mpsc::channel(4);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let inbox = SetHomeInbox::new(rx, Arc::clone(&waiting));
+        let handle = spawn(
+            inbox,
+            Arc::clone(&frame),
+            config,
+            StaffGate::from_config(config),
+        );
+        (tx, handle, waiting)
+    }
+
+    /// Queue one job, end the channel and join the worker. Dropping the sender is
+    /// what ends [`run`]'s loop, so the join handle is the worker's own completion
+    /// signal and nothing is polled.
+    async fn drive(
+        tx: mpsc::Sender<SetHomeJob>,
+        handle: tokio::task::JoinHandle<()>,
+        waiting: &AtomicUsize,
+        job: SetHomeJob,
+    ) {
+        waiting.fetch_add(1, Ordering::SeqCst);
+        tx.send(job).await.expect("the worker takes the job");
+        drop(tx);
+        handle.await.expect("the worker finishes");
+        assert_eq!(
+            waiting.load(Ordering::SeqCst),
+            0,
+            "the inbox freed the slot the frame reserved"
+        );
+    }
+
+    /// One admitted request for `owner`'s parcel, with the facts the frame froze.
+    /// The parcel has no group, which is the skip at 264-269 and keeps the group
+    /// client out of the picture: `GroupsClient::default` has no connector, as
+    /// the test above relies on.
+    fn job(agent: Uuid, owner: Uuid) -> SetHomeJob {
+        SetHomeJob {
+            agent,
+            land: SetHomeLand {
+                owner,
+                group: None,
+                region: REGION,
+            },
+            telehub_here: false,
+            position: POSITION,
+            look_at: LOOK_AT,
+        }
+    }
+
+    /// Every request's path, in arrival order.
+    fn paths(requests: &Arc<Mutex<Vec<(String, String)>>>) -> Vec<String> {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// 2664 through 2691 on the admitted path: the locality read answers a
+    /// resident, the chain allows through `land_owner` (2669), the identifier is
+    /// the bare uuid 981 answers, the write at 2684 carries the region and the
+    /// two vectors the job froze, and the alert 2691 speaks reaches the viewer
+    /// who asked and no other.
+    #[tokio::test]
+    async fn the_admitted_request_writes_the_jobs_home_and_answers_the_asker() {
+        let (base, requests, serving) = stub(ACCOUNT_ANSWERED, WRITE_ACCEPTED).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
+        let asker = seated(&frame, ASKER).await;
+        let bystander = seated(&frame, BYSTANDER).await;
+        let config = config(&base);
+        let (tx, handle, waiting) = worker(&config, Arc::clone(&frame));
+        drive(tx, handle, &waiting, job(ASKER, ASKER)).await;
+        delivered(&frame, ASKER).await;
+        serving.abort();
+
+        assert_eq!(alerts(&asker), vec![HOME_POSITION_SET.to_owned()]);
+        assert!(
+            alerts(&bystander).is_empty(),
+            "the alert went to a viewer that did not ask"
+        );
+
+        assert_eq!(
+            paths(&requests),
+            vec!["/accounts".to_owned(), "/griduser".to_owned()],
+            "the locality read at 1326 before the write at 2684, and no read the pin's cache made free"
+        );
+        let bodies = requests.lock().unwrap().clone();
+        assert_eq!(
+            bodies[0].1,
+            format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getaccount&ScopeID={SCOPE}&UserID={ASKER}"),
+            "the locality read is the pin's own getaccount post"
+        );
+        let cells: Vec<&str> = bodies[1].1.split('&').collect();
+        let has = |expected: String| cells.iter().any(|cell| *cell == expected);
+        assert_eq!(
+            cells.len(),
+            7,
+            "the connector's three fields and the shared Set's four, and nothing invented: {cells:?}"
+        );
+        assert!(
+            has("METHOD=sethome".to_owned()),
+            "the method cell: {cells:?}"
+        );
+        assert!(
+            has(format!("UserID={ASKER}")),
+            "the write names the resident's bare uuid, 981: {cells:?}"
+        );
+        assert!(
+            has(format!("RegionID={REGION}")),
+            "the write names the region the job carries, 2684: {cells:?}"
+        );
+        assert!(
+            has(POSITION_CELL.to_owned()),
+            "the write carries the job's position: {cells:?}"
+        );
+        assert!(
+            has(LOOK_AT_CELL.to_owned()),
+            "the write carries the job's look-at: {cells:?}"
+        );
+    }
+
+    /// 2671's refusal on a parcel the asker does not own. The locality read
+    /// answered, so `local_grid_user` is true and the chain is free to refuse on
+    /// the powers arm alone, and 2678's text reaches the asker. Nothing is
+    /// written and 2675 is not reached: the pin asks the identifier inside the
+    /// allow branch.
+    #[tokio::test]
+    async fn a_stranger_on_someone_elses_parcel_is_refused_and_nothing_is_written() {
+        let (base, requests, serving) = stub(ACCOUNT_ANSWERED, WRITE_ACCEPTED).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
+        let asker = seated(&frame, ASKER).await;
+        let bystander = seated(&frame, BYSTANDER).await;
+        let config = config(&base);
+        let (tx, handle, waiting) = worker(&config, Arc::clone(&frame));
+        drive(tx, handle, &waiting, job(ASKER, OTHER)).await;
+        delivered(&frame, ASKER).await;
+        serving.abort();
+
+        assert_eq!(alerts(&asker), vec![SET_HOME_NOT_ALLOWED.to_owned()]);
+        assert!(
+            alerts(&bystander).is_empty(),
+            "the refusal went to the wrong viewer"
+        );
+        assert_eq!(
+            paths(&requests),
+            vec!["/accounts".to_owned()],
+            "the locality read and nothing else: no identifier read and no write"
+        );
+    }
+
+    /// 1326's failed read answered as a stranger's, which is what the pin's own
+    /// connector leaves: a non-2xx throws, the connector catches at 383-386,
+    /// `GetUserAccount` returns null, 1327-1328 answer a stranger and 1323's
+    /// `IsLocalGridUser` is false. The job is the asker's own parcel, so the
+    /// refusal can only have come from the locality arm. This is also the test
+    /// that catches an unconditional identifier read: with no account row
+    /// [`identifier`] falls through to `GetGridUserInfo`, which would post a
+    /// second request this one must not carry.
+    #[tokio::test]
+    async fn a_failed_account_read_answers_the_stranger_refusal_and_reads_no_identifier() {
+        let (base, requests, serving) = stub((500, "<ServerResponse/>"), WRITE_ACCEPTED).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
+        let asker = seated(&frame, ASKER).await;
+        let config = config(&base);
+        let (tx, handle, waiting) = worker(&config, Arc::clone(&frame));
+        drive(tx, handle, &waiting, job(ASKER, ASKER)).await;
+        delivered(&frame, ASKER).await;
+        serving.abort();
+
+        assert_eq!(alerts(&asker), vec![SET_HOME_NOT_ALLOWED.to_owned()]);
+        assert_eq!(
+            paths(&requests),
+            vec!["/accounts".to_owned()],
+            "the read was made and failed, and 2675 was not reached"
+        );
+    }
+
+    /// 2684's write answered false, which 2691 speaks: the service refused the
+    /// row, so the alert is [`SET_HOME_FAILED`] and the request still went out.
+    /// The pin's `Set` catches every failure and answers false, and
+    /// `GridUserClient::set_home` reports a refused result the same way.
+    #[tokio::test]
+    async fn a_write_the_service_refuses_answers_the_failure_alert() {
+        let (base, requests, serving) = stub(ACCOUNT_ANSWERED, WRITE_REFUSED).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
+        let asker = seated(&frame, ASKER).await;
+        let config = config(&base);
+        let (tx, handle, waiting) = worker(&config, Arc::clone(&frame));
+        drive(tx, handle, &waiting, job(ASKER, ASKER)).await;
+        delivered(&frame, ASKER).await;
+        serving.abort();
+
+        assert_eq!(alerts(&asker), vec![SET_HOME_FAILED.to_owned()]);
+        assert_eq!(
+            paths(&requests),
+            vec!["/accounts".to_owned(), "/griduser".to_owned()],
+            "the refusal is the answer to a write that went out, not to one that was skipped"
         );
     }
 }
