@@ -54,6 +54,7 @@
 
 mod console;
 mod gatekeeper;
+mod gatekeeper_connector;
 mod host_name;
 mod http;
 mod open;
@@ -65,6 +66,13 @@ pub use console::{COMMANDS, Command, ConsoleCommand, run as run_console_command}
 pub use gatekeeper::{
     Gatekeeper, GatekeeperError, LocalLink, gatekeeper_root_table, get_region_reply,
     link_region_reply,
+};
+pub use gatekeeper_connector::{
+    CONTACT_FAILED_GET, CONTACT_FAILED_LINK, ConnectorError, ConnectorFuture, GET_REGION_METHOD,
+    GatekeeperSender, HG_MAP_IMAGE, HYPERGRID_CALL_TIMEOUT, HYPERGRID_REDIRECTS,
+    HYPERGRID_REPLY_CAP, HyperlinkRegion, LINK_REGION_METHOD, LinkReport, NO_DESTINATION,
+    PARSE_FAILED_GET, PARSE_FAILED_LINK, RemoteLink, SendFailure, connector_http,
+    get_hyperlink_region, get_region_params, link_region, link_region_params, map_image, send,
 };
 pub use host_name::{HostNameType, check_host_name};
 pub use http::{GridHttp, dispatch};

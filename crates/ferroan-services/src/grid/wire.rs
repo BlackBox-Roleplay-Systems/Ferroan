@@ -161,7 +161,12 @@ impl std::error::Error for GridRegionError {}
 impl GridRegion {
     /// The field defaults a fresh C# object carries (the field initializers,
     /// which run for the dictionary constructor too).
-    fn blank() -> Self {
+    ///
+    /// Public because `GatekeeperServiceConnector.GetHyperlinkRegion`
+    /// (`GatekeeperServiceConnector.cs` 274) starts from `new GridRegion()` and
+    /// assigns ten fields onto it rather than through the dictionary
+    /// constructor, which is what [`GridRegion::from_cells`] is.
+    pub fn blank() -> Self {
         Self {
             region_id: Uuid::nil(),
             scope_id: Uuid::nil(),
@@ -605,7 +610,12 @@ fn convert_access_level_to_maturity(access: u8) -> u32 {
 
 /// The `ServerURI` setter (`IGridService.cs` 162–178): a null cell stores the
 /// empty string, and a value that does not end with `/` gains one.
-fn server_uri_setter(cell: Option<&str>) -> String {
+///
+/// Public because the connector's `GetHyperlinkRegion` assigns
+/// `region.ServerURI = (string)hash["server_uri"]` (`GatekeeperServiceConnector.cs`
+/// 330) through the property and not through the dictionary constructor, so the
+/// appended slash is the connector's to apply.
+pub fn server_uri_setter(cell: Option<&str>) -> String {
     match cell {
         None => String::new(),
         Some(text) if text.ends_with('/') => text.to_owned(),

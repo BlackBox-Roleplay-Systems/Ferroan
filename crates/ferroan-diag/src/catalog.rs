@@ -1749,3 +1749,16 @@ pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
 /// what the build writes and only what the harness reads back to report a
 /// failure; 1 MiB is several times the 146-object compile's own output.
 pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
+
+/// Bytes one outbound hypergrid reply may hold — the `link_region` answer a
+/// remote grid's gatekeeper returns (`GatekeeperServiceConnector.cs` 73–159 at
+/// Pin10) or its `get_region` answer (218–347). The pin parses both at any size
+/// within its client's `MaxResponseContentBufferSize` of 250 MiB (`WebUtil.cs`
+/// 298); Ferroan bounds each reply's body read at 64 KiB and reports the refusal
+/// under this id, so a remote grid cannot make this server buffer an unbounded
+/// reply. A refusal answers the contact failure the pin's own buffer overflow
+/// answers, the throw `XmlRpcRequest.Send` makes landing in the connector's
+/// catch at 101–106 and 243–248. The largest reply `fixtures/hg-baseline/
+/// baselines.json` records is 807 bytes, so every captured case is far under the
+/// bound. [D249](../../../docs/DECISIONS.md).
+pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";

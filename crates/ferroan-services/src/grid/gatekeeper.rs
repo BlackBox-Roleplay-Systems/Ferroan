@@ -83,8 +83,11 @@ use super::service::{GridClock, GridService, GridServiceError};
 use super::wire::{GridRegion, uints_to_long};
 
 /// `Constants.RegionSize`: the size every default in `LinkLocalRegion` (234)
-/// carries before a region is found, and the size the reply names when it is.
-const REGION_SIZE: i32 = 256;
+/// carries before a region is found, the size the reply names when it is, and
+/// the size [`super::gatekeeper_connector::RemoteLink`]'s `size_x` and `size_y`
+/// start at before a remote grid answers (`GatekeeperServiceConnector.cs`
+/// 80–81). One constant for both halves, because the pin reads the same one.
+pub(crate) const REGION_SIZE: i32 = 256;
 
 /// `string[] sections = new string[] { "Const, Startup", "Hypergrid",
 /// "GatekeeperService" }` (`GatekeeperService.cs` 114), read again at 128 for
