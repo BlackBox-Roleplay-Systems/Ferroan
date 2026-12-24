@@ -3,21 +3,28 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Q36a's startup gate, extended by Q36g1: an ini that selects
-//! `[LoginService]` makes the process refuse startup for a module other
-//! than the pin's, for any of the seven service sections the seam requires
-//! that the grid carries no section for, for a `FriendsService` or
-//! `LibraryService` key the grid cannot serve, and for a root-path
-//! neighbour the login router cannot merge with (`run()`'s `if login`), and
-//! an ini with no service section at all answers the no-sections error,
-//! which names LoginService beside the others - the `&& !login` clause that
-//! keeps a login-only ini from answering that instead. The served path -
-//! the section with all seven, the wire answering through the mounted
-//! native service - is `login_mount.rs`'s. The spawns run the gate before
-//! any bind or database open, so they need no ports, accounts or fixtures -
-//! only the ini the working directory names, which the arguments' defaults
-//! pick up (`OpenSim.Server.GridServer.ini`, and the absent `config`
-//! directory the loader skips).
+//! Q36a's startup gate, extended by Q36g1 and narrowed by Q816: an ini that
+//! selects `[LoginService]` makes the process refuse startup for a module
+//! other than the pin's, for any of the seven service sections the seam
+//! requires that the grid carries no section for, for a `FriendsService` or
+//! `LibraryService` key the grid cannot serve, and an ini with no service
+//! section at all answers the no-sections error, which names LoginService
+//! beside the others - the `&& !login` clause that keeps a login-only ini
+//! from answering that instead. The served path - the section with all
+//! seven, the wire answering through the mounted native service - is
+//! `login_mount.rs`'s. The spawns run the gate before any bind or database
+//! open, so they need no ports, accounts or fixtures - only the ini the
+//! working directory names, which the arguments' defaults pick up
+//! (`OpenSim.Server.GridServer.ini`, and the absent `config` directory the
+//! loader skips).
+//!
+//! Q816 removed the gate's two root-path refusals. The login one's test is
+//! turned round below: it asserts the root-path text is **gone** and that the
+//! next rule the gate carries speaks instead, which a build that reinstated
+//! the refusal reddens because that refusal sits between the module check and
+//! the seam's own rules. The profiles/grid-info pair has no test here; the
+//! comment where its test used to be says why, and names
+//! `root_dispatch.rs` as its witness.
 
 use std::fs;
 use std::io::Read as _;
@@ -131,20 +138,29 @@ fn a_login_section_naming_another_module_is_refused() {
     );
 }
 
-/// `[LoginService]` beside a service that serves the root path: the two
-/// routers cannot merge on `/`, and the pair is refused by name the way
-/// the profiles/grid-info pair is (Q34f).
+/// Q816: `[LoginService]` beside a service that serves the root path is no
+/// longer refused. The pin's one `BaseHttpServer` answers both on `POST /`
+/// by content type (`BaseHttpServer.cs` 659-693 at Pin10 `7dbaf74dd6`), and
+/// the merged root dispatch (`ferroan_services::root`, D-Q34f) gives `/`
+/// one owner, so the refusal this test used to name - which sat between the
+/// module check and the seam's own rules in `run()`'s `if login` - is gone.
+/// What the gate says about this ini now is the login seam's, one rule
+/// further on: the section names no service. A build that reinstated the
+/// root-path refusal would answer that text here instead, before the seam's
+/// rules run, and this test reddens. The served path is `root_dispatch.rs`'s.
 #[test]
-fn the_login_root_clash_is_refused() {
+fn the_login_root_neighbour_is_no_longer_refused() {
     let (code, stderr) = refuse_with(&format!(
         "[Network]\nport = 9002\n\n[LoginService]\nLocalServiceModule = {PIN_MODULE}\n\n[UserProfilesService]\nEnabled = true\n"
     ));
     assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
     assert!(
-        stderr.contains(
-            "ferroan-robust: LoginService and UserProfilesService both serve the root path"
-        ),
-        "the refusal main wrote: {stderr}"
+        !stderr.contains("both serve the root path"),
+        "the root-path refusal came back: {stderr}"
+    );
+    assert!(
+        stderr.contains("ferroan-robust: LoginService is missing service specifications"),
+        "the refusal the login seam wrote instead: {stderr}"
     );
 }
 
@@ -220,20 +236,12 @@ fn the_login_section_without_a_module_is_refused() {
     );
 }
 
-/// Q34f: `[UserProfilesService]` and `[GridInfoService]` both serve the root
-/// path. The pin's one server answers it by content type
-/// (`BaseHttpServer.cs` 659-680) and serves the two there together; this
-/// build's per-service routers cannot merge two root routes, so the start
-/// refuses the pair, naming it, before any bind or database open.
-#[test]
-fn the_profiles_and_grid_info_root_pair_is_refused() {
-    let (code, stderr) = refuse_with(
-        "[Network]\nport = 9003\n\n[UserProfilesService]\nEnabled = true\n\n\
-         [GridInfoService]\nlogin = http://127.0.0.1:9/\n",
-    );
-    assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
-    assert!(
-        stderr.contains("UserProfilesService and GridInfoService both serve the root path"),
-        "the refusal main wrote: {stderr}"
-    );
-}
+// The other half of D-Q34f's divergence - `[UserProfilesService]` beside
+// `[GridInfoService]` - has no test here, and the reason is the shape of
+// this file. Its ini for the pair refuses one rule earlier, at the profiles
+// section's own `LocalServiceModule`, so the root-path refusal the test
+// would name never gets a turn to speak: reinstating it leaves this file
+// green. A gate test that a mutation cannot redden is worse than no test, so
+// the pair's witness is `root_dispatch.rs`, which selects all three sections
+// over one listener and one process and reddens the moment either refusal
+// comes back, because the child then exits before its listener opens.

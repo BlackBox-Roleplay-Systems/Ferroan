@@ -87,8 +87,11 @@
 //! port the gatekeeper surface and replay against this fixture. The replay
 //! that runs today is
 //! `crates/ferroan-robust/tests/hg_baseline.rs`: `/helo` and grid info —
-//! the surfaces P0.12 and Q29e put in Ferroan — against `status_router`,
-//! from each grid's `ini` projection.
+//! the surfaces P0.12 and Q29e put in Ferroan — against the mount
+//! `ferroan-robust` serves, `mount_root_and_status`: the merged root
+//! dispatch beside `status_router`, since `/` has one owner and
+//! `status_router` mounts no route for it, from each grid's `ini`
+//! projection.
 //!
 //! Every read is bounded before it allocates: one probe reply stops at
 //! `live.hg-reply-bytes`, one `regions` dump at `live.hg-dump-bytes`, the
@@ -1253,14 +1256,16 @@ fn sample_rss(samples: &[(&str, u32)]) -> Result<(u64, Vec<(String, u64)>), Stri
     Ok((total / 1024, rows))
 }
 
-/// The grid's `ini` projection for the replay: the keys `status_router` in
+/// The grid's `ini` projection for the replay: the keys
 /// `crates/ferroan-robust/src/status.rs` reads to serve the recorded
-/// surfaces, with the token ports the recorded replies carry. The C# side's
-/// switches are the `[ServiceList]` entries and the
-/// `[GatekeeperService]`/`[Hypergrid]` sections the run's Robust ini
-/// carries; Ferroan's `/helo` switch is the `[HeloService]` section
-/// (`crates/ferroan-robust/src/status.rs` 344-346, mounted at 459-460), and
-/// the fixture's README carries the mapping.
+/// surfaces — `status_router` for `/helo` and the grid info's simple-stream
+/// forms, `grid_info_root_table` for the root XML-RPC method, the two grid
+/// info readers both behind `grid_info_enabled` — with the token ports the
+/// recorded replies carry. The C# side's switches are the `[ServiceList]`
+/// entries and the `[GatekeeperService]`/`[Hypergrid]` sections the run's
+/// Robust ini carries; Ferroan's `/helo` switch is the `[HeloService]`
+/// section, read by `helo_enabled` and mounted by `status_router`, and the
+/// fixture's README carries the mapping.
 fn grid_ini(grid_name: &str, grid_nick: &str, public_token: u16) -> Value {
     let slash = format!("http://127.0.0.1:{public_token}/");
     let bare = format!("http://127.0.0.1:{public_token}");

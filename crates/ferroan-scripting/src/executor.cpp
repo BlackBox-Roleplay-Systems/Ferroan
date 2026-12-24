@@ -510,8 +510,8 @@ void populate_memory(IEnvironment &, lua_State *);
 // with the rest of the start bindings.
 void register_start_perms(lua_State *L, const char *table);
 
-// Defined below the Q250 grant's trampolines: the two reconciled region-start
-// slots Q475's merge registers after `register_scene` — the frame's binding
+// Defined below the Q250 grant's trampolines: the reconciled region-start
+// slots Q475's merge registers after `register_scene`, three since Q809 — the frame's binding
 // answers a session with the host, the session's own record one without
 // (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
 void register_start_reconciled_controls(lua_State *L);
@@ -2442,6 +2442,21 @@ int32_t ferroan_scene_has_host();
 /// and 0 otherwise; the drive discards it, because the pin's release cannot
 /// fail and the script carries on either way.
 int32_t ferroan_scene_release_listens(int32_t forget);
+/// Ends one script item's permissions at a script reset (Q809's review FIX):
+/// the open question, the grant's two words and any controls taken under it.
+/// `OnScriptReset` (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`) runs
+/// `ReleaseScriptResources(ScriptEnd.Reset)`, whose `CancelPermissionRequests`
+/// (837) ends the question under the `end != ScriptEnd.StateChange` guard at
+/// 829, and then `EndPermissions(ALL_PERMISSIONS, releaseControls: true,
+/// forgetControls: true)` (3472-3502). `ferroan_scene_release_listens` is that
+/// release's listen half, and this is the other two; neither half of the pin's
+/// posts an event. The drive runs it from its reset arm alone — a state change
+/// (704) and a fresh start (703) end nothing — and the part and the item are the
+/// calling drive's own, read on the Rust side from this thread's scene context,
+/// so no pointer crosses the boundary. The answer is 1 when the thread runs no
+/// drive and 0 otherwise; the drive discards it, because the pin's end cannot
+/// fail and the script carries on either way.
+int32_t ferroan_scene_end_permissions();
 }
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
@@ -11397,6 +11412,9 @@ int ran_code(int event) {
     // worn attachments' scripts (PhloxEngine.cs 1871-1911 at Pin10).
     case Luau::LSLEvent::OnDamage: return FERROAN_RAN_ON_DAMAGE;
     case Luau::LSLEvent::FinalDamage: return FERROAN_RAN_FINAL_DAMAGE;
+    // Q809: the granted mask the frame posts to the one script whose
+    // `llRequestPermissions` the granter's viewer answered.
+    case Luau::LSLEvent::RunTimePermissions: return FERROAN_RAN_RUN_TIME_PERMISSIONS;
     // Q372: the completed request the module's pump posted to the prim's
     // scripts reports its own code, the shape the dataserver code took.
     case Luau::LSLEvent::HttpResponse: return FERROAN_RAN_HTTP_RESPONSE;
@@ -12342,9 +12360,11 @@ void register_start_reset(lua_State *L, const char *table) {
 // it on the script thread at startup (Q460, the frame's
 // `simulator_data` module), the first production body on the seam. Q445
 // gives `llReadKeyValue` and its five siblings their production bodies per
-// session (below), and `llRequestUsername` is the one of the four that still
-// faults until its own wiring arrives, the same seam the pin's shim bodies
-// sit behind.
+// session (below), and `llRequestUsername` has left the lane altogether:
+// Q484b (P4.G9.10b) owns the function and registers it as a scene call from
+// `src/bindings/request_username.cpp` (below), whose frame thread body
+// answers it, so every one of the four still registered here carries a
+// production body and none faults for want of one.
 //
 // `llGetNextEmail` is the fourth of them and the second with a production
 // body (Q273a), and it is not a stand-in: the engine declares it
@@ -12460,8 +12480,23 @@ void populate_start(IEnvironment &environment, lua_State *L) {
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
-    register_lane(L, "ll", "llRequestUsername", "RequestUsername");
-    register_lane(L, "llcompat", "llRequestUsername", "RequestUsername");
+    // `llRequestUsername` is not here any more. Q273 (#684) registered the name
+    // as a lane placeholder while the lane had no body for it, so a script
+    // calling one faulted with the lane's message instead of reaching the
+    // engine's builtin; Q484b (P4.G9.10b) owns the function and registers it as
+    // a scene call from `src/bindings/request_username.cpp`, id 48403, whose
+    // frame thread body answers the query key, the 100 ms at
+    // `LSLSystemAPI.cs` 4905 and the account leg. The generated
+    // `register_scene(L, "ll")` above runs before this list, so leaving the
+    // `ll` line here would push the lane entry over the scene one and fault
+    // every call. The `llcompat` line goes with it, and for a wider reason than
+    // that ordering: the engine builds that table out of `lllib` and the eleven
+    // compat-eligible list accessors, `VM/src/lll.cpp` 846-867, 871-884 and
+    // 1055-1058 at secondlife/slua
+    // a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1; this name is in neither, and no
+    // `register_scene` call site passes the table, so a marker naming it would
+    // fill a table nothing reaches - the omission
+    // `the_scene_tables_are_the_tables_the_call_sites_fill` exists to catch.
     register_lane(L, "ll", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
@@ -12741,6 +12776,15 @@ struct HeadEvent {
     // (`new DetectParams[0]`, 6420), so the head carries no array. The entry
     // refuses a head without the full 16 bytes, so the pusher reads them whole.
     const uint8_t *oz_key = nullptr; // 16 bytes
+    // The `run_time_permissions` event's one argument (Q809): the mask the
+    // granted permission carries, the integer the pin's post builds
+    // (`(int)item.PermsMask`, `LSLSystemAPI.cs` 3283, 3319 and 3349 at Pin10)
+    // and the handler's own declaration is `run_time_permissions( integer
+    // perm )` (builtins.txt 1636 at SLua a02d459a). The event's detect array
+    // is the empty one the call builds (`new DetectParams[0]`), so the head
+    // carries no array. A scalar, so unlike the four pointer kinds it needs
+    // no length and no presence test at the boundary.
+    int32_t rtp_mask = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -13386,6 +13430,21 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::LSLEventBit::ObjectRez;
                     kind_event = Luau::LSLEvent::ObjectRez;
                     break;
+                case FERROAN_HEAD_RUN_TIME_PERMISSIONS:
+                    // The mask the frame posted to the one script whose
+                    // request the granter's viewer answered (Q809): the mask
+                    // bit is the engine's own — `LSLEventBit::
+                    // RunTimePermissions`, the bit of `LSLEvent::
+                    // RunTimePermissions` 24 in `LSLBuiltins.h`'s
+                    // `LUAU_LSL_EVENTS`, which `lslEventBit` holds for any
+                    // index 1 to 64 — and the kind rides `kind_event` for the
+                    // reason the link message's case above records. A state
+                    // with no `run_time_permissions` handler takes the drop
+                    // below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::RunTimePermissions;
+                    kind_event = Luau::LSLEvent::RunTimePermissions;
+                    break;
                 default:
                     break;
                 }
@@ -13475,6 +13534,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_start_change,
                                               head_changed ? static_cast<void *>(&head.change)
                                                            : static_cast<void *>(&session.change));
+        } else if (event == Luau::LSLEvent::RunTimePermissions) {
+            // The granted mask (Q809): the head the drive was handed carries
+            // it, the one integer the pin's post builds
+            // (`(int)item.PermsMask`, `LSLSystemAPI.cs` 3283 and 3319 at Pin10).
+            // The push is the changed's: one LSL integer.
+            result = script->callEventHandler(event, push_start_change, &head.rtp_mask);
         } else if (event == Luau::LSLEvent::OnRez) {
             // The rez's on_rez (Q450b): the handler reads the one integer
             // the pin posts with it — the request's `StartParam`
@@ -13619,6 +13684,22 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // gave.
             ferroan_scene_release_listens(0);
             session.record.active_listens = 0;
+            // OnScriptReset also ends the script's permissions
+            // (LSLSystemAPI.cs 691-697 at Pin10 7dbaf74dd6): the release's
+            // CancelPermissionRequests (837, under the end != StateChange guard
+            // at 829) drops the question the item left open against its
+            // granter's viewer, and EndPermissions(ALL_PERMISSIONS,
+            // releaseControls: true, forgetControls: true) (3472-3502) lets go
+            // of the controls taken under the grant and zeroes its two words, so
+            // the fresh state's llGetPermissions reads 0. Both halves are frame
+            // state under D39 and both are reached the way the release above is
+            // — a call the frame answers on its own thread before this drive's
+            // next slice runs — and neither posts an event, as the pin's post
+            // none. This arm only: the state change below releases the listens
+            // and ends nothing, which is the pin's guard at 829 and its
+            // OnStateChange (704), and a fresh start removes the listens alone
+            // (703). Q809's review FIX.
+            ferroan_scene_end_permissions();
             session.record.reset = true;
             // The reset reloaded the default state, which zeroes the sleep
             // (Script.cpp loadDefaultState): no host sleep stands, and the
@@ -14925,11 +15006,15 @@ void register_start_perms(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The two reconciled region-start slots (Q475's merge round, the decision
+// The reconciled region-start slots (Q475's merge round, the decision
 // docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md
 // records): `ll.TakeControls` and `ll.GetPermissionsKey` are the two names
 // Q250's grant above and this row's production binding both answer, and the
-// region start installs both into the one `ll` slot. The wrapper registered
+// region start installs both into the one `ll` slot. Q809 added a third,
+// `ll.GetPermissions`, which reads the same stored item's `PermsMask` the key
+// reads its `PermsGranter` from, so a grant the region writes must be read
+// back from the region and not from the record the start seeded (its wrapper
+// is below the two). The wrapper registered
 // after `register_scene` holds the slot and splits on the host's presence:
 // a session the region frame drives answers from the frame — the binding's
 // scene call, the grant check, the pin's refusal shout and the registration
@@ -14959,11 +15044,33 @@ int ll_start_get_permissions_key_reconciled(lua_State *L) {
     return ll_start_get_permissions_key(L);
 }
 
+// Q809's third reconciled slot. `llGetPermissions` reads the same item's
+// `PermsMask` that `llGetPermissionsKey` reads its `PermsGranter` from
+// (`LSLSystemAPI.cs` 3406-3419 at Pin10, the two bodies side by side), and
+// Q809's `llRequestPermissions` writes both on the stored item when the
+// granter answers, so a session the frame drives must read the mask from the
+// frame too: the region start's own `StartRecord.perms_mask` is seeded when
+// the script starts and nothing refreshes it after a grant lands. The split
+// reads the host's presence and not the environment, and the wrapper is
+// registered in `populate_start` and nowhere else, for the reason the comment
+// above the other two states.
+int ll_start_get_permissions_reconciled(lua_State *L) {
+    if (ferroan_scene_has_host() != 0) {
+        return ll_get_permissions(L);
+    }
+    return ll_start_get_permissions(L);
+}
+
 // The reconciled slots' registration, in the shape `register_start_perms`
-// runs: the `ll` table, the two names, the last registration holding the
-// slot. `populate_start` calls it after `register_scene(L, "ll")`, and the
-// order is the reconciliation: the wrappers take the production bindings'
-// slots, and the bindings stay reachable through them.
+// runs: the `ll` table, the names, the last registration holding the slot.
+// `populate_start` calls it after `register_scene(L, "ll")`, and the order is
+// the reconciliation: the wrappers take the production bindings' slots, and
+// the bindings stay reachable through them. The name says "controls" because
+// that is what Q475 registered here and the decision entry
+// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md)
+// and docs/found/Q475.md both cite it by; Q809 added the third name,
+// `GetPermissions`, to the same three slots and the function keeps the name
+// rather than stale those two citations.
 void register_start_reconciled_controls(lua_State *L) {
     lua_getglobal(L, "ll");
     if (lua_istable(L, -1)) {
@@ -14971,6 +15078,8 @@ void register_start_reconciled_controls(lua_State *L) {
         lua_rawsetfield(L, -2, "TakeControls");
         lua_pushcfunction(L, ll_start_get_permissions_key_reconciled, "GetPermissionsKey");
         lua_rawsetfield(L, -2, "GetPermissionsKey");
+        lua_pushcfunction(L, ll_start_get_permissions_reconciled, "GetPermissions");
+        lua_rawsetfield(L, -2, "GetPermissions");
     }
     lua_pop(L, 1);
 }
@@ -16029,6 +16138,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_hr_body,
                                                 size_t head_hr_body_len,
                                                 const uint8_t *head_oz_key,
+                                                int32_t head_rtp_mask,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -16137,6 +16247,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.hr_body = head_hr_body;
     head.hr_body_len = head_hr_body_len;
     head.oz_key = head_oz_key;
+    head.rtp_mask = head_rtp_mask;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
@@ -16144,7 +16255,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
         head_kind != FERROAN_HEAD_LINKSET_DATA &&
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
-        head_kind != FERROAN_HEAD_OBJECT_REZ) {
+        head_kind != FERROAN_HEAD_OBJECT_REZ &&
+        head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -20274,7 +20386,7 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
 // refuses with the pin's text on DEBUG_CHANNEL while the take-controls bit is
 // missing (3420-3429, ShoutError 658-663) and writes the Control record when
 // the bit is set (3439-3440), llRequestPermissions asks the host for the bit
-// (3324-3403) and revokes take-controls at request time when the granter is
+// (3324-3404) and revokes take-controls at request time when the granter is
 // another agent or the mask lacks the bit (3354-3357), and a zero agent or a
 // zero mask asks nothing (3345-3352, whose lifecycle half is the region's).
 // The host's answer applies as handleScriptAnswer applies it (3301-3322):
@@ -20433,7 +20545,18 @@ int ll_get_owner(lua_State *L) {
 // AutomaticLinkPermission term is the region's linked-prim state; the engine
 // reads the mask the session's grant carries. The push is the LSL integer the
 // memory functions push (see push_memory_int).
-int ll_get_permissions(lua_State *L) {
+//
+// This trampoline carries the `_perm` suffix the session's say, its
+// take-controls and its request-permissions carry
+// (`ll_say_perm`, `ll_take_controls_perm`, `ll_request_permissions_perm`):
+// Q809's production binding for the same name lives in
+// `bindings/get_permissions.cpp` and takes the unsuffixed name in this file's
+// generated include, so the two would be one redefinition without it
+// (docs/found/Q475.md, 18 December 2026). The region start reaches it through
+// `ll_start_get_permissions_reconciled` below, which answers from the frame
+// when the session has a host and from this record when it has none
+// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+int ll_get_permissions_perm(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
         return 0;
@@ -20619,7 +20742,7 @@ void revoke_take_controls(PermsRecord &record) {
     }
 }
 
-// llRequestPermissions (LSLSystemAPI.cs 3324-3403): the engine's half is the
+// llRequestPermissions (LSLSystemAPI.cs 3324-3404): the engine's half is the
 // question. The pin validates the agent, hooks the agent's client and sends
 // the question with the prim's id and the mask asked; the answer path
 // (ferroan_executor_perms_answer) applies what comes back. A zero agent or a
@@ -20629,8 +20752,12 @@ void revoke_take_controls(PermsRecord &record) {
 // to the region wiring row that carries the dialog packet; the recording
 // does not exercise it. A request from another agent, or one without the
 // take-controls bit, revokes that permission at request time (3354-3357),
-// before the question goes out.
-int ll_request_permissions(lua_State *L) {
+// before the question goes out. The session's trampoline carries the `_perm`
+// suffix the session's say and its take-controls carry (`ll_say_perm`,
+// `ll_take_controls_perm`): Q809's production binding takes the unsuffixed
+// name in this file's generated include, and the two would be one
+// redefinition without it (docs/found/Q475.md, 18 December 2026).
+int ll_request_permissions_perm(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
         return 0;
@@ -20711,9 +20838,9 @@ void register_perms(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetRegionTimeDilation");
         lua_pushcfunction(L, ll_get_owner, "GetOwner");
         lua_rawsetfield(L, -2, "GetOwner");
-        lua_pushcfunction(L, ll_get_permissions, "GetPermissions");
+        lua_pushcfunction(L, ll_get_permissions_perm, "GetPermissions");
         lua_rawsetfield(L, -2, "GetPermissions");
-        lua_pushcfunction(L, ll_request_permissions, "RequestPermissions");
+        lua_pushcfunction(L, ll_request_permissions_perm, "RequestPermissions");
         lua_rawsetfield(L, -2, "RequestPermissions");
         lua_pushcfunction(L, ll_take_controls_perm, "TakeControls");
         lua_rawsetfield(L, -2, "TakeControls");

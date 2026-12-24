@@ -482,7 +482,9 @@ mod inventory_pg;
 mod inventory_probe;
 mod inventory_replay;
 mod inventory_service;
+mod inventory_tree;
 mod jolt;
+mod jolt_library;
 mod jolt_native;
 mod licence;
 mod limit_ids;
@@ -750,6 +752,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
        cargo xtask physics-sit generate|verify
+       cargo xtask stand-pose generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -1065,6 +1068,12 @@ fn main() -> ExitCode {
         // pin's own `PhysicsSit` and `PhysicsSitResponse` at Pin10.
         ["physics-sit", "generate"] => access_oracle::run("physics-sit", "PhysicsSitOracle", true),
         ["physics-sit", "verify"] => access_oracle::run("physics-sit", "PhysicsSitOracle", false),
+        // Q199b (P3.79b): the stand pose's evidence, the same shape again — a
+        // TestScene presence seated through the pin's own
+        // `HandleAgentRequestSit` and stood through its `StandUp` at Pin10, with
+        // every figure the pose is computed from read back beside it.
+        ["stand-pose", "generate"] => access_oracle::run("stand-pose", "StandPoseOracle", true),
+        ["stand-pose", "verify"] => access_oracle::run("stand-pose", "StandPoseOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -2007,7 +2016,7 @@ mod tests {
             "       cargo xtask live run edit-linkset grid --physics basicphysics\n",
             "       cargo xtask live run bakes grid --region ferroan\n",
             "       cargo xtask live run bakes grid --physics basicphysics\n",
-            "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
+            "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics|jolt] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run set-appearance grid --region ferroan\n",
             "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",

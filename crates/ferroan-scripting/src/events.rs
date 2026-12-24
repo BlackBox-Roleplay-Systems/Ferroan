@@ -975,6 +975,20 @@ pub enum SessionPost {
     /// detect array is the empty one the delivery carries until the
     /// `llDetectedDamage` row lands the records.
     Damage(DamagePost),
+    /// A `run_time_permissions` event, with the granted mask (Q809's channel):
+    /// the frame posts it to the one script whose `llRequestPermissions` the
+    /// granter's viewer answered, and to the script of a request the pin's own
+    /// lifecycle branches end (`LSLSystemAPI.cs` 3281-3283 for the implicit
+    /// grant, 3318-3320 for the answer, 3345-3352 for the zero agent and zero
+    /// mask and 3362-3369 for the absent granter, each
+    /// `PostScriptEvent(m_itemID, new EventParams("run_time_permissions", new
+    /// object[] { … }, new DetectParams[0]))`). The mask is the integer the
+    /// post builds — `(int)item.PermsMask` on the three grant paths and the
+    /// literal `0` on the two lifecycle ones — and the detect array is the
+    /// empty one the pin's call builds. A script whose state has no
+    /// `run_time_permissions()` handler drops the event at delivery, as the
+    /// pin's `FindEventHandler` does.
+    RunTimePermissions(i32),
 }
 
 impl SessionPost {
@@ -1002,7 +1016,8 @@ impl SessionPost {
             | Self::HttpResponse(_)
             | Self::LinksetData(_)
             | Self::ObjectRez(_)
-            | Self::Damage(_) => Posted::Ordinary,
+            | Self::Damage(_)
+            | Self::RunTimePermissions(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -1043,6 +1058,8 @@ enum PostPayload {
     ObjectRez([u8; 16]),
     /// A damage event's kind, count and handoff (Q474).
     Damage(DamagePost),
+    /// A `run_time_permissions` event's granted mask (Q809).
+    RunTimePermissions(i32),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -1075,6 +1092,8 @@ pub enum PostRef<'a> {
     ObjectRez(&'a [u8; 16]),
     /// A damage event, with its kind, count and handoff (Q474).
     Damage(&'a DamagePost),
+    /// A `run_time_permissions` event, with its granted mask (Q809).
+    RunTimePermissions(&'a i32),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -1140,6 +1159,9 @@ impl PostedQueue {
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
+            Some(Some(PostPayload::RunTimePermissions(mask))) => {
+                Some(PostRef::RunTimePermissions(mask))
+            }
             None => None,
         }
     }
@@ -1180,6 +1202,7 @@ impl PostedQueue {
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
+            SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
         };
         self.payloads.push_back(payload);
         true
@@ -1203,6 +1226,9 @@ impl PostedQueue {
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
+            Some(PostPayload::RunTimePermissions(mask)) => {
+                Some(SessionPost::RunTimePermissions(mask))
+            }
         }
     }
 
@@ -1301,6 +1327,7 @@ impl PostedQueue {
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),
+            Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
         })
     }
 }
@@ -1814,28 +1841,39 @@ mod tests {
             recorded_body("deadline-first"),
             &mut matched,
         );
-        let async_scripts: Vec<&str> = parts
-            .iter()
-            .filter(|(name, _)| name.starts_with("async-"))
-            .map(|(_, body)| body.as_str())
-            .collect();
+        // The `async-cap` section is not replayed here any more. Q484b
+        // (P4.G9.10b) moved `llRequestUsername` off the lane's placeholder and
+        // onto the scene route, whose body the frame thread answers and whose
+        // prim-wide delivery a lane worker cannot reach (D-Q370), so the eight
+        // recorded scripts — the pin's own bytes, hashed above — need a real
+        // frame. The section is replayed against one in
+        // `crates/ferroan-scene/src/frame/tests/name_requests_async_cap_replay.rs`,
+        // which compares these same lines unchanged. This test keeps the three
+        // sections that need no frame and classifies the moved ones, so the
+        // coverage check below still proves nothing unclassified is left.
         assert_eq!(
-            async_scripts.len(),
+            parts
+                .iter()
+                .filter(|(name, _)| name.starts_with("async-"))
+                .count(),
             8,
-            "the recording's eight async scripts"
+            "the recording's eight async scripts, which the frame replay owns"
         );
-        replay_async_cap(&section_lines("async-cap"), &async_scripts, &mut matched);
+        let moved: &[String] = &service_call_lane_moved_to_the_frame();
 
         // What stays pending Q273, by its recorded line: the pin's parked call names
         // `iwGetAgentData`, which the engine cannot compile, so the stand-in's call is
         // `llRequestSimulatorData` and this line is not reproduced. Every other line is matched.
         let pending: &[&str] = SERVICE_CALL_LANE_PENDING;
 
-        // Coverage: every recorded observation is matched by the Rust lane or pending
-        // Q273, once each, and nothing else is claimed.
+        // Coverage: every recorded observation is matched by the Rust lane, pending
+        // Q273, or moved to the frame replay, once each, and nothing else is claimed.
         let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for line in pending {
             *want.entry(*line).or_default() += 1;
+        }
+        for line in moved {
+            *want.entry(line.as_str()).or_default() += 1;
         }
         for line in &matched {
             *want.entry(line.as_str()).or_default() += 1;
@@ -1851,7 +1889,36 @@ mod tests {
         );
         // The matched lines are exactly the recording's, once each: a replay that
         // matched a line twice or invented one fails here.
-        assert_eq!(matched.len(), recorded.len() - pending.len());
+        assert_eq!(
+            matched.len(),
+            recorded.len() - pending.len() - moved.len(),
+            "the three sections this test replays cover every recorded line but the \
+             pending one and the moved section"
+        );
+    }
+
+    /// The `async-cap` section's recorded lines, moved out of this test by Q484b
+    /// (P4.G9.10b) to the frame replay named above, which compares them
+    /// unchanged. They are listed rather than derived from the recording so that
+    /// a regenerated `service.txt` reddens here until both sides are read: the
+    /// section's whole subject is six places in flight and two behind them, and
+    /// a recording that stopped carrying those numbers would have to say so.
+    fn service_call_lane_moved_to_the_frame() -> Vec<String> {
+        let mut moved = vec![
+            "async-cap|workers 6".to_owned(),
+            "async-cap|queued 2".to_owned(),
+            "async-cap|parked 8".to_owned(),
+            "async-cap|entered 6".to_owned(),
+        ];
+        for index in 0..8 {
+            moved.push(format!("async-cap|ask {index} key"));
+        }
+        for index in 0..8 {
+            moved.push(format!("async-cap|ds {index} Lane User{index}"));
+        }
+        moved.push("async-cap|workers after 0".to_owned());
+        moved.push("async-cap|queued after 0".to_owned());
+        moved
     }
 
     /// The recorded line that stays pending Q273: the pin's parked call names
@@ -2016,6 +2083,21 @@ mod tests {
     /// sink recording only the says — what the async section's own sink did
     /// before it was folded into [`note_sink`] — would let a section pass it
     /// with a session faulted, so the guard is only as good as this pairing.
+    ///
+    /// The call is `llRequestSimulatorData` and not either of the two names
+    /// this test reached for before. Q484b (P4.G9.10b) moved
+    /// `llRequestUsername` to the scene route, where the frame thread answers
+    /// it, so a lane body registered under that name is dead and the session
+    /// faults with the bridge's no-host refusal instead of the body's own
+    /// text. `llReadKeyValue`, taken as the replacement then, is shadowed by
+    /// Q445: admission seats the six key-value names per session whether or
+    /// not the start carries facts, and the session's own seat wins over a
+    /// thread-level registration under the same name — so the body above never
+    /// runs and the wait below times out. `llRequestSimulatorData` sits outside
+    /// the six, is still a lane call, and is the stand-in [`stand_in`] already
+    /// substitutes for `iwGetAgentData`; it is registered at `executor.cpp`
+    /// 12482 on the service lane the pin's `Defer` shim routes it on, and its
+    /// wire carries a key and the integer this call passes.
     #[test]
     fn a_faulting_session_reaches_the_match_guard() {
         use crate::executor::CHANGED_REGION_START;
@@ -2023,10 +2105,10 @@ mod tests {
         let mut thread = ScriptThread::start().expect("the script thread starts");
         thread
             .lane_register(
-                "llRequestUsername",
+                "llRequestSimulatorData",
                 LaneRegistration {
-                    kind: LaneKind::Async,
-                    failure: LaneAnswer::Void,
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
                     body: Arc::new(|_args| {
                         Err(LaneFault {
                             message: "the body is broken".to_owned(),
@@ -2042,7 +2124,7 @@ mod tests {
                 asset(500),
                 b"default {\
                    state_entry() {\
-                       llRequestUsername(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                       llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                    }\
                }",
                 CHANGED_REGION_START,
@@ -2079,23 +2161,6 @@ mod tests {
                 LaneArg::Float(value) => value.to_le_bytes().to_vec(),
             })
             .unwrap_or_default()
-    }
-
-    /// The async lane's name for an agent key, as the recording's `ds i Lane Useri`
-    /// lines name them. The eight keys are the last four bytes of `service.lsl`.
-    fn async_name(key: &[u8]) -> Option<&'static str> {
-        let suffix = key.len().checked_sub(4)?;
-        Some(match &key[suffix..] {
-            b"c270" => "Lane User0",
-            b"d270" => "Lane User1",
-            b"e270" => "Lane User2",
-            b"f270" => "Lane User3",
-            b"a271" => "Lane User4",
-            b"b271" => "Lane User5",
-            b"c271" => "Lane User6",
-            b"d271" => "Lane User7",
-            _ => return None,
-        })
     }
 
     /// The stand-in for a recorded body. The recording's parked call is
@@ -2516,156 +2581,6 @@ mod tests {
             ],
             "the deadline-first transcript"
         );
-        assert_no_faults(&notes);
-        thread.stop().expect("the thread stops");
-    }
-
-    /// The async-cap section: eight `llRequestUsername` calls, each a long syscall
-    /// the lane runs on its drain workers, cap 6. The lane saturates at 6 workers
-    /// with 2 queued and 8 scripts parked; the gate then opens, every call answers
-    /// with its own user's name and a 100 ms delay, and the workers drain.
-    fn replay_async_cap(lines: &[String], async_scripts: &[&str], matched: &mut Vec<String>) {
-        use crate::executor::CHANGED_REGION_START;
-        use crate::lane::{
-            LaneAnswer, LaneEvent, LaneFault, LaneKind, LaneOutcome, LaneRegistration,
-        };
-
-        let mut thread = ScriptThread::start().expect("the script thread starts");
-        let gate = LaneGate::new();
-        let _gate_guard = GateGuard(vec![Arc::clone(&gate)]);
-        let body_gate = Arc::clone(&gate);
-        thread
-            .lane_register(
-                "llRequestUsername",
-                LaneRegistration {
-                    kind: LaneKind::Async,
-                    failure: LaneAnswer::Void,
-                    body: Arc::new(move |args| {
-                        body_gate.run();
-                        let key = arg_text(args);
-                        let name = async_name(&key).ok_or_else(|| LaneFault {
-                            message: "unexpected agent key".to_owned(),
-                        })?;
-                        Ok(LaneOutcome {
-                            value: LaneAnswer::Key(key.clone()),
-                            delay_ms: 100,
-                            event: Some(LaneEvent {
-                                key,
-                                data: name.as_bytes().to_vec(),
-                            }),
-                            email: None,
-                        })
-                    }),
-                },
-            )
-            .expect("the body registers");
-        let notes = Arc::new(Mutex::new(Vec::new()));
-        for (index, script) in async_scripts.iter().enumerate() {
-            // Every session of this section shares one notes vector, and the
-            // sink is the one `lane_note_sink` uses, so a fault here reaches
-            // `assert_no_faults` at the end instead of being discarded.
-            let sink = note_sink(Arc::clone(&notes));
-            let item = uuid::Uuid::from_u128(400 + index as u128);
-            thread
-                .region_start(
-                    item,
-                    asset(item.as_u128()),
-                    script.as_bytes(),
-                    CHANGED_REGION_START,
-                    true,
-                    sink,
-                    test_routing(),
-                    None,
-                )
-                .expect("an async start opens");
-        }
-
-        // The lane saturates: 6 workers, each holding one call at the gate, 2 calls
-        // queued, all 8 scripts parked.
-        lane_poll("the async lane to saturate", || {
-            let stats = thread.lane_stats().expect("the stats read");
-            stats.async_workers == 6
-                && stats.async_queued == 2
-                && stats.parked == 8
-                && gate.enter_count() == 6
-        });
-        let saturated = thread.lane_stats().expect("the stats read");
-        let saturated_entered = gate.enter_count();
-
-        // The gate opens: every queued call runs, every script answers with its own
-        // user's name and the 100 ms sleep the answer carries, and the workers drain.
-        gate.open();
-        lane_poll("the async calls to all answer", || {
-            let notes = notes.lock().expect("lane notes");
-            (0..8).all(|index| {
-                let ask = format!("ask {index} key");
-                let ds = format!("ds {index} Lane User{index}");
-                notes.contains(&ask) && notes.contains(&ds)
-            })
-        });
-        lane_poll("the async workers to drain", || {
-            let stats = thread.lane_stats().expect("the stats read");
-            stats.async_workers == 0 && stats.async_queued == 0
-        });
-        let drained = thread.lane_stats().expect("the stats read");
-        let final_notes = notes.lock().expect("lane notes").clone();
-
-        for line in lines {
-            let (key, value) = split_key_value(line);
-            let observed = value.rsplit(' ').next().unwrap_or(value);
-            match key {
-                "workers" if value == "6" => {
-                    assert_eq!(
-                        value,
-                        saturated.async_workers.to_string(),
-                        "async-cap workers"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "queued" if value == "2" => {
-                    assert_eq!(
-                        value,
-                        saturated.async_queued.to_string(),
-                        "async-cap queued"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "parked" => {
-                    assert_eq!(value, saturated.parked.to_string(), "async-cap parked");
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "entered" => {
-                    assert_eq!(value, saturated_entered.to_string(), "async-cap entered");
-                    matched.push(format!("async-cap|{line}"));
-                }
-                // The recorded line is the say's whole text: `ask i key` and
-                // `ds i Lane Useri` are what the scripts say.
-                "ask" | "ds" => {
-                    assert!(
-                        final_notes.iter().any(|s| *s == line.as_str()),
-                        "async-cap {line}"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "workers" => {
-                    assert_eq!(
-                        observed,
-                        drained.async_workers.to_string(),
-                        "async-cap {line}"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "queued" => {
-                    assert_eq!(
-                        observed,
-                        drained.async_queued.to_string(),
-                        "async-cap {line}"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                other => panic!("unhandled async-cap line: {other}"),
-            }
-        }
         assert_no_faults(&notes);
         thread.stop().expect("the thread stops");
     }
