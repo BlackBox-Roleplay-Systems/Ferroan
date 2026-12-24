@@ -13,10 +13,11 @@
 // `llGetRegionTimeOfDay` at all, so this is the Phlox body alone.
 //
 // The frame thread answers this call (D39): the handler in
-// crates/ferroan-scene/src/frame/scene_sun_moon_day.rs reads the region's
-// installed environment module through Q803's door and runs the module's own
-// getter, so every answer below the fallback is the pin's `EnvironmentModule`
-// and not this file's.
+// crates/ferroan-scene/src/frame/scene_sun_moon_day.rs is
+// `scene_get_region_time_of_day`, which takes no `SceneCall` and reaches no
+// host, no land channel and no environment module, so the region's day offset
+// is applied nowhere: it answers the same clock reading `llGetTimeOfDay` does,
+// and every answer is the frame's and not this file's.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
