@@ -7023,6 +7023,127 @@ async fn the_parcel_freeze_and_eject_packets_forward() {
     assert!(calls.is_empty(), "the mismatch posted nothing");
 }
 
+/// Three ids that differ from one another and from `ORACLE_FILL_UUID`: the
+/// circuit's own agent and session in the case below, and the target its
+/// packet names.
+const DISTINCT_AGENT: Uuid = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+const DISTINCT_SESSION: Uuid = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+const DISTINCT_TARGET: Uuid = Uuid::from_u128(0x3333_3333_3333_3333_3333_3333_3333_3333);
+
+/// The identity the target-field case gives the circuit: three different ids,
+/// where both C# datagrams carry one fill in every UUID cell.
+fn distinct_expect() -> CircuitExpect {
+    CircuitExpect {
+        agent_id: DISTINCT_AGENT,
+        session_id: DISTINCT_SESSION,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    }
+}
+
+/// The three UUID cells of a `FreezeUser` or `EjectUser` body, read by hand at
+/// the offsets `oracle_fill_body` reads, so a case built here is proved to
+/// reach the arm with three different ids rather than resting on this
+/// repository's encoder and decoder agreeing with each other.
+fn body_uuids(body: &[u8]) -> [Uuid; 3] {
+    assert_eq!(body.len(), 52, "the body is the template's 52 bytes");
+    let mut ids = [DISTINCT_AGENT; 3];
+    for (slot, offset) in ids.iter_mut().zip([0usize, 16, 32]) {
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&body[offset..offset + 16]);
+        *slot = Uuid::from_bytes(bytes);
+    }
+    ids
+}
+
+/// One hand-built datagram through a circuit of its own, and the sink its calls
+/// went to. The body is read by hand before the circuit sees it, and the three
+/// cells must be three different ids: that is the whole of what the case below
+/// adds to the recorded datagrams.
+async fn posts_for_hand_built<M: Msg>(
+    message: &M,
+    expect: &CircuitExpect,
+) -> Arc<Mutex<Vec<SceneCall>>> {
+    let bytes = wire(message, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, expect),
+        "the packet's agent and session are the circuit's"
+    );
+    let ids = body_uuids(&packet.body);
+    assert_eq!(ids, [expect.agent_id, expect.session_id, DISTINCT_TARGET]);
+    assert!(
+        ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+        "the three UUID cells differ"
+    );
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// The field the pin's handlers take from the packet is `Data.TargetID`, and
+/// neither recorded datagram can show it. Both carry one fill in all three of
+/// their UUID cells, `fill_expect` makes the circuit's agent and session that
+/// same fill, and `valid_packet_ids` requires the packet's `AgentID` and
+/// `SessionID` to equal the circuit's before either arm runs — so in every
+/// recorded case the four id-bearing fields hold one value, and a port that
+/// posted the circuit's agent, or the packet's session, as the freeze or the
+/// eject target would pass `the_parcel_freeze_and_eject_packets_forward` byte
+/// for byte. Each packet here names a target that is a third id, and the post
+/// must carry that id. The templated encoder builds them for the same reason
+/// the mismatched-session case above does: the field is Ferroan's own reading
+/// of the template's layout, which the recorded datagrams anchor once.
+#[tokio::test]
+async fn the_parcel_freeze_and_eject_target_is_the_packets_own_id() {
+    let expect = distinct_expect();
+
+    let mut freeze = ferroan_protocol::msgs::FreezeUser::default();
+    freeze.agent_data.agent_id = DISTINCT_AGENT;
+    freeze.agent_data.session_id = DISTINCT_SESSION;
+    freeze.data.target_id = DISTINCT_TARGET;
+    freeze.data.flags = ORACLE_FILL_U32;
+    let seen = posts_for_hand_built(&freeze, &expect).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the freeze packet posts once");
+        match &calls[0] {
+            SceneCall::ParcelFreeze { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(
+                    *target, DISTINCT_TARGET,
+                    "the freeze target is the packet's own TargetID, not the circuit's agent or session"
+                );
+            }
+            other => panic!("expected a parcel freeze post, got {other:?}"),
+        }
+    }
+
+    let mut eject = ferroan_protocol::msgs::EjectUser::default();
+    eject.agent_data.agent_id = DISTINCT_AGENT;
+    eject.agent_data.session_id = DISTINCT_SESSION;
+    eject.data.target_id = DISTINCT_TARGET;
+    eject.data.flags = ORACLE_FILL_U32;
+    let seen = posts_for_hand_built(&eject, &expect).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the eject packet posts once");
+        match &calls[0] {
+            SceneCall::ParcelEject { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(
+                    *target, DISTINCT_TARGET,
+                    "the eject target is the packet's own TargetID, not the circuit's agent or session"
+                );
+            }
+            other => panic!("expected a parcel eject post, got {other:?}"),
+        }
+    }
+}
+
 // ---- Q651: the access and ban list packets ----
 
 /// Q651's two inbound packets forward the way the pin's handlers pass

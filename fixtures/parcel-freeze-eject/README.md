@@ -125,4 +125,8 @@ and a real movement half — `a_frozen_avatar_does_not_move_and_moves_when_the_t
 refusal side, which no recorded case reaches, is one parcel filled to its cap
 by hand in `the_ban_bound_refuses_the_row_past_the_cap_and_leaves_the_move`,
 and `circuit_tests::the_parcel_freeze_and_eject_packets_forward` forwards both
-packets and drops a mismatched session at the generic check.
+packets and drops a mismatched session at the generic check. Neither recorded
+datagram can show which field the target is read from — all three of their UUID
+cells carry one fill, which is also the circuit's agent and session — so
+`circuit_tests::the_parcel_freeze_and_eject_target_is_the_packets_own_id`
+forwards hand-built packets whose target is a third id and reads it back.
