@@ -1044,4 +1044,72 @@ mod tests {
         drop(tx);
         worker.await.expect("the worker ends with the queue");
     }
+
+    /// The worker's second arm where the store could not run, and the one this
+    /// crate had no test for: a store that IS configured and whose pool will not
+    /// open. [`ferroan_db::Pool::open`] runs with `create_if_missing(false)`
+    /// (`crates/ferroan-db/src/connect.rs` 143-151), so a connection naming a
+    /// directory that is not there answers the connect error and creates nothing
+    /// behind the test's back — the operator condition the pin's catch at
+    /// 244-247 exists for, a region store whose file or volume went away under a
+    /// running region.
+    ///
+    /// The arm's whole point is that the script's change still reaches the
+    /// viewers: [`spawn_environment_store_worker`]'s doc (311-316) says a job
+    /// admitted while the pool will not open "still gets the walk" and answers
+    /// `Ok`, because 20952's `WindlightRefresh(0)` runs regardless, and
+    /// `crates/ferroan-region/entries/light-share-push.md` states the same for
+    /// both arms together. Neither is witnessed elsewhere: the crate's other
+    /// worker test configures a store that opens, and this one configures none,
+    /// so answering `Err` before the walk or skipping the walk altogether left
+    /// every test in the crate green — measured, not assumed, by mutating this
+    /// arm's `return walk_only(..)` to `return Ok(())` and running the two
+    /// worker tests. The three assertions below are the arm's only witness.
+    #[tokio::test]
+    async fn the_environment_store_worker_walks_when_the_pool_will_not_open() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-light-share");
+        let store = ObjectStore {
+            // A directory under the temp dir that is never created, so the
+            // connect fails and nothing is written.
+            connection: format!(
+                "Data Source={};Version=3",
+                dir.path().join("no-such-dir").join("store.db").display()
+            ),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let (tx, rx) = tokio::sync::mpsc::channel(ferroan_scene::ENVIRONMENT_STORE_JOBS);
+        let worker = spawn_environment_store_worker(
+            Arc::clone(&frame),
+            caps,
+            Arc::clone(&environment),
+            rx,
+            Some(store),
+        );
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        tx.send(EnvironmentStoreJob {
+            done: Some(done_tx),
+        })
+        .await
+        .unwrap();
+        let outcome = done.await.expect("the worker answers the job");
+        assert!(
+            outcome.is_ok(),
+            "a store that will not open is not a failure the script sees: {outcome:?}"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_none(),
+            "no row could be stored, which is the arm's whole point"
+        );
+        assert_eq!(
+            generic_messages(&feed).len(),
+            1,
+            "20952's refresh reached the seated viewer whatever the store did"
+        );
+        drop(tx);
+        worker.await.expect("the worker ends with the queue");
+    }
 }
