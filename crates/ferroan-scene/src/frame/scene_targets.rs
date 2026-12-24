@@ -143,7 +143,7 @@ impl Scene {
         drop_bound(SCRIPT_TARGETS_PER_SCRIPT, Kind::Hard, cap, cap + 1, route);
     }
 
-    /// The one refusal the walk can make (Q466): a reached waypoint whose target
+    /// The first refusal the walk can make (Q466): a reached waypoint whose target
     /// or whose pose holds a non-finite component, which `post_target` turns away
     /// because the head carries the pair into the engine's vector and rotation
     /// pushes. The bound is zero, so `configured` is 0 and `observed` is the
