@@ -1,4 +1,63 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1–7 and 9–37. The full Halcyon terms are also in
+// licenses/Halcyon.txt.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (llGetTimeOfDay 1915-1919, llGetRegionTimeOfDay 1921-1926,
+//      llGetSunDirection 10157-10168 and the twelve EEP names 19666-19756:
+//      llGetDayLength 19668-19673, llGetDayOffset 19675-19680,
+//      llGetRegionDayLength 19682-19687, llGetRegionDayOffset 19689-19694,
+//      llGetMoonDirection 19696-19701, llGetMoonRotation 19703-19708,
+//      llGetSunRotation 19710-19715, llGetRegionSunDirection 19717-19723,
+//      llGetRegionSunRotation 19725-19731, llGetRegionMoonDirection
+//      19733-19739, llGetRegionMoonRotation 19741-19747 and
+//      llGetRegionLightDir 19749-19756)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: the fifteen bodies keep the pin's order — the module first,
+// then the host, then the parcel map — and its no-module answers, its
+// unnormalised sun angle and its three refusals, with the pin's lines cited at
+// every step. The three things they reach are this repository's other ports
+// and keep their own origins in their own files, so no second origin enters
+// this header: the environment module (Q803's port of EnvironmentModule.cs
+// 987-1132), the part's world position (the stored scene's pose, the pin's
+// GetWorldPosition(), SceneObjectPart.cs 2747-2752) and the epoch read
+// (ferroan_scripting::wallclock's port of Util.cs 1136-1140).
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Q461's sun, moon and day bindings: the fifteen LSL names the day cycle
