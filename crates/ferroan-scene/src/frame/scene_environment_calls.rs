@@ -118,7 +118,10 @@ enum EnvironmentGate {
 /// parses one and unparseable text, the empty string included, answers `None`.
 /// A `null` element is `0`, the CLR's own answer for a null argument. A vector,
 /// a rotation or a nested list throws `InvalidCastException` and answers `None`
-/// with it.
+/// with it. The nested list is the one of the three no script can produce: the
+/// pin's compiler refuses a list literal whose element is a list
+/// (`Compiler/TypesVisitor.cs` 852-853), so that arm is code parity reached only
+/// through the bridge, and the recording set carries no case for it.
 ///
 /// This is *not* [`crate::cast_ray::integer_item`], which Ferroan's particle
 /// casts use and which is the engine's `GetLSLIntegerItem` — a different

@@ -599,6 +599,15 @@ fn get_environment_answers_the_sun_and_moon_in_the_pins_own_order() {
 /// own list-element getter answers them differently — `GetLSLIntegerItem`
 /// (`LSLList.cs` 414-435) returns 0 for any other kind — and the two part company
 /// exactly here, which is why the port carries its own conversion.
+///
+/// The nested list is the one of the three this row's recording **cannot** carry.
+/// The pin's compiler refuses a list literal whose element is a list — "A list can
+/// not contain another list", `TypesVisitor.cs` 852-853, which types every element
+/// expression and so refuses a list-typed variable as readily as a nested literal
+/// — so no script on the pin can put one in, and the oracle set drops the case
+/// (`tools/script-oracle/Sets/Environment.cs`). The arm is therefore code parity
+/// alone, witnessed here and only here, because the bridge hands the frame a
+/// `ListValue::List` that no LSL could have produced.
 #[test]
 fn get_environment_skips_a_parameter_the_conversion_cannot_take() {
     let frame = env_frame(Some(env_parcels()));
