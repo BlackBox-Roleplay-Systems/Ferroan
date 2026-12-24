@@ -1,0 +1,180 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
+//     (the allow add branch 960-993 and the allow remove branch 995-1013 of
+//       ExecDeltaRequests, the flush's allow-and-ban reply 877-884)
+//   Source/OpenSim.Framework/EstateSettings.cs
+//     (EstateUsersCount 319-322, AddEstateUser 324-331, RemoveEstateUser
+//       333-336, RemoveBan 448-452, HasAccess 455-461)
+//   Source/OpenSim.Framework/Constants.cs (MaxEstateAccessIds 37,
+//     EstateAccessLimits 99-107)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The estate allow list delta's frame half (Q619): the allow branch the
+//! region's gate routes here runs against the live estate model — the cap,
+//! `EstateSettings.AddEstateUser`'s own skips, the ban row the add takes away
+//! and the remove — and answers the branch's alert, the flag that queues the
+//! flush's allow-and-ban lists.
+//!
+//! The pin's worker mutates its one live `EstateSettings` object
+//! (`Scene.RegionInfo.EstateSettings`, `EstateManagementModule.cs` 915) and
+//! its idle flush answers with the lists as they stand after the whole batch
+//! ran (877–884). Ferroan's live model is the frame's
+//! [`crate::region_info::EstateInfo`], installed before logins and owned by
+//! the frame thread, exactly as the ban branch's is
+//! ([`super::scene_estate_bans`]); the two branches run in the pin's order —
+//! the allow branch at 960 before the ban branch at 1067 — so one delta
+//! carrying bits 4 and 64 for one target commits the allow entry, then the
+//! ban row and the removal of that entry, and the viewer sees the pair the
+//! flush reads last. The frame's single thread is the serializer the pin's
+//! worker thread is.
+//!
+//! [`Self::estate_access_list_delta`] is the branch, in the pin's order:
+//!
+//! - **Add (bit 4, 960–993).** The cap first —
+//!   `Constants.EstateAccessLimits.AllowedAccess` 500 (`Constants.cs` 101,
+//!   which is `Constants.MaxEstateAccessIds`, 37) against
+//!   `EstateUsersCount()` (`EstateSettings.cs` 319–322) — alerting `Estate
+//!   Allowed users list is full` once per delta where the pin's batch alerts
+//!   once per run (`sentAllowedFull`, 852 and 962–968; the divergence
+//!   docs/found/Q617.md records for the manager cap and docs/found/Q618.md
+//!   for the ban cap) and reporting the refusal under
+//!   [`estate.max-access`](../../../../docs/limits/estate.max-access.md), the
+//!   observed value the count the list would have reached. A refusal commits
+//!   nothing and queues nothing: the `else` at 970–992 holds the whole of the
+//!   branch's work.
+//! - **`AddEstateUser`'s own skips (324–331).** A zero id returns and a
+//!   duplicate is not added again, so neither alerts and the reply still
+//!   queues — the pin's `changed[thisEstateID] = thisSettings` (988) and
+//!   `sendAllowedOrBanList[remote_client] = invoice` (990–991) sit outside
+//!   both tests. There is no "already on the list" sentence on this path,
+//!   which is the ban branch's (1084–1092) and not this one's.
+//! - **The ban row goes with the add (987).** `RemoveBan` (448–452) removes
+//!   *every* row carrying the id, iterating a copy, so the retain form is the
+//!   port and not a shortcut. The handler does not read what it removed and
+//!   sends no alert for a miss, so a target that was not banned leaves the
+//!   ban list untouched and the add commits as usual.
+//! - **Remove (bit 8, 995–1013).** `RemoveEstateUser` (333–336) at 1008, a
+//!   miss silent, then the same two lines: `changed` (1009) and the queued
+//!   reply (1011–1012). No cap, no alert, no target read — the branch is the
+//!   add's minus both.
+//! - **The reply (877–884).** The branch answers [`EstateBranchSends::queued`]
+//!   and not the packets: the pin's `sendAllowedOrBanList` is one dictionary
+//!   keyed by the client (845), so the allow branch and the ban branch write
+//!   the same entry for the same delta and the flush sends the pair once,
+//!   reading the live lists after both ran (876). The frame's arm holds that
+//!   one build through
+//!   [`crate::estate::estate_allowed_or_ban_packets`].
+//!
+//! The all-estates fan-out is not this row's: bits 1 and 2 (919–920) make the
+//! same two branches walk `Scene.EstateDataService.GetEstatesByOwner` over
+//! the owner's other estates (972–984, 997–1006), which is Q719's; this
+//! branch runs against this estate alone. Nor is the store swap: the pin's
+//! flush persists the changed settings (871) before it sends, and Ferroan
+//! writes no store row — the estate store's write path is the P2.0e4.w4
+//! row's and the reopen P5.16e's (docs/found/Q619.md records it, as
+//! docs/found/Q618.md records the same for the ban lists and docs/found/
+//! Q617.md for the manager list).
+
+use super::*;
+
+use crate::estate::{
+    ALLOW_FULL_ALERT, ESTATE_ACCESS_LIMIT, EstateAccessListDelta, EstateBranchSends,
+};
+
+impl Scene {
+    /// The allow branch one delta asks the frame to run (Q619), against the
+    /// live [`crate::region_info::EstateInfo`] the region installed at
+    /// startup. The gate has already answered the outer gate (11149), the
+    /// owner drop (816–817) and the loop recheck (927–933); what remains
+    /// reads and writes the model, and the answer is the branch's alert and
+    /// the flag that queues the flush's pair — [`EstateBranchSends`].
+    ///
+    /// The branch reads no permission of the target's, unlike the ban add's
+    /// administrator read (1068), so it needs nothing from the gate's
+    /// permissions side: an estate manager who is not the owner may change
+    /// the allow list, because the owner-only gate (1206–1210) tests only the
+    /// manager bits and the comment at 1202–1205 says so.
+    pub(super) fn estate_access_list_delta(
+        &mut self,
+        delta: &EstateAccessListDelta,
+    ) -> EstateBranchSends {
+        let mut alerts = Vec::new();
+        let mut queued = false;
+        let estate = &mut self.region_info.estate;
+        if delta.add {
+            if estate.allowed.len() >= ESTATE_ACCESS_LIMIT {
+                // 960–970: `EstateUsersCount() >= 500`. The pin's
+                // `sentAllowedFull` deduplicates across a batch; Ferroan
+                // answers one delta, so every full delta alerts — the
+                // divergence docs/found/Q617.md records for the manager cap
+                // and docs/found/Q618.md for the ban cap. The refusal is the
+                // reproduced pin cap's and reports under `estate.max-access`
+                // as the ban cap reports under `estate.max-bans` (AGENTS §6),
+                // the observed value the count the list would have reached.
+                ferroan_diag::refuse(
+                    ferroan_diag::ESTATE_MAX_ACCESS,
+                    ferroan_diag::Kind::Hard,
+                    ESTATE_ACCESS_LIMIT as u64,
+                    (estate.allowed.len() + 1) as u64,
+                    "estate",
+                );
+                alerts.push(ALLOW_FULL_ALERT.to_owned());
+            } else {
+                // `AddEstateUser` (324–331) at 986: the zero id and the
+                // duplicate are both skipped, silently, and the cap needs no
+                // re-read — this branch's structure passed it a moment ago on
+                // the same thread, and the pin's own method re-reads the same
+                // count.
+                if !delta.target.is_nil() && !estate.allowed.contains(&delta.target) {
+                    estate.allowed.push(delta.target);
+                }
+                // `RemoveBan` (448–452) at 987: every row with the id, a miss
+                // and no alert.
+                estate.bans.retain(|ban| ban.banned != delta.target);
+                // 988 and 990–991: the changed settings and the queued reply.
+                // The store swap waits on P2.0e4.w4; the reopen is P5.16e.
+                queued = delta.need_reply;
+            }
+        }
+        if delta.remove {
+            // `RemoveEstateUser` (333–336) at 1008: `List.Remove` takes the
+            // first occurrence and a miss is silent. The add's duplicate rule
+            // keeps at most one, so the first is the only.
+            if let Some(position) = estate.allowed.iter().position(|id| *id == delta.target) {
+                estate.allowed.remove(position);
+            }
+            // 1009 and 1011–1012: the changed settings and the queued reply,
+            // found or not.
+            queued = delta.need_reply;
+        }
+        EstateBranchSends { alerts, queued }
+    }
+}
