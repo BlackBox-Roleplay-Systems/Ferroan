@@ -16,9 +16,20 @@
 //! Counted, from the process's own `/proc/self` and from the crates that hold
 //! the state:
 //!
-//! - **Threads** — `/proc/self/task`, which is where the frame thread, the
-//!   physics worker, the script thread and the stats reporter show up: the four
-//!   a region's start spawns besides the runtime's own.
+//! - **Threads** — `/proc/self/task`, which is where every thread a start
+//!   of this frame puts in the process shows up, and leaves again:
+//!   `ferroan-scene`, the frame thread
+//!   (`crates/ferroan-scene/src/frame/scene_open.rs` 493-509);
+//!   `ferroan-physics`, the Jolt worker
+//!   (`crates/ferroan-scene/src/frame/run.rs` 307); `ferroan-script`
+//!   (`crates/ferroan-scripting/src/thread.rs` 180); `ferroan-sim-sta`, the
+//!   stats reporter, whose `comm` entry the kernel truncates at fifteen
+//!   characters (`crates/ferroan-scene/src/sim_stats.rs` 489); and Jolt's
+//!   job-system pool, `Worker 1` upwards, whose worker count follows the
+//!   machine and not this row. A start that added no thread would leave the
+//!   count level and the assertion below would pass on a count that never
+//!   moved, so `one_start` requires the count to rise over the baseline while
+//!   the frame answers.
 //! - **Open descriptors** — `/proc/self/fd`, which covers the sockets, the log
 //!   file, the store's connections and any temporary file a start left open.
 //! - **Open temporary files** — the descriptors above whose target is under
@@ -228,7 +239,11 @@ impl Shared {
 /// channel the way `serve` does, and asks for the next start the way P5.75c's
 /// remote-admin method and P4.G15.2's `osRegionRestart` will. The last
 /// generation does not ask, and the loop leaves on the shut down that answers.
-async fn one_start(shared: &Shared) -> Result<RegionEnd, String> {
+///
+/// `baseline_threads` is the process's thread count with no region running. It
+/// is a parameter and not a field of `Shared` because it is read once, before
+/// the first start, and never written.
+async fn one_start(shared: &Shared, baseline_threads: usize) -> Result<RegionEnd, String> {
     let (number, udp_port, http_port) = shared.next();
     let last = number >= GENERATIONS;
 
@@ -241,6 +256,19 @@ async fn one_start(shared: &Shared) -> Result<RegionEnd, String> {
         .wait()
         .await
         .expect("the frame answers");
+
+    // The census's own guard, and the reason the round trip above comes first:
+    // a start that put no thread in the process would leave the count level and
+    // the level assertion would pass on a count that never moved. With the
+    // frame answering, the rise is certain, so requiring it costs nothing and
+    // names the generation that stopped adding threads.
+    let live = take().0;
+    assert!(
+        live.threads > baseline_threads,
+        "generation {number}'s frame added no thread: {} against a baseline \
+         of {baseline_threads}, so the census would witness nothing",
+        live.threads
+    );
 
     // The two listeners. The first generation takes an ephemeral port from the
     // kernel and hands it to the next twenty; every generation after binds
@@ -333,9 +361,10 @@ async fn twenty_restarts_leave_no_thread_no_descriptor_no_secret_and_the_same_po
         "the redaction list is not empty before the first start"
     );
 
+    let baseline_threads = baseline.threads;
     let end = region_restart::run_starts(|| {
         let shared = Arc::clone(&driven);
-        async move { one_start(&shared).await }
+        async move { one_start(&shared, baseline_threads).await }
     })
     .await
     .expect("the loop leaves on a shut down");
