@@ -1424,9 +1424,12 @@ fn the_primwide_section_is_the_two_scripts_sharing_one_prim() {
         section.says.len()
     );
     // The listener's event is the pin's synchronous dispatch inside the asker's
-    // call, so it is the section's first line. Ferroan posts the event on the
-    // prim's fan-out after the key is owed, and `the_primwide_order_is_the_pins`
-    // below measures what that leaves.
+    // call, so it is the section's first line. Ferroan owes the key from the call
+    // and the event rides the prim's fan-out, and the listener still hears first:
+    // the script the call parks for its 100 ms is the asker, and the listener is
+    // the one free to run the event it was posted. The whole section, every line
+    // in the recording's order, is asserted by
+    // `the_primwide_prim_says_the_lines_the_recording_carries` below.
     let first = String::from_utf8_lossy(&section.says[0]).to_string();
     assert!(
         first.starts_with("primwide_listen ds "),

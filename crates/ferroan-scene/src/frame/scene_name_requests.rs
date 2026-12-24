@@ -637,14 +637,15 @@ mod tests {
     //! The split's own rules, and TB408.
     //!
     //! These two are the whole of the row's coverage of `name_split`, and the
-    //! gap beside them is deliberate: the `SceneAnswer::Failed` arm at 347-355
-    //! is three lines of straight mapping from the `None` these tests pin, but
-    //! asserting its text needs a `Scene`, and there is no cheap constructor for
-    //! one — the frame's tests build a whole rig. That test is the recording's
-    //! replay, which `docs/found/Q484b.md` raises as the round's open question
-    //! 1 and does not write here, because the brief scoped the replay work to
-    //! Q273's `async-cap` section. What is asserted below is therefore the
-    //! function's output and not the answer the call returns.
+    //! gap beside them is deliberate: the `SceneAnswer::Failed` arm is straight
+    //! mapping from the `None` these tests pin, but its string is mapped by no
+    //! test and should not be. It is Ferroan's own text and not the pin's — the
+    //! pin raising `IndexOutOfRangeException` there — so naming it in an
+    //! assertion would decode the implementation's output as its own expectation.
+    //! The arm is driven through a real `Scene` by the recording's replay in
+    //! `tests/name_requests_scene_replay.rs`, which asserts the variant and not
+    //! the text. What is asserted below is therefore the function's output and
+    //! not the answer the call returns.
 
     use super::*;
 
