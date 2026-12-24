@@ -834,8 +834,10 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q571c | P2.13c: attach (`Client_OnObjectAttach` and `AttachObjectInternal`) | READY after Q571a, Q571b and Q571d |
 | Q571d | P2.13d: detach to ground and to inventory, the appearance write and `tools/attachments-oracle` | READY after Q571a and Q571b |
 | Q571e | P2.13e: rez from inventory, the arrival rez and the appearance rows to the region | READY after Q571a, Q571b, Q571c and Q73 |
-| Q571f | P2.13f: the logout derez, the scene delete and both copy directions | READY after Q571a, Q571b, Q571c and Q571d |
-| Q571g | P2.13g: the harness scenario and the capture compare | READY after Q571c, Q571d, Q571e and Q571f |
+| Q571f | P2.13f: the logout derez, the scene delete and both copy directions | SPLIT into Q571h and Q571i |
+| Q571h | P2.13f1: the logout derez, the scene delete and the worn item back to the inventory | IN PROGRESS (feat/q571h-attachment-save) |
+| Q571i | P2.13f2: the copy at a crossing in both directions, and the bound `region.cross-attachments` | READY after Q571a, Q571b, Q571c, Q571d and Q571h |
+| Q571g | P2.13g: the harness scenario and the capture compare | READY after Q571c, Q571d, Q571e, Q571h and Q571i |
 | Q572 | P5.82: Avatar health and damage | DONE (#631) |
 | Q573 | P3.86: Inertia overrides | DONE (#626) |
 | Q574 | P3.87: Avatar speed overrides | DONE (#663) |
