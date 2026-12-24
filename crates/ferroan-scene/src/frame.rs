@@ -343,6 +343,10 @@ mod scene_bot_identity;
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
 mod scene_estate_bans;
+// Q619: the estate allow list delta's frame half, beside the ban branch's for
+// the same rule and the same reason — the two branches are one worker's
+// 960–993 and 1067–1157 and one delta can carry both.
+mod scene_estate_access;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -9518,34 +9522,57 @@ fn answer(
             let _ = reply.send(scene.environment_region_day_length());
         }
         Request::EstateAccessDelta { agent, send, reply } => {
-            // The pin's worker sends the ban branch's alerts inline (1067
-            // onward, Q618) and the owner-only gate's (1208) before it
-            // reaches the flush, and the flush answers the allow-and-ban
-            // lists (877–884) before the manager list (886–889): the same
-            // order on the viewer's feed. The ban branch runs against the
-            // live estate model in `scene_estate_bans.rs` and answers its
-            // alerts and the two lists; the mirror takes the changed manager
-            // list, so the parcel edits' `IsEstateManagerOrOwner` read sees
-            // the new manager; the pin's single live `EstateSettings` needs
-            // no mirror because every read goes through the one object.
-            let ban = send
+            // The pin's worker sends the allow branch's alert inline (967,
+            // Q619), the ban branch's (1067 onward, Q618) and the owner-only
+            // gate's (1208) before it reaches the flush, and the flush answers
+            // the allow-and-ban lists (877–884) before the manager list
+            // (886–889): the same order on the viewer's feed. The two list
+            // branches run against the live estate model in
+            // `scene_estate_access.rs` and `scene_estate_bans.rs`, in the
+            // pin's order — the allow branch at 960 before the ban branch at
+            // 1067 — and each answers its own alerts and the flag for the
+            // flush's pair. The mirror takes the changed manager list, so the
+            // parcel edits' `IsEstateManagerOrOwner` read sees the new
+            // manager; the pin's single live `EstateSettings` needs no mirror
+            // because every read goes through the one object.
+            let invoice = send.invoice();
+            let mut alerts = Vec::new();
+            let mut queued = false;
+            if let Some(access) = &send.access {
+                let sends = scene.estate_access_list_delta(access);
+                alerts.extend(sends.alerts);
+                queued |= sends.queued;
+            }
+            let bans = send
                 .bans
                 .as_ref()
                 .map(|bans| scene.estate_ban_delta(agent, bans));
-            if let Some(ban) = &ban {
-                for text in &ban.alerts {
-                    scene.send(&agent, AvatarPacket::Alert(text.clone()));
-                }
+            if let Some(bans) = &bans {
+                alerts.extend(bans.alerts.iter().cloned());
+                queued |= bans.queued;
+            }
+            for text in &alerts {
+                scene.send(&agent, AvatarPacket::Alert(text.clone()));
             }
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
             }
-            if let Some(ban) = &ban {
-                for packet in &ban.replies {
-                    scene.send(
-                        &agent,
-                        AvatarPacket::EstateAccessList(Box::new(packet.clone())),
-                    );
+            // The pair the flush sends once per client (845, 877–884), built
+            // here and not in either branch: the second branch changes the
+            // lists the pair reads, and the pin's dictionary entry holds the
+            // client and not the packets. `queued` cannot be true without a
+            // payload, and every payload carries the request's one invoice.
+            if let Some(invoice) = queued.then_some(invoice).flatten() {
+                let estate = &scene.region_info.estate;
+                let packets = crate::estate::estate_allowed_or_ban_packets(
+                    agent,
+                    invoice,
+                    estate.estate_id,
+                    &estate.allowed,
+                    &estate.bans,
+                );
+                for packet in packets {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
             if let Some(list) = send.managers {
@@ -34098,6 +34125,7 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
     mod frame_names_replay;
@@ -57056,6 +57084,7 @@ mod tests {
         let added = Uuid::from_u128(10);
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Estate Managers list is full".to_owned()),
+            access: None,
             managers: Some(crate::estate::EstateManagersReply {
                 invoice,
                 managers: vec![manager, added],
@@ -57126,6 +57155,7 @@ mod tests {
         // answer is read by variant, the way `packet_kinds` reads it.
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
+            access: None,
             managers: None,
             bans: None,
         };

@@ -1839,8 +1839,8 @@ fn estate_access_delta(
         |send| {
             if send.is_drop() {
                 // The pin's drop: the outer gate, the owner drop, or no bit
-                // this region routes (Q618 added the ban bits to the routed
-                // set). No alert, no list, no change.
+                // this region routes — Q618 added the ban bits and Q619 the
+                // allow bits to the routed set. No alert, no list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
