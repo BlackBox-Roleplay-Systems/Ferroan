@@ -129,7 +129,8 @@ serves both the `SELECT` and the cell rendering, so the two cannot drift, and th
 
 `cargo xtask money cross` runs the whole chain and `cargo xtask money cross
 --write` regenerates both recordings; that is the supported route, and it starts
-and removes its own `mysql:8.4` container.
+and removes its own `mysql:8.4` containers, the cross-read's and a fresh one for
+the store's gated tests.
 
 By hand, the oracle takes one optional argument, `verify` (the default) or
 `generate`, and two environment variables:

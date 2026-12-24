@@ -29,9 +29,11 @@
 //! [`MoneyStore::delete_total_sales_table`], `deleteTotalSalesTable` 1222.
 //! `balances`, `transactions`, `userinfo` and `totalsales` are names another
 //! store could equally be using, so pointing these at a shared database is how
-//! one lane's money test erases another's. `cargo xtask money cross` starts the
-//! container these run against, removes it with its volumes, and sets the
-//! variable itself.
+//! one lane's money test erases another's. `cargo xtask money cross` starts a
+//! fresh container for each group of these — the cross-read pair over one, the
+//! rest over another, because the cross-read migrates its container by the time
+//! the rest would run on it — removes them with their volumes, and sets the
+//! variables itself.
 //!
 //! The database must also be one the store has not created before: the revision
 //! fields below are measured on a fresh install, and a second run against a

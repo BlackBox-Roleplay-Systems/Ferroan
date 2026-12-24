@@ -3,11 +3,11 @@
 
 //! `cargo xtask money cross [--write]` (Q38a): the Rust money store and the
 //! pin's own `MySQLMoneyManager` writing and reading one family of rows each,
-//! over a throwaway MySQL container this command owns.
+//! over throwaway MySQL containers this command owns.
 //!
-//! Five legs run in this order and each one's verdict is taken from its exit
+//! Six legs run in this order and each one's verdict is taken from its exit
 //! status, the counts the harness reported, and a scan of **both** child streams
-//! for the phrase the gated tests print when they skip:
+//! for the phrases the gated tests print when they skip:
 //!
 //! 1. `build_plugin_oracle` on [`MONEY_STORE_CROSS`], which prepares the
 //!    reference checkout `docs/REFERENCES.md` pins, checks it out, and builds
@@ -27,8 +27,11 @@
 //!    through the pin's methods and writing `fixtures/money-store/oracle-rows.txt`.
 //! 5. `the_store_reads_what_the_oracle_wrote`, which reads the pin's family back
 //!    through the store and compares it with what leg 4 recorded.
+//! 6. the gated tests legs 3 to 5 do not run, in one `cargo test` child over a
+//!    **second, fresh** container: the revision fields they measure are read on
+//!    a fresh install, and the cross-read's own container is migrated by then.
 //!
-//! The container is removed whether the chain passed or failed. The connection
+//! Both containers are removed whether the chain passed or failed. The connection
 //! string stays in the child environment on legs 3 and 4 and is never printed:
 //! `MySQLMoneyManager.Initialise` 78 puts the whole string, password included,
 //! into the exception it throws when the connection fails, so the oracle scrubs
@@ -47,11 +50,34 @@ use std::process::{Command, ExitCode};
 
 use crate::asset_oracle::{MONEY_STORE_CROSS, build_plugin_oracle, reported_counts};
 
-/// The two tests this chain runs, each by the filter that names exactly one.
-/// `mysql_tests` is a crate-root module of `ferroan-money`, so these are the
-/// whole paths `--exact` needs.
+/// The two cross-read tests this chain runs, each by the filter that names
+/// exactly one. `mysql_tests` is a crate-root module of `ferroan-money`, so
+/// these are the whole paths `--exact` needs.
 const WRITE_TEST: &str = "mysql_tests::the_store_writes_the_family_the_oracle_reads";
 const READ_TEST: &str = "mysql_tests::the_store_reads_what_the_oracle_wrote";
+
+/// The gated tests leg 6 runs, each by the whole path `--exact` needs: the
+/// tests of `crates/ferroan-money/src/mysql_tests.rs` that gate on `gate`
+/// alone and that the cross-read legs do not run. Only the two variables
+/// `gate` reads are set for them; the oracle's acknowledgement and the fixture
+/// folder mean nothing to these tests. They run over a second fresh container
+/// because the revision fields they measure are read on a fresh install, and
+/// legs 3 to 5 migrate the first container's tables on the way.
+const GATED_TESTS: [&str; 8] = [
+    "mysql_tests::initialise_makes_the_four_tables_the_pin_makes",
+    "mysql_tests::a_balance_round_trips_and_the_sentinels_are_the_pins",
+    "mysql_tests::a_withdrawal_past_the_balance_is_refused_and_moves_nothing",
+    "mysql_tests::two_concurrent_withdrawals_from_one_balance_cannot_make_money",
+    "mysql_tests::a_transfer_moves_the_money_and_the_grid_loses_neither_part",
+    "mysql_tests::the_user_table_round_trips_and_an_update_leaves_avatar_and_type_alone",
+    "mysql_tests::the_sales_rebuild_aggregates_what_the_transfers_recorded",
+    "mysql_tests::every_bound_refuses_and_leaves_a_readout",
+];
+
+/// The label of leg 6's fresh container. The name [`crate::groups_mysql::start`]
+/// builds from it carries its own port, which the first container's published
+/// port already holds by the time leg 6 starts, so the two never collide.
+const GATED_LABEL: &str = "money-gated";
 
 /// The committed fixtures the chain reads and writes, relative to the repository
 /// root.
@@ -63,7 +89,7 @@ const FIXTURES: &str = "fixtures/money-store";
 const DONE: &str = "oracle done";
 
 /// The acknowledgement the store's own gated tests need, and the one the
-/// cross-read legs add. `FERROAN_REF` is deliberately **not** set on either:
+/// cross-read legs add. `FERROAN_REF` is deliberately **not** set on any leg:
 /// those tests read `FERROAN_MYSQL_URL`, `FERROAN_MONEY_MYSQL_CROSS`,
 /// `FERROAN_MONEY_ORACLE_CROSS` and `FERROAN_MONEY_FIXTURE_DIR` and nothing
 /// else.
@@ -101,8 +127,9 @@ pub fn cross(write: bool) -> ExitCode {
     code
 }
 
-/// The five legs, in order, each one's failure naming itself and stopping the
-/// chain. The container is dropped by the caller on every path out of here.
+/// The six legs, in order, each one's failure naming itself and stopping the
+/// chain. The cross-read container is dropped by the caller on every path out
+/// of here; leg 6 starts and drops its own fresh container inside.
 fn legs(
     dll: &Path,
     revision: &str,
@@ -133,11 +160,36 @@ fn legs(
     let code = store_leg(&root, &fixtures, container, READ_TEST, false);
     if code != ExitCode::SUCCESS {
         eprintln!("{label}: leg 5, the store's read leg, stopped the chain");
+        return code;
+    }
+    // Leg 6: the gated tests the cross-read does not run, over a second fresh
+    // container. It starts here, after leg 5, so a chain that stops earlier
+    // never pays for the second server.
+    let gated = match crate::groups_mysql::start(GATED_LABEL) {
+        Ok(gated) => gated,
+        Err(error) => {
+            eprintln!("{label}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "{label}: the gated tests run on a fresh MySQL on 127.0.0.1:{} in {}",
+        gated.port(),
+        gated.name()
+    );
+    let code = gated_leg(&root, &gated);
+    // The second container goes whether its leg passed or failed, like the
+    // first: `Container`'s `Drop` runs `docker rm -f -v` on the name this
+    // command chose.
+    drop(gated);
+    if code != ExitCode::SUCCESS {
+        eprintln!("{label}: leg 6, the gated tests, stopped the chain");
     }
     code
 }
 
-/// One of the two `cargo test` legs: one test, `--exact`, over the container.
+/// One of the two cross-read `cargo test` legs: one test, `--exact`, over the
+/// container.
 ///
 /// `write` is honoured on leg 3 alone. Leg 5 passes `false` because the store's
 /// reading of the pin's family is never allowed to replace the recording the pin
@@ -182,7 +234,7 @@ fn store_leg(
     eprint!("{stderr}");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     print!("{stdout}");
-    match verdict_reason(output.status.success(), &stdout, &stderr) {
+    match verdict_reason(output.status.success(), (1, 0), &stdout, &stderr) {
         None => ExitCode::SUCCESS,
         Some(reason) => {
             eprintln!("{label}: {reason} (status {})", output.status);
@@ -254,37 +306,92 @@ fn oracle_leg(
     ExitCode::SUCCESS
 }
 
+/// Leg 6: the gated tests the cross-read legs do not run, over a second
+/// container this leg starts fresh and removes.
+///
+/// One `cargo test` invocation carries every filter, the way
+/// `grid_postgres_cross` runs its further tests. Only the two variables `gate`
+/// reads are set: the fixture folder and the oracle's acknowledgement mean
+/// nothing to these tests, and setting them here would read as if the oracle
+/// had run.
+fn gated_leg(root: &Path, container: &crate::groups_mysql::Container) -> ExitCode {
+    let label = MONEY_STORE_CROSS.label();
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(root)
+        .env(URL_ENV, container.url())
+        .env(CROSS_ENV, "1")
+        // The filters go after `--`: `cargo test` takes one test name of its
+        // own, while libtest takes any number and runs the tests matching any
+        // of them.
+        .args(["test", "-p", "ferroan-money", "--lib", "--"])
+        .args(["--exact", "--nocapture"])
+        .args(GATED_TESTS);
+    println!(
+        "$ cargo test -p ferroan-money --lib -- --exact --nocapture {}",
+        GATED_TESTS.join(" ")
+    );
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("{label}: could not run cargo: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    eprint!("{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    print!("{stdout}");
+    let expected = (GATED_TESTS.len() as u64, 0);
+    match verdict_reason(output.status.success(), expected, &stdout, &stderr) {
+        None => ExitCode::SUCCESS,
+        Some(reason) => {
+            eprintln!("{label}: {reason} (status {})", output.status);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Why a `cargo test` leg is not a pass, or `None` when it is.
 ///
 /// The child's exit status alone is not the verdict, and neither is the count
-/// alone, and neither is a phrase scan of one stream. Both gated tests in
-/// `crates/ferroan-money/src/mysql_tests.rs` print their reason with `eprintln!`
-/// and return `Ok(())` when a gate variable is missing, so a skipped leg reports
-/// one passed test on **stdout** and its reason on **stderr**; scanning stdout
-/// alone for the phrase never sees it, and [`reported_counts`] answers
-/// `Some((1, 0))` for the same leg. Both streams are therefore scanned, which is
-/// what `inventory_replay.rs` does for the same reason, and the count is read
-/// from stdout alone — where the harness prints its `test result:` line — by the
-/// helper the other cross-reads' verdicts use.
+/// alone, and neither is a phrase scan of one stream. Every gated test in
+/// `crates/ferroan-money/src/mysql_tests.rs` prints its reason with `eprintln!`
+/// and returns `Ok(())` when a gate variable is missing, so a skipped leg
+/// reports its tests as passed on **stdout** and its reasons on **stderr**;
+/// scanning stdout alone for the phrase never sees it, and [`reported_counts`]
+/// answers the same count the leg reports when its tests all ran. Both streams
+/// are therefore scanned, which is what `inventory_replay.rs` does for the same
+/// reason, and the count is read from stdout alone — where the harness prints
+/// its `test result:` line — by the helper the other cross-reads' verdicts use.
 ///
-/// The phrase this module scans for is the one `oracle_gate` prints. The module's
-/// older `gate` prints "were not run", which does not contain it; that is the
-/// existing tests' own wording and is left alone, but it means a leg that
-/// skipped through the older gate would pass this scan. It cannot: both tests
-/// here gate on `oracle_gate` and not on `gate`.
-fn verdict_reason(succeeded: bool, stdout: &str, stderr: &str) -> Option<String> {
+/// Both skip phrases are scanned, because the module has two gates and they
+/// word their skips differently: `oracle_gate` ends every reason with
+/// `was not run`, and the older `gate` with `were not run`, which does not
+/// contain it. Legs 3 and 5 dispatch tests that gate on `oracle_gate` and leg 6
+/// the tests that gate on `gate`, so every leg's scan covers both voices; a leg
+/// whose tests all ran prints neither phrase.
+fn verdict_reason(
+    succeeded: bool,
+    expected: (u64, u64),
+    stdout: &str,
+    stderr: &str,
+) -> Option<String> {
     if !succeeded {
-        return Some("the cross-read child failed".to_string());
+        return Some("the child failed".to_string());
     }
     if stdout
         .lines()
         .chain(stderr.lines())
-        .any(|line| line.contains("was not run"))
+        .any(|line| line.contains("was not run") || line.contains("were not run"))
     {
-        return Some("the test was skipped; it printed that it was not run".to_string());
+        return Some("a test was skipped; it printed that it was not run".to_string());
     }
-    if reported_counts(stdout) != Some((1, 0)) {
-        return Some("the test did not run; the harness did not report 1 passed test".to_string());
+    if reported_counts(stdout) != Some(expected) {
+        return Some(format!(
+            "the tests did not all run; the harness did not report {} passed, {} failed",
+            expected.0, expected.1
+        ));
     }
     None
 }
