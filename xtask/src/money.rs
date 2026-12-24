@@ -36,8 +36,11 @@
 //!
 //! `--write` regenerates both fixture files: leg 3 runs with
 //! `FERROAN_MONEY_FIXTURE_WRITE=1` and leg 4 with the oracle's `generate`
-//! action. Leg 5 never overwrites, in either mode, so a divergence between the
-//! store and the pin is reported rather than baked into a committed recording.
+//! action. Leg 5 never writes, in either mode, so a divergence between the store
+//! and the pin is reported rather than baked into a committed recording; an
+//! absent `oracle-rows.txt` fails the leg rather than being filled in from the
+//! store's own reading of the family, which would compare the store against
+//! itself and pass whatever the store did.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -138,8 +141,9 @@ fn legs(
 ///
 /// `write` is honoured on leg 3 alone. Leg 5 passes `false` because the store's
 /// reading of the pin's family is never allowed to replace the recording the pin
-/// wrote: doing so would turn a divergence into a committed file that agrees
-/// with itself.
+/// wrote, nor to author one where there is none: either would turn a divergence
+/// into a committed file that agrees with itself, and leg 5 would then answer the
+/// store's methods with the cells of its own reading rather than with the pin's.
 fn store_leg(
     root: &Path,
     fixtures: &Path,

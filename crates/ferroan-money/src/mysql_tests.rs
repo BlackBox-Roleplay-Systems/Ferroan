@@ -1365,45 +1365,45 @@ const FERROAN_HEADER: &str = "\
 #   userinfo|user|simip|avatar|type|class|serverurl
 ";
 
-/// The header `fixtures/money-store/oracle-rows.txt` carries when this module had
-/// to write it.
-///
-/// The file's writer is `tools/money-store-oracle`, and in `cargo xtask money
-/// cross`'s chain it has always written one by the time
-/// [`the_store_reads_what_the_oracle_wrote`] runs. This header is for the case
-/// where it has not, and it says so rather than claiming a pin run that did not
-/// happen: a recording of what the pin wrote cannot be produced by the store
-/// reading it, whatever the two agree about.
-const ORACLE_HEADER_ABSENT: &str = "\
-# fixtures/money-store/oracle-rows.txt
-# THIS RUN WROTE IT, AND THIS RUN IS NOT THE ONE THAT SHOULD HAVE. The file's
-# writer is tools/money-store-oracle, in the leg `cargo xtask money cross` runs
-# fourth; it was absent, so the_store_reads_what_the_oracle_wrote recorded the
-# Rust store's own reading of the family the pin writes instead. The column
-# order, the '|' and '\\N' conventions, the userinfo.pass omission and the
-# totalsales.UUID omission are the ones that file's header states, and the rows
-# below are not a recording of a pin run.
-# Run `cargo xtask money cross --write` to replace it with the pin's.
-# Pin10 OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
-";
-
 /// One recording: the file, the header this side writes when it writes one, and
 /// whether this run may overwrite one that is already there.
 struct Recording {
     path: std::path::PathBuf,
-    header: &'static str,
+    /// The header to write under, or `None` for a file whose writer is the other
+    /// side. `record` compares one of those and refuses to author it.
+    header: Option<&'static str>,
     overwrite: bool,
 }
 
 /// Write [`Recording`]'s lines under its header, or compare them against the file
-/// that is already there.
+/// that is already there, and answer with the recording's lines.
 ///
-/// The rule is: present, compare and fail on a difference; absent, write. A
-/// difference is a failure and not a note, because the two files are the whole
-/// evidence that the store and the pin's manager agree about the rows.
-fn record(recording: &Recording, lines: &[String]) -> Result<(), StoreError> {
+/// The rule is: present, compare and fail on a difference; absent and given a
+/// header, write; absent and given none, refuse. A difference is a failure and not
+/// a note, because the two files are the whole evidence that the store and the
+/// pin's manager agree about the rows.
+///
+/// Only a recording with a header may be written, and `header` is `None` for the
+/// one the pin's manager writes. An absent recording of that kind is a refusal and
+/// not something to author: the only lines this side has for it are its own
+/// reading of the rows the recording is meant to check, so writing them would
+/// compare the store against itself and pass whatever the store did. The oracle
+/// refuses the same way, in `ReadRecording` in `tools/money-store-oracle/Program.cs`,
+/// which throws when `oracle-rows.txt` is missing and names the command that would
+/// have written it.
+fn record(recording: &Recording, lines: &[String]) -> Result<Vec<String>, StoreError> {
     if recording.overwrite || !recording.path.is_file() {
-        let mut text = String::from(recording.header);
+        let Some(header) = recording.header else {
+            return Err(StoreError::Input(format!(
+                "{} is absent, and its writer is the pin's manager and not this side, \
+                 so there is no recording for this leg to read back: run \
+                 `cargo xtask money cross`, which runs the oracle's leg before this \
+                 one. This side does not author the file from its own reading of \
+                 the rows, because that would compare the store against itself.",
+                file_name(&recording.path)
+            )));
+        };
+        let mut text = String::from(header);
         for line in lines {
             text.push_str(line);
             text.push('\n');
@@ -1415,7 +1415,7 @@ fn record(recording: &Recording, lines: &[String]) -> Result<(), StoreError> {
             file_name(&recording.path),
             lines.len()
         );
-        return Ok(());
+        return Ok(lines.to_vec());
     }
     let recorded = read_recording(&recording.path)?;
     // The comparison is over the four tables' rows and nothing else.
@@ -1440,7 +1440,7 @@ fn record(recording: &Recording, lines: &[String]) -> Result<(), StoreError> {
         lines.len(),
         recorded.len() - rows.len()
     );
-    Ok(())
+    Ok(recorded)
 }
 
 /// Read a recording back: the `#` lines are its header and the blank ones are
@@ -1583,14 +1583,18 @@ async fn the_store_writes_the_family_the_oracle_reads() -> Result<(), StoreError
     );
 
     let lines = family_lines(pool, FAMILY, TRANS_FAMILY).await?;
+    // This is the one recording this side authors: the file is `ferroan-rows.txt`,
+    // whose writer is this test, and the oracle's leg 1 reads it back and fails on
+    // a difference.
     record(
         &Recording {
             path: dir.join("ferroan-rows.txt"),
-            header: FERROAN_HEADER,
+            header: Some(FERROAN_HEADER),
             overwrite: recording_write(),
         },
         &lines,
-    )
+    )?;
+    Ok(())
 }
 
 /// Read the pin's family back through the store and compare it with what the pin
@@ -1602,6 +1606,15 @@ async fn the_store_writes_the_family_the_oracle_reads() -> Result<(), StoreError
 /// the three cells no public method reaches, and each recorded line below is then
 /// answered through `get_balance`, `fetch_transaction` or `fetch_user_info` so the
 /// recording is checked from the public side and not only from the SQL.
+///
+/// An absent `oracle-rows.txt` fails this leg and is not authored by it. The file's
+/// writer is the oracle's leg, which the chain runs before this one, and the only
+/// lines this side has for it are `rows` — the store's own reading of the family
+/// the recording is meant to check — so a run that wrote them and then compared
+/// them would compare the store against itself and pass whatever the store did.
+/// [`record`] answers [`StoreError::Input`] for a recording with no header, which
+/// is what this leg passes; [`a_recording_with_no_header_is_refused_when_absent_and_not_written`]
+/// witnesses that refusal without a database.
 ///
 /// Nothing is deleted. Every row this test reads belongs to [`ORACLE_FAMILY`],
 /// which the oracle's leg 2 deletes before it writes, and [`cleanup`] would take
@@ -1622,37 +1635,24 @@ async fn the_store_reads_what_the_oracle_wrote() -> Result<(), StoreError> {
     let store = store().await?;
 
     let path = dir.join("oracle-rows.txt");
-    let present = path.is_file();
-    let recorded = if present {
-        Some(read_recording(&path)?)
-    } else {
-        None
-    };
 
     // The store's own reading of the same family, over the same column order and
     // the same sort.
     let rows = family_lines(store.mysql()?, ORACLE_FAMILY, ORACLE_TRANS_FAMILY).await?;
-    record(
+    // Never an overwrite, and never a write: the file's writer is the oracle, and
+    // replacing it with the store's reading would bake a divergence into the
+    // recording instead of reporting one. `cargo xtask money cross --write` sets
+    // `FERROAN_MONEY_FIXTURE_WRITE`, which this leg does not read, and the oracle
+    // rewrites the file in the leg before this one. `header: None` is what makes
+    // an absent file an error rather than a file this run authors.
+    let recorded = record(
         &Recording {
             path: path.clone(),
-            header: ORACLE_HEADER_ABSENT,
-            // Never an overwrite: the file's writer is the oracle, and replacing
-            // it with the store's reading would bake a divergence into the
-            // recording instead of reporting one. `cargo xtask money cross
-            // --write` sets `FERROAN_MONEY_FIXTURE_WRITE`, which this leg does
-            // not read, and the oracle rewrites the file in the leg before this
-            // one.
+            header: None,
             overwrite: false,
         },
         &rows,
     )?;
-    if !present {
-        println!(
-            "money-store: {} was absent, so this run wrote it from the store's own \
-             reading and not from a pin run",
-            file_name(&path)
-        );
-    }
 
     let mut balances = 0usize;
     let mut transactions = 0usize;
@@ -1708,9 +1708,7 @@ async fn the_store_reads_what_the_oracle_wrote() -> Result<(), StoreError> {
             _ => sales += 1,
         }
     }
-    let verdicts = recorded
-        .as_ref()
-        .map_or(0, |recorded| recorded.len() - rows_of(recorded).len());
+    let verdicts = recorded.len() - rows_of(&recorded).len();
     println!(
         "money-store: the store answered {balances} balances, {transactions} \
          transactions and {user_infos} userinfo rows from the pin's family, read \
@@ -1723,6 +1721,79 @@ async fn the_store_reads_what_the_oracle_wrote() -> Result<(), StoreError> {
 /// names.
 fn rows_of(lines: &[String]) -> Vec<String> {
     lines.iter().filter(|line| is_row(line)).cloned().collect()
+}
+
+/// A recording with no header is refused when it is absent, and is not written.
+///
+/// [`the_store_reads_what_the_oracle_wrote`] passes `header: None`, so an absent
+/// `oracle-rows.txt` reaches [`record`]'s refusal and not its write branch. Before
+/// that leg refused, it wrote the store's own reading into the file and returned
+/// `Ok`, and the assertions below it then answered the store's public methods with
+/// the cells of the reading it had just written — a comparison of the store against
+/// itself, which passes whatever the store did — while `xtask`'s leg verdict, which
+/// scans for the skip phrase and for one passed test, reported a success.
+///
+/// The second half is the write leg's: [`record`] still writes for a recording it
+/// was given a header for, so a fix that made it never write would fail here too.
+/// This needs no database, so it runs on every `cargo test`.
+#[test]
+fn a_recording_with_no_header_is_refused_when_absent_and_not_written() -> Result<(), StoreError> {
+    let dir = ferroan_testkit::TempDir::new("ferroan-money-absent-recording");
+    let path = dir.path().join("oracle-rows.txt");
+    let lines = [format!(
+        "balances|{ORACLE_FAMILY}000000000001|{BALANCE}|0|0"
+    )];
+    match record(
+        &Recording {
+            path: path.clone(),
+            header: None,
+            overwrite: false,
+        },
+        &lines,
+    ) {
+        Err(StoreError::Input(text)) => assert!(
+            text.contains("oracle-rows.txt"),
+            "the refusal does not name the file it refused: {text}"
+        ),
+        Err(other) => {
+            return Err(StoreError::Input(format!(
+                "the refusal came back as {other} and not as an input error"
+            )));
+        }
+        Ok(recorded) => {
+            return Err(StoreError::Input(format!(
+                "an absent recording with no header was answered Ok with {} lines",
+                recorded.len()
+            )));
+        }
+    }
+    assert!(
+        !path.is_file(),
+        "the refused recording was written anyway: {}",
+        path.display()
+    );
+
+    let written = dir.path().join("ferroan-rows.txt");
+    let recorded = record(
+        &Recording {
+            path: written.clone(),
+            header: Some("# a header this test writes\n"),
+            overwrite: false,
+        },
+        &lines,
+    )?;
+    assert_eq!(
+        recorded,
+        lines.to_vec(),
+        "record answered with what it did not write"
+    );
+    assert!(
+        written.is_file(),
+        "the recording was not written: {}",
+        written.display()
+    );
+    dir.assert_removed();
+    Ok(())
 }
 
 /// The three owned families are UUIDs of thirty-six characters, and no prefix is
