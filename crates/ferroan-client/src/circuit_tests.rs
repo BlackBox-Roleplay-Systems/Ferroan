@@ -1039,6 +1039,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelGodForceOwner { .. }
             | SceneCall::ParcelGodMark { .. }
             | SceneCall::ParcelObjectOwners { .. }
+            | SceneCall::ParcelFreeze { .. }
+            | SceneCall::ParcelEject { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::ObjectDrop(_)
             | SceneCall::MultipleObjectUpdate(_)
@@ -6866,6 +6868,159 @@ async fn the_god_parcel_packets_forward() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 2, "the mark mismatch posted nothing");
+}
+
+// ---- Q658a: the parcel freeze and the eject ----
+
+/// The LLUUID and u32 fills `docs/PROTOCOL.md` 149-171 records for the
+/// libopenmetaverse datagrams, which is what
+/// `fixtures/oracle/packet/{FreezeUser,EjectUser}.bin` carry: every UUID field
+/// reads the same fill and every u32 reads `0x01020304`.
+const ORACLE_FILL_UUID: Uuid = Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+const ORACLE_FILL_U32: u32 = 0x0102_0304;
+
+/// One body read by hand from the template's layout
+/// (`message_template.msg` 3812-3824 and 3830-3842): AgentID, SessionID and
+/// TargetID as three UUIDs in the order the encoder writes them
+/// (`ferroan-protocol/src/lib.rs` 543, `Uuid::as_bytes`), then Flags as a
+/// little-endian u32 — 52 bytes, the datagram's own 62 less its 10-byte header.
+/// Both packets declare the same four fields, so this is what tells the two
+/// posts apart from each other rather than from the decoder.
+fn oracle_fill_body(body: &[u8]) {
+    assert_eq!(body.len(), 52, "the body is the template's 52 bytes");
+    for offset in [0usize, 16, 32] {
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&body[offset..offset + 16]);
+        assert_eq!(
+            Uuid::from_bytes(bytes),
+            ORACLE_FILL_UUID,
+            "the UUID at body byte {offset}"
+        );
+    }
+    let mut flags = [0u8; 4];
+    flags.copy_from_slice(&body[48..52]);
+    assert_eq!(
+        u32::from_le_bytes(flags),
+        ORACLE_FILL_U32,
+        "the flags at body bytes 48..52"
+    );
+}
+
+/// The identity both C# datagrams name: every UUID field of an oracle body
+/// carries the same fill, so the circuit's agent and session are that fill.
+fn fill_expect() -> CircuitExpect {
+    CircuitExpect {
+        agent_id: ORACLE_FILL_UUID,
+        session_id: ORACLE_FILL_UUID,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    }
+}
+
+/// A circuit whose scene records every call it is handed.
+fn recording_state() -> (State, Arc<Mutex<Vec<SceneCall>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    (state, seen)
+}
+
+/// One C# datagram through a circuit of its own, and the sink its calls went
+/// to. The two datagrams cannot share one circuit because both carry the
+/// oracle header's sequence 0 (`docs/PROTOCOL.md` 171), and a reliable packet
+/// whose sequence the circuit has already noted is a replay it drops
+/// (`circuit.rs` 3052-3054) — the second would post nothing and the test would
+/// read that as a missing arm.
+async fn posts_for(name: &str, number: u16) -> Arc<Mutex<Vec<SceneCall>>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet")
+        .join(format!("{name}.bin"));
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(number),
+        "{name} carries the number message_template.msg declares"
+    );
+    assert!(
+        valid_packet_ids(&packet, &fill_expect()),
+        "{name}'s ids match the circuit's"
+    );
+    oracle_fill_body(&packet.body);
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// Q658a's two inbound packets forward the way the pin's handlers pass them
+/// on, read off the C# datagrams `fixtures/oracle/packet/` keeps byte for
+/// byte. `HandleFreezeUser` (LLClientView.cs 8922-8932) and `HandleEjectUser`
+/// (8934-8944) read no id of their own: each invokes the handler with
+/// `c.m_agentId`, `Data.Flags` and `Data.TargetID`, so the circuit's own agent
+/// is what posts and the packet's `AgentID` only has to match it.
+///
+/// The mismatched-session case below is the templated encoder's rather than a
+/// third datagram, because the gate it exercises is Ferroan's own — the
+/// `IdCheck{agent: 0, session: 16}` the template gives both packets, which the
+/// two handlers above rely on before they read `c.m_agentId` — and the C#
+/// datagram passes it.
+#[tokio::test]
+async fn the_parcel_freeze_and_eject_packets_forward() {
+    let seen = posts_for("FreezeUser", 168).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the freeze datagram posts once");
+        match &calls[0] {
+            SceneCall::ParcelFreeze { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(*target, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a parcel freeze post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for("EjectUser", 167).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the eject datagram posts once");
+        match &calls[0] {
+            SceneCall::ParcelEject { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(*target, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a parcel eject post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops it at the generic check before either arm.
+    let (mut state, seen) = recording_state();
+    let mut foreign = ferroan_protocol::msgs::FreezeUser::default();
+    foreign.agent_data.agent_id = ORACLE_FILL_UUID;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.data.target_id = ORACLE_FILL_UUID;
+    foreign.data.flags = ORACLE_FILL_U32;
+    let bytes = wire(&foreign, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &fill_expect()));
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(calls.is_empty(), "the mismatch posted nothing");
 }
 
 // ---- Q651: the access and ban list packets ----

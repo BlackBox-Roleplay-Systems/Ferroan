@@ -712,7 +712,7 @@ impl Scene {
             // 408-419: the last allowed position is inside this parcel, so
             // the walk answers. The pin's `pos is null` leg (412-416) never
             // runs (TB401), and the forced position takes the walk's answer.
-            let pos = self.get_nearest_allowed_position(agent, map);
+            let pos = self.get_nearest_allowed_position(agent, map, None);
             self.force_avatar_to_position(agent, pos);
         } else {
             // 420-423: outside it, the avatar goes back to where it was last
@@ -888,12 +888,21 @@ impl Scene {
     }
 
     /// `Scene.GetNearestAllowedPosition` (6156-6201), the walk the forced
-    /// branch lands on. The pin's `excludeParcel` argument is null on this
-    /// caller (411 calls the one-argument form, 6156-6159), so the walk has
-    /// no exclusion and its `dest != excludeParcel` test (6185) is the
-    /// comparison against null: any parcel under the last allowed position
-    /// answers, and none falls through to the edge.
-    fn get_nearest_allowed_position(&self, agent: Uuid, map: Option<&Heightmap>) -> [f32; 3] {
+    /// branch lands on. `exclude` is the pin's `excludeParcel` argument: the
+    /// local id of a parcel the ranking must not answer, or `None`.
+    ///
+    /// Q653's caller passes `None` — 411 calls the one-argument form, which
+    /// forwards null (6156-6159) — so its `dest != excludeParcel` test (6185)
+    /// is the comparison against null: any parcel under the last allowed
+    /// position answers, and none falls through to the edge. Q658a's eject
+    /// passes the parcel the target stands on (2612), which the ranking skips
+    /// (6233) and the backup test refuses.
+    pub(super) fn get_nearest_allowed_position(
+        &self,
+        agent: Uuid,
+        map: Option<&Heightmap>,
+        exclude: Option<i32>,
+    ) -> [f32; 3] {
         let Some(parcels) = self.parcels.clone() else {
             return self.nearest_region_edge_position(agent, map);
         };
@@ -910,7 +919,8 @@ impl Scene {
         // The centres the ranking reads and the centre leg marches toward,
         // folded once per enforcement over the grid rather than per parcel.
         let centres = self.centre_points(&parcels);
-        let Some(index) = self.get_nearest_allowed_parcel(&parcels, agent, position, &centres)
+        let Some(index) =
+            self.get_nearest_allowed_parcel(&parcels, agent, position, &centres, exclude)
         else {
             // 6196-6200: no allowed parcel, the region edge.
             return self.nearest_region_edge_position(agent, map);
@@ -931,9 +941,20 @@ impl Scene {
             // 6179-6181: at avatar height or ground height.
             return self.position_at_avatar_height_or_ground(agent, map, point[0], point[1]);
         }
-        // 6184-6191: the ultimate backup — a parcel under the last allowed
-        // position (the exclusion is null) answers the position itself.
-        if parcels.at_metres(last[0], last[1]).is_some() {
+        // 6184-6191: the ultimate backup. The pin compares the two
+        // `ILandObject` references (6185), so with no exclusion any parcel
+        // under the last allowed position answers the position itself, and
+        // with one it answers unless the parcel there is the excluded one. A
+        // position under no parcel at all compares null against a non-null
+        // exclusion and answers the position too, which is why the
+        // no-exclusion arm keeps the `is_some()` test and the excluded arm
+        // takes `is_none_or`.
+        let dest = parcels.at_metres(last[0], last[1]);
+        let answers = match exclude {
+            None => dest.is_some(),
+            Some(excluded) => dest.is_none_or(|parcel| parcel.local_id != excluded),
+        };
+        if answers {
             return last;
         }
         self.nearest_region_edge_position(agent, map)
@@ -953,6 +974,7 @@ impl Scene {
         agent: Uuid,
         position: [f32; 3],
         centres: &[[f32; 2]],
+        exclude: Option<i32>,
     ) -> Option<usize> {
         let now = self.ban_now();
         let mut best: Option<(f32, usize)> = None;
@@ -975,6 +997,15 @@ impl Scene {
             // therefore skipped here, the one walk that ranks the vector
             // rather than the grid.
             if parcel.local_id < 1 {
+                continue;
+            }
+            // 6233's first conjunct, which the pin tests before the ban test:
+            // the excluded parcel is not ranked whatever its access list says,
+            // so the parcel an eject's target stands on never answers its own
+            // eject. `exclude` is the parcel's local id, the identity
+            // [`ParcelMap::by_local_id`] ranks on; the pin compares the
+            // `ILandObject` references.
+            if Some(parcel.local_id) == exclude {
                 continue;
             }
             let facts = self.presence_facts(parcel, agent);

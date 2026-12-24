@@ -359,6 +359,16 @@ mod scene_parcel_join;
 // while this file is being split (Q795c); the port of the three pin handlers
 // and their gates is `parcels::ownership`.
 mod scene_parcel_ownership;
+// Q658a's own module, beside the ownership's as the same rule asks: the two
+// parcel posts (freeze and eject) and the frame's apply behind them, while
+// this file is being split (Q795c). The port is of
+// `LandManagementModule.ClientOnParcelFreezeUser`, `OnEndParcelFrozen` and
+// `ClientOnParcelEjectUser`, and the destination walk is Q653's
+// `get_nearest_allowed_position` with the target's parcel excluded. This file
+// carries the `mod` line only: the two posts are `TerrainFrame` methods the
+// region reaches from its own `SceneCall`, so the row adds no request variant
+// and no dispatch arm here.
+mod scene_parcel_freeze_eject;
 // Q528's own module, not a Q795 move: the row adds no banner group to this
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
@@ -34558,6 +34568,7 @@ mod tests {
     mod ossl_info_replay;
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
+    mod parcel_freeze_eject_replay;
     mod parcel_join;
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;

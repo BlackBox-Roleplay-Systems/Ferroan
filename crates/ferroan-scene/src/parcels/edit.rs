@@ -151,6 +151,19 @@ pub mod powers {
     /// (docs/found/Q33e.md), and Q624's oracle records the pin's own
     /// group-member case against it.
     pub const ALLOW_EDIT_LAND: u64 = 8388608;
+    /// `GroupPowers.LandEjectAndFreeze`, bit 32 — the power
+    /// `ClientOnParcelFreezeUser` (LandManagementModule.cs 2565) and
+    /// `ClientOnParcelEjectUser` (2608) ask `CanEditParcelProperties` for. The
+    /// enum is not in the pin's source and the value's provenance is the
+    /// [`ALLOW_EDIT_LAND`] one above: the shipped `UtopiaSkye.OpenMetaverse`
+    /// 1.2.9 assembly, read by reflection on .NET 10. Q658a's oracle records
+    /// the assembly's own value as the fixture's `landEjectAndFreeze`, which
+    /// the replay asserts equal to this constant.
+    ///
+    /// `AllowSetHome` (bit 28) is the other bit the row names and the other
+    /// one still absent: no ported call site asks `CanEditParcelProperties` for
+    /// it, so it stays out until a row needs it.
+    pub const LAND_EJECT_AND_FREEZE: u64 = 4294967296;
 }
 
 /// `AccessList.Ban`. `AccessList.Both` (3) carries it.

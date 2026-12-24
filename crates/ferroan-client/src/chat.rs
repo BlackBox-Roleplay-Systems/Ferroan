@@ -201,7 +201,11 @@ impl RegionChat {
         }
     }
 
-    /// Test hook. Production never freezes an avatar; parcel freeze is not ported.
+    /// Test hook. The seat's chat refusal is not wired to a freeze: Q658a ports
+    /// `ScenePresence.AllowMovement`'s gate on movement (`ScenePresence.cs`
+    /// 2863), and the pin's read of the same flag in `ChatModule.cs` 178 — which
+    /// refuses a frozen avatar's chat — has no Ferroan counterpart yet, so
+    /// nothing in production sets this.
     #[cfg(test)]
     pub(crate) fn freeze(&self, id: Uuid, frozen: bool) {
         let mut seats = self
