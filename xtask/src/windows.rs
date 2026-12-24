@@ -334,17 +334,26 @@ fn compile_standin(source: &Path, cc: &Path, ar: &Path) -> Result<(), String> {
 /// The workspace members, by name, in sorted order.
 fn member_names(root: &Path) -> Result<BTreeSet<String>, String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    // Cargo's stderr is captured rather than nulled: it is where a failed
+    // `cargo metadata` says why, and formatting the failure out of a nullled
+    // pipe reported `cargo metadata failed:` with nothing after it. On success
+    // the bytes go unread, so none of them reach the check's own output.
     let output = Command::new(cargo)
         .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
         .current_dir(root)
-        .stderr(Stdio::null())
         .output()
         .map_err(|error| format!("could not run cargo metadata: {error}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        let reason = String::from_utf8_lossy(&output.stderr);
+        let reason = reason.trim();
+        return Err(if reason.is_empty() {
+            format!(
+                "cargo metadata failed with {status} and said nothing on stderr",
+                status = output.status
+            )
+        } else {
+            format!("cargo metadata failed: {reason}")
+        });
     }
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("cargo metadata gave no JSON: {error}"))?;
@@ -435,10 +444,17 @@ fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, S
     let status = match child.wait() {
         Ok(status) => status,
         Err(error) => {
-            return Err(reap_and_fail(
+            // The kill closes the pipe, so the reader reaches its end; join it
+            // before returning. Dropping the handle instead leaves the task
+            // exiting with a thread still holding a copy of the log, which is
+            // the same shape of leak `reap_and_fail` exists to close on the
+            // process side.
+            let problem = reap_and_fail(
                 &mut child,
                 &format!("could not wait for cargo: {error}"),
-            ));
+            );
+            let _ = worker.join();
+            return Err(problem);
         }
     };
     let checked = worker
@@ -710,9 +726,24 @@ fn split_words(text: &str) -> Vec<String> {
     words
 }
 
-/// The flags that name an output file, in the two families a compiler driver
-/// comes in. Each takes its value attached (`/Foobj`) or as the next argument.
-const OUTPUT_FLAGS: [&str; 4] = ["-o", "/Fo", "/Tc", "/Tp"];
+/// The flags that name an output file, in the spellings a compiler driver comes
+/// in. `cc-rs` 1.11.2 writes the object of an MSVC-family compile as `-Fo` with
+/// the path attached (`command_helpers.rs` 686–688) and of every other family
+/// as `-o` with the path as the next argument (690), so both spellings of both
+/// are here; `/Fo` is the slash form a hand-written build script and the unit
+/// tests below use. Each takes its value attached (`-Foobj`, `/Foobj`) or as the
+/// next argument.
+///
+/// `-Tp` and `/Tc` are not in this list and must not be added to it. `-Tp<src>`
+/// names the C++ *source* a compile reads (`cc-rs` 1.11.2 `lib.rs` 2689–2691),
+/// and `/Tc` names no file at all, so a list that took them as outputs wrote an
+/// empty file over an input: measured against a stand-in built from the source
+/// before this correction, `-c /Tpsrc/a.c` left `src/a.c` at 0 bytes. The unit
+/// test `the_standin_leaves_a_source_intact` holds that, and the coverage the
+/// README claims — the stand-in creates the files a compile names — needs `-Fo`
+/// above, because without it a real MSVC compile of this workspace named an
+/// object and got none.
+const OUTPUT_FLAGS: [&str; 3] = ["-o", "-Fo", "/Fo"];
 
 /// A compile asks for objects. Anything else that names an output, or a link
 /// flag, is refused: this stand-in has nothing to give a linker.
@@ -753,9 +784,16 @@ fn plan_compile(argv: &[String]) -> Plan {
         return Plan::Create(outputs);
     }
     // A compiler driver probes its own family by preprocessing a file and
-    // reading the compiler's macros out of the answer. The stand-in defines no
-    // macro and writes nothing, so the probe gets an empty answer and the
-    // driver keeps the family its target implies instead of stopping the build.
+    // reading the compiler's macros out of the answer, and then asks whether
+    // the driver takes cl-style flags. `cc-rs` 1.11.2 reads the two together
+    // (`tool.rs` 264–285): the stand-in defines no macro, so the `-E` probe at
+    // 320 finds none, and `-?` exits 0, so the driver takes cl-style flags;
+    // that pair selects the MSVC family at 285, which is the family CI's
+    // Windows job compiles for and the reason the command lines carry `-nologo`
+    // and `-MD`. The empty answer alone would not do it: were `-?` to fail, the
+    // same empty answer leaves the driver with nothing to go on and it falls
+    // back to the GNU family taken from the program's name (`tool.rs` 406), and
+    // the compile stops spelling its object `-Fo`.
     if argv.iter().any(|arg| arg == "-E") {
         return Plan::Quiet;
     }
@@ -884,6 +922,23 @@ mod tests {
                 "obj/d.obj",
                 "src/d.cpp",
             ],
+            // The two spellings `cc-rs` 1.11.2 emits for this target: the
+            // object of an MSVC-family compile as `-Fo` with the path attached
+            // (`command_helpers.rs` 686–688), after `-nologo` and the CRT flag
+            // (`lib.rs` 2990–3006), and the same flag with the path as the next
+            // argument. A command of the first shape returned `Create` with no
+            // paths while this list held `/Fo` and not `-Fo`, so the run passed
+            // and named no object.
+            vec![
+                "-nologo",
+                "-MD",
+                "-O2",
+                "-Iinc",
+                "-Foobj/e.obj",
+                "-c",
+                "src/e.c",
+            ],
+            vec!["-nologo", "-MD", "-Fo", "obj/f.obj", "-c", "src/f.c"],
         ] {
             let output = fixture.invoke(CC_NAME, &args);
             assert!(
@@ -897,6 +952,8 @@ mod tests {
         assert!(fixture.exists("obj/b.obj"));
         assert!(fixture.exists("obj/c.o"));
         assert!(fixture.exists("obj/d.obj"));
+        assert!(fixture.exists("obj/e.obj"));
+        assert!(fixture.exists("obj/f.obj"));
     }
 
     #[test]
@@ -905,6 +962,68 @@ mod tests {
         let output = fixture.invoke(CC_NAME, &["/c", "/Fo", "objs/", "src/a.cpp"]);
         assert!(output.status.success());
         assert!(fixture.dir.path().join("objs").is_dir());
+    }
+
+    /// `-Tp<src>` names the C++ *source* a compile reads and `/Tc` names no file
+    /// at all, so neither may be read as an output: a stand-in that took them as
+    /// one wrote an empty file over the input. Measured against a stand-in built
+    /// from the source before the correction, `-c /Tpsrc/a.c` left `src/a.c` at
+    /// 0 bytes and `-c /Tc src/a.c` did the same by taking the source as the
+    /// value of a flag it read as empty. The four shapes below are the ones
+    /// `cc-rs` 1.11.2 produces for a `.cc` source under the MSVC family
+    /// (`lib.rs` 2689–2691) and the slash spellings a build script may write by
+    /// hand.
+    #[test]
+    fn the_standin_leaves_a_source_intact() {
+        let fixture = Fixture::new();
+        let body = b"int f(void){return 1;}\n";
+        for (name, object, args) in [
+            (
+                "g.cc",
+                "obj/g.obj",
+                vec!["-nologo", "-MD", "-Foobj/g.obj", "-c", "-Tpsrc/g.cc"],
+            ),
+            (
+                "h.cpp",
+                "obj/h.obj",
+                vec!["-nologo", "-MD", "-Foobj/h.obj", "-c", "/Tpsrc/h.cpp"],
+            ),
+            (
+                "i.c",
+                "obj/i.obj",
+                vec!["-nologo", "-MD", "-Foobj/i.obj", "-c", "/Tc", "src/i.c"],
+            ),
+            (
+                "j.cpp",
+                "obj/j.obj",
+                vec!["-nologo", "-MD", "-Fo", "obj/j.obj", "-c", "/Tp", "src/j.cpp"],
+            ),
+        ] {
+            let source = fixture.dir.path().join("src").join(name);
+            fs::create_dir_all(source.parent().expect("the source has a folder"))
+                .expect("create the source folder");
+            fs::write(&source, body).expect("write the source");
+            let output = fixture.invoke(CC_NAME, &args);
+            assert!(
+                output.status.success(),
+                "{} refused: {}",
+                CC_NAME,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let held = fs::read(&source).expect("read the source back");
+            assert_eq!(
+                held, body,
+                "{} wrote over the source it was given: {}",
+                CC_NAME,
+                args.join(" ")
+            );
+            assert!(
+                fixture.exists(object),
+                "{} named no object for: {}",
+                CC_NAME,
+                args.join(" ")
+            );
+        }
     }
 
     #[test]
@@ -960,6 +1079,11 @@ mod tests {
         }
     }
 
+    /// The two probes `cc-rs` 1.11.2 reads together to settle the compiler
+    /// family (`tool.rs` 264–285): `-E` over its probe source, which must exit 0
+    /// with nothing on stdout, and `-?`, which must exit 0. The pair is what
+    /// selects the MSVC family; an empty `-E` answer on its own would leave the
+    /// driver to fall back to GNU from the program's name (`tool.rs` 406).
     #[test]
     fn the_standin_answers_a_probe_without_writing() {
         let fixture = Fixture::new();
