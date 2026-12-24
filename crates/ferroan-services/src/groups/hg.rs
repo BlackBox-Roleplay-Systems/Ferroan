@@ -927,7 +927,7 @@ impl HgGroupsService {
     /// and that is the pin's shape — the invite is a proxy membership the
     /// origin grid already made, and the ban list is this grid's own.
     ///
-    /// `StoreMessage`'s answer is ignored (336), as the pin's is; a throw from
+    /// `StoreMessage`'s answer is ignored (334), as the pin's is; a throw from
     /// it propagates to the connector's `catch`.
     async fn invite_to_group(
         &self,
@@ -1474,8 +1474,8 @@ async fn handle_add_notice(service: &Arc<HgGroupsService>, request: &FieldMap) -
     ) {
         return Ok(http::null_result("Bad network data"));
     }
-    // `bool.Parse` (373): "true" or "false" ignoring case and surrounding
-    // whitespace, and a throw on anything else.
+    // `bool.Parse` (373), read through `csharp_bool`: "true" or "false" in any
+    // case, trimmed of NUL and every whitespace character at both ends.
     let has_attachment = csharp_bool(&text(request, "HasAttachment"))?;
 
     let attachment_type = match request.get("AttachmentType") {
@@ -1963,26 +1963,30 @@ fn id_field(field: &Field) -> Result<Uuid, HgError> {
     })
 }
 
-/// `bool.Parse` (connector 373).
+/// `bool.Parse(request["HasAttachment"].ToString())` (connector 373), over
+/// [`crate::dotnet::parse_bool`] — the rule this module's local connector
+/// already reads the same call with (`http.rs` 1139, whose own doc names the
+/// six `bool.Parse` sites). The two `Parse` calls do not share an edge rule:
+/// `bool.Parse` trims NUL and every whitespace character from both ends in any
+/// interleaving, so `"\0True"` and `"True \0"` answer `true` and U+00A0
+/// padding answers nothing, where `str::trim` plus `to_lowercase` did the
+/// reverse on both.
 fn csharp_bool(value: &str) -> Result<bool, HgError> {
-    match value.trim().to_lowercase().as_str() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(HgError::Parse),
-    }
+    crate::dotnet::parse_bool(value).ok_or(HgError::Parse)
 }
 
-/// `byte.Parse` (connector 379): 0-255, and a throw past it.
+/// `byte.Parse(request["AttachmentType"].ToString())` (connector 379), over
+/// [`crate::dotnet::parse_u8`], the same rule `http.rs` 1167 reads this field
+/// with: 0-255 and a throw past it, over the *integer* edges — a trailing NUL
+/// answers and a leading one does not, and only the six integer whitespace
+/// characters trim at either end.
 fn csharp_u8(field: &Field) -> Result<u8, HgError> {
-    http::form_text(field)
-        .trim()
-        .parse::<u8>()
-        .map_err(|_| HgError::Parse)
+    crate::dotnet::parse_u8(&http::form_text(field)).ok_or(HgError::Parse)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::same_location;
+    use super::{Field, csharp_bool, csharp_u8, same_location};
 
     /// One case rule over one comparison. `SameLocation` (`HGGroupsService.cs`
     /// 66-67) is `string.Equals((a ?? "").TrimEnd('/'), (b ?? "").TrimEnd('/'),
@@ -1993,8 +1997,10 @@ mod tests {
     ///
     /// The `pin` column is what a scratch probe measured under .NET 10.0.15 (SDK
     /// 10.0.114) running 66-67's own expression over twenty location pairs;
-    /// [the found record](../../../../docs/found/Q37f1.md) carries the table and
-    /// why the comparer is not reproduced. The port answers as the comparer does
+    /// [the found record](../../../../docs/found/Q37f1.md) carries the table, and
+    /// [D-Q37f1](../../../../docs/decisions/D-Q37f1-the-group-location-pair-folds-ascii-where-the-pin-reads-ordinal-ignore-case.md)
+    /// is the entry that keeps the fold and records why the comparer is not
+    /// reproduced. The port answers as the comparer does
     /// on twelve of the twenty and is narrower on the other eight, which are the
     /// pairs whose two hosts differ only in the case of a non-ASCII letter. The
     /// loop asserts the port's own answer per row and the direction across all
@@ -2105,5 +2111,35 @@ mod tests {
                 "{a:?} vs {b:?} is accepted here where the pin refuses it"
             );
         }
+    }
+
+    /// The two `Parse` calls the hypergrid notice handler makes (connector 373
+    /// and 379) take .NET's own edge rules and not `str::trim`'s. The local
+    /// connector reads the same two calls over the same two helpers
+    /// (`http.rs` 1139 and 1167), so the two connectors must not part over one
+    /// field. Every face below is one `crate::dotnet` doc's probed answer under
+    /// .NET 10.0.15: a boolean trims NUL and whitespace from both ends in any
+    /// interleaving, and a byte takes the integer edges, where a trailing NUL
+    /// answers and a leading one does not.
+    #[test]
+    fn the_notice_two_parses_take_the_pins_two_edge_rules() {
+        // `bool.Parse`: NUL and whitespace at both ends, in any interleaving.
+        assert_eq!(csharp_bool("\0True").ok(), Some(true));
+        assert_eq!(csharp_bool("True \0").ok(), Some(true));
+        assert_eq!(csharp_bool("\u{a0}False\u{a0}").ok(), Some(false));
+        // A control that is neither, an interior separator, and no word at all.
+        assert_eq!(csharp_bool("False\u{1}").ok(), None);
+        assert_eq!(csharp_bool("True False").ok(), None);
+        assert_eq!(csharp_bool("").ok(), None);
+
+        // `byte.Parse`: the integer edges, so the NUL answers at one end only.
+        let field = |value: &str| Field::Str(value.to_string());
+        assert_eq!(csharp_u8(&field("7\0")).ok(), Some(7));
+        assert_eq!(csharp_u8(&field(" 7 ")).ok(), Some(7));
+        assert_eq!(csharp_u8(&field("-0")).ok(), Some(0));
+        assert_eq!(csharp_u8(&field("\0\x37")).ok(), None);
+        assert_eq!(csharp_u8(&field("7\0 ")).ok(), None);
+        assert_eq!(csharp_u8(&field("\u{a0}7")).ok(), None);
+        assert_eq!(csharp_u8(&field("256")).ok(), None);
     }
 }
