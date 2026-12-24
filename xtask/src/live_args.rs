@@ -58,6 +58,27 @@ pub(crate) struct RunSpec {
 }
 
 impl RunSpec {
+    /// The service list `live up grid --region ferroan --rust login` serves
+    /// (Q815), as a spec `rust_service_union` can read.
+    ///
+    /// The persistent grid is not a registered scenario and never reaches
+    /// `enforce_flags`, so its scenario is empty; the union reads only
+    /// `rust_services`. Building the spec here keeps the persistent form's
+    /// seven services the same seven the run's flag sets, instead of a second
+    /// list written beside it.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn persistent_rust_login() -> Self {
+        Self {
+            scenario: String::new(),
+            grid: true,
+            ferroan_region: true,
+            rust_services: vec!["login".to_string()],
+            db: Database::Sqlite,
+            basic_physics: false,
+            hg: false,
+        }
+    }
+
     /// True when this grid run serves assets from `ferroan-robust`.
     ///
     /// The caller lives in the Linux harness. Tests compile it too.
@@ -238,7 +259,8 @@ pub(crate) struct RustServiceUnion {
 /// `a_login_run_wires_the_seven_services` asserts that `--rust login` alone
 /// sets all seven, that naming one of them beside it answers the same
 /// union, and that a run without the flag is what the user asked for.
-/// `grid.rs::run_linux` is the only caller.
+/// `grid.rs::run_linux` and `grid_up.rs`'s persistent `--rust login` up (Q815)
+/// are its callers, so the two forms wire one set of services.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn rust_service_union(spec: &RunSpec) -> RustServiceUnion {
     let login = spec.rust_login();
@@ -286,8 +308,17 @@ enum Command {
     },
     UpGrid {
         bind: Option<String>,
+        /// Q815: `--rust login` on the persistent grid. The seven services it
+        /// subsumes run on `ferroan-robust` instead of in the C# Robust
+        /// process, and the grid is left up.
+        rust_login: bool,
     },
-    PersistentGridCheck,
+    PersistentGridCheck {
+        /// Q815: check the `--rust login` persistent grid instead of the plain
+        /// one. The same up, bot logins and down, with the Rust listener in
+        /// the report and one more process and listener to prove stopped.
+        rust_login: bool,
+    },
     Memory {
         bulk: bool,
     },
@@ -413,16 +444,19 @@ fn execute(command: Command) -> ExitCode {
         Command::GroupMemberships => live::finish(crate::group_memberships::run()),
         Command::OwnerLookups => live::finish(crate::owner_lookups::run()),
         Command::Up { ferroan_assets } => live::up(ferroan_assets),
-        Command::UpGrid { bind } => {
-            let Some(bind) = bind else {
-                return grid::up(Ipv4Addr::LOCALHOST);
+        Command::UpGrid { bind, rust_login } => {
+            let bind = match bind {
+                None => Ipv4Addr::LOCALHOST,
+                Some(text) => match text.parse::<Ipv4Addr>() {
+                    Ok(bind) => bind,
+                    Err(_) => {
+                        return live::finish(Err("--bind requires an IPv4 address".to_string()));
+                    }
+                },
             };
-            match bind.parse::<Ipv4Addr>() {
-                Ok(bind) => grid::up(bind),
-                Err(_) => live::finish(Err("--bind requires an IPv4 address".to_string())),
-            }
+            grid::up(bind, rust_login)
         }
-        Command::PersistentGridCheck => crate::grid_smoke::run(),
+        Command::PersistentGridCheck { rust_login } => crate::grid_smoke::run(rust_login),
         Command::Memory { bulk } => grid::memory(bulk),
         Command::Down => live::down(),
         Command::Run(spec) => run_spec(spec),
@@ -608,7 +642,6 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
         ["up", "grid", rest @ ..] => {
             let flags = flags(rest)?;
             if flags.running
-                || flags.rust_services.is_some()
                 || flags.db_set
                 || flags.backend.is_some()
                 || flags.basic_physics
@@ -619,9 +652,30 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             if !flags.region_ferroan {
                 return Err(ParseFail::Usage);
             }
-            Ok(Command::UpGrid { bind: flags.bind })
+            // Q815: the persistent grid can serve the login run's seven
+            // services on ferroan-robust and stay up. Any other --rust name
+            // is refused by name, so the reader learns which one was wrong.
+            Ok(Command::UpGrid {
+                bind: flags.bind,
+                rust_login: persistent_rust_login("up grid", flags.rust_services)?,
+            })
         }
-        ["persistent-grid-check"] => Ok(Command::PersistentGridCheck),
+        ["persistent-grid-check", rest @ ..] => {
+            let flags = flags(rest)?;
+            if flags.running
+                || flags.region_ferroan
+                || flags.bind.is_some()
+                || flags.db_set
+                || flags.backend.is_some()
+                || flags.basic_physics
+                || flags.hg
+            {
+                return Err(ParseFail::Usage);
+            }
+            Ok(Command::PersistentGridCheck {
+                rust_login: persistent_rust_login("persistent-grid-check", flags.rust_services)?,
+            })
+        }
         ["memory"] => Ok(Command::Memory { bulk: false }),
         ["memory", "--bulk"] => Ok(Command::Memory { bulk: true }),
         ["down"] => Ok(Command::Down),
@@ -974,6 +1028,20 @@ fn services(value: &str) -> Result<Vec<String>, ParseFail> {
     Ok(names)
 }
 
+/// Q815: the persistent grid serves the login run's seven services and no
+/// other `--rust` name. A refusal names what was asked for, so the reader
+/// learns which of their services this form does not move yet.
+fn persistent_rust_login(command: &str, services: Option<Vec<String>>) -> Result<bool, ParseFail> {
+    match services {
+        None => Ok(false),
+        Some(names) if names == ["login"] => Ok(true),
+        Some(names) => Err(ParseFail::Message(format!(
+            "live {command} --rust accepts only login; {} is not served by the persistent grid yet",
+            names.join(", ")
+        ))),
+    }
+}
+
 fn asset_backend(value: &str) -> Result<AssetBackend, ParseFail> {
     match value {
         "xasset" => Ok(AssetBackend::Xasset),
@@ -1191,6 +1259,9 @@ mod tests {
         assert_eq!(rust_service_union(&named), alone);
         let reordered = run(&["run", "login", "grid", "--rust", "griduser,login"]);
         assert_eq!(rust_service_union(&reordered), alone);
+        // Q815: the persistent grid's `--rust login` reads the same union, so
+        // it cannot wire a different set from the run it copies.
+        assert_eq!(rust_service_union(&RunSpec::persistent_rust_login()), alone);
         // Without the login the run is what the user asked for: the six
         // flags answer their own names and neither section follows anything.
         let plain = rust_service_union(&run(&["run", "login", "grid", "--rust", "accounts,grid"]));
@@ -1550,7 +1621,10 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["up", "grid", "--region", "ferroan"]),
-            Ok(Command::UpGrid { bind: None })
+            Ok(Command::UpGrid {
+                bind: None,
+                rust_login: false
+            })
         ));
         assert!(matches!(
             parse(&[
@@ -1561,12 +1635,49 @@ mod tests {
                 "--region",
                 "ferroan"
             ]),
-            Ok(Command::UpGrid { bind: Some(bind) }) if bind == "192.0.2.1"
+            Ok(Command::UpGrid {
+                bind: Some(bind),
+                rust_login: false
+            }) if bind == "192.0.2.1"
+        ));
+        assert!(matches!(
+            parse(&[
+                "up",
+                "grid",
+                "--region",
+                "ferroan",
+                "--rust",
+                "login",
+                "--bind",
+                "192.0.2.1"
+            ]),
+            Ok(Command::UpGrid {
+                bind: Some(bind),
+                rust_login: true
+            }) if bind == "192.0.2.1"
         ));
         assert!(matches!(parse(&["down"]), Ok(Command::Down)));
         assert!(matches!(
             parse(&["persistent-grid-check"]),
-            Ok(Command::PersistentGridCheck)
+            Ok(Command::PersistentGridCheck { rust_login: false })
+        ));
+        assert!(matches!(
+            parse(&["persistent-grid-check", "--rust", "login"]),
+            Ok(Command::PersistentGridCheck { rust_login: true })
+        ));
+        // The check takes no region, no bind and no other flag: it starts the
+        // grid itself and prints what it started.
+        assert!(matches!(
+            parse(&["persistent-grid-check", "--region", "ferroan"]),
+            Err(ParseFail::Usage)
+        ));
+        assert!(matches!(
+            parse(&["persistent-grid-check", "--bind", "192.0.2.1"]),
+            Err(ParseFail::Usage)
+        ));
+        assert!(matches!(
+            parse(&["persistent-grid-check", "--rust", "groups"]),
+            Err(ParseFail::Message(text)) if text.contains("groups")
         ));
         let (base, kept) =
             split_port_base(&["run", "login", "grid", "--port-base", "20000"]).unwrap();
@@ -1599,6 +1710,70 @@ mod tests {
                 kind: Fixture::Login,
                 path
             }) if path == "capture"
+        ));
+    }
+
+    /// Q815: the persistent grid takes `--rust login` and nothing else, and
+    /// says which name it refused rather than printing usage.
+    #[test]
+    fn the_persistent_grid_refuses_every_rust_service_but_login_by_name() {
+        assert!(matches!(
+            parse(&["up", "grid", "--region", "ferroan", "--rust", "login"]),
+            Ok(Command::UpGrid {
+                bind: None,
+                rust_login: true
+            })
+        ));
+        // A repeated value is the same union member once, so it still parses.
+        assert!(matches!(
+            parse(&["up", "grid", "--region", "ferroan", "--rust", "login,login"]),
+            Ok(Command::UpGrid {
+                rust_login: true,
+                ..
+            })
+        ));
+        for name in [
+            "assets",
+            "accounts",
+            "auth",
+            "griduser",
+            "presence",
+            "agentprefs",
+            "avatar",
+            "inventory",
+            "grid",
+            "groups",
+            "profiles",
+        ] {
+            let refused = parse(&["up", "grid", "--region", "ferroan", "--rust", name]);
+            assert!(
+                matches!(&refused, Err(ParseFail::Message(text))
+                    if text.contains(name) && text.contains("accepts only login")),
+                "--rust {name} was not refused by name: {refused:?}"
+            );
+        }
+        // A refusal names every name it was given, not just the first.
+        let refused = parse(&[
+            "up",
+            "grid",
+            "--region",
+            "ferroan",
+            "--rust",
+            "assets,groups",
+        ]);
+        assert!(
+            matches!(&refused, Err(ParseFail::Message(text))
+                if text.contains("assets") && text.contains("groups")),
+            "{refused:?}"
+        );
+        // A wrong value is still usage, and so is a missing value.
+        assert!(matches!(
+            parse(&["up", "grid", "--region", "ferroan", "--rust"]),
+            Err(ParseFail::Usage)
+        ));
+        assert!(matches!(
+            parse(&["up", "grid", "--region", "ferroan", "--rust", "-x"]),
+            Err(ParseFail::Usage)
         ));
     }
 
