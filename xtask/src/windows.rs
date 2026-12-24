@@ -49,7 +49,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Instant;
 
@@ -384,6 +384,17 @@ struct Outcome {
     failures: Vec<String>,
 }
 
+/// Kills and reaps the cargo `cross_clippy` spawned and hands back the message
+/// one of its error paths fails with, so that no path out of this function can
+/// leave a process running or a child unreaped. Dropping a `Child` does
+/// neither, and the stand-ins write into a folder of this check's own: a cargo
+/// left behind would keep writing there after the task reported failure.
+fn reap_and_fail(child: &mut Child, message: &str) -> String {
+    let _ = child.kill();
+    let _ = child.wait();
+    message.to_owned()
+}
+
 fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut command = Command::new(&cargo);
@@ -404,15 +415,21 @@ fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, S
     // Cargo prints its progress and every diagnostic on stderr, so that pipe
     // is drained on a thread while this one reads stdout: both echo live, and
     // both are kept for the report.
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or("cargo gave no stderr pipe".to_owned())?;
+    //
+    // Both pipes are taken before that thread exists, so an error on either
+    // path returns with nothing spawned. Dropping a `Child` neither kills the
+    // process nor reaps it, so a path that failed after the spawn and left the
+    // child dropped would let the cross compile outlive the task that was told
+    // to fail; `reap_and_fail` is what keeps that from happening.
+    let stderr = match child.stderr.take() {
+        Some(pipe) => pipe,
+        None => return Err(reap_and_fail(&mut child, "cargo gave no stderr pipe")),
+    };
+    let stdout = match child.stdout.take() {
+        Some(pipe) => pipe,
+        None => return Err(reap_and_fail(&mut child, "cargo gave no stdout pipe")),
+    };
     let worker = thread::spawn(move || drain(stderr, true));
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("cargo gave no stdout pipe".to_owned())?;
     let printed = drain(stdout, false);
     let status = child
         .wait()
