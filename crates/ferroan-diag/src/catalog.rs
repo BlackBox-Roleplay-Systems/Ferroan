@@ -1144,6 +1144,18 @@ pub const ESTATE_BODY_BYTES: &str = "estate.body-bytes";
 /// refused create; the sibling manager cap stays under docs/found/Q617.md's
 /// exemption, which docs/found/Q618.md records beside this id's row.
 pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
+/// The estate allow list's cap (Q619): `Constants.EstateAccessLimits.AllowedAccess`
+/// 500 at the pin, which is `Constants.MaxEstateAccessIds`, the count the
+/// worker's allow-add branch tests before it adds (`EstateManagementModule.cs`
+/// 960-970) and `EstateSettings.AddEstateUser` re-tests inside the branch the
+/// cap test let through (`EstateSettings.cs` 324-331). Ferroan refuses the add
+/// at the cap exactly where the pin does - the entry is not stored, the ban row
+/// the add takes away at 987 is not taken, and the viewer gets the pin's
+/// `Estate Allowed users list is full` alert - and reports the hit under this
+/// id, the observed value being the count the list would have reached. The hard
+/// kind marks the refused add, as `estate.max-bans` marks a refused ban; the
+/// allow-remove branch has no cap and raises nothing.
+pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
