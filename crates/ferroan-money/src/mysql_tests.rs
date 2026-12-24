@@ -51,6 +51,11 @@
 //! transaction prefix covers `transactions.UUID`. [`cleanup`] deletes exactly
 //! those rows, and nothing else in the database is touched by it: no `DROP`, no
 //! `TRUNCATE`, and no statement without a `WHERE` on one of the six prefixes.
+//! The one exception is
+//! [`the_overflowing_balance_conversion_is_refused_and_deletes_nothing`]: it
+//! drops `balances` to install its Rev.1 fixture and puts the store's own
+//! `CREATE` text back before it returns, which is safe on the database
+//! `FERROAN_MONEY_MYSQL_CROSS` acknowledges as this lane's.
 //!
 //! The three families do not overlap, and
 //! [`the_owned_families_are_uuids_of_thirty_six_characters`] is what catches a
@@ -603,6 +608,145 @@ async fn initialise_makes_the_four_tables_the_pin_makes() -> Result<(), StoreErr
     for table in schema::TABLES {
         assert_eq!(after.get(table), tables.get(table), "{table}");
     }
+    Ok(())
+}
+
+/// The Rev.1 fold's overflow refusal, and that the refusal deletes nothing.
+///
+/// The pin's `UpdateBalancesTable1` 449 adds the two figures of a Rev.1 row's
+/// fold as unchecked `int`s and records the wrapped sum; this crate's
+/// `update_balances_table1` folds with `checked_add` and refuses with
+/// `StoreError::Input`, which `D-Q38a-the-overflowing-balance-conversion-is-refused`
+/// records as the divergence. This is the measurement that entry lacked: a
+/// `balances` table at Rev.1 holding two `@`-suffixed rows of one principal
+/// whose figures sum past `i32::MAX`, and a fold that refuses without deleting
+/// a row and without stamping the table.
+///
+/// This is the one test in the module that drops a table, and it says so where
+/// the rule is written (the module doc's ownership section) and in
+/// `crates/ferroan-money/README.md`: the fold reads the store's own `balances`
+/// name, so the fixture has to be that table.
+#[tokio::test]
+async fn the_overflowing_balance_conversion_is_refused_and_deletes_nothing()
+-> Result<(), StoreError> {
+    if gate().is_none() {
+        return Ok(());
+    }
+    let _serial = SERIAL.lock().await;
+    let store = store().await?;
+    let pool = store.mysql()?;
+
+    // The fixture's ids: one stripped principal of the store's own family and
+    // the two `@`-suffixed rows a Rev.1 table holds for it. Whichever of the
+    // two the fold reads first, the other overflows against the row the first
+    // one's `add_user` makes for the bare id.
+    let uuid = user_text(881);
+    let first = format!("{uuid}@one");
+    let second = format!("{uuid}@two");
+    // Each figure is an `int` on its own; their sum, 2_200_000_000, is past
+    // `i32::MAX` (2_147_483_647) by 52_516_353.
+    let first_balance: i64 = 2_000_000_000;
+    let second_balance: i64 = 200_000_000;
+
+    // The Rev.1 fixture: the store's own Rev.4 `CREATE` less the `type` column
+    // step 3 adds, with a `user` wide enough for the `@`-suffixed principal.
+    // The pin does not record Rev.1's width — its `CREATE` writes Rev.4 and
+    // step 2's `MODIFY COLUMN `user` varchar(36)` narrows whatever the fold
+    // outgrew — and the fold only needs the column to hold what a Rev.1 row
+    // carried. The store's own `CREATE` text goes back before the test returns,
+    // so the tests that run next find the database as a fresh install left it.
+    sqlx::raw_sql(&format!("DROP TABLE IF EXISTS {};", schema::BALANCES))
+        .execute(pool)
+        .await?;
+    sqlx::raw_sql(
+        "CREATE TABLE `balances` (\
+         `user` varchar(255) NOT NULL,\
+         `balance` int(10) NOT NULL,\
+         `status` tinyint(2) DEFAULT NULL,\
+         PRIMARY KEY(`user`))\
+         Engine=InnoDB DEFAULT CHARSET=utf8 \
+         COMMENT='Rev.1';",
+    )
+    .execute(pool)
+    .await?;
+    for (user, balance) in [(&first, first_balance), (&second, second_balance)] {
+        sqlx::query(&format!(
+            "INSERT INTO {} (`user`, `balance`, `status`) VALUES (?, ?, 0);",
+            schema::BALANCES
+        ))
+        .bind(user.as_str())
+        .bind(balance)
+        .execute(pool)
+        .await?;
+    }
+
+    // The refusal, then the state it left, and only then the fixture down: a
+    // failing assertion must not leave a Rev.1 table for the next test to trip
+    // over.
+    let outcome = crate::migrate::initialise(pool).await;
+    let rows: Vec<(String, i64)> = sqlx::query(&format!(
+        "SELECT `user`, `balance` FROM {} WHERE `user` LIKE ? ORDER BY `user`;",
+        schema::BALANCES
+    ))
+    .bind(format!("{uuid}%"))
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| -> Result<_, StoreError> { Ok((row.try_get("user")?, row.try_get("balance")?)) })
+    .collect::<Result<Vec<_>, _>>()?;
+    let found = store.check_tables().await?;
+    let comment = found.get(schema::BALANCES).map(String::as_str);
+
+    sqlx::raw_sql(&format!("DROP TABLE IF EXISTS {};", schema::BALANCES))
+        .execute(pool)
+        .await?;
+    sqlx::raw_sql(&schema::create_balances())
+        .execute(pool)
+        .await?;
+
+    // The fold refused, with the variant the decision records, naming the row
+    // it refused.
+    let error = match outcome {
+        Ok(revisions) => {
+            return Err(StoreError::Input(format!(
+                "the Rev.1 fold answered Ok({revisions:?}); the pin wraps the sum at 449 and \
+                 records it, and this crate must refuse instead"
+            )));
+        }
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Input(_)),
+        "the fold refused with {error:?}, which is not the variant the decision records"
+    );
+    let text = error.to_string();
+    assert!(text.contains("overflows an int"), "{text}");
+    assert!(text.contains(uuid.as_str()), "{text}");
+    assert!(
+        text.contains(first.as_str()) || text.contains(second.as_str()),
+        "the refusal named neither `@` row: {text}"
+    );
+
+    // No row was deleted: both `@` rows hold the figures the fixture wrote, and
+    // the row the fold's first conversion made for the bare id is still there.
+    // The pin deletes only when every conversion succeeded (456, 461), and this
+    // fold keeps that two-pass shape.
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let balance_of = |wanted: &str| {
+        rows.iter()
+            .find(|(user, _)| user == wanted)
+            .map(|(_, balance)| *balance)
+    };
+    assert_eq!(balance_of(first.as_str()), Some(first_balance), "{rows:?}");
+    assert_eq!(
+        balance_of(second.as_str()),
+        Some(second_balance),
+        "{rows:?}"
+    );
+    assert!(balance_of(uuid.as_str()).is_some(), "{rows:?}");
+
+    // The table is still Rev.1: the refusal ran before the fold's stamp.
+    assert_eq!(comment, Some("Rev.1"), "{found:?}");
     Ok(())
 }
 

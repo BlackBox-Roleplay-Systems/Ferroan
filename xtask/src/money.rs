@@ -63,8 +63,9 @@ const READ_TEST: &str = "mysql_tests::the_store_reads_what_the_oracle_wrote";
 /// folder mean nothing to these tests. They run over a second fresh container
 /// because the revision fields they measure are read on a fresh install, and
 /// legs 3 to 5 migrate the first container's tables on the way.
-const GATED_TESTS: [&str; 8] = [
+const GATED_TESTS: [&str; 9] = [
     "mysql_tests::initialise_makes_the_four_tables_the_pin_makes",
+    "mysql_tests::the_overflowing_balance_conversion_is_refused_and_deletes_nothing",
     "mysql_tests::a_balance_round_trips_and_the_sentinels_are_the_pins",
     "mysql_tests::a_withdrawal_past_the_balance_is_refused_and_moves_nothing",
     "mysql_tests::two_concurrent_withdrawals_from_one_balance_cannot_make_money",
