@@ -345,11 +345,15 @@ impl RunSpec {
 /// - **Inventory.** `--rust inventory` (Q28g) names it and `assets::services_ini`
 ///   writes its section when either that flag or the login is on; the pin
 ///   refuses an empty skeleton (`LLLoginService.cs` 539–545,
-///   `XInventoryService.cs` 349–354) and the account-service divergence
-///   that leaves it uncreated is recorded in `docs/found/Q36g2.md`. The
+///   `XInventoryService.cs` 349–354). The account-service divergence that left
+///   it uncreated is recorded in `docs/found/Q36g2.md`, and Q813b repaired it:
+///   the account service carries the inventory plugin on the same flag, so
+///   `create_user` makes the skeleton and the harness posts
+///   `CREATEUSERINVENTORY` only on a run that names no Rust inventory service,
+///   where Robust's private port is the only store left that can answer it. The
 ///   regions' `InventoryServerURI` follows the same flag
 ///   (`grid.rs::region_service_rewrites`), so the store the reply's skeleton
-///   names is the one the region reads and the one provisioning posted to.
+///   names is the one the region reads and the one the account service filled.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RustServiceUnion {

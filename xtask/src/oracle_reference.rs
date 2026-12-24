@@ -31,6 +31,11 @@ pub const JOLT_CLONE: &str = "OpenSim-Tranquillity-jolt";
 /// hypergrid baselines' cross leg builds (Q37a1c). It is a revision of the
 /// main row's own repository, so unlike [`JOLT_CLONE`] it has no task clone
 /// under `.scratch/oracle-sources`; the live harness owns that tree.
+///
+/// The cross leg is Linux-only, so this is gated with it: off Linux nothing
+/// reads the constant and `-D warnings` fails the Windows leg. `test` keeps
+/// the REFERENCES.md checks in this file alive on every host.
+#[cfg(any(target_os = "linux", test))]
 pub const NGC12_CLONE: &str = "OpenSim-Tranquillity-ngc12";
 
 pub struct Pins {
@@ -38,7 +43,10 @@ pub struct Pins {
     /// The Tranquillity revision the Jolt oracles build (D157).
     pub tranquillity_jolt: String,
     /// The newer Tranquillity revision the hypergrid cross leg builds
-    /// (Q37a1c).
+    /// (Q37a1c). Only that leg reads the field, and the leg is Linux-only,
+    /// so it is gated with it; `test` keeps the REFERENCES.md checks in this
+    /// file alive on every host.
+    #[cfg(any(target_os = "linux", test))]
     pub tranquillity_ngc12: String,
     pub libopenmetaverse: String,
 }
@@ -99,6 +107,7 @@ pub fn pins_from(markdown: &str) -> Result<Pins, String> {
     Ok(Pins {
         tranquillity: row_revision(markdown, "OpenSim-Tranquillity")?,
         tranquillity_jolt: row_revision(markdown, JOLT_CLONE)?,
+        #[cfg(any(target_os = "linux", test))]
         tranquillity_ngc12: row_revision(markdown, NGC12_CLONE)?,
         libopenmetaverse: row_revision(markdown, "libopenmetaverse")?,
     })
