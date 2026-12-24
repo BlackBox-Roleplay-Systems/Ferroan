@@ -77,13 +77,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
-    PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
-    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
-    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
-    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
-    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
-    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
+    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
+    REGION_ITEM_DELETE_JOBS, REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS,
+    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
+    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -227,6 +228,7 @@ use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
+use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountInbox, AccountJob, AccountNames};
 use crate::notecard::{
     Card, NOTECARD_EOF, NOTECARD_NAK, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox,
     NotecardJob, NotecardQ376Answer, NotecardQ376Read, NotecardRead, count_miss_sleep,
@@ -406,6 +408,11 @@ mod scene_name_facts;
 // carries only the declaration, the two `scene_ids` names the dispatch below
 // matches on and the two arms themselves.
 mod scene_agent_rot;
+// Q484b's three names that reach the user-account service — `llRequestUsername`,
+// `llRequestDisplayName` and `llName2Key`, ids 48403-48405 — in their own
+// `impl Scene`, as the row above: this file carries the declaration and the one
+// dispatch arm below that reaches them, and the account queue's two requests.
+mod scene_name_requests;
 // Q445: this row's own child module — not a Q795 move. It holds the service
 // source's install pair (`TerrainFrame::set_service_source` for the region and
 // `Scene::install_service_source` for the request arm below), the only scene
@@ -2240,6 +2247,24 @@ pub(crate) struct InertiaObservation {
 }
 
 pub(crate) enum Request {
+    /// One account lookup's answer, posted by the region's account worker with
+    /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
+    /// asker's prim or drops it, and answers the `ByName` answer's parked call.
+    /// No answer: the worker does not wait on the delivery, as
+    /// [`Self::give_done`] does not.
+    AccountFetched {
+        job: AccountJob,
+        answer: AccountAnswer,
+    },
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: the pin's `World.UserAccountService` for `llRequestUsername`
+    /// and `llName2Key` (`LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10). `None`
+    /// answers the pin's null service, which is what a region with no
+    /// `[UserAccountService] UserAccountServerURI` gets there too.
+    AccountNames {
+        accounts: Option<Arc<dyn AccountNames>>,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -4349,6 +4374,10 @@ pub struct TerrainFrame {
     /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
     /// Handed out once by [`Self::notecard_inbox`].
     notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
+    /// Account lookups the frame has accepted and the region's account worker
+    /// has not taken yet, bounded by [`ACCOUNT_JOBS`] (Q484b). Handed out once
+    /// by [`Self::account_inbox`].
+    account_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AccountJob>>>,
     /// Notecard assets the frame has accepted and the region's asset worker
     /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
     notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
@@ -4412,6 +4441,20 @@ pub struct TerrainFrame {
     /// with the frame's [`Scene::notecard_waiting`] and handed to
     /// [`Self::notecard_inbox`].
     notecard_waiting: Arc<AtomicUsize>,
+    /// The async-cap cell Q484b's two requests keep on this side
+    /// ([`Self::name_request_stats`]): the places held for outstanding account
+    /// lookups, of at most
+    /// [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES), shared
+    /// with the frame's [`Scene::name_places`]. The frame writes it and the
+    /// production code reads none of the three; they exist so a replay can watch
+    /// the cap fill and drain, as [`Self::wall_override`] exists for the clock.
+    name_places: Arc<AtomicUsize>,
+    /// The count of name requests waiting for a place, shared with the frame's
+    /// [`Scene::name_waiters`].
+    name_waiters: Arc<AtomicUsize>,
+    /// The lookups handed to the region's account worker since the frame opened,
+    /// shared with the frame's [`Scene::name_entered`].
+    name_entered: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
     /// The wall-clock verification cell (Q510) shared with the frame's
@@ -6302,6 +6345,33 @@ impl TerrainFrame {
         outcome: inventory_transfer::ResponseOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::ResponseDone { job, outcome })
+    }
+
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: the pin's `World.UserAccountService` for the two requests'
+    /// account leg and for `llName2Key`'s fallback (`LSLSystemAPI.cs` 4916 and
+    /// 5189-5190 at Pin10). A region that installs none answers the pin's null
+    /// service on every leg that would have read it.
+    pub fn set_account_names(
+        &self,
+        accounts: Option<Arc<dyn AccountNames>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AccountNames { accounts, reply })?;
+        Ok(answer)
+    }
+
+    /// One account lookup's answer, posted by the region's account worker with
+    /// the job it took (Q484b). The frame fans a `ByKey` answer out to the
+    /// asker's prim through the dataserver fan-out or drops it where the part is
+    /// gone, and answers the `ByName` answer's parked `llName2Key` call; the
+    /// worker does not wait. A stopped frame refuses the post.
+    pub fn account_resolved(
+        &self,
+        job: AccountJob,
+        answer: AccountAnswer,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::AccountFetched { job, answer })
     }
 
     /// One fetch job's answer, posted by the region's notecard worker with the
@@ -9132,6 +9202,17 @@ fn answer(
     };
     let presences = &mut scene.presences;
     match request {
+        Request::AccountFetched { job, answer } => {
+            scene.account_resolved(job, answer);
+        }
+        Request::AccountNames { accounts, reply } => {
+            // Q484b: the region's user-account reach, installed before the
+            // region's scripts start. A region with none keeps the field `None`,
+            // which is the pin's null `World.UserAccountService` and answers
+            // "no account" on every leg that would have read it.
+            scene.account_names = accounts;
+            let _ = reply.send(());
+        }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
             // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
@@ -20405,6 +20486,15 @@ impl Scene {
             // list to it.
             SCENE_KEY2NAME | SCENE_GET_USERNAME | SCENE_GET_DISPLAY_NAME => {
                 self.scene_name_facts(call)
+            }
+            // Q484b's two requests and the name→key lookup — `llRequestUsername`,
+            // `llRequestDisplayName` and `llName2Key` at ids 48403-48405. One arm
+            // and one call, as the row above: the bodies are the `impl Scene`
+            // methods in `frame/scene_name_requests.rs`, and the three ids arrive
+            // through the glob at the top of this file (Q806), so this arm adds no
+            // name list to it.
+            SCENE_REQUEST_USERNAME | SCENE_REQUEST_DISPLAY_NAME | SCENE_NAME2KEY => {
+                self.scene_name_requests(call)
             }
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
@@ -34270,6 +34360,8 @@ mod tests {
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
+    mod name_requests_async_cap_replay;
+    mod name_requests_scene_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod notecard_sync_oracle_replay;
@@ -34387,6 +34479,7 @@ mod tests {
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         Scene {
@@ -34541,6 +34634,14 @@ mod tests {
             notecard_cache: NotecardCache::new(),
             scene_reply_slot: None,
             pending_sync_reply: None,
+            pending_name_reply: None,
+            account_names: None,
+            account_tx,
+            _account_hold: Some(account_rx),
+            name_places: Arc::new(AtomicUsize::new(0)),
+            name_waiters: Arc::new(AtomicUsize::new(0)),
+            name_entered: Arc::new(AtomicUsize::new(0)),
+            name_queue: std::collections::VecDeque::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -58309,6 +58410,7 @@ mod tests {
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         Scene {
@@ -58470,6 +58572,14 @@ mod tests {
             notecard_cache: NotecardCache::new(),
             scene_reply_slot: None,
             pending_sync_reply: None,
+            pending_name_reply: None,
+            account_names: None,
+            account_tx,
+            _account_hold: Some(account_rx),
+            name_places: Arc::new(AtomicUsize::new(0)),
+            name_waiters: Arc::new(AtomicUsize::new(0)),
+            name_entered: Arc::new(AtomicUsize::new(0)),
+            name_queue: std::collections::VecDeque::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
