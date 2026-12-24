@@ -6078,18 +6078,17 @@ mod tests {
             "the ban carries the wall-clock second, not {stored}"
         );
 
-        // A second ban of the same avatar changes nothing, and a differently
-        // spelled id of the same avatar is the same avatar (1297-1302, folded
-        // as the principal column is folded).
+        // A second ban of the same avatar changes nothing (1301-1302). The
+        // pin's fold is inside one call — `Distinct(StringComparer.OrdinalIgnoreCase)`
+        // (1297) keeps the first spelling — and the fixture's `ban case distinct`
+        // step records it, its ban dump compared row for row by
+        // `sqlite_groups_http_matches_pin10`. Across calls nothing folds:
+        // `Distinct` runs per call, and the store compares `PrincipalID` as the
+        // text it is (`SQLiteGroupsData.cs` 192-196), so a differently spelled
+        // id is a different avatar to a second call.
         assert!(
             !client
                 .change_group_bans(manager, east, true, &[target.to_string()])
-                .await
-                .unwrap()
-        );
-        assert!(
-            !client
-                .change_group_bans(manager, east, true, &[target.to_string().to_uppercase()])
                 .await
                 .unwrap()
         );
