@@ -4091,7 +4091,7 @@ mod tests {
         let stores = shared(Mock::new());
         let login = service(stores.clone());
         let lines = Arc::new(StdMutex::new(Vec::new()));
-        let capture = tracing::subscriber::set_default(LineStore(Arc::clone(&lines)));
+        let capture = ferroan_testkit::log_capture::set_default(LineStore(Arc::clone(&lines)));
         let admission = login.admit(&login_request()).await;
         drop(capture);
         assert!(

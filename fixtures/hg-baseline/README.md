@@ -25,7 +25,7 @@ Each grid's `ini` is the projection Ferroan reads, six entries: `[HeloService] H
 
 ## What the steps carry
 
-Seven steps per grid replay in `crates/ferroan-robust/tests/hg_baseline.rs` against `status_router`, each comparing the status, the content type, the `Connection`, the CORS and `X-Handlers-Provided` headers and the reply bytes:
+Seven steps per grid replay in `crates/ferroan-robust/tests/hg_baseline.rs` against the mount `ferroan-robust` serves — `mount_root_and_status`, the merged root dispatch beside `status_router`, since `/` has one owner and `status_router` mounts no route for it — each comparing the status, the content type, the `Connection`, the CORS and `X-Handlers-Provided` headers and the reply bytes:
 
 | Step | The pin's answer |
 | --- | --- |

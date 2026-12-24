@@ -650,8 +650,18 @@ impl Body {
     /// not. Ferroan's stand-in box is `walk::AVATAR_SIZE_Z` tall and the pin's
     /// Jolt avatar default is the same 2.1 (`JoltCharacter.cs` 129).
     pub(crate) fn sample_sit_avatar_height(&mut self) {
+        self.sample_sit_avatar_height_from(crate::walk::AVATAR_SIZE_Z * 0.5);
+    }
+
+    /// The same read with the box height a caller already has. The NPC route's
+    /// box is the stand-in's fixed `walk::AVATAR_SIZE_Z`; the viewer's is
+    /// `sit::sit_seat_height` over the look the viewer arrived with, which is the
+    /// appearance `AddToPhysicalScene` (5550–5553) gives the actor's box. One
+    /// guard, one field, two sources — Q199b, so that both sit routes keep
+    /// `m_sitAvatarHeight` for `StandUp`'s lift (3386).
+    pub(crate) fn sample_sit_avatar_height_from(&mut self, box_height: f32) {
         if self.actor {
-            self.sit_avatar_height = crate::walk::AVATAR_SIZE_Z * 0.5;
+            self.sit_avatar_height = box_height;
         }
     }
 
