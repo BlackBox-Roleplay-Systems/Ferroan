@@ -292,6 +292,32 @@ impl GridUserClient {
         })
     }
 
+    /// `GridUserInfo.Login`, the cell `XmlRpcUserExistsMethod` reads to answer
+    /// `lastlogin` (RemoteAdminPlugin.cs 1291-1297 at Pin10 `7dbaf74dd6`).
+    /// `None` when GridUser holds no row — the connector's null `GridUserInfo`
+    /// (GridUserServicesConnector.cs 220-229), which the method answers with
+    /// `lastlogin` 0 and `success` true (1294-1297) — and `Some(0)` for a row
+    /// whose `Login` cell is absent or is not one of the two spellings D37
+    /// names. Both read as the epoch, which is what the pinned runtime answers
+    /// for a user who has never logged in: `GridUserService.ToInfo` leaves
+    /// `Login` at `Util.UnixEpoch` when its `Int32.TryParse` of the stored cell
+    /// fails (GridUserService.cs 200-203), and `Util.ToUnixTime` of the epoch is
+    /// 0 (Util.cs 1157-1161).
+    pub async fn login(&self, agent_id: Uuid) -> Result<Option<i32>, GridError> {
+        let mut fields = service_fields("getgriduserinfo");
+        fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
+        let reply = service_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(info)) = reply.get("result") else {
+            return Ok(None);
+        };
+        let Some(Field::Str(cell)) = info.get("Login") else {
+            return Ok(Some(0));
+        };
+        Ok(Some(
+            ferroan_services::griduser::parse_general_date(cell).unwrap_or(0),
+        ))
+    }
+
     pub async fn location(&self, agent_id: Uuid) -> Result<Option<GridUserLocation>, GridError> {
         let mut fields = service_fields("getgriduserinfo");
         fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
@@ -1086,6 +1112,84 @@ impl ferroan_scene::simulator_data::SimulatorGrid for LaneSimulatorGrid {
                 None
             }
         }
+    }
+}
+
+/// The region's user-account reach for Q484b's two requests and `llName2Key`
+/// (P4.G9.10b): the pin's `World.UserAccountService` for
+/// `LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10, over the same connector the
+/// estate owner (`create_region.rs`) and the staff gate read.
+///
+/// Unlike [`LaneSimulatorGrid`] this does not block a thread: the region's
+/// account worker (`account_drive.rs`) is a task on the region's runtime and
+/// awaits the future the trait answers, so the client's own 30 s transport
+/// deadline is the whole of the wait. A failed call is the pin's null account —
+/// `UserAccountServicesConnector`'s catch logs and hands its caller null, and
+/// the two requests then answer the owed silence at 4924-4925 and `llName2Key`
+/// the zero key — so an `Err` here logs and answers `None` like a miss. The
+/// reply body is not logged, as neither the pin's nor this file's other account
+/// calls log it.
+#[derive(Clone)]
+pub struct LaneAccountNames {
+    uri: String,
+}
+
+impl LaneAccountNames {
+    /// The `[UserAccountService] UserAccountServerURI` the region read. An empty
+    /// URI is not installed: a region with none has the pin's null service, and
+    /// the frame's own `None` reach answers that without spending a request.
+    pub fn new(uri: &str) -> Self {
+        Self {
+            uri: uri.to_owned(),
+        }
+    }
+}
+
+impl ferroan_scene::name_requests::AccountNames for LaneAccountNames {
+    fn name_by_key(
+        &self,
+        scope: Uuid,
+        agent: Uuid,
+    ) -> ferroan_scene::name_requests::AccountFuture<'_, Option<(String, String)>> {
+        let uri = self.uri.clone();
+        Box::pin(async move {
+            match account_name(&uri, scope, agent).await {
+                Ok(name) => name,
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        agent = %agent,
+                        "grid account lookup failed: {error}"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
+    fn key_by_name(
+        &self,
+        scope: Uuid,
+        first: &str,
+        last: &str,
+    ) -> ferroan_scene::name_requests::AccountFuture<'_, Option<Uuid>> {
+        let uri = self.uri.clone();
+        let first = first.to_owned();
+        let last = last.to_owned();
+        Box::pin(async move {
+            match account_principal_by_name(&uri, scope, &first, &last).await {
+                Ok(key) => key,
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        first,
+                        last,
+                        "grid account-by-name lookup failed: {error}"
+                    );
+                    None
+                }
+            }
+        })
     }
 }
 
@@ -3218,7 +3322,7 @@ mod tests {
         let capture = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let _guard = tracing::subscriber::set_default(capture);
+        let _guard = ferroan_testkit::log_capture::set_default(capture);
         let agent = Uuid::from_u128(11);
         let home_id = Uuid::from_u128(3);
         let user_row = |region: Uuid| {

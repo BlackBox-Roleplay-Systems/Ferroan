@@ -12366,9 +12366,11 @@ void register_start_reset(lua_State *L, const char *table) {
 // it on the script thread at startup (Q460, the frame's
 // `simulator_data` module), the first production body on the seam. Q445
 // gives `llReadKeyValue` and its five siblings their production bodies per
-// session (below), and `llRequestUsername` is the one of the four that still
-// faults until its own wiring arrives, the same seam the pin's shim bodies
-// sit behind.
+// session (below), and `llRequestUsername` has left the lane altogether:
+// Q484b (P4.G9.10b) owns the function and registers it as a scene call from
+// `src/bindings/request_username.cpp` (below), whose frame thread body
+// answers it, so every one of the four still registered here carries a
+// production body and none faults for want of one.
 //
 // `llGetNextEmail` is the fourth of them and the second with a production
 // body (Q273a), and it is not a stand-in: the engine declares it
@@ -12484,8 +12486,23 @@ void populate_start(IEnvironment &environment, lua_State *L) {
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
-    register_lane(L, "ll", "llRequestUsername", "RequestUsername");
-    register_lane(L, "llcompat", "llRequestUsername", "RequestUsername");
+    // `llRequestUsername` is not here any more. Q273 (#684) registered the name
+    // as a lane placeholder while the lane had no body for it, so a script
+    // calling one faulted with the lane's message instead of reaching the
+    // engine's builtin; Q484b (P4.G9.10b) owns the function and registers it as
+    // a scene call from `src/bindings/request_username.cpp`, id 48403, whose
+    // frame thread body answers the query key, the 100 ms at
+    // `LSLSystemAPI.cs` 4905 and the account leg. The generated
+    // `register_scene(L, "ll")` above runs before this list, so leaving the
+    // `ll` line here would push the lane entry over the scene one and fault
+    // every call. The `llcompat` line goes with it, and for a wider reason than
+    // that ordering: the engine builds that table out of `lllib` and the eleven
+    // compat-eligible list accessors, `VM/src/lll.cpp` 846-867, 871-884 and
+    // 1055-1058 at secondlife/slua
+    // a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1; this name is in neither, and no
+    // `register_scene` call site passes the table, so a marker naming it would
+    // fill a table nothing reaches - the omission
+    // `the_scene_tables_are_the_tables_the_call_sites_fill` exists to catch.
     register_lane(L, "ll", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");

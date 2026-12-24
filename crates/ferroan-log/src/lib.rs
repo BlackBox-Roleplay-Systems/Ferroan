@@ -893,7 +893,7 @@ fn capture(settings: &Settings, body: impl FnOnce()) -> Vec<String> {
     let (mut hub, _task) = Hub::open(settings).expect("hub");
     Arc::get_mut(&mut hub).expect("hub").lines = Mutex::new(LineOut::Buffer(Arc::clone(&buffer)));
     let subscriber = tracing_subscriber::registry().with(LogLayer { hub });
-    tracing::subscriber::with_default(subscriber, body);
+    ferroan_testkit::log_capture::with_default(subscriber, body);
     buffer.lock().expect("buffer").clone()
 }
 

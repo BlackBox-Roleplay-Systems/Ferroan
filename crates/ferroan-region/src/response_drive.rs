@@ -730,7 +730,7 @@ mod tests {
             .finish();
         (
             Arc::clone(&lines),
-            tracing::subscriber::set_default(subscriber),
+            ferroan_testkit::log_capture::set_default(subscriber),
         )
     }
 
