@@ -566,10 +566,29 @@ jobs:
     # history, the runner is slower than this box, and `docs/found/Q36g2.md`
     # and `docs/found/Q28g.md` carry the runs' own lines beside them. The
     # re-sizing is this merge's; the table above stays the 26-step sample's.
-    # `Record the hypergrid pair baselines` (Q37a1b) adds one more step at
-    # 1m29s; the branch's own derivation from its pre-Q36g2 base carried the
-    # merged set to 80 as well, and the two derivations agree. The limit stays 80.
-    timeout-minutes: 80
+    # The two hypergrid steps are not in that set and this merge carries both.
+    # `Record the hypergrid pair baselines` (Q37a1b) adds one at 1m29s;
+    # `Record the NGC 1.2 cross-leg baselines` (Q37a1c) adds another at 3m43s,
+    # and it is the only one of the two that owns a build: on a cache miss it
+    # clones Tranquillity release/v1.2 into a tree of its own, publishes Region
+    # and Grid out of it and then runs the pair. The larger is carried, because
+    # the smaller is the cache hit and the miss is what every pin move costs.
+    # The merged job therefore carries 31 steps and a local estimate of
+    # 52.58 + 1.48 + 3.72 = 57.78 min, and 1.5 of that is 86.67, rounded up to
+    # the next five at 90. The CI anchor's 78.9 is main's 29-step job's, so it
+    # excludes both hypergrid steps and is a lower bound rather than a
+    # competitor; the local figure is the larger and decides. Q37a1b's own merge
+    # round recorded the limit as staying 80 beside this paragraph, from two
+    # derivations of that 30-step set which both round to 80: main's 52.58, and
+    # the branch's own 50.36 from a pre-Q36g2 base, which does not carry Q36g2's
+    # two steps. Neither adds the pair step's 1m29s before multiplying. Added to
+    # main's figure that reaches 54.06 min and 81.09, so 85; this merge carries
+    # the cross step too and reaches 90. Both are recorded because the two
+    # rounds disagree and the queue still holds Q37a1b's. The 3m43s understates
+    # a miss on a runner whose package cache is cold too, and that is what the
+    # 1.5 headroom is for; no figure here is a bound, and no earlier step's own
+    # duration is re-measured here. This merge's record is docs/found/Q37a1c.md.
+    timeout-minutes: 90
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -581,6 +600,12 @@ jobs:
         uses: ./.github/actions/live-setup
         with:
           tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
+          # The cross leg's own tree (Q37a1c). The key hashes the two files the
+          # tree is built from: REFERENCES.md, which carries the revision, and
+          # live.rs, whose build recipe the stamp cannot see. The capture patch
+          # is not in it because D-Q37a1c does not apply that patch to this
+          # tree. No other job passes a key, so no other job restores it.
+          ngc12-key: ngc12-${{ hashFiles('docs/REFERENCES.md', 'xtask/src/live.rs') }}
           rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
           rust-restore: rust-live-${{ runner.os }}-
       - name: Trip POST-body, datagram and fetch-folder limits
@@ -665,6 +690,16 @@ jobs:
         run: cargo xtask live compare agentprefs
       - name: Record the hypergrid pair baselines
         run: cargo xtask live hg-pair
+      # The second version of the hypergrid baselines (Q37a1c): the same two
+      # grids with grid b built from Tranquillity release/v1.2 at the revision
+      # REFERENCES.md pins, compared against the pair's committed baseline the
+      # step above records. The expected result is no difference at all, so
+      # any difference fails this step and is a finding rather than a
+      # regeneration. It runs here, after the pair and before the databases go,
+      # because it needs the same MySQL container and the same restored
+      # references; its own tree is cached under `ngc12-key` above.
+      - name: Record the NGC 1.2 cross-leg baselines
+        run: cargo xtask live hg-cross
       - name: Record the C# hop grid-user row
         run: cargo xtask live run hop grid
       - name: Check a region change with the Rust grid-user service

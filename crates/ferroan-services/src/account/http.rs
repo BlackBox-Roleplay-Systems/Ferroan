@@ -49,6 +49,15 @@ impl AccountHttp {
         &self.inner.service
     }
 
+    /// A handle that closes the service's pool after the service has moved
+    /// into its router. `open` opens that pool from the ini rather than taking
+    /// one, which is the shape `docs/TESTING.md` says a test takes a closer
+    /// for, and this is the account service's answer to the ones
+    /// `InventoryHttp::closer` and `AvatarHttp::closer` already give.
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.inner.service.store().closer()
+    }
+
     pub fn new(
         service: AccountService,
         allow_create_user: bool,
