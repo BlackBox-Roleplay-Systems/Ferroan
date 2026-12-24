@@ -535,6 +535,53 @@ pub(crate) fn start_grid_services(
     Ok(server)
 }
 
+/// The `[UserAccountService]` plugin keys `services_ini` appends after
+/// `AllowCreateUser`, in the order the C# Robust ini writes them
+/// (`xtask/src/grid.rs` 681, 682 and 684), each one gated on the database this
+/// process serves. The C# ini writes all three unconditionally in its
+/// in-process branch because that Robust has every database; this ini must not
+/// name a service its own sections do not open, or `AccountHttp::open_with`
+/// refuses the key for want of a handle
+/// (`crates/ferroan-services/src/account/open.rs` 127-132) instead of loading
+/// the plugin the pin loads at `UserAccountService.cs` 76-82.
+///
+/// `CreateDefaultAvatarEntries` is written only with `InventoryService`, which
+/// is the whole of the pin's reach for it: 841 sits inside the
+/// `m_InventoryService != null` test at 827, so a `true` with no inventory
+/// handle is never read and would claim a behaviour the process does not have.
+/// An inventory handle with no avatar handle is a different case, and the pin
+/// serves it. 843 sends an empty `model` to `CreateDefaultAppearanceEntries`
+/// (856-983), which builds the six items and the six current-outfit links and
+/// then guards its own appearance block with `if (m_AvatarService != null)` at
+/// 962; `EstablishAppearance` (985-1033) is the sibling 846 reaches for a
+/// non-empty `model`, and 1010 is the only unconditional read of the field.
+/// The recording carries the case: `no-avatar-service` in
+/// `fixtures/useraccount/service.json` names the flag with `avatar: "none"` and
+/// counts 22 folders, 12 items, 6 links and 0 `Avatars` rows. So this ini
+/// writes the flag there too, and `create_user` answers it the same way —
+/// `account/service.rs` 439 skips the `set_appearance` under
+/// `if let Some(avatar)` exactly where the pin skips 962. A run naming a model
+/// and no avatar service does reach `EstablishAppearance`, and this build
+/// refuses it `StoreError::NoAvatarPlugin`, which is the pin's
+/// `NullReferenceException` at 1010 answered as an error; the account row
+/// stored at 791 stays either way.
+#[cfg(target_os = "linux")]
+fn account_plugin_keys(inventory: bool, avatar: bool) -> String {
+    let mut keys = String::new();
+    if inventory {
+        keys.push_str(
+            "\n    InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"",
+        );
+    }
+    if avatar {
+        keys.push_str("\n    AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"");
+    }
+    if inventory {
+        keys.push_str("\n    CreateDefaultAvatarEntries = true");
+    }
+    keys
+}
+
 /// The `ferroan-robust` ini for the services `databases` names, built in the
 /// order the sections appear in the file. Split out of `start_grid_services`
 /// so the grid flag line and the section separators carry a unit test (Q29f).
@@ -562,6 +609,18 @@ fn services_ini(
         presence: presence_service,
         login: login_library,
     } = databases;
+    // The three `[UserAccountService]` keys the C# Robust ini sets and this one
+    // did not (`xtask/src/grid.rs` 675-685, measured in `docs/found/Q813.md`
+    // question 3). Each plugin key is written only when this process serves the
+    // service it names, because `AccountHttp::open_with` refuses a key with no
+    // handle behind it rather than opening a second pool on the store; the flag
+    // names no service, and is written when the inventory key is, which is the
+    // whole of `CreateUser`'s reach for it (841 sits inside the
+    // `m_InventoryService != null` test at 827, and an empty `model` then takes
+    // `CreateDefaultAppearanceEntries`, which guards its own appearance block at
+    // 962 and not `EstablishAppearance` at 1010).
+    let inventory_plugin = inventory_database.is_some();
+    let avatar_plugin = avatar_database.is_some();
     if !grid_service
         && asset_database.is_none()
         && account_database.is_none()
@@ -600,7 +659,8 @@ fn services_ini(
              LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n    \
              StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
              ConnectionString = \"Data Source={db};Version=3;\"\n    \
-             AllowCreateUser = true\n"
+             AllowCreateUser = true{plugins}\n",
+            plugins = account_plugin_keys(inventory_plugin, avatar_plugin)
         ));
     }
     if let Some(database) = auth_database {
@@ -1622,6 +1682,177 @@ mod tests {
         assert!(
             asset_only.ends_with("Data Source=/tmp/Assets.db;Version=3;\"\n"),
             "{asset_only}"
+        );
+    }
+
+    /// Q813b: `--rust accounts,inventory,avatars` writes the three plugin keys
+    /// the C# Robust ini sets at `xtask/src/grid.rs` 681-684, each of the two
+    /// plugin keys gated on the section that serves the service it names, so a
+    /// partial config never hands `AccountHttp::open_with` a key with no handle
+    /// behind it, and the flag gated on the inventory section alone, which is
+    /// where 827 puts the test that reads it. The five cases are all three,
+    /// inventory without avatar, avatar without inventory, the account alone,
+    /// and the two services with no account section.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_account_ini_names_the_plugins_the_process_serves() {
+        let account = Path::new("/tmp/UserAccounts.db");
+        let inventory = Path::new("/tmp/XInventoryStore.db");
+        let avatar = Path::new("/tmp/Avatar.db");
+
+        let full = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(avatar),
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(
+            full.contains(
+                "AllowCreateUser = true\n    \
+                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+                 AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n    \
+                 CreateDefaultAvatarEntries = true\n"
+            ),
+            "{full}"
+        );
+
+        // Inventory without avatar: the flag lands with it, because 841 reads it
+        // inside the 827 inventory test and an empty `model` then takes
+        // `CreateDefaultAppearanceEntries`, which guards its own appearance block
+        // at 962 and never reaches `EstablishAppearance` at 1010. The recording's
+        // `no-avatar-service` case is this configuration and counts 22 folders,
+        // 12 items, 6 links and no `Avatars` rows.
+        let no_avatar = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(
+            no_avatar.contains(
+                "AllowCreateUser = true\n    \
+                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+                 CreateDefaultAvatarEntries = true\n"
+            ),
+            "{no_avatar}"
+        );
+        assert!(!no_avatar.contains("AvatarService = "), "{no_avatar}");
+
+        // Avatar without inventory: the flag does not land either, because 841
+        // is inside the 827 inventory test and so never reads it.
+        let no_inventory = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(avatar),
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(
+            no_inventory.contains(
+                "AllowCreateUser = true\n    \
+                 AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n"
+            ),
+            "{no_inventory}"
+        );
+        assert!(
+            !no_inventory.contains("CreateDefaultAvatarEntries"),
+            "{no_inventory}"
+        );
+
+        // Account alone writes no key at all, and the section still ends on the
+        // flag line the harness has always carried.
+        let alone = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            alone,
+            "[Network]\n    port = 4321\n    bind_ip_address = \"127.0.0.1\"\n\n\
+             [UserAccountService]\n    \
+             LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source=/tmp/UserAccounts.db;Version=3;\"\n    \
+             AllowCreateUser = true\n"
+        );
+
+        // The two services without the account service: the keys live in the
+        // account section, so nothing names them.
+        let no_account = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(avatar),
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(!no_account.contains("[UserAccountService]"), "{no_account}");
+        assert!(
+            !no_account.contains("CreateDefaultAvatarEntries"),
+            "{no_account}"
         );
     }
 

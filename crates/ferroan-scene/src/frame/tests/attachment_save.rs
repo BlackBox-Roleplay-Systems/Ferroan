@@ -478,10 +478,7 @@ fn an_npc_logout_derez_leaves_the_scene_and_writes_nothing() {
 fn a_job_past_the_save_queue_bound_is_dropped_and_reported() {
     let (mut scene, agent, _feed, save_rx) = save_scene(fixture_group());
     // Nothing reads the queue back, so the bound's worth of slots stays full.
-    let sender = scene
-        .attachment_save_tx
-        .clone()
-        .expect("the save channel");
+    let sender = scene.attachment_save_tx.clone().expect("the save channel");
     for _ in 0..crate::attachment_save::ATTACHMENT_SAVE_JOBS {
         sender
             .try_send(crate::attachment_save::AttachmentSave {
