@@ -214,7 +214,7 @@ static class HgGroupsCases
     /// Q33 shapes build it, `[Startup]` for the home URI the connector throws
     /// without, and nothing else. `[Network]` is deliberately absent, so
     /// `ControlPlaneAccess` performs no name look-up: loopback is trusted
-    /// unconditionally (ControlPlaneAccess.cs 63-64, 139) and the refusal below
+    /// unconditionally (ControlPlaneAccess.cs 62-63, 139) and the refusal below
     /// comes from the marker header, not from an address.
     /// </summary>
     static IniConfigSource Config(string ado, string userAdo)
@@ -266,7 +266,7 @@ static class HgGroupsCases
         ("POSTGROUP a non-proxy group", ProxyGroup(Newcomer, EastLocation, "Local Users", Local), null),
         ("POSTGROUP a new proxy", ProxyGroup(Newcomer, EastLocation, "East Users", Fresh), null),
         // The pin refuses to invite an agent who is already a member of the group
-        // (HGGroupsService.cs 339-359, the check at 341-343), so this case writes
+        // (HGGroupsService.cs 339-359, the check at 342-344), so this case writes
         // no invitation row and no message and stores the membership again. Its
         // `invite` witness is therefore the row the case above left, read back by
         // the same group and agent, and the empty `messages` list is the evidence
@@ -787,7 +787,7 @@ static class HgGroupsCases
             Form(forms, stub, "get group record by name", record, () =>
                 Answer(connector.GetGroupRecord(RequestingAgentUui, UUID.Zero, "East Users", ProxyToken)));
             // Neither id nor name: the connector returns before it makes a
-            // request (GroupsServiceHGConnector.cs 96-98), so nothing goes on
+            // request (GroupsServiceHGConnector.cs 93-94), so nothing goes on
             // the wire and the answer is null.
             Form(forms, stub, "get group record with neither", record, () =>
                 Answer(connector.GetGroupRecord(RequestingAgentUui, UUID.Zero, "", ProxyToken)), false);

@@ -28,7 +28,7 @@
 //   Addons/OpenSim.Addons.Groups/Hypergrid/HGGroupsServiceRobustConnector.cs
 //   Addons/OpenSim.Addons.Groups/Hypergrid/GroupsServiceHGConnector.cs
 //   Addons/OpenSim.Addons.Groups/GroupsExtendedData.cs 40-45, 56 and 71
-//   Source/OpenSim.Framework/Util.cs 3928-4008 and 4484-4505
+//   Source/OpenSim.Framework/Util.cs 3928-4009 and 4484-4505
 //   Source/OpenSim.Server.Handlers/Base/ControlPlaneAccess.cs 98-117
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -72,13 +72,13 @@
 //! 152-169 for the removal). Three do not:
 //!
 //! * `POSTGROUP` and `ADDNOTICE` carry no token check at all. Each is gated
-//!   instead by `ControlPlaneAccess.Authorize` (connector 132-136 and
-//!   142-146), which refuses a request carrying the `X-SecondLife-Shard` script
+//!   instead by `ControlPlaneAccess.Authorize` (connector 138-141 and
+//!   146-149), which refuses a request carrying the `X-SecondLife-Shard` script
 //!   marker and then refuses any caller whose address is not in
 //!   `[Security] ControlPlaneTrustedHosts` — loopback always trusted
-//!   (`ControlPlaneAccess.cs` 124-128). A trusted control-plane host can
+//!   (`ControlPlaneAccess.cs` 133-143). A trusted control-plane host can
 //!   therefore create a proxy for any group id on this grid.
-//! * `VERIFYNOTICE` (connector 147-148) needs no token and no host gate: any
+//! * `VERIFYNOTICE` (connector 150-151) needs no token and no host gate: any
 //!   caller that can reach the port learns whether a notice id belongs to a
 //!   group. That is the question the origin check itself depends on, so the
 //!   pin leaves it open and this port leaves it open.
@@ -141,7 +141,7 @@ pub const REPLY_BYTES: usize = 1024 * 1024;
 /// the region's groups client's.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The path the connector is registered on (connector 106).
+/// The path the connector is registered on (connector 106-107).
 pub const PATH: &str = "/hg-groups";
 
 /// `ScriptRequestEndPoint.MarkerHeader` (`ScriptRequestEndPoint.cs` 40): the
@@ -153,7 +153,7 @@ const MARKER_HEADER: &str = "X-SecondLife-Shard";
 /// pin's own `OpenMetaverse.dll`.
 const DIALOG_GROUP_INVITATION: u8 = 3;
 
-/// `msg.binaryBucket = new byte[20]` (334): twenty zero bytes.
+/// `msg.binaryBucket = new byte[20]` (331): twenty zero bytes.
 const BINARY_BUCKET: [u8; 20] = [0u8; 20];
 
 /// The content type of every reply this file sends, for the reason `http.rs`'s
@@ -161,7 +161,7 @@ const BINARY_BUCKET: [u8; 20] = [0u8; 20];
 /// `ContentType`, so `BaseHttpServer.cs` 729's stands.
 const CONTENT_TYPE: &str = "application/xml";
 
-/// An exception the connector's `catch` (160-166) turns into the failure
+/// An exception the connector's `catch` (162-165) turns into the failure
 /// document. A store refusal is [`super::service::GroupsError`], which the base
 /// service reports as `false`; this is the pin's *throw*, and the two answers
 /// are different documents.
@@ -172,13 +172,14 @@ pub enum HgError {
     /// `m_Database.RetrieveGroup`, `StoreGroup` and `StoreMember` throw on a
     /// store refusal (HGGroupsService.cs 88, 115, 145), and the base service's
     /// own callers answer that as `false` while this class lets it reach the
-    /// handler's catch (160-166). The two answers are different documents, so
+    /// handler's catch (162-165). The two answers are different documents, so
     /// the store's error is its own variant and not a [`GroupsError`].
     #[error(transparent)]
     Store(#[from] super::store::StoreError),
-    /// `new UUID(text)`, `byte.Parse`, `bool.Parse` and `int.Parse` all throw
-    /// on text they cannot read (connector 176, 210, 244, 271, 303, 336,
-    /// 372-385), and the catch answers the failure document.
+    /// `new UUID(text)`, `byte.Parse` and `bool.Parse` all throw on text
+    /// they cannot read (connector 183, 211, 240, 265, 301, 335, 373, 379,
+    /// 383, 387, 388, 409 and 410), and the catch answers the failure
+    /// document. There is no `int.Parse` in the connector.
     #[error("the request carried a value that does not parse")]
     Parse,
     /// A store or a service this connector did not open refused.
@@ -339,7 +340,7 @@ fn default_port(scheme: &str) -> Option<u16> {
 }
 
 /// `Util.ParseUniversalUserIdentifier(value, out uuid, out url, out first, out
-/// last, out secret)` (`Util.cs` 3928-4008), with the five `out` values this
+/// last, out secret)` (`Util.cs` 3928-4009), with the five `out` values this
 /// file reads. The lengths the C# tests are **UTF-16 code units**, so the text
 /// is decoded to units before it is measured and sliced; a name outside the BMP
 /// is one unit pair to `Length` and one character to `chars()`.
@@ -375,18 +376,24 @@ fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
         out.uuid = model::omv_uuid_parsed(value).unwrap_or(Uuid::nil());
         return out;
     }
-    // 3941-3948: too short to be an id and a separator, so nothing is read.
+    // 3940-3947: too short to be an id and a separator, so nothing is read;
+    // the pin's `uuid = UUID.Zero` at 3945 is the nil this answers.
     if units.len() < 38 {
         return out;
     }
     let head = String::from_utf16_lossy(&units[..36]);
-    // 3950-3954: `UUID.TryParse` of the head, and `Zero` when it fails.
+    // 3949-3955: `UUID.TryParse` of the head; on failure nothing is read.
+    // The pin leaves `out uuid` to whatever `UUID.TryParse` put there, which
+    // is the DLL's answer and not the pin's — the `Zero` assignment at 3945
+    // belongs to the shorter branch above — so this port answers the nil of
+    // `UniversalUserIdentifier::empty`.
     let Some(uuid) = model::omv_uuid_parsed(&head) else {
         return out;
     };
     out.uuid = uuid;
 
-    // 3956-3964: at most three `;` from index 36, and at least two are needed.
+    // 3957-3972: at most three `;` from index 36 (3957-3963), and at least
+    // two are needed (3965-3972).
     let mut separators = [0usize; 3];
     let mut count = 0usize;
     for (index, unit) in units.iter().enumerate().skip(36) {
@@ -402,9 +409,10 @@ fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
         return out;
     }
 
-    // 3966-3972: the url is between the first two separators, trimmed and
-    // lower-cased. A text that ends at the second separator leaves the name
-    // empty while the uuid and the url keep their values.
+    // 3974-3984: the url is between the first two separators, trimmed and
+    // lower-cased (3974-3976). A text that ends at the second separator
+    // leaves the name empty while the uuid and the url keep their values
+    // (3978-3984).
     out.url = String::from_utf16_lossy(&units[separators[0] + 1..separators[1]])
         .trim()
         .to_lowercase();
@@ -413,7 +421,7 @@ fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
         return out;
     }
 
-    // 3974-3982: with three separators the name stops at the third and the
+    // 3985-3995: with three separators the name stops at the third and the
     // secret is what follows it.
     let name = if count == 2 {
         String::from_utf16_lossy(&units[index..])
@@ -441,7 +449,7 @@ fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
 }
 
 /// `Util.UniversalIdentifier(id, firstName, lastName, homeURI)` (`Util.cs`
-/// 4484-4499): the home URI with its trailing slash, then the name. A last
+/// 4484-4500): the home URI with its trailing slash, then the name. A last
 /// name carrying an `@` is the split case — `CalcUniversalIdentifier` gets the
 /// first name's two dot-separated halves joined with a space — which is how a
 /// hypergrid visitor's `first.last@grid.example` survives a round trip through
@@ -477,7 +485,7 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// `bool.ToString()` (connector 197, 397, 415).
+/// `bool.ToString()` (connector 193, 391, 414).
 fn csharp_bool_text(value: bool) -> &'static str {
     if value { "True" } else { "False" }
 }
@@ -487,7 +495,7 @@ fn csharp_bool_text(value: bool) -> &'static str {
 /// `HGGroupsService` (`HGGroupsService.cs` 40-384) over [`GroupsService`].
 ///
 /// The four constructor arguments are the pin's four: the config it passes to
-/// the base as `string.Empty` (50-51) is the one [`GroupsService`] already
+/// the base as `string.Empty` (49) is the one [`GroupsService`] already
 /// opened, the offline IM service stores the invitation's instant message, the
 /// user account service answers the two universal-identifier conversions, and
 /// the home URI is the one the connector's config pass read and appended a
@@ -534,7 +542,7 @@ impl HgGroupsService {
     /// `CreateGroupProxy` (72-148): the answer and the `out reason`.
     ///
     /// The order of the tests is the pin's and it is not a natural one. A bad
-    /// location is caught first, because `uri.Authority` is read at 108 to
+    /// location is caught first, because `uri.Authority` is read at 102 to
     /// build the name. Then an existing group whose `Location` names a
     /// *different* grid is refused — that is `ffbe10d008`'s takeover check —
     /// while an existing group of this same grid, or one with no location at
@@ -542,14 +550,14 @@ impl HgGroupsService {
     /// yet is stored as a proxy with `FounderID`, `OwnerRoleID` and
     /// `InsigniaID` all zero, an empty charter, and every flag off; if the
     /// store refuses it the answer is `false` with an **empty** reason, because
-    /// the pin's `if (!m_Database.StoreGroup(grec)) return false;` (129)
+    /// the pin's `if (!m_Database.StoreGroup(grec)) return false;` (115-116)
     /// returns before anything writes one.
     ///
     /// Then the group must be a proxy: an existing group with no `Location` is
-    /// refused "Cannot add proxy membership to non-proxy group" (131-135).
+    /// refused "Cannot add proxy membership to non-proxy group" (119-123).
     ///
     /// The membership row stores the `AgentID` text **raw**, not the parsed id
-    /// (143): a hypergrid visitor's row is keyed by the universal identifier
+    /// (136): a hypergrid visitor's row is keyed by the universal identifier
     /// the caller sent, which is what `RemoveAgentFromGroup` later looks up and
     /// what `GetGroupMembers` converts back. `StoreMember`'s answer is ignored
     /// (145), as the pin's is.
@@ -657,7 +665,7 @@ impl HgGroupsService {
     /// `RemoveAgentFromGroup` (150-171), the four-argument hypergrid form: the
     /// stored `AccessToken` must match a non-empty token, and then the base
     /// three-argument removal runs with its own permission tests. The connector
-    /// calls the service with the same agent text twice (216), so the
+    /// calls the service with the same agent text twice (215), so the
     /// requesting agent and the member are one and the same here.
     pub async fn remove_agent_from_group(
         &self,
@@ -1134,25 +1142,27 @@ enum Reply {
 }
 
 /// A handler's own answer: the document, or the throw the handler's `catch`
-/// (160-166) turns into the failure document.
+/// (162-165) turns into the failure document.
 type Handled = Result<FieldMap, HgError>;
 
-/// `HGGroupsServicePostHandler.ProcessRequest` (113-167). The shape is
+/// `HGGroupsServicePostHandler.ProcessRequest` (113-168). The shape is
 /// `http.rs`'s and the differences are the three this handler has of its own:
 /// the body bound is its own id, the gate is `ControlPlaneAccess` and runs per
 /// method rather than once per request, and a refusal of the gate is a 403 with
 /// an **empty** body rather than a document, because `Authorize` has already
-/// set `RawBuffer` to nothing (103-104) and the handler returns
-/// `Array.Empty<byte>()` (133, 144).
+/// set `RawBuffer` to nothing (105, 115) and the handler returns
+/// `Array.Empty<byte>()` (140, 148).
 async fn post_hg_groups(
     State(http): State<HgGroupsHttp>,
     request: axum::extract::Request,
 ) -> axum::response::Response {
     // The two things `Authorize` reads, taken before the body consumes the
-    // request. `request.RemoteIPEndPoint` (106) is the address the server was
-    // started with; a router mounted without one has no address to check
-    // against, and refusing is the only answer that is not a guess — the
-    // reading `ferroan-region/src/remote_admin.rs` 2028-2040 makes.
+    // request. `request.RemoteIPEndPoint` is the address the request arrived
+    // from (`IOSHttpRequest.cs` 53, `OSHttpRequest.cs` 168-171, read by
+    // `Authorize` at 103, 109 and 113), and the `ConnectInfo` extension is
+    // where this port carries it; a router mounted without one has no address
+    // to check against, and refusing is the only answer that is not a guess —
+    // the reading `ferroan-region/src/remote_admin.rs` 2027-2039 makes.
     let headers = request.headers().clone();
     let Some(ConnectInfo(remote)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
         tracing::error!(
@@ -1297,10 +1307,10 @@ async fn dispatch(
     }
 }
 
-/// `HandleAddGroupProxy` (169-201). `REASON` is inserted before `RESULT`, so
+/// `HandleAddGroupProxy` (170-200). `REASON` is inserted before `RESULT`, so
 /// the document carries it first, and a refusal carries the reason the service
 /// gave — which is empty when the store refused the group row, the pin's own
-/// answer at 129.
+/// answer at 116.
 async fn handle_add_group_proxy(service: &Arc<HgGroupsService>, request: &FieldMap) -> Handled {
     if !all_present(
         request,
@@ -1333,8 +1343,8 @@ async fn handle_add_group_proxy(service: &Arc<HgGroupsService>, request: &FieldM
     ]))
 }
 
-/// `HandleRemoveAgentFromGroup` (203-224). The success answer is the lowercase
-/// `"true"` (219), not `True.ToString()` as every other method here answers,
+/// `HandleRemoveAgentFromGroup` (202-223). The success answer is the lowercase
+/// `"true"` (218), not `True.ToString()` as every other method here answers,
 /// and the failure is `NullResult(result, "Internal error")`.
 async fn handle_remove_agent_from_group(
     service: &Arc<HgGroupsService>,
@@ -1359,7 +1369,7 @@ async fn handle_remove_agent_from_group(
     )]))
 }
 
-/// `HandleGetGroup` (226-256). `GroupID` and `Name` are both optional; a zero
+/// `HandleGetGroup` (225-255). `GroupID` and `Name` are both optional; a zero
 /// or absent `GroupID` reads by name, which is what the client does when it
 /// knows only the name.
 async fn handle_get_group(service: &Arc<HgGroupsService>, request: &FieldMap) -> Handled {
@@ -1387,9 +1397,9 @@ async fn handle_get_group(service: &Arc<HgGroupsService>, request: &FieldMap) ->
     }
 }
 
-/// `HandleGetGroupMembers` (258-296). The empty answer is `NullResult(result,
+/// `HandleGetGroupMembers` (257-291). The empty answer is `NullResult(result,
 /// "No members")` for all three list handlers, roles included — the pin's
-/// string at 285 says "No members" for a group with no roles, and this port
+/// string at 308 says "No members" for a group with no roles, and this port
 /// keeps it.
 async fn handle_get_group_members(service: &Arc<HgGroupsService>, request: &FieldMap) -> Handled {
     let Some((requesting, group_id, token)) = list_keys(request)? else {
@@ -1408,7 +1418,7 @@ async fn handle_get_group_members(service: &Arc<HgGroupsService>, request: &Fiel
     )]))
 }
 
-/// `HandleGetGroupRoles` (298-330).
+/// `HandleGetGroupRoles` (293-325).
 async fn handle_get_group_roles(service: &Arc<HgGroupsService>, request: &FieldMap) -> Handled {
     let Some((requesting, group_id, token)) = list_keys(request)? else {
         return Ok(http::null_result("Bad network data"));
@@ -1426,7 +1436,7 @@ async fn handle_get_group_roles(service: &Arc<HgGroupsService>, request: &FieldM
     )]))
 }
 
-/// `HandleGetRoleMembers` (332-364).
+/// `HandleGetRoleMembers` (327-359).
 async fn handle_get_role_members(service: &Arc<HgGroupsService>, request: &FieldMap) -> Handled {
     let Some((requesting, group_id, token)) = list_keys(request)? else {
         return Ok(http::null_result("Bad network data"));
@@ -1444,7 +1454,7 @@ async fn handle_get_role_members(service: &Arc<HgGroupsService>, request: &Field
     )]))
 }
 
-/// `HandleAddNotice` (366-402). The reply carries `RESULT` and nothing else —
+/// `HandleAddNotice` (361-398). The reply carries `RESULT` and nothing else —
 /// no `REASON`, unlike `POSTGROUP` — and the pin's own bug at 381 is kept:
 /// `attName` is read out of the `AttachmentType` key when `AttachmentName` is
 /// the key that is present, so a notice with an attachment stores the type text
@@ -1464,7 +1474,7 @@ async fn handle_add_notice(service: &Arc<HgGroupsService>, request: &FieldMap) -
     ) {
         return Ok(http::null_result("Bad network data"));
     }
-    // `bool.Parse` (372): "true" or "false" ignoring case and surrounding
+    // `bool.Parse` (373): "true" or "false" ignoring case and surrounding
     // whitespace, and a throw on anything else.
     let has_attachment = csharp_bool(&text(request, "HasAttachment"))?;
 
@@ -1513,7 +1523,7 @@ async fn handle_add_notice(service: &Arc<HgGroupsService>, request: &FieldMap) -
     )]))
 }
 
-/// `HandleVerifyNotice` (404-424). `NoticeID` and `GroupID`, and `RESULT` is
+/// `HandleVerifyNotice` (400-421). `NoticeID` and `GroupID`, and `RESULT` is
 /// the boolean text with no reason beside it.
 async fn handle_verify_notice(service: &Arc<HgGroupsService>, request: &FieldMap) -> Handled {
     if !all_present(request, &["NoticeID", "GroupID"]) {
@@ -1571,14 +1581,19 @@ impl GroupsServiceHGConnector {
     /// `MakeRequest` (261-286): the parsed reply, or nothing when the call
     /// threw or the answer was empty.
     ///
-    /// The pin's `try` wraps the HTTP call and `ParseXmlResponse` sits outside
-    /// it, so a transport failure and an unparseable reply are two different
-    /// answers there — `null` and a throw. [`post_form_with_client`] folds both
-    /// into one error, and every method below takes that error as the pin's
-    /// `null`, as `ferroan-region`'s groups client already does for the same
-    /// shape (`ferroan-region/src/groups.rs` 376-386). The difference is
-    /// visible only to a caller of *this* crate that could have told them
-    /// apart, and P1.14f2 is the first.
+    /// The pin's `try` (266-276) wraps the HTTP call and `ParseXmlResponse`
+    /// sits outside it (283), but the two routes do not answer differently.
+    /// The `string` overload (`ServerUtils.cs` 509-526) carries a `try` of its
+    /// own and answers an **empty dictionary** for text that is not XML or that
+    /// holds no `ServerResponse` element, so an unparseable reply reaches the
+    /// reader's `ContainsKey` test and is answered `false` — which connector
+    /// form 21, `verify notice a reply that is not XML`, records. A transport
+    /// failure and that empty dictionary are two routes to the same answer, and
+    /// [`post_form_with_client`] folds them into one error, which every method
+    /// below takes as the pin's `null`, as `ferroan-region`'s groups client
+    /// already does for the same shape (`ferroan-region/src/groups.rs`
+    /// 376-386). Telling them apart is visible only to a caller of *this* crate
+    /// that could have done so, and P1.14f2 is the first.
     async fn make_request(&self, fields: &FieldMap) -> Option<FieldMap> {
         let Ok(reply) = post_form_with_client(
             &self.http,
@@ -1631,10 +1646,14 @@ impl GroupsServiceHGConnector {
         };
         if !is_true(result) {
             // `reason = ret["REASON"].ToString()`. The indexer throws on a
-            // missing key, and every reply the pinned handler writes carries
-            // one — `HGGroupsServiceRobustConnector.cs` 192 sets `REASON`
-            // before `RESULT` on both branches — so this is the shape a reply
-            // from a server that is not the pin would take.
+            // missing key, and every reply the pinned `POSTGROUP` handler
+            // writes carries one: the service branch sets `REASON` at 192
+            // before `RESULT` at 193, and a refusal goes through `NullResult`
+            // (431-435), which sets `RESULT` first and the reason beside it.
+            // So this is the shape a reply from a server that is not the pin
+            // would take — `HandleAddNotice` (391) and `HandleVerifyNotice`
+            // (414) answer `RESULT` alone, and a `CreateProxy` aimed at one of
+            // those throws here rather than refusing.
             let reason = reply
                 .get("REASON")
                 .map(http::form_text)
@@ -1905,8 +1924,10 @@ fn all_present(request: &FieldMap, keys: &[&str]) -> bool {
     keys.iter().all(|key| request.contains_key(*key))
 }
 
-/// The three keys the list handlers share (connector 264-268, 300-304,
-/// 334-338), or `None` for the `NullResult(result, "Bad network data")` branch.
+/// The three keys the list handlers share — the guard at (connector
+/// 261-262, 297-298 and 331-332) and the reads below it (265-267, 301-303
+/// and 335-337) — or `None` for the `NullResult(result, "Bad network data")`
+/// branch.
 fn list_keys(request: &FieldMap) -> Result<Option<(String, Uuid, String)>, HgError> {
     if !all_present(request, &["RequestingAgentID", "GroupID", "AccessToken"]) {
         return Ok(None);
@@ -1923,8 +1944,8 @@ fn text(request: &FieldMap, key: &str) -> String {
     request.get(key).map_or_else(String::new, http::form_text)
 }
 
-/// `new UUID(request[key].ToString())` (connector 176, 210, 244, 271, 303,
-/// 336, 379-385): the constructor's acceptance, which
+/// `new UUID(request[key].ToString())` (connector 183, 211, 240, 265, 301,
+/// 335, 383, 387, 388, 409 and 410): the constructor's acceptance, which
 /// [`model::omv_uuid_ctor`] gives and which is wider than `UUID.TryParse` — a
 /// leading id with any tail constructs, so a hypergrid-spelled `AgentID`
 /// reaches the membership row raw.
@@ -1942,7 +1963,7 @@ fn id_field(field: &Field) -> Result<Uuid, HgError> {
     })
 }
 
-/// `bool.Parse` (connector 372).
+/// `bool.Parse` (connector 373).
 fn csharp_bool(value: &str) -> Result<bool, HgError> {
     match value.trim().to_lowercase().as_str() {
         "true" => Ok(true),
@@ -1951,7 +1972,7 @@ fn csharp_bool(value: &str) -> Result<bool, HgError> {
     }
 }
 
-/// `byte.Parse` (connector 380): 0-255, and a throw past it.
+/// `byte.Parse` (connector 379): 0-255, and a throw past it.
 fn csharp_u8(field: &Field) -> Result<u8, HgError> {
     http::form_text(field)
         .trim()

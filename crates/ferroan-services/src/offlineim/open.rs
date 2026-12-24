@@ -123,8 +123,8 @@ impl OfflineImHttp {
 /// The `[Messaging]` service on its own, without the connector around it.
 ///
 /// `Robust` builds one `OfflineIMService` and hands the same instance to every
-/// service that takes one, and the hypergrid groups connector is one of them
-/// (`HGGroupsService.cs` 331, Q37f1). Ferroan has no composition root, so the
+/// service that takes one, and the hypergrid groups service is one of them
+/// (`HGGroupsService.cs` 48-51, Q37f1). Ferroan has no composition root, so the
 /// groups service opens a second pool to the database through here; the
 /// two-week expiry stays once per process because [`DELETE_OLD_RUN`] is a static
 /// and this is the same function either way.

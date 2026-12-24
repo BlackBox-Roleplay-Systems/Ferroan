@@ -60,14 +60,16 @@ pub use http::OfflineImHttp;
 // `ParseFailure` because they are the other half of the same three: a caller
 // that holds the `Message` text a store row carries reads it back with `decode`,
 // writes a message with `StoredMessage::from_fields` and renders a position the
-// way the reply does with `position_text`. The hypergrid groups replay needs all
-// three — it reads what an invitation stored, compares its thirteen fields and
-// renders the `Vector3.ToString()` of its zero position (Q37f1).
+// way the reply does with `position_text`. The hypergrid groups replay needs two
+// of them — it reads what an invitation stored with `decode`, compares its
+// thirteen fields and renders the `Vector3.ToString()` of its zero position with
+// `position_text` (Q37f1) — and never writes one, so `from_fields` is not among
+// them.
 pub use message::{DecodeFailure, ParseFailure, StoredMessage, decode, position_text};
 pub use open::OfflineImError;
 
 // The hypergrid groups service is handed an `IOfflineIMService` and not a
 // handler, so it opens the service itself rather than mounting the connector
-// (`HGGroupsService.cs` 331, Q37f1).
+// (`HGGroupsService.cs` 48-51, Q37f1).
 pub(crate) use open::open_service;
 pub(crate) use service::OfflineImService;

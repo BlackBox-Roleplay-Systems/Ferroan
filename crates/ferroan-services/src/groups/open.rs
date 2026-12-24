@@ -268,7 +268,7 @@ fn served_module(config: &Config, key: &str, served: &[&str]) -> Result<(), Grou
 }
 
 /// `[Groups] OfflineIMService` (72-80), the service the group invitation is
-/// stored with (`HGGroupsService.cs` 331-336). `OpenSim.Addons.OfflineIM.dll`
+/// stored with (`HGGroupsService.cs` 333-334). `OpenSim.Addons.OfflineIM.dll`
 /// reads `[Messaging]` over `[DatabaseService]`, which is what
 /// [`crate::offlineim::open_service`] does.
 ///

@@ -3858,7 +3858,7 @@ const HG: &str = include_str!("../../../fixtures/groups/hg-groups.json");
 const HG_SEED: &str = include_str!("../../../fixtures/groups/hg-seed.json");
 
 /// The four databases the oracle's hypergrid half opens. `Sealed` carries the
-/// two the local connector opens and thirteen call sites depend on it, so the
+/// two the local connector opens and seventeen call sites depend on it, so the
 /// four are their own.
 struct HgSealed {
     dir: ferroan_testkit::TempDir,
@@ -4024,8 +4024,8 @@ fn bool_text(value: bool) -> &'static str {
 /// A parsed field as the text a `.ToString()` puts where the pin writes one: a
 /// `bool` in title case, an integer in decimal, a text or a uuid itself.
 /// `Field::csharp_text` holds the same rule inside `ferroan-http` and is
-/// crate-private, and a record field is one of the three variants below — the
-/// container variants and the null are not record fields.
+/// crate-private, and a record field is a `Str`, a `Uuid`, a `Bool` or an
+/// `Int` — the container variants and the null are not record fields.
 fn field_text(field: &Field) -> String {
     match field {
         Field::Str(text) | Field::Uuid(text) => text.clone(),
@@ -4126,7 +4126,7 @@ fn hg_data(
 /// The origin seam the pin's own property is (`HGGroupsService.cs` 58-63,
 /// "Replaced in tests"), and the oracle's `NoticeOrigin`: a list of what it was
 /// asked and a queue of what it answers, the four answers running out into a
-/// default of yes (`HgGroupsCases.cs` 457-475).
+/// default of yes (`HgGroupsCases.cs` 479-487).
 struct RecordingOrigin {
     asked: Mutex<Vec<String>>,
     answers: Mutex<VecDeque<String>>,
@@ -4272,8 +4272,8 @@ async fn hg_replay(
 
 /// The questions the origin seam was asked by this step, as the oracle records
 /// them: `null` when it was not asked, and otherwise the `"; "`-joined
-/// `location notice group` of every ask it was (`HgGroupsCases.cs` 462-474 and
-/// the `Server` loop's `step["origin"]`).
+/// `location notice group` of every ask it was (`HgGroupsCases.cs` 486 for the
+/// per-ask text and 520-522 for the `Server` loop's `step["origin"]`).
 fn hg_origin(step: &Value, origin: &RecordingOrigin, before: usize, label: &str) {
     let asked = origin.asked.lock().expect("the origin's record");
     assert_eq!(
@@ -4456,7 +4456,7 @@ async fn hg_new_messages(messages: &Pool, last: &mut i64) -> Vec<StoredMessage> 
 }
 
 /// One stored message as the fixture records it: the thirteen keys the oracle's
-/// `Messages` writes (`HgGroupsCases.cs` 637-663). `imSessionID` is the
+/// `Messages` writes (`HgGroupsCases.cs` 657-682). `imSessionID` is the
 /// invitation's random id and becomes the same `<invite>` placeholder as the row
 /// above, and the position is `Vector3.Zero`, which three whole zeros render the
 /// same in every culture, so neither carries this run's clock or dice into the
@@ -4503,7 +4503,7 @@ fn hg_message(message: &StoredMessage) -> Value {
     Value::Object(fields)
 }
 
-/// The 51 steps the pinned `HGGroupsService` answered, replayed.
+/// The 52 steps the pinned `HGGroupsService` answered, replayed.
 #[tokio::test]
 async fn sqlite_hg_groups_http_matches_pin10() {
     let sealed = hg_sealed("ferroan-hg-groups");
@@ -4561,7 +4561,7 @@ async fn sqlite_hg_groups_http_matches_pin10() {
 /// them: `IOSHttpRequest.Headers` is a `NameValueCollection` and enumerates its
 /// keys and not pairs, the set it holds is the pin's own HTTP stack's and not the
 /// connector's, and the two stacks do not send the same headers, so a list one of
-/// them invented is not a contract (`HgGroupsCases.cs` 1055-1075).
+/// them invented is not a contract (`HgGroupsCases.cs` 1077-1090).
 struct Capture {
     method: String,
     path: String,
@@ -4778,7 +4778,7 @@ async fn hg_form_answer(label: &str, connector: &GroupsServiceHGConnector) -> Va
         }
         "get group record by name" => hg_record(connector, Uuid::nil(), "East Users", label).await,
         // Neither id nor name: the connector returns before it makes a request
-        // (`GroupsServiceHGConnector.cs` 96-98), so nothing goes on the wire and
+        // (`GroupsServiceHGConnector.cs` 93-94), so nothing goes on the wire and
         // the answer is null.
         "get group record with neither" => hg_record(connector, Uuid::nil(), "", label).await,
         "get group members" | "get group members a NULL result" => {
@@ -4823,7 +4823,7 @@ async fn hg_form_answer(label: &str, connector: &GroupsServiceHGConnector) -> Va
 }
 
 /// `AddNotice` as the oracle's three notice cases call it
-/// (`HgGroupsCases.cs` 790-797): the same eleven arguments, with the attachment
+/// (`HgGroupsCases.cs` 807-816): the same eleven arguments, with the attachment
 /// half either absent or the one the `AttachmentType`-into-`attName` defect
 /// reads.
 async fn hg_add_notice(
