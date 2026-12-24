@@ -451,7 +451,10 @@ pub(crate) fn gate_facts_from(
         part.rotation,
         part.offset,
         part.shape.scale,
-        part.parent_id,
+        // `IsRoot`, which stays true for a worn object; `parent_id` is the
+        // pin's `ParentID` word and carries the wearer's local id there
+        // (`obb::world_pose`, Q571c).
+        part.local_id == root.local_id,
         root.group_position,
         root.rotation,
     );
@@ -544,12 +547,18 @@ mod tests {
 
         let mut root = crate::xml::blank_part();
         root.parent_id = 0;
+        // Every part carries its own local id, which is what makes the rootness
+        // the pose selector reads a test and not a coincidence of two defaults:
+        // `gate_facts_from` answers `IsRoot` from the part and its root being
+        // the same part (`SceneObjectPart.cs` 144–148).
+        root.local_id = 1;
         root.owner_id = root_owner;
         root.group_position = [100.0, 200.0, 300.0];
         root.rotation = [0.0, 0.0, 0.0, 1.0];
 
         let mut child = crate::xml::blank_part();
         child.parent_id = 1;
+        child.local_id = 2;
         child.owner_id = child_owner;
         // A group position of its own, so a read that took the part's position
         // instead of the root's answers something else.
