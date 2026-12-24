@@ -358,8 +358,8 @@ impl AccountService {
     /// `CurrentOutfit` after it (878), and `Clothing` — whose lookup at 928 sits
     /// between the fourth body part's link and the shirt — at 936. Each early
     /// return therefore leaves exactly what the pin's `NullReferenceException`
-    /// left: nothing for the first, the eyes item and its link for the second,
-    /// and four items with four links for the third.
+    /// left: nothing for the first, the eyes item without its link for the
+    /// second, and four items with four links for the third.
     async fn create_default_appearance_entries(
         &self,
         principal: Uuid,
