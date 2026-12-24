@@ -465,10 +465,10 @@ fn an_npc_logout_derez_leaves_the_scene_and_writes_nothing() {
 /// `post_attachment_save`, which stays private to the module that calls it;
 /// widening it for a test would put the bound's own write on the crate's
 /// surface. That is `the_inventory_delete_reports_every_way_it_can_be_dropped`'s
-/// shape in `tests/detach.rs`, and the counter is the witness there for the same
-/// reason it is here: the 60-second rate limit suppresses a second line for one
-/// id, so the counter does not depend on this test being the first to report
-/// this id in the process.
+/// shape in `frame/tests/detach.rs`, and the counter is the witness there for
+/// the same reason it is here: the 60-second rate limit suppresses a second
+/// line for one id, so the counter does not depend on this test being the first
+/// to report this id in the process.
 ///
 /// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
 /// 1271, the synchronous call this queue replaces — and
@@ -542,7 +542,7 @@ fn attachment_save_drop_hits() -> u64 {
 }
 
 /// Runs `body` under a subscriber collecting every line, the capture
-/// `tests/detach.rs` carries for the ground detach's own queue.
+/// `frame/tests/detach.rs` carries for the ground detach's own queue.
 fn capture_save_logs(body: impl FnOnce()) -> String {
     use std::io::Write;
     use std::sync::Mutex;
