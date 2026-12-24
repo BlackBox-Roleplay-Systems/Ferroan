@@ -968,6 +968,21 @@ pub enum SessionPost {
     /// takes from `Uuid::as_bytes()`; the detect array is the empty one the call builds
     /// (`new DetectParams[0]`, 6420), which [`PostedEvent::new`] carries.
     ObjectRez([u8; 16]),
+    /// An `attach` event, with the wearer's key its `attach(key avatar)`
+    /// handler reads (Q478): the pin's `AttachmentsModule.AttachObjectInternal`
+    /// ends the attach with `EventManager.TriggerOnAttach(group.LocalId,
+    /// group.FromItemID, sp.UUID)` (`AttachmentsModule.cs` 743 at Pin10
+    /// `7dbaf74dd6`, the `else` arm of the resumeScripts branch, 730-743), and
+    /// `PhloxEngine.OnAttach` posts the avatar's key through
+    /// `PostObjectEvent(localID, new EventParams("attach", new object[] {
+    /// avatarID.ToString() }, s_emptyDetectParams))` (`PhloxEngine.cs`
+    /// 1315-1323), the item id the pin carries unused. The key is the wearer's
+    /// 16 bytes, in the order [`ControlPost`] states for the agent's key and a
+    /// frame-side producer takes from `Uuid::as_bytes()`; the detect array is
+    /// the empty one the post builds, which [`PostedEvent::new`] carries, and
+    /// the engine's lane hands the one `EventParams` to every `LSLText` item of
+    /// the prim it walked (`PhloxEngine.DrainPrimLane`, 2036-2044).
+    Attach([u8; 16]),
     /// A damage event, with the batch's count and the adjust handoff (Q474):
     /// the region's damage delivery posts one to every script on every worn
     /// attachment, as `PhloxEngine.OnAvatarDamage` and
@@ -995,8 +1010,8 @@ impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
-    /// a `link_message`, an `email`, an `object_rez` and a `linkset_data`
-    /// event ordinary ones — the pin keeps past the depth limit only
+    /// a `link_message`, an `email`, an `object_rez`, an `attach` and a
+    /// `linkset_data` event ordinary ones — the pin keeps past the depth limit only
     /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
     /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
     /// four names carry no `OBJECT_REZ` or `LINKSET_DATA`) — and a
@@ -1016,6 +1031,7 @@ impl SessionPost {
             | Self::HttpResponse(_)
             | Self::LinksetData(_)
             | Self::ObjectRez(_)
+            | Self::Attach(_)
             | Self::Damage(_)
             | Self::RunTimePermissions(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
@@ -1056,6 +1072,8 @@ enum PostPayload {
     Http(HttpResponsePost),
     /// An `object_rez` event's rezzed root key (Q450c).
     ObjectRez([u8; 16]),
+    /// An `attach` event's wearer key (Q478).
+    Attach([u8; 16]),
     /// A damage event's kind, count and handoff (Q474).
     Damage(DamagePost),
     /// A `run_time_permissions` event's granted mask (Q809).
@@ -1090,6 +1108,8 @@ pub enum PostRef<'a> {
     HttpResponse(&'a HttpResponsePost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
     ObjectRez(&'a [u8; 16]),
+    /// An `attach` event, with the wearer's key (Q478).
+    Attach(&'a [u8; 16]),
     /// A damage event, with its kind, count and handoff (Q474).
     Damage(&'a DamagePost),
     /// A `run_time_permissions` event, with its granted mask (Q809).
@@ -1108,7 +1128,8 @@ pub enum PostRef<'a> {
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
 /// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
 /// id, status and body (Q372), a `LinksetData` kind's the store's three
-/// (Q440) and an `ObjectRez` kind's the rezzed root's key (Q450c).
+/// (Q440), an `ObjectRez` kind's the rezzed root's key (Q450c) and an
+/// `Attach` kind's the wearer's key (Q478).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -1158,6 +1179,7 @@ impl PostedQueue {
             Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
+            Some(Some(PostPayload::Attach(key))) => Some(PostRef::Attach(key)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
             Some(Some(PostPayload::RunTimePermissions(mask))) => {
                 Some(PostRef::RunTimePermissions(mask))
@@ -1201,6 +1223,7 @@ impl PostedQueue {
             SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
+            SessionPost::Attach(key) => Some(PostPayload::Attach(key)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
             SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
         };
@@ -1225,6 +1248,7 @@ impl PostedQueue {
             Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
+            Some(PostPayload::Attach(key)) => Some(SessionPost::Attach(key)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
             Some(PostPayload::RunTimePermissions(mask)) => {
                 Some(SessionPost::RunTimePermissions(mask))
@@ -1308,9 +1332,11 @@ impl PostedQueue {
     /// event (Q432d), `LINK_MESSAGE` for a link message (Q243), `EMAIL` for
     /// an email event (Q273a), `LINKSET_DATA` for a linkset-data event (Q440,
     /// the pin's enum member at 60 in `SupportedEventList.cs`'s
-    /// `LINKSET_DATA`) and `OBJECT_REZ` for an `object_rez` event
+    /// `LINKSET_DATA`), `OBJECT_REZ` for an `object_rez` event
     /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
-    /// at 47, whose value is 24), as the harness's `QueueText` spells the event
+    /// at 47, whose value is 24) and `ATTACH` for an `attach` event
+    /// (Q478, the pin's own enum member `SupportedEventList.Events.ATTACH` at
+    /// 26, whose value is 3), as the harness's `QueueText` spells the event
     /// types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
@@ -1326,6 +1352,7 @@ impl PostedQueue {
             Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
+            Some(PostPayload::Attach(_)) => "ATTACH",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),
             Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
         })

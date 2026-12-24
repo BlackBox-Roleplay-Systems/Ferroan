@@ -440,6 +440,13 @@ pub enum RanEvent {
     /// script whose `llRequestPermissions` the granter's viewer answered took
     /// the mask the frame posted with it.
     RunTimePermissions,
+    /// A posted `attach` event ran to completion (Q478): a script of the
+    /// attached prim took the wearer's key the region posted to it
+    /// (`AttachmentsModule.cs` 743 into `PhloxEngine.OnAttach`,
+    /// `PhloxEngine.cs` 1315-1323 at Pin10). A dropped post — the state has no
+    /// `attach` handler — leaves no ran entry, as the pin's trace never runs a
+    /// dropped event.
+    Attach,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -482,7 +489,8 @@ impl RanEvent {
             | Self::LinksetData
             | Self::OnDamage
             | Self::FinalDamage
-            | Self::RunTimePermissions => return None,
+            | Self::RunTimePermissions
+            | Self::Attach => return None,
         })
     }
 
@@ -500,11 +508,11 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-six: the
+    /// (the drive's own completion list only carries these twenty-seven: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
-    /// `linkset_data`, the two damage events Q474 adds and Q809's
-    /// `run_time_permissions`). The codes are `ferroan_executor.h`'s ran-event
-    /// codes.
+    /// `linkset_data`, the two damage events Q474 adds, Q809's
+    /// `run_time_permissions` and Q478's `attach`). The codes are
+    /// `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -533,6 +541,7 @@ impl RanEvent {
             24 => Some(Self::OnDamage),
             25 => Some(Self::FinalDamage),
             26 => Some(Self::RunTimePermissions),
+            27 => Some(Self::Attach),
             _ => None,
         }
     }
@@ -580,6 +589,7 @@ impl fmt::Display for RanEvent {
             Self::OnDamage => "ON_DAMAGE",
             Self::FinalDamage => "FINAL_DAMAGE",
             Self::RunTimePermissions => "RUN_TIME_PERMISSIONS",
+            Self::Attach => "ATTACH",
         })
     }
 }
@@ -3240,6 +3250,60 @@ fn region_continue_inner(
             head_hr_body_len = 0;
             head_rtp_mask = *mask;
         }
+        // An attach head (Q478) carries the tuple's defaults and nothing
+        // else of them: its one value, the wearer's key, is the 16 bytes the
+        // queue's payload holds and crosses as the binding below borrows, the
+        // way the object_rez head's root does. The pin's post builds the key
+        // from `avatarID.ToString()` in `PhloxEngine.OnAttach`'s
+        // `EventParams("attach", …)` (`PhloxEngine.cs` 1315-1323 at Pin10),
+        // reached from `AttachmentsModule.AttachObjectInternal`'s
+        // `TriggerOnAttach` (743), and the shim pushes it as the handler's
+        // one LSL argument (`event attach( key avatar )`, `builtins.txt`
+        // 1638). The boundary refuses a null key for this kind and ignores it
+        // for every other. Code 15 — `FERROAN_HEAD_ATTACH` in
+        // `ferroan_executor.h`, one past the run_time_permissions kind's 14,
+        // which origin/main's Q809 published.
+        Some(crate::events::PostRef::Attach(_)) => {
+            head_kind = 15;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
         None => {
             head_kind = 0;
             head_channel = 0;
@@ -3292,6 +3356,18 @@ fn region_continue_inner(
     // not a default a later kind could inherit by accident.
     let head_oz_key: *const u8 = match head {
         Some(crate::events::PostRef::ObjectRez(root)) => root.as_ptr(),
+        _ => core::ptr::null(),
+    };
+    // The posted `attach`'s key (Q478): the wearer's 16 bytes, borrowed out
+    // of the queue's payload for the call's duration, the way the object_rez
+    // head's root is and for the same reason — the engine interns them as a
+    // key and reads them whole while it sets up the handler's argument. Every
+    // other kind passes null, and the boundary refuses a null for this kind
+    // alone (`FERROAN_HEAD_ATTACH` in `ferroan_executor.h`), so the null
+    // below is the kind's own statement and not a default a later kind could
+    // inherit by accident.
+    let head_attach_key: *const u8 = match head {
+        Some(crate::events::PostRef::Attach(key)) => key.as_ptr(),
         _ => core::ptr::null(),
     };
     // The `email` head's packed mail (Q273a). The four texts are not one
@@ -3389,7 +3465,13 @@ fn region_continue_inner(
     // boundary refuses for its own. Like the control agent it crosses as
     // neither a length nor an owned buffer: the payload is owned by the
     // session and outlives the call, and the shim reads it only while the
-    // engine sets up the handler's argument, inside this call.
+    // engine sets up the handler's argument, inside this call. An `attach`
+    // head's `head_attach_key` (Q478) is the queue's fixed 16 bytes in the
+    // same way — `SessionPost::Attach`'s payload, borrowed by `key.as_ptr()`
+    // from the `PostRef` the session's queue handed this drive, non-null
+    // exactly for that kind and null for every other, which the boundary
+    // refuses for its own, and crossing as neither a length nor an owned
+    // buffer for the reasons the object_rez key's does.
     // `ran_codes` is the ran-event array, and its length crosses the
     // boundary as the fill capacity (`ran_count`), the way `says_cap` and
     // `err_cap` do. The two event arrays are `REGION_START_SLICES` entries
@@ -3448,6 +3530,7 @@ fn region_continue_inner(
             head_hr_body,
             head_hr_body_len,
             head_oz_key,
+            head_attach_key,
             head_rtp_mask,
             says.as_mut_ptr(),
             says.len(),
@@ -5960,6 +6043,7 @@ unsafe extern "C" {
         head_hr_body: *const u8,
         head_hr_body_len: usize,
         head_oz_key: *const u8,
+        head_attach_key: *const u8,
         head_rtp_mask: i32,
         says: *mut u8,
         says_cap: usize,
