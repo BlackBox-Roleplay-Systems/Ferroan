@@ -411,11 +411,14 @@ impl Scene {
 /// A name of only separators answers `("", "Resident")` here without raising:
 /// the pin's `parts.Length > 0` guard at 21018 takes the empty array, and the
 /// `Replace` has already turned every dot into the space the split drops. The
-/// `Trim` is the split's own work done twice — `RemoveEmptyEntries` drops the
-/// end words the trim would remove — so the two read the same.
+/// `Trim` is not work the split does twice: the split breaks only on the space
+/// and `RemoveEmptyEntries` drops only empty words, so a name padded with any
+/// other whitespace — a tab, a newline — carries the padding into the word
+/// this reads where the pin trims it away at 21016. The port trims after the
+/// replace, in the pin's order, so the two read the same.
 fn user_key_split(username: &str) -> (String, String) {
     let replaced = username.replace('.', " ");
-    let mut words = replaced.split(' ').filter(|word| !word.is_empty());
+    let mut words = replaced.trim().split(' ').filter(|word| !word.is_empty());
     let first = words.next().unwrap_or_default();
     let last = words.next().unwrap_or(USER_KEY_DEFAULT_LAST);
     (first.to_owned(), last.to_owned())
@@ -499,6 +502,26 @@ mod tests {
             user_key_split("Nora."),
             ("Nora".to_owned(), "Resident".to_owned())
         );
+    }
+
+    #[test]
+    fn user_key_split_trims_the_whitespace_the_space_split_keeps() {
+        // 21016: the pin trims every whitespace before it splits on the space,
+        // so a tab- or newline-padded name reads the words the pin reads, and a
+        // name of only whitespace reads as the pin's empty array does.
+        assert_eq!(
+            user_key_split("\tNora\t"),
+            ("Nora".to_owned(), "Resident".to_owned())
+        );
+        assert_eq!(
+            user_key_split(" \tNora\t "),
+            ("Nora".to_owned(), "Resident".to_owned())
+        );
+        assert_eq!(
+            user_key_split("\nNora.Present\r\n"),
+            ("Nora".to_owned(), "Present".to_owned())
+        );
+        assert_eq!(user_key_split("\t"), (String::new(), "Resident".to_owned()));
     }
 
     #[test]
