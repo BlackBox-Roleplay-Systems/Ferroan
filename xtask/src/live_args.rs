@@ -557,15 +557,15 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
             )),
         };
     }
-    if service == "inventory" && db != Database::Sqlite {
-        return live::finish(Err(
-            "live compare inventory needs --db sqlite: the seed and the 194 recorded answers both \
-             come from fixtures/inventory/service.json, which carries \"backend\": \"sqlite\", and \
-             the pin's inventory queries carry no ordering clause on any of the three engines, so a \
-             list answer's element order is the engine's own and the recording cannot be the third \
-             party on another one. docs/found/Q28g2.md measures the cost and proposes the follow-up."
-                .to_string(),
-        ));
+    if (service == "inventory" || service == "inventory-tree") && db != Database::Sqlite {
+        return live::finish(Err(format!(
+            "live compare {service} needs --db sqlite: both sides read copies of one SQLite store, \
+             and the pin's inventory queries carry no ordering clause on any of the three engines, \
+             so a list answer's element order is the engine's own and the two sides cannot be held \
+             to one answer. `live compare inventory` also holds its 194 forms to the answers \
+             fixtures/inventory/service.json recorded, and that fixture carries \"backend\": \
+             \"sqlite\". docs/found/Q28g2.md measures the cost and proposes the follow-up."
+        )));
     }
     if let Err(error) = db.require_ready() {
         return live::finish(Err(error));
@@ -579,9 +579,10 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "avatar" => crate::avatar_live::compare(),
         "groups" => crate::form_compare::compare_groups(),
         "inventory" => crate::inventory_compare::compare_inventory(),
+        "inventory-tree" => crate::inventory_tree::compare_inventory_tree(),
         "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory and profiles; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet"
         ))),
     }
 }

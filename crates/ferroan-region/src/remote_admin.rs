@@ -49,22 +49,28 @@
 //! `InvokeXmlRpcMethod` over the five P5.75b bodies, and `reset-land.json`
 //! runs the pin's own `XmlRpcResetLand` body over its three-parcel world,
 //! recording the reply, the log lines, every kept `LandData` field and the
-//! two parsers' probe spellings (P5.76b, Q696).
+//! two parsers' probe spellings (P5.76b, Q696), and `user-exists.json` runs
+//! the pin's own `XmlRpcUserExistsMethod` over a stubbed account and grid user
+//! service, recording the reply, the log lines and the `Login` cell each case's
+//! row carries (P5.76a1, Q694a).
 //!
 //! # What this module carries
 //!
-//! The listener's own auth and the bodies of seven methods.
+//! The listener's own auth and the bodies of ten methods.
 //! `admin_create_region` is P5.75's (Q689), ported in
 //! [`crate::create_region`], and the listener runs it when a
 //! [`crate::create_region::CreateContext`] is attached; `admin_alert_user`,
 //! `admin_broadcast`, `admin_dialog`, `admin_get_opensim_version` and
 //! `admin_get_agent_count` are P5.75b's (Q691, `RemoteAdminPlugin.cs`
-//! 401–481 and 2365–2400), and `admin_reset_land` is P5.76b's (Q696),
-//! which [`RemoteAdmin::reset_land`] ports. Every other name in
-//! [`METHOD_NAMES`] belongs to a later row: P5.76 lists agents and
-//! teleports, P5.76a manages users, P5.77 loads and saves an OAR, P5.77b
-//! reads the access list and runs a console command, and P5.77a does the
-//! XML and the heightmap. A registered name whose body has not landed
+//! 401–481 and 2365–2400); `admin_get_agents` and `admin_teleport_agent` are
+//! P5.76's (Q693, 2145–2263); `admin_reset_land` is P5.76b's (Q696), which
+//! [`RemoteAdmin::reset_land`] ports; and `admin_exists_user` is P5.76a1's
+//! (Q694a), which [`RemoteAdmin::user_exists`] ports over the two region
+//! clients this surface already had. Every other name in
+//! [`METHOD_NAMES`] belongs to a later row: P5.76a2 to a5 manage the rest of
+//! the users, P5.77 loads and saves an OAR, P5.77b reads the access list and
+//! runs a console command, and P5.77a does the XML and the heightmap. A
+//! registered name whose body has not landed
 //! answers what the pin answers when a method throws —
 //! `InvokeXmlRpcMethod`'s catch at 232–239, so `success` false and a
 //! message. The message is Ferroan's own and is recorded in
@@ -142,6 +148,9 @@ const ADMIN_GET_AGENTS: &str = "admin_get_agents";
 /// `XmlRpcTeleportAgentMethod` (2210–2263), registered as
 /// `admin_teleport_agent` (141).
 const ADMIN_TELEPORT_AGENT: &str = "admin_teleport_agent";
+/// `XmlRpcUserExistsMethod` (1264–1301), registered as `admin_exists_user`
+/// (146). P5.76a1 (Q694a), the first of the five user bodies.
+const ADMIN_EXISTS_USER: &str = "admin_exists_user";
 
 /// `Constants.TeleportFlags.ViaLocation` (`Constants.cs` 122, `1 << 4`), the
 /// flag `XmlRpcTeleportAgentMethod` passes at 2258.
@@ -178,6 +187,39 @@ pub struct AdminRegion {
     /// manager holds loaded scenes only, so a region whose frame is not there
     /// answers the not-found text, and the presence walks reach nobody.
     pub frame: Option<Arc<TerrainFrame>>,
+}
+
+/// The two services `admin_exists_user` reads (P5.76a1, Q694a): the pin reaches
+/// them as `CurrentOrFirstScene.RegionInfo.ScopeID` (1280),
+/// `.UserAccountService` (1282) and `.GridUserService` (1291), and a Ferroan
+/// region reaches the same three through its own configuration.
+///
+/// Both URIs are ones the region already reads for other callers —
+/// `[UserAccountService] UserAccountServerURI` and
+/// `[GridUserService] GridUserServerURI` — and the scope is `[RegionInfo]
+/// ScopeID`, so this adds no client and no configuration section. P5.76a2 adds
+/// the authentication service's.
+#[derive(Clone)]
+pub struct AdminServices {
+    /// `[UserAccountService] UserAccountServerURI`, which
+    /// `UserAccountServicesConnector` posts `METHOD=getaccount` to
+    /// (`UserAccountServicesConnector.cs` 89–102). An empty URI is no service:
+    /// [`crate::grid::account_principal_by_name`] answers it as a miss, the
+    /// reading the create body's owner lookup already makes
+    /// (`create_region.rs` 488–498) and the one the pin's own connector answers
+    /// when its call fails, because its catch hands the caller a null account
+    /// (`UserAccountServicesConnector.cs` 364–400). docs/found/Q694a.md records
+    /// how that differs from a scene whose service is null.
+    pub accounts_uri: String,
+    /// `Scene.RegionInfo.ScopeID` — `[RegionInfo] ScopeID`, whose shipped
+    /// default is the zero id (`RegionInfo.cs` 66 and 703). The account
+    /// service's by-name lookup falls back to the zero scope *server* side
+    /// (`UserAccountService.cs` 170–202), so the caller posts once, as the
+    /// connector posts it.
+    pub scope_id: Uuid,
+    /// `[GridUserService] GridUserServerURI`, behind
+    /// [`crate::grid::GridUserClient`], which posts `METHOD=getgriduserinfo`.
+    pub grid_user: crate::grid::GridUserClient,
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
@@ -344,6 +386,11 @@ pub struct RemoteAdmin {
     /// two walks reach nobody, and every region-parameter lookup answers the
     /// not-found text.
     region: Option<AdminRegion>,
+    /// The two services `admin_exists_user` posts to (P5.76a1, Q694a). `None`
+    /// on a listener built without one, which is the pin's scene manager
+    /// holding no scene: `CurrentOrFirstScene` is then null and the body's
+    /// first read, the scope at 1280, throws the runtime's null-reference text.
+    services: Option<AdminServices>,
     /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
     /// the body's frame-gone branch — the one reply shape the pin never emits —
     /// is reachable by a capture without a public stop API no production path
@@ -370,6 +417,7 @@ impl RemoteAdmin {
             registered: register(&settings.enabled_methods)?,
             create_context: None,
             region: None,
+            services: None,
             #[cfg(test)]
             door_refused: false,
         })
@@ -395,6 +443,17 @@ impl RemoteAdmin {
     /// and reaches nobody with an alert.
     pub fn with_region(mut self, region: AdminRegion) -> Self {
         self.region = Some(region);
+        self
+    }
+
+    /// Attach the two services `admin_exists_user` posts to (P5.76a1, Q694a).
+    /// The pin reaches them through its scene, which the constructor sets from
+    /// the `IOpenSimBase` (84–86); Ferroan builds the listener from the
+    /// configuration and attaches them here, at both of `serve`'s construction
+    /// points. A listener without one answers the pin's null-reference text,
+    /// which is what its scene manager answers when it holds no scene.
+    pub fn with_services(mut self, services: AdminServices) -> Self {
+        self.services = Some(services);
         self
     }
     /// What the configuration decides about the listener.
@@ -630,6 +689,7 @@ impl RemoteAdmin {
             ADMIN_GET_AGENT_COUNT => self.agent_count(members).await,
             ADMIN_GET_AGENTS => self.get_agents(members).await,
             ADMIN_TELEPORT_AGENT => self.teleport_agent(members).await,
+            ADMIN_EXISTS_USER => self.user_exists(members).await,
             _ => Err(Throw::new(format!(
                 "method {name} is not implemented in this build"
             ))),
@@ -753,6 +813,103 @@ impl RemoteAdmin {
             return Err(TerrainError::Stopped);
         }
         frame.reset_land(reset)
+    }
+
+    /// `XmlRpcUserExistsMethod` (1264–1301), registered as [`ADMIN_EXISTS_USER`]:
+    /// does an account with these two names exist, and when did it last log in.
+    /// P5.76a1 (Q694a), the first of the five user bodies.
+    ///
+    /// The two names are checked first, in the order the array lists them
+    /// (1272 → [`check_string_param`]), and then written back into the reply
+    /// (1277–1278) before either service is reached — so a request that gets
+    /// this far answers them whatever the accounts say, and a throw after this
+    /// point still carries them, the way the pin's one `Hashtable` does.
+    ///
+    /// The account lookup is the connector's (1282): one `METHOD=getaccount`
+    /// post carrying the scope, the first name and the last name. A null answer
+    /// takes the 1284–1288 branch — `success` false and `lastlogin` 0, and **no
+    /// `error` member** — and a null answer is a miss, an empty service URI, or
+    /// a call that failed, because the connector's own catch hands its caller a
+    /// null account (`UserAccountServicesConnector.cs` 364–400). A caller
+    /// therefore cannot tell a free name from an account service that did not
+    /// answer, which is the shape `create_region.rs` 497 already reads the same
+    /// call as.
+    ///
+    /// An account takes the 1289–1298 branch: one `METHOD=getgriduserinfo` post
+    /// for its principal id (1291), and `lastlogin` from the row's `Login` cell
+    /// when the grid user service holds one (1293) or 0 when it holds no row
+    /// (1295) — which is also what a failed call answers, the connector's catch
+    /// returning null there too (`GridUserServicesConnector.cs` 220–237).
+    /// `success` is written last (1297), after `lastlogin`; the reply's ordinal
+    /// key order hides that, and the pin's own member order does not.
+    ///
+    /// Three quirks the recording carries. The reply key is `lastlogin`, while
+    /// the doc comment at 1256 names `user_lastlogin`. The null-account branch
+    /// writes no `error`, though 1260–1261 documents one. And the two names are
+    /// echoed as the request spelled them, with no folding of its own: the
+    /// account service's by-name query decides, and it folds to the culture
+    /// (`UserAccountService.cs` 170–202).
+    async fn user_exists(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 1266: the request line.
+        tracing::info!(target: "ferroan::remote-admin", "UserExists: new request");
+        // 1272 -> 2431-2446: the two names, in the order the array lists them.
+        let first = check_string_param(members, "user_firstname")?;
+        let last = check_string_param(members, "user_lastname")?;
+        // 1277-1278: the reply carries the names as the request spelled them.
+        let mut data = vec![
+            ("user_firstname".to_owned(), Value::String(first.clone())),
+            ("user_lastname".to_owned(), Value::String(last.clone())),
+        ];
+        // 1280: the scene's scope, the first of the three reads a null scene
+        // reaches. A listener built without services is that scene, and 1280 is
+        // where its null reference throws — after the names are already in the
+        // reply, so they ride the throw.
+        let Some(services) = self.services.as_ref() else {
+            return Err(Throw {
+                members: data,
+                message: NULL_REFERENCE.to_owned(),
+            });
+        };
+        // 1282: the account service, by name, in the scene's scope.
+        let account = crate::grid::account_principal_by_name(
+            &services.accounts_uri,
+            services.scope_id,
+            &first,
+            &last,
+        )
+        .await;
+        // 1284-1288: a null account. A failed call reads as null here, as the
+        // connector's catch hands it to the pin; docs/found/Q694a.md records
+        // how that differs from a scene whose service is null.
+        let Ok(Some(principal)) = account else {
+            data.push(("success".to_owned(), Value::Boolean(false)));
+            data.push(("lastlogin".to_owned(), Value::Integer(0)));
+            // 1300: the completion line.
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "UserExists: request complete"
+            );
+            return Ok(data);
+        };
+        // 1291-1295: the grid user row's login, or the epoch's zero when the
+        // service holds no row for the principal — which it also answers for a
+        // call that failed.
+        let lastlogin = match services.grid_user.login(principal).await {
+            Ok(Some(seconds)) => i64::from(seconds),
+            Ok(None) | Err(_) => 0,
+        };
+        data.push(("lastlogin".to_owned(), Value::Integer(lastlogin)));
+        // 1297: `success`, written after `lastlogin` as the pin writes it.
+        data.push(("success".to_owned(), Value::Boolean(true)));
+        // 1300: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "UserExists: request complete"
+        );
+        Ok(data)
     }
 
     /// The checks the pin runs before the body, in its order, answering the
@@ -2627,6 +2784,46 @@ fn optional_string(members: &[(String, Value)], key: &str) -> Result<Option<Stri
             "" => Ok(None),
             text => Ok(Some(text.to_owned())),
         },
+    }
+}
+
+/// `CheckStringParameters` 2431–2446 for one name: the key present, and its
+/// value neither null nor empty, as text.
+///
+/// The pin runs the whole array in one call, so a request missing both names
+/// throws on the first; [`RemoteAdmin::user_exists`] calls this once per name,
+/// in the array's order, and gets the same. Both failures set `accepted` false
+/// before they throw (2437 and 2442), and that member rides the [`Throw`] into
+/// the reply the way [`RemoteAdmin::check`]'s password failures do — but this
+/// one belongs to a body rather than to the checks in front of it, so it carries
+/// the member itself.
+///
+/// A value that is neither text nor `<nil/>` is the cast fault at 2440 and not
+/// "is empty": `String.IsNullOrEmpty` takes its argument from a `(string)` cast
+/// that throws first, and no `accepted` member goes with it. A `<nil/>` member,
+/// on the other hand, is a key the `Hashtable` holds with a null value, so
+/// `Contains` at 2435 is true and `(string)null` reads; that and an empty
+/// `<string></string>` — which the deserializer boxes as the null, as
+/// [`RemoteAdmin::check`] records for the password — both reach 2440 and answer
+/// "is empty". [`required_string`] is the pin's bare `(string)requestData[key]`
+/// read with neither test around it, which is what a body reads a member it has
+/// already guarded.
+fn check_string_param(members: &[(String, Value)], key: &str) -> Result<String, Throw> {
+    /// `accepted` false (2437, 2442) with the message the pin throws.
+    fn refused(message: String) -> Throw {
+        Throw {
+            members: vec![("accepted".to_owned(), Value::Boolean(false))],
+            message,
+        }
+    }
+    match find(members, key) {
+        None => Err(refused(format!("missing string parameter {key}"))),
+        Some(Value::Nil) => Err(refused(format!("parameter {key} is empty"))),
+        Some(Value::String(text)) if text.is_empty() => {
+            Err(refused(format!("parameter {key} is empty")))
+        }
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(other) => Err(Throw::new(cast_fault(other, "System.String"))),
     }
 }
 
@@ -4635,5 +4832,104 @@ mod p576_rules {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod p576a1_rules {
+    use super::p575b_rules::{admin_request, call, listener, string_member};
+    use super::*;
+
+    /// The two name members `XmlRpcUserExistsMethod` reads, spelled the way
+    /// `user-exists.json` records its requests.
+    fn both_names(first: &str, last: &str) -> String {
+        format!(
+            "{}{}",
+            string_member("user_firstname", first),
+            string_member("user_lastname", last)
+        )
+    }
+
+    /// `XmlRpcUserExistsMethod` reads the scope at 1280 through
+    /// `SceneManager.CurrentOrFirstScene` (`SceneManager.cs` 121–135), which
+    /// answers null for a manager holding no scene, and the pin throws its
+    /// null-reference text there. The catch at 232–239 turns that into `success`
+    /// false carrying the message, and the two names 1277–1278 already wrote
+    /// ride the throw; no check set `accepted`, because the body's own two
+    /// checks passed before 1280.
+    ///
+    /// A listener built without services is that scene: `RemoteAdmin::new`
+    /// leaves `services` at None and the arm answers the same text from the same
+    /// place. The message is `auth.json`'s own recording of the pin's
+    /// null-reference throw for a `<nil/>` first parameter and not a string
+    /// written beside it. This is the one face `user-exists.json` cannot reach,
+    /// every case seating a scene, and
+    /// [docs/found/Q694a.md](../../../docs/found/Q694a.md) records it as read
+    /// off the C# and off Ferroan's arm rather than measured.
+    #[tokio::test]
+    async fn a_listener_with_no_services_answers_the_pins_null_reference() {
+        let admin = listener();
+        let reply = call(
+            &admin,
+            &admin_request(ADMIN_EXISTS_USER, &both_names("Alpha", "Avatar")),
+        )
+        .await;
+        assert!(
+            reply.contains("<string>Alpha</string>"),
+            "the names 1277–1278 wrote ride the throw: {reply}"
+        );
+        assert!(
+            reply.contains(&format!("<string>{NULL_REFERENCE}</string>")),
+            "the catch at 237–238 writes the pin's null-reference text: {reply}"
+        );
+        assert!(
+            reply.contains("<boolean>0</boolean>"),
+            "the catch writes `success` false: {reply}"
+        );
+        assert!(
+            !reply.contains("accepted"),
+            "the body's own checks passed, so no check set `accepted`: {reply}"
+        );
+        assert!(
+            !reply.contains("lastlogin"),
+            "the throw leaves 1287 and 1293 unreached: {reply}"
+        );
+    }
+
+    /// `CheckStringParameters` casts the member at 2440 before
+    /// `IsNullOrEmpty` reads it, so a name the cast refuses answers the pin's
+    /// cast fault with no `accepted` beside it — the rule `messages.json`
+    /// records for the count body's `region_id` and this crate's own tests
+    /// require at the same door. The four cases `user-exists.json` records for
+    /// the body's own two name checks carry the missing and the empty faces and
+    /// none of the three below, so the cast face is required here against 2440
+    /// and not against a fixture.
+    #[tokio::test]
+    async fn a_name_member_the_cast_refuses_answers_the_cast_fault() {
+        for (text, boxed) in [
+            ("<i4>7</i4>", "System.Int32"),
+            ("<boolean>1</boolean>", "System.Boolean"),
+            ("<double>1.5</double>", "System.Double"),
+        ] {
+            let admin = listener();
+            let reply = call(
+                &admin,
+                &admin_request(
+                    ADMIN_EXISTS_USER,
+                    &format!(
+                        "<member><name>user_firstname</name><value>{text}</value></member>{}",
+                        string_member("user_lastname", "Avatar")
+                    ),
+                ),
+            )
+            .await;
+            assert!(
+                reply.contains(&format!(
+                    "<string>Unable to cast object of type '{boxed}' to type 'System.String'."
+                )),
+                "{text} answers the cast fault: {reply}"
+            );
+            assert!(!reply.contains("accepted"), "{text} sets no flag: {reply}");
+        }
     }
 }

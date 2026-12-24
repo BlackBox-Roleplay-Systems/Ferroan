@@ -351,6 +351,18 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             queued(frame.sit_request(agent, target, offset))
         }
         SceneCall::AgentSit => queued(frame.agent_sit(agent)),
+        // Q809: the granter's viewer answered a permission question. The pin's
+        // handler is void (`LSLSystemAPI.cs` 3301-3322), the grant and the
+        // `run_time_permissions` post are the frame's, and the post rides the
+        // script thread's never-wait channel, so this is one post and no
+        // answer — a full inbound queue refuses it and the question stays
+        // open, which is the pin's shape for an answer that arrives after the
+        // question ended.
+        SceneCall::ScriptAnswer {
+            task_id,
+            item_id,
+            questions,
+        } => queued(frame.script_answer(agent, task_id, item_id, questions)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }

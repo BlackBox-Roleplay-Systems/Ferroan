@@ -379,6 +379,14 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q809's (P4.12a) own module, not a Q795 move: the row adds no banner group
+// to this file, so the permission question's registry, the request handler's
+// pin order, the answer handler and the two readers live in their own `impl
+// Scene` from the start. This file carries only the declaration, the two
+// `scene_ids` names the dispatch below matches on and those two arms, the
+// one-post `script_answer` door beside the other inbound doors, and the
+// `ScriptQuestion` arm of the `packet_kinds` test helper.
+mod scene_permissions;
 // Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
 // appearance attachment model and the two ground-detach forms live here, and
 // this file carries the declaration, the `Inbound::ObjectDrop` post's apply
@@ -469,6 +477,9 @@ use inbound::Avatar;
 use inbound::Inbound;
 #[cfg(test)]
 use inbound::apply;
+// Q809's open-question record: `scene_state.rs`'s `Scene` field names it and
+// the child module below reads and writes it, so the declaration lives here
+// and the body in `scene_permissions`.
 use inbound::apply_inbound;
 #[cfg(test)]
 use run::hand_to_physics;
@@ -481,6 +492,7 @@ use run::sync_prim_bodies;
 use run::tick;
 use scene_damage_health::DamageWait;
 use scene_dynamic_texture_blend::AssetDecision;
+use scene_permissions::PermsQuestion;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
 #[cfg(test)]
@@ -2267,6 +2279,22 @@ pub(crate) enum Request {
         message: String,
         reply: oneshot::Sender<usize>,
     },
+    /// Tests only: admit `agent` as the wearer of the group whose member is
+    /// `local_id`, at `point` — `Scene::add_attachment`'s two halves (the
+    /// group-side registry `is_attachment` reads and the presence's list
+    /// `wearer_of` reads) in the one call, the way the pin's attach writers
+    /// do. The client handlers that drive the attach in production are
+    /// P2.13c/d/e; Q809's implicit-grant case reads the worn state through
+    /// this door because no production path writes it yet. The answer is
+    /// `add_attachment`'s own: the seated root's uuid, or `None` when the
+    /// presence or the group is absent.
+    #[cfg(test)]
+    AdmitAttachment {
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
     /// Rewind the region-start stamp so the autoreturn sweep sees a region
     /// that started `seconds` ago (Q707). Test-only: a box the region
     /// admitted at startup carries no `Rezzed` entry, and the sweep measures
@@ -3174,6 +3202,26 @@ pub(crate) enum Request {
     #[cfg(test)]
     PendingRays {
         reply: oneshot::Sender<u32>,
+    },
+    /// One script item's permissions ended at a script reset (Q809's review
+    /// FIX): the open question the item left against its granter's viewer, the
+    /// grant the answer wrote and any controls taken under it. The script
+    /// thread's drive asks for it beside the listen release of the same reset
+    /// (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`: `CancelPermissionRequests`
+    /// at 837 inside `ReleaseScriptResources`, then `EndPermissions` at 695), and
+    /// the frame applies it on the thread that owns the grant, the question and
+    /// the registrations (D39). Like [`Request::ListenRelease`] it is a request of
+    /// its own and not a `ScriptScene`, because no LSL function reaches it, and
+    /// its reply exists so the drive's wait ends once the end has landed rather
+    /// than on an argument about the channel's ordering. `owner` and `item` are
+    /// the two ids the pin's `m_host` and `m_itemID` are, and the frame resolves
+    /// the local id the grant is keyed by from the first. A state change does not
+    /// raise this: the pin's guard at 829 excludes the cancel and its
+    /// `OnStateChange` (704) ends nothing.
+    PermsEnd {
+        owner: SceneOwner,
+        item: Option<Uuid>,
+        reply: Sender<()>,
     },
     /// The flag without changing it. The estate path reads this when the
     /// commands module is absent.
@@ -7704,6 +7752,26 @@ impl TerrainFrame {
         self.push(Inbound::AgentSit { agent })
     }
 
+    /// One forwarded permission answer (Q809): the granter's viewer said yes
+    /// to a question a running script asked. The body is
+    /// [`Scene::script_answer`] in `scene_permissions`; one inbound slot, no
+    /// answer, and a full queue refuses the post with the question still open
+    /// — the pin's shape for an answer that arrives after its question ended.
+    pub fn script_answer(
+        &self,
+        agent: Uuid,
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptAnswer {
+            agent,
+            task_id,
+            item_id,
+            questions,
+        })
+    }
+
     /// One forwarded `AgentAnimation`: each block's id and `StartAnim`. A
     /// missing avatar, or a child, is left alone (`avnChangeAnim`). One
     /// inbound slot, no answer.
@@ -8420,6 +8488,30 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Tests only: admit one worn attachment on the frame thread, through
+    /// the request channel every scene mutation rides (D39), on the frame
+    /// thread's own `Scene::add_attachment` — the one place Ferroan writes
+    /// both halves of the attach. The answer is that call's own: the seated
+    /// root's uuid, or `None` when the presence or the group is absent. The
+    /// production handlers that drive the attach are P2.13c/d/e; Q809's
+    /// implicit-grant case reads the worn state through this door.
+    #[cfg(test)]
+    pub(crate) fn admit_attachment(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdmitAttachment {
+            agent,
+            local_id,
+            point,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// The scale one part reports, read the way a scene call reads it
     /// (Q432c's `llGetScale`, `m_host.Scale`). Tests only: the scene-call
     /// replay drives the script through the real path and reads the part's
@@ -9088,6 +9180,21 @@ fn answer(
         }
         Request::AdminDialog { message, reply } => {
             let _ = reply.send(scene.admin_dialog(&message));
+        }
+        #[cfg(test)]
+        Request::AdmitAttachment {
+            agent,
+            local_id,
+            point,
+            reply,
+        } => {
+            // `Scene::add_attachment` is the one place Ferroan writes both
+            // halves of the attach (Q571a); the production handlers that
+            // drive it are P2.13c/d/e, and Q809's implicit-grant case reads
+            // the worn state through this door. The answer is the call's
+            // own: the seated root's uuid, or `None` for an absent presence
+            // or group.
+            let _ = reply.send(scene.add_attachment(agent, local_id, point));
         }
         #[cfg(test)]
         Request::AgeRegionStart { seconds, reply } => {
@@ -10080,6 +10187,17 @@ fn answer(
         Request::PendingRays { reply } => {
             let _ = reply.send(scene.pending_rays);
         }
+        Request::PermsEnd { owner, item, reply } => {
+            // The permission end a script reset asks for (Q809's review FIX):
+            // the pin's `CancelPermissionRequests` (837) and
+            // `EndPermissions(ALL_PERMISSIONS, ...)` (695, 3472-3502), applied
+            // here where the question, the grant and the registrations live, and
+            // answered once they have gone so the drive's wait ends and its next
+            // slice runs the fresh `state_entry` against the ended permissions.
+            // Nothing is posted: neither half of the pin's raises an event.
+            scene.scene_perms_end(&owner, item);
+            let _ = reply.send(());
+        }
         Request::PhysicsFlag { reply } => {
             let _ = reply.send(scene.physics_enabled);
         }
@@ -10289,6 +10407,20 @@ fn answer(
             // entries (D203). The read side still treats a departed owner as
             // free for any path that removes a presence without evicting.
             scene.sit_claims.retain(|_, owner| owner != &agent);
+            // A granter's departure ends their open permission question, as the
+            // pin's `handleConnectionClosed` does (`LSLSystemAPI.cs` 3296-3299
+            // at Pin10 `7dbaf74dd6`, subscribed at 3396 beside the wait, through
+            // `ClearWaitingForScriptAnswer` 3288-3294): the wait is cleared and
+            // the item's grant is left standing, so this retains the questions
+            // keyed to this agent and writes no grant. Without it a granter who
+            // disconnected and came back could still answer the dialog the pin
+            // has unsubscribed, because the only other drop is the
+            // request-time sweep, which runs when some script next asks. That
+            // sweep stays as the backstop for a presence removed through one of
+            // the other sites.
+            scene
+                .perms_questions
+                .retain(|_, question| question.granter != agent);
             let presences = &mut scene.presences;
             let leaving = presences.remove(&agent).map(|avatar| Leaving {
                 position: avatar.pose.position,
@@ -20067,6 +20199,10 @@ impl Scene {
             SCENE_TAKE_CONTROLS => self.scene_take_controls(call),
             SCENE_RELEASE_CONTROLS => self.scene_release_controls(call),
             SCENE_GET_PERMISSIONS_KEY => self.scene_get_permissions_key(call),
+            // Q809's request and the mask the same item's grant carries: both
+            // bodies are in the child module `scene_permissions`.
+            SCENE_REQUEST_PERMISSIONS => self.scene_request_permissions(call),
+            SCENE_GET_PERMISSIONS => self.scene_get_permissions(call),
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -34299,6 +34435,7 @@ mod tests {
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;
     mod part_camera_replay;
+    mod permissions_state;
     mod physics_sit_replay;
     mod position_replay;
     mod prim_media_past_list;
@@ -34508,6 +34645,7 @@ mod tests {
             save_tx: None,
             delete_tx: None,
             script_clock: FrameScriptClock::idle(),
+            perms_questions: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -56432,7 +56570,13 @@ mod tests {
                 // The light-share push (Q569d) falls on an environment
                 // refresh and names the method, not an agent id, in the
                 // packet's own `MethodData`.
+                // `SendScriptQuestion` (Q809) falls on the granter's own
+                // viewer, as the control packet above falls on the controlling
+                // one, and names no agent id either: the packet's five fields
+                // are the task, the item, the two texts and the mask, which
+                // the permissions tests read straight off the feed.
                 | AvatarPacket::ScriptControlChange(_)
+                | AvatarPacket::ScriptQuestion(_)
                 | AvatarPacket::GenericMessage(_)
                 | AvatarPacket::RemoveInventoryItem(_)
                 | AvatarPacket::ClearFollowCamProperties(_)
@@ -58430,6 +58574,7 @@ mod tests {
             save_tx: None,
             delete_tx: None,
             script_clock: FrameScriptClock::idle(),
+            perms_questions: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
