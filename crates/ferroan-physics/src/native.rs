@@ -63418,46 +63418,86 @@ mod tests {
         );
 
         // The channel's own line, recomputed from the replay's samples and held
-        // to the recording's words.
+        // to the recording's words. These figures come out of the integrated
+        // samples, which the per-sample envelope above lets deviate off the
+        // platform the recording was taken on, so D150 pins their bit compare to
+        // linux-x64 in the gate at the end of the function, as the balloon,
+        // carturn and motorcycle channels' are. Every host holds them here to
+        // bands whose scale is read off the capture and none off the replay: the
+        // envelope's own velocity, angular and tilt scales, the plan's 3 percent
+        // on the distance over the position band's floor, the share of the end
+        // height the summary's end window uses, and one heartbeat either side on
+        // the peak's time, whose argmax a drifting host can move a sample. The
+        // two state words below are discrete and exact on every host, as the
+        // balloon channel's ground check is.
         let beat = 1.0 / f64::from(run.rate_hz);
         let trace = sailboat_sail(&samples, beat);
-        for (what, got, want) in [
-            ("the peak speed", trace.peak_speed, run.sail.peak_speed),
-            ("the end's speed", trace.end_speed, run.sail.end_speed),
-            ("the distance", trace.distance, run.sail.distance),
-            ("the largest tilt", trace.max_tilt, run.sail.max_tilt),
+        for (what, got, want, room) in [
+            (
+                "the peak speed",
+                trace.peak_speed,
+                run.sail.peak_speed,
+                speed_room + 0.03 * run.sail.peak_speed.abs(),
+            ),
+            (
+                "the end's speed",
+                trace.end_speed,
+                run.sail.end_speed,
+                speed_room + 0.03 * run.sail.end_speed.abs(),
+            ),
+            (
+                "the distance",
+                trace.distance,
+                run.sail.distance,
+                0.03 * run.sail.distance.abs() + 0.25,
+            ),
+            (
+                "the largest tilt",
+                trace.max_tilt,
+                run.sail.max_tilt,
+                0.02 * run.sail.max_tilt.abs() + 0.01,
+            ),
             (
                 "the largest pitch rate",
                 trace.max_pitch_rate,
                 run.sail.max_pitch_rate,
+                angular_room + 0.03 * run.sail.max_pitch_rate.abs(),
             ),
             (
                 "the largest yaw rate",
                 trace.max_yaw_rate,
                 run.sail.max_yaw_rate,
+                angular_room + 0.03 * run.sail.max_yaw_rate.abs(),
             ),
-            ("the end's height", trace.end_height, run.sail.end_height),
         ] {
             assert!(
-                sailboat_fig_eq(got, want),
-                "{what}: the replay's figure is the recording's, bit for bit (got {got}, recorded \
-                 {want})"
+                (got - want).abs() <= room,
+                "{what}: the replay's figure is the recording's (got {got}, recorded {want}, the \
+                 band allows {room:.3})"
             );
         }
         assert!(
-            sailboat_fig_eq64(trace.peak_t, run.sail.peak_t),
-            "the peak's time: got {peak} recorded {want}",
+            (trace.peak_t - run.sail.peak_t).abs() <= beat,
+            "the peak's time: got {peak} recorded {want}, one heartbeat either side",
             peak = trace.peak_t,
             want = run.sail.peak_t
         );
         for axis in 0..3 {
-            assert_eq!(
-                trace.end[axis].to_bits(),
-                run.sail.end[axis].to_bits(),
-                "the sail line's end axis {axis}: the replay's figure is the recording's, bit for \
-                 bit"
+            let room = 0.05 * run.box_size[axis % 3] + 1e-6;
+            assert!(
+                (trace.end[axis] - run.sail.end[axis]).abs() <= room,
+                "the sail line's end axis {axis}: the replay's figure is the recording's (got \
+                 {:?}, recorded {:?}, the band allows {room:.3})",
+                trace.end,
+                run.sail.end
             );
         }
+        assert!(
+            (trace.end_height - run.sail.end_height).abs() <= 0.05 * run.box_size[2] + 1e-6,
+            "the end's height: the replay's figure is the recording's (got {}, recorded {})",
+            trace.end_height,
+            run.sail.end_height
+        );
         assert_eq!(
             trace.touching_at_end, run.sail.touching_at_end,
             "the ground check at the end of the run"
@@ -63581,9 +63621,10 @@ mod tests {
         // The replay is the pin's own loop over the pin's own scenario, with the
         // pin's own clock, water, terrain and wind, so on the platform the
         // recording was taken on every field of every sample the replay reads the
-        // recording's own bits, and the summary figures the `sail` line does not
-        // carry are bit-compared here and nowhere else: off this gate the row sets
-        // the per-sample envelope, the bands and the widest deviation.
+        // recording's own bits, and every aggregate figure the run produces - the
+        // `sail` line's own and the summary's - is bit-compared here and nowhere
+        // else: off this gate the row sets the per-sample envelope, the bands and
+        // the widest deviation.
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
                 assert_eq!(
@@ -63628,6 +63669,14 @@ mod tests {
                 trace.peak_t,
                 run.sail.peak_t
             );
+            for axis in 0..3 {
+                assert_eq!(
+                    trace.end[axis].to_bits(),
+                    run.sail.end[axis].to_bits(),
+                    "the sail line's end axis {axis}: the replay's figure is the recording's, bit \
+                     for bit"
+                );
+            }
             assert_eq!(
                 samples.last().expect("a sample").position.map(f32::to_bits),
                 run.end.map(f32::to_bits),
@@ -63809,11 +63858,6 @@ mod tests {
             "the wind arm sailed {} m, and a channel that carries no wind has nothing to prove",
             wind_replay.sail.distance
         );
-        assert_eq!(
-            calm_replay.sail.distance.to_bits(),
-            0f32.to_bits(),
-            "the calm arm did not move horizontally"
-        );
         // The wind arm's speed is an order of magnitude above the calm arm's, and
         // the comparison that carries is the difference and not a multiple: the
         // calm hull never leaves the vertical (`vx`, `vy` 0.0 in all 264 samples)
@@ -63826,11 +63870,10 @@ mod tests {
             wind_replay.sail.peak_speed,
             calm_replay.sail.peak_speed
         );
-        assert_eq!(
-            calm_replay.sail.end_speed.to_bits(),
-            0f32.to_bits(),
-            "the calm hull is at rest at the end of its run"
-        );
+        // The recording's own calm words, which say nothing was released or
+        // reached: the calm hull never moved, so its summary carries no steady
+        // speed and no steady horizontal speed. These are the capture's words and
+        // not the replay's, so they are exact on every host.
         assert_eq!(
             calm_run.steady_speed.to_bits(),
             0f32.to_bits(),
@@ -63847,38 +63890,76 @@ mod tests {
              unit (`Harness.cs` 2013)",
             wind_replay.sail.max_tilt
         );
-        assert_eq!(
-            calm_replay.sail.max_tilt.to_bits(),
-            0f32.to_bits(),
-            "the calm hull never tilted"
-        );
-        assert_eq!(
-            calm_replay.sail.max_pitch_rate.to_bits(),
-            0f32.to_bits(),
-            "the calm hull never pitched"
-        );
-        // The wind is along x and the preset's angular wind efficiency carries
-        // nothing about z (3949), so neither arm turns about the vertical: the
-        // hull is pushed and pitched, never steered.
-        assert_eq!(
-            wind_replay.sail.max_yaw_rate.to_bits(),
-            0f32.to_bits(),
-            "the wind arm never yawed, and the preset's angular wind efficiency has no z"
-        );
+        // The calm arm's zeros, the wind arm's zero yaw and the two arms' shared
+        // end height are bit compares on the platform the recording was taken on.
+        // Off it the samples may deviate, so they are not bit compares there:
+        // `sailboat_envelope` has held each arm's own figures to the envelope's
+        // bands against that arm's recording, and those recordings' `sail` lines
+        // carry the zeros these words name - the calm arm's "did not move
+        // horizontally", "at rest at the end", "never tilted" and "never pitched",
+        // and the wind arm's "never yawed", the wind being along x and the preset's
+        // angular wind efficiency carrying nothing about z (3949) - so all of them
+        // stand on every host through those bands. What no
+        // per-arm band carries is the two arms being equal to each other
+        // vertically, so that is held here as well: to the bits on the recording's
+        // platform, and off it to twice the share each arm's own end-height band
+        // allows, which the wind arm's 47 m of sail is orders above.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(
+                calm_replay.sail.distance.to_bits(),
+                0f32.to_bits(),
+                "the calm arm did not move horizontally"
+            );
+            assert_eq!(
+                calm_replay.sail.end_speed.to_bits(),
+                0f32.to_bits(),
+                "the calm hull is at rest at the end of its run"
+            );
+            assert_eq!(
+                calm_replay.sail.max_tilt.to_bits(),
+                0f32.to_bits(),
+                "the calm hull never tilted"
+            );
+            assert_eq!(
+                calm_replay.sail.max_pitch_rate.to_bits(),
+                0f32.to_bits(),
+                "the calm hull never pitched"
+            );
+            assert_eq!(
+                wind_replay.sail.max_yaw_rate.to_bits(),
+                0f32.to_bits(),
+                "the wind arm never yawed, and the preset's angular wind efficiency has no z"
+            );
+            assert_eq!(
+                wind_replay.sail.end_height.to_bits(),
+                calm_replay.sail.end_height.to_bits(),
+                "the wind arm ended at a different height from the calm arm's, so something other \
+                 than the wind moved it vertically"
+            );
+            assert_eq!(
+                wind_replay.sail.end[2].to_bits(),
+                calm_replay.sail.end[2].to_bits(),
+                "the two arms ended at different heights"
+            );
+        } else {
+            let end_band = 2.0 * (0.05 * wind_run.box_size[2] + 1e-6);
+            assert!(
+                (wind_replay.sail.end_height - calm_replay.sail.end_height).abs() <= end_band,
+                "the wind arm ended {} m from the calm arm's height and the two arms' own end \
+                 bands allow {} m between them, so something other than the wind moved it \
+                 vertically",
+                wind_replay.sail.end_height - calm_replay.sail.end_height,
+                end_band
+            );
+            assert!(
+                (wind_replay.sail.end[2] - calm_replay.sail.end[2]).abs() <= end_band,
+                "the two arms ended {} m apart in height",
+                wind_replay.sail.end[2] - calm_replay.sail.end[2]
+            );
+        }
         // And the wind changes nothing vertically: both arms come to rest at the
         // same height, inside the hover law's own butter zone, which is why the
         // push shows up along x and about y and nowhere else.
-        assert_eq!(
-            wind_replay.sail.end_height.to_bits(),
-            calm_replay.sail.end_height.to_bits(),
-            "the wind arm ended at a different height from the calm arm's, so something other than \
-             the wind moved it vertically"
-        );
-        assert_eq!(
-            wind_replay.sail.end[2].to_bits(),
-            calm_replay.sail.end[2].to_bits(),
-            "the two arms ended at different heights"
-        );
         let hover_height = wind_run
             .floats
             .iter()
