@@ -470,6 +470,14 @@ pub(super) fn run(
             note_script_frame(&mut scene);
             pump_remote_data(&mut scene);
             pump_http_response(&mut scene);
+            // `Scene.cs` 1964 and 1971–1972: the tail of one frame clears
+            // `m_firstHeartbeat` and writes `m_lastFrameTick`, the two stamps
+            // `Scene.GetHealth` reads at 6064 and 6072. Written before the wait
+            // below, as the pin writes it before its sleep at 1984, so the age a
+            // query reads includes the frame's own pacing. Q805.
+            scene
+                .health
+                .note_frame(crate::frame_health::FrameHealth::now());
             next = next_tick(next, now);
             continue;
         }
