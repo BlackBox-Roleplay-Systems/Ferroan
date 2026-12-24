@@ -63906,16 +63906,16 @@ mod tests {
     }
 
     /// Q197: `NativeVehicleBody::try_get_wind` (`JoltVehicleBody.cs` 142) is the
-    /// Update-rate answer off the scene's own holder, and it is **not** the path
-    /// the drive takes. A collision step reads the wind the Arm snapshot holds,
-    /// through `VehicleStepProvider` (`vehicle_body.rs` 477, whose `wind` is
-    /// built at 15565 from `VehicleStepFacts.wind` and the scene's holder at
-    /// 15680), so the pair's 1584 reads witness that snapshot and say nothing
-    /// about this method: a `try_get_wind` reverted to the constant `None` the
-    /// trait's own default gives (`vehicle_body.rs` 152-155) would leave the
-    /// pair green. This test asks it directly and holds the two things its body
-    /// decides - that the answer comes off the scene's holder, and that the
-    /// position it was given is the position forwarded.
+    /// Update-rate answer off the scene's own holder. The pair does not reach it:
+    /// its drive is the attached one, where a collision step reads the wind the
+    /// Arm snapshot holds through `VehicleStepProvider` (`vehicle_body.rs` 477,
+    /// whose `wind` is built at 15565 from `VehicleStepFacts.wind` and the
+    /// holder at 15680), so the pair's 1584 reads witness that snapshot and say
+    /// nothing here: reverted to the constant `None` the trait's default gives
+    /// (`vehicle_body.rs` 152-155) it would leave the pair green. A drive with no
+    /// attachment does reach it - 16919 steps the body itself and `simulate_wind`
+    /// samples at the body handed to it (`vehicle_step.rs` 1281, 3122), which no
+    /// test drives. This test asks the method directly.
     ///
     /// The clamp and the finite check are not repeated here. Both live in
     /// `sample_wind` (`vehicle_body.rs` 489-499), which this method forwards to,
