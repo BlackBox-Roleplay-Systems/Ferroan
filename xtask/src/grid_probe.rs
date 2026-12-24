@@ -584,9 +584,15 @@ async fn reported_region(
 /// Whether the service reports no Presence row for `user` — the settle's own
 /// predicate, which [`settle_services_within`] polls every 100 ms and which
 /// Q812's recovery reads back after every clear it posts. A reply that is
-/// neither the pin's `null` nor a row (a `Failure`, a shape the parser did not
-/// read) is not "gone": the walk keeps to the next session and, with nothing
-/// left to probe, the settle fails rather than relaxing.
+/// neither the pin's `null` nor a row is not "gone": the `Failure`
+/// `PresenceServerPostHandler.GetAgents` answers for a request it could not
+/// read at Pin10 (207-224), and a document the parser swallows into an empty
+/// map with no `result` in it, both read as a row still being there. What
+/// [`recover_lost_logout`] does next follows the clear it had just posted. A
+/// refused clear sends the walk on to the next session this run logged the
+/// user in with and, with nothing left to probe, the settle fails rather than
+/// relaxing; a clear the service answered `Success` for fails where it stands,
+/// which is Q808's boundary and not one this row moves.
 async fn presence_reports_no_row(
     deadline: tokio::time::Instant,
     presence_uri: &str,
@@ -2051,6 +2057,12 @@ mod tests {
         session_cache: Vec<StubRow>,
         /// `ByUserCache`: UserID → row.
         user_cache: Vec<StubRow>,
+        /// The `getagents` verification read answers this body instead of the
+        /// state, for the one outcome of `presence_reports_no_row` that no row
+        /// set can produce: the pin's own recorded `Failure` for a request its
+        /// handler could not read, or a document the parser reads as no `result`
+        /// at all. `None`, the default, reads the state.
+        getagents_reply: Option<String>,
         /// Every request body, in order.
         seen: Vec<String>,
     }
@@ -2113,6 +2125,11 @@ mod tests {
             );
         }
         if body.contains("METHOD=getagents") {
+            // A test that wants the verification read to answer something other
+            // than a row or the pin's `null` sets this and no state reaches it.
+            if let Some(reply) = &state.getagents_reply {
+                return reply.clone();
+            }
             // The handler reads the `uuids` list parameter and refuses a request
             // that is not a list (`PresenceServerPostHandler.cs` 207-224); the
             // wire renders one entry per `uuids[]=<id>`, which is the shape the
@@ -2212,6 +2229,46 @@ mod tests {
 
     fn session(a: u128) -> uuid::Uuid {
         uuid::Uuid::from_u128(a)
+    }
+
+    /// One step of the Pin10 presence recording, found by its label. The
+    /// recording is the presence oracle's capture of the pinned handlers
+    /// (`fixtures/presence/service.json`, regenerated with
+    /// `cargo xtask presence service-generate`), so a test that needs a shape
+    /// the pin itself produces takes the bytes from here rather than writing
+    /// them by hand. Its own `pin` field is asserted on every read.
+    fn recorded_step(label: &str) -> Value {
+        let text = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/presence/service.json"),
+        )
+        .expect("the presence service fixture");
+        let fixture: Value = serde_json::from_str(&text).expect("fixture json");
+        assert_eq!(
+            fixture["pin"].as_str().expect("the fixture's pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the presence fixture was recorded at another pin; re-read the handlers there"
+        );
+        fixture["steps"]
+            .as_array()
+            .expect("fixture steps")
+            .iter()
+            .find(|entry| entry["label"].as_str() == Some(label))
+            .unwrap_or_else(|| panic!("the fixture has no {label:?} step"))
+            .clone()
+    }
+
+    /// A recorded reply's bytes, decoded from the fixture's hex.
+    fn hex(text: &str) -> Vec<u8> {
+        assert_eq!(text.len() % 2, 0, "hex text with an odd length");
+        text.as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).expect("hex pair"), 16)
+                    .expect("hex digits")
+            })
+            .collect()
     }
 
     /// The happy path: a C#-region run whose user is offline with only the
@@ -2373,6 +2430,146 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("still there"), "{error}");
         assert_eq!(context.ledger.recovered_count(), 0);
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// Q812: the verification read's third outcome. `presence_reports_no_row`
+    /// wants the pin's `null` and nothing else, so a reply that is neither a
+    /// row nor `null` reads as a row still being there — and no row set the
+    /// stub can be given produces one, because `GetAgents` answers a row or
+    /// `null` and nothing between (`PresenceServerPostHandler.cs` 226-238). The
+    /// two shapes that are neither are the pin's own and the parser's:
+    /// `getagents missing list` is the `FailureResult()` the handler answers for
+    /// a `getagents` request it could not read (213-216, 270-287), and a
+    /// document the parser swallows carries no `result` at all, because
+    /// `ParseXmlResponse` returns an empty map on the exception it swallows
+    /// (`crates/ferroan-http/src/xml.rs`, `parse_xml_response`).
+    ///
+    /// Two disclosures. The recorded refusal was captured for the request
+    /// `METHOD=getagents` with no `uuids` argument, which the pin would never
+    /// send itself — the recovery's own request is the well-formed one the pin
+    /// answers with a row or `null`. Phase 1 serves those bytes anyway, because
+    /// that is the point: the predicate must not read a refusal as a row gone
+    /// whatever request drew it. Phase 2's HTML body is a proxy's error page
+    /// behind a 200, which nothing in the pin produces and `post_once` accepts,
+    /// because that is the shape the parser swallows.
+    ///
+    /// Phase 1 is the boundary Q808 set and this row does not move: a clear the
+    /// service answered `Success` for, whose read cannot then be verified,
+    /// fails where it stands instead of walking on. Phase 2 is the walk the
+    /// predicate's own comment claims: a refused clear sends it to the next
+    /// session, and with nothing left to probe the settle fails carrying the
+    /// readout. Neither phase records a cleared row.
+    #[tokio::test]
+    async fn a_verify_reply_that_is_neither_null_nor_a_row_stays_a_failure() {
+        // Phase 1: the pin's recorded refusal behind a clear that succeeded.
+        let left = session(0x812_0000_0000_0000_0000_0000_0000_0009);
+        let behind = session(0x812_0000_0000_0000_0000_0000_0000_000a);
+        let refusal = recorded_step("getagents missing list");
+        assert_eq!(
+            refusal["body"].as_str().expect("the step's body"),
+            "METHOD=getagents",
+            "the recorded refusal is not of a getagents request"
+        );
+        let refused = hex(refusal["reply"].as_str().expect("the step's reply"));
+        let refused = String::from_utf8(refused).expect("the recorded reply is UTF-8");
+        assert!(refused.contains(">Failure<"), "{refused}");
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            // Both sessions hold a store row, so the newest clear answers
+            // `Success` and removes the row it named.
+            store: vec![
+                stub_row(&left.to_string(), crate::live::ESTATE_OWNER),
+                stub_row(&behind.to_string(), crate::live::ESTATE_OWNER),
+            ],
+            getagents_reply: Some(refused),
+            ..Default::default()
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), behind);
+        context.ledger.record(owner(), left);
+        let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap_err();
+        assert!(error.contains("still there"), "{error}");
+        assert!(error.contains("answered Success"), "{error}");
+        // The readout says whose row the service is holding, and the walk
+        // stopped at the session it had just cleared: `behind` is the older
+        // login and was never probed. A recovery that read the refusal as
+        // "gone" would have reported `Cleared` here and recorded `left`.
+        assert!(
+            error.contains(&format!(
+                "session {left} region {REGION} user {}",
+                crate::live::ESTATE_OWNER
+            )),
+            "{error}"
+        );
+        assert!(error.contains("reported 1 row(s)"), "{error}");
+        let seen = state.lock().unwrap().seen.clone();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(
+            seen.iter()
+                .all(|body| !body.contains(&format!("SessionID={behind}"))),
+            "the walk went on past a Success it could not verify: {seen:?}"
+        );
+        assert_eq!(context.ledger.recovered_count(), 0);
+        assert!(context.ledger.drain_cleared().is_empty());
+        drop(seen);
+        stub.abort();
+        let _ = stub.await;
+
+        // Phase 2: a body the parser reads as no result, behind a refused clear.
+        let older = session(0x812_0000_0000_0000_0000_0000_0000_000b);
+        let newest = session(0x812_0000_0000_0000_0000_0000_0000_000c);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            // Both store-less `BySessionCache` entries, so the probe answers a
+            // row for each and both clears are refused.
+            session_cache: vec![
+                stub_row(&older.to_string(), crate::live::ESTATE_OWNER),
+                stub_row(&newest.to_string(), crate::live::ESTATE_OWNER),
+            ],
+            getagents_reply: Some(
+                "<html><head><title>502 Bad Gateway</title></head><body></body></html>"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        let early = std::time::UNIX_EPOCH;
+        context.ledger.record_at(owner(), older, early);
+        context.ledger.record_at(owner(), newest, early + Duration::from_secs(42));
+        let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap_err();
+        assert!(error.contains("refused"), "{error}");
+        // Both sessions were probed, newest first: the unreadable read sent the
+        // walk on to the older one instead of reading it as a row gone, and
+        // with nothing left to probe the settle fails carrying the readout.
+        assert!(error.contains("reported 2 row(s)"), "{error}");
+        assert!(error.contains("in 2 time(s)"), "{error}");
+        assert!(
+            error.contains(&format!("session {older} at 1970-01-01T00:00:00Z")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("session {newest} at 1970-01-01T00:00:42Z")),
+            "{error}"
+        );
+        let seen = state.lock().unwrap().seen.clone();
+        assert_eq!(seen.len(), 6, "{seen:?}");
+        assert_eq!(context.ledger.recovered_count(), 0);
+        assert!(context.ledger.drain_cleared().is_empty());
+        drop(seen);
         stub.abort();
         let _ = stub.await;
     }
@@ -2968,18 +3165,6 @@ mod tests {
     /// A key-casing, envelope or form-order difference reddens this test.
     #[tokio::test]
     async fn the_recovery_runs_on_the_pins_recorded_presence_replies() {
-        fn hex(text: &str) -> Vec<u8> {
-            assert_eq!(text.len() % 2, 0, "hex text with an odd length");
-            text.as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| {
-                    u8::from_str_radix(std::str::from_utf8(pair).expect("hex pair"), 16)
-                        .expect("hex digits")
-                })
-                .collect()
-        }
         let text = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/presence/service.json"),
         )
