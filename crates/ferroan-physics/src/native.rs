@@ -2671,6 +2671,21 @@ pub(crate) struct RegionScene {
     /// The scene's `_terrainFieldM` (`JoltScene.cs` 194): the retained field's
     /// edge in samples.
     terrain_field_m: usize,
+    /// The hover's ground span over `terrain_field`, and the field and edge it
+    /// was built over. [`GroundSpan::from_field`] walks every padded sample for
+    /// finiteness — `(N+1)²` of them, 66049 at the region's 256 m — and
+    /// [`Self::step_target`] runs once per hosted prim per Update, so rebuilding
+    /// the span inside the walk multiplied the cost of a value that changes only
+    /// when `SetTerrain` replaces the field by the hosted-prim count. The cache
+    /// keys on the field's identity: `terrain_span_field` holds that `Arc`
+    /// strongly, which is what makes the pointer comparison sound, because a
+    /// replaced field cannot have its address reused by a different one while
+    /// this still points at it. Identity is the whole of the change — the field
+    /// is replaced whole and never changed in place (Q161), the invariant
+    /// `terrain_field`'s own comment records.
+    terrain_span: crate::terrain::GroundSpan,
+    terrain_span_field: std::sync::Arc<Vec<f32>>,
+    terrain_span_m: usize,
     /// The backend's `_waterHeight`: the region water plane in metres, stored by
     /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
     water_height: f32,
@@ -2911,6 +2926,9 @@ impl RegionScene {
             terrain_body: INVALID_BODY,
             terrain_field: std::sync::Arc::new(Vec::new()),
             terrain_field_m: 0,
+            terrain_span: crate::terrain::GroundSpan::flat(),
+            terrain_span_field: std::sync::Arc::new(Vec::new()),
+            terrain_span_m: 0,
             water_height: 0.0,
             rejected_non_finite: 0,
             more_shapes: Vec::new(),
@@ -17374,6 +17392,44 @@ impl RegionScene {
         self.targets = hosts;
     }
 
+    /// The hover's ground span over the retained field, built once per field
+    /// rather than once per walk. [`Self::step_targets`] calls
+    /// [`Self::step_target`] once per hosted prim per Update and the pin's
+    /// laws read the terrain live inside the step, so the environment is
+    /// refreshed per walk; the span's *finiteness validation* is not part of
+    /// that refresh, because the field is replaced whole and never changed in
+    /// place (Q161). Rebuilding it per walk cost one pass over every padded
+    /// sample — 66049 of them at the region's 256 m — plus one allocation, per
+    /// hosted prim per Update, for a value that changes only when `SetTerrain`
+    /// stores a new field.
+    ///
+    /// The key is the field's own `Arc` identity, held strongly in
+    /// `terrain_span_field` so a replaced field's address cannot be reused by a
+    /// different one while the cache still points at it, and the edge, which
+    /// moves with the field. A miss builds the span exactly as the walk did and
+    /// keeps a clone — one `Arc` bump over the shared samples, no second copy of
+    /// them — so the hit path costs a clone and two comparisons.
+    fn ground_span(&mut self) -> crate::terrain::GroundSpan {
+        if self.terrain_span_m == self.terrain_field_m
+            && std::sync::Arc::ptr_eq(&self.terrain_span_field, &self.terrain_field)
+        {
+            return self.terrain_span.clone();
+        }
+        let span = if self.terrain_field.is_empty() {
+            crate::terrain::GroundSpan::flat()
+        } else {
+            crate::terrain::GroundSpan::from_field(
+                self.terrain_field_m,
+                std::sync::Arc::clone(&self.terrain_field),
+            )
+            .unwrap_or_else(|_| crate::terrain::GroundSpan::flat())
+        };
+        self.terrain_span = span.clone();
+        self.terrain_span_field = std::sync::Arc::clone(&self.terrain_field);
+        self.terrain_span_m = self.terrain_field_m;
+        span
+    }
+
     /// One prim's share of [`Self::step_targets`]: the guards
     /// `PrepareLinearTargets` keeps (224-245), the environment refresh, the
     /// prepare and the write it returns, the attachment for the body the
@@ -17417,22 +17473,18 @@ impl RegionScene {
         // step (`JoltScene.TerrainHeightAt`, `WaterLevel`, the actor's
         // fields); a native step takes no lock and calls back into nothing,
         // so the host refreshes them between Updates, as the vehicle facts
-        // snapshot them at Arm. A retained field is already padded, so the
-        // span takes it as it is; a non-finite sample — a heightmap a script
-        // wrote — reads flat ground rather than carrying the NaN into the
-        // spring. The prim's own share of gravity follows its stored actor
-        // fields, so a `llSetBuoyancy` between Updates acts on the next
-        // walk's prepare, as the pin's per-slice `SetGravity` does not dedup
-        // against an external write.
-        let span = if self.terrain_field.is_empty() {
-            crate::terrain::GroundSpan::flat()
-        } else {
-            crate::terrain::GroundSpan::from_field(
-                self.terrain_field_m,
-                std::sync::Arc::clone(&self.terrain_field),
-            )
-            .unwrap_or_else(|_| crate::terrain::GroundSpan::flat())
-        };
+        // snapshot them at Arm. The refresh is the water height and the
+        // gravity factor, both of which a script can change between Updates;
+        // the span is the retained field, which only `SetTerrain` replaces, so
+        // [`Self::ground_span`] builds it once per field and the walk clones
+        // it. A retained field is already padded, so the span takes it as it
+        // is; a non-finite sample — a heightmap a script wrote — reads flat
+        // ground rather than carrying the NaN into the spring. The prim's own
+        // share of gravity follows its stored actor fields, so a
+        // `llSetBuoyancy` between Updates acts on the next walk's prepare, as
+        // the pin's per-slice `SetGravity` does not dedup against an external
+        // write.
+        let span = self.ground_span();
         let water = self.water_height;
         // The mode copy (`JoltPrim.Targets.cs` 187): `StepTargets` copies
         // `BasicForcesBehaviour` into the plan before either prepare, every
@@ -48581,6 +48633,72 @@ mod tests {
                 flat.position[2],
                 over_hill.position[2]
             );
+            Ok(())
+        });
+    }
+
+    /// The hover span's cache, witnessed at the value the cache exists to avoid
+    /// rebuilding: the span the walk reads must be the one over the field the
+    /// scene holds *now*. [`Self::ground_span`] keys on the field's own `Arc`
+    /// identity and the edge, and a retained field is replaced whole and never
+    /// changed in place (Q161), so the two ways a key could go stale are a
+    /// replaced field and a field replaced back to the first one's contents in a
+    /// fresh `Arc`. The maps are the recorder's own (`tests_maps::slope`,
+    /// `tests_maps::hill`) and disagree by 37.2 m at the region's middle — 22.8
+    /// against 60.0 at (128, 128) — so a span built over the wrong one reads the
+    /// wrong ground by far more than the hover's own offset.
+    #[test]
+    fn the_hover_span_reads_the_field_the_scene_holds_now() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let edge = REGION_METRES + 1;
+            let retain = |scene: &mut RegionScene, map: &[f32]| {
+                let padded =
+                    crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, map)
+                        .expect("pad");
+                assert_eq!(padded.len(), edge * edge, "the padded square");
+                scene.terrain_field = std::sync::Arc::new(padded);
+                scene.terrain_field_m = edge;
+            };
+            // The middle of the map is the middle of the padded field:
+            // `pad_heightfield` replicates the last row and column rather than
+            // offsetting, so padded cell (128, 128) is map cell (128, 128), and
+            // `height_at` with both fractional parts zero reads that cell
+            // exactly rather than interpolating between four of them.
+            let ground = |scene: &mut RegionScene| {
+                scene
+                    .ground_span()
+                    .height_at(128.0, 128.0, f32::NEG_INFINITY)
+            };
+            let near = |read: f32, expected: f32, what: &str| {
+                assert!(
+                    (read - expected).abs() < 0.01,
+                    "{what}: read {read}, expected {expected}"
+                );
+            };
+
+            // No field retained: the span is flat and the probe returns the
+            // caller's constant rather than a sample.
+            assert_eq!(ground(scene), f32::NEG_INFINITY, "a field was retained");
+
+            let slope = crate::terrain::tests_maps::slope();
+            retain(scene, &slope);
+            let slope_z = ground(scene);
+            near(slope_z, 22.8, "the slope map at (128, 128)");
+            // The hit path: a second walk over the same field reads the same
+            // ground, which is the value the walk would otherwise rebuild 66049
+            // samples to recompute.
+            near(ground(scene), slope_z, "the hit path");
+
+            retain(scene, &crate::terrain::tests_maps::hill());
+            let hill_z = ground(scene);
+            near(hill_z, 60.0, "the replaced field");
+            assert!(hill_z > slope_z, "the two maps did not separate");
+
+            // Back to the slope's contents in a fresh `Arc`: the address is new,
+            // so the key must miss and rebuild rather than serve the hill.
+            retain(scene, &slope);
+            near(ground(scene), slope_z, "the field replaced back");
             Ok(())
         });
     }
