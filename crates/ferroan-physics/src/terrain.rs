@@ -96,7 +96,9 @@ pub struct GroundSpan(Option<std::sync::Arc<Heightfield>>);
 #[derive(Debug, PartialEq)]
 struct Heightfield {
     stride: usize,
-    samples: Vec<f32>,
+    /// The padded samples, shared: a span built over a scene's retained field
+    /// (`GroundSpan::from_field`) clones one `Arc` and allocates nothing.
+    samples: std::sync::Arc<Vec<f32>>,
 }
 
 /// Reason a region map cannot supply hover heights.
@@ -139,6 +141,29 @@ impl GroundSpan {
         }
         // Successful padding bounds both sides by REGION_EDGE_M.
         let stride = width.max(height) as usize + 1;
+        Ok(Self(Some(std::sync::Arc::new(Heightfield {
+            stride,
+            samples: std::sync::Arc::new(samples),
+        }))))
+    }
+
+    /// Build a shareable hover surface over an already padded field, the way
+    /// [`RegionScene`] retains it (`terrain_field`, padded by
+    /// [`pad_heightfield`] with the origin at the region corner and 1 m
+    /// spacing). The samples are taken as they are — padding again would grow
+    /// the far edge a second row — so `stride` must be the field's edge and
+    /// `samples.len()` its square. A non-finite height refuses as
+    /// [`GroundMapError::NonFiniteHeight`], as [`Self::from_heightmap`] does.
+    pub fn from_field(
+        stride: usize,
+        samples: std::sync::Arc<Vec<f32>>,
+    ) -> Result<Self, GroundMapError> {
+        if stride < 2 || stride.checked_mul(stride) != Some(samples.len()) {
+            return Err(GroundMapError::InvalidField);
+        }
+        if !samples.iter().all(|sample| sample.is_finite()) {
+            return Err(GroundMapError::NonFiniteHeight);
+        }
         Ok(Self(Some(std::sync::Arc::new(Heightfield {
             stride,
             samples,
