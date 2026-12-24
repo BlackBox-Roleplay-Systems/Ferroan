@@ -644,9 +644,9 @@ mod tests {
         // The constants this crate reads off the enum are bound to that recorded
         // table here, where they are declared, and not only repeated as literals
         // beside the behavior they drive: the loop above ties each recorded
-        // number to the pin's name, so these three tie each name to the constant.
+        // number to the pin's name, so these five tie each name to the constant.
         // `AttachmentPoint` lives in the OpenMetaverse build and not in the pin's
-        // source tree, which is why the table is the witness for all three.
+        // source tree, which is why the table is the witness for all five.
         assert_eq!(
             attachment_point_name(HUD_FIRST_POINT),
             "HUDCenter2",
@@ -665,6 +665,24 @@ mod tests {
                 .expect("the table records a defined value"),
             "671's bound is the pin's highest defined member, and 55 is that \
              member rather than a number typed here"
+        );
+        // 667's fallback and 649–654's "wear wherever the object says" are
+        // named off the same recorded table, for the reason the first pass
+        // raised: `frame/tests/attach.rs` reads the fallback's expected point
+        // from `LEFT_HAND_POINT` and not from a literal, so an assertion tied
+        // only there would pass on a wrong constant. Tying both here is what
+        // makes that assertion a witness, and it covers `DEFAULT_POINT`'s other
+        // readers too — 632's and 649's steps and the appearance write's
+        // unreachable arm — which no literal at a call site can reach.
+        assert_eq!(
+            attachment_point_name(DEFAULT_POINT),
+            "Default",
+            "649–654's asked-zero is the pin's AttachmentPoint.Default"
+        );
+        assert_eq!(
+            attachment_point_name(LEFT_HAND_POINT),
+            "LeftHand",
+            "667's fallback is the pin's AttachmentPoint.LeftHand"
         );
     }
 
