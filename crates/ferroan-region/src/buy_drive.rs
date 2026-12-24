@@ -228,6 +228,7 @@ async fn copy_job(
         sale_price: 0,
         sale_type: 0,
         creation_date: wall_clock(),
+        experience_id: Uuid::nil(),
     };
     // `AddInventoryItem(item)`'s checked result (230–239): the reply rides
     // the success, the inventory-unavailable alert the refusal.
@@ -419,6 +420,7 @@ fn moved_item(built: &ferroan_scene::AgentTaskItem, folder: Uuid, owner: Uuid) -
         sale_price: 0,
         sale_type: 0,
         creation_date: wall_clock(),
+        experience_id: built.experience_id,
     }
 }
 
@@ -740,6 +742,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_001,
+            experience_id: Uuid::nil(),
         };
         add_inventory_item(inventory, &mut link_item).await;
         let mut normal_item = InvItem {
@@ -1846,6 +1849,7 @@ mod tests {
                 sale_price: recorded["sale_price"].as_i64().expect("a price") as i32,
                 sale_type: recorded["sale_type"].as_i64().expect("a type") as i32,
                 creation_date: dates[index],
+                experience_id: Uuid::nil(),
             };
             add_inventory_item(&inventory, &mut item).await;
         }
@@ -2171,6 +2175,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_003,
+            experience_id: Uuid::nil(),
         };
         add_inventory_item(&inventory, &mut second).await;
         services
@@ -2272,6 +2277,7 @@ mod tests {
                 sale_price: 0,
                 sale_type: 0,
                 creation_date: 1_700_000_001,
+                experience_id: Uuid::nil(),
             },
         )
         .await;
@@ -2312,6 +2318,7 @@ mod tests {
                 sale_price: 0,
                 sale_type: 0,
                 creation_date: 1_700_000_002,
+                experience_id: Uuid::nil(),
             },
         )
         .await;
