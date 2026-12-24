@@ -403,6 +403,6 @@ impl Scene {
                 .unwrap_or_default()
             }
         };
-        self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+        self.notecard_fanout(job.asker_part, None, job.asker, &job.query, &text);
     }
 }
