@@ -31744,7 +31744,7 @@ impl Scene {
                             &linkset,
                             root,
                             scheduled.steps,
-                            self.objects.is_attachment(root),
+                            self.objects.attachment(root),
                         )
                     })
                     .map_err(|err| crate::stored_scene::copy_update_error(&err));
@@ -31989,7 +31989,7 @@ impl Scene {
                 linkset,
                 root,
                 scheduled.steps,
-                self.objects.is_attachment(root),
+                self.objects.attachment(root),
             ),
             Err(err) => Err(crate::stored_scene::copy_update_error(err)),
         };
@@ -33400,22 +33400,40 @@ impl Scene {
     /// field writes are P2.13c's: the parent, `AttachedPos`, the group position,
     /// `AttachedAvatar` and the experience id, `AttachToAgent` 1144–1150.
     ///
-    /// The bound is one id, `region.attachments` (38 per presence); P2.13c adds
-    /// the refusal, so this appends without one and is the list's only writer.
+    /// The bound is one id, `region.attachments` (38 per presence), and Q571c
+    /// adds the refusal here, at the append: [`AttachmentList::add_within`]
+    /// re-reads the list and re-tests it under one hold of its lock, so the
+    /// count the test reads is the one the list holds at the moment the entry
+    /// lands and not one a caller read earlier. A refusal writes neither half
+    /// and reports the id, which is why the list is seated first and the
+    /// registry second — the pin writes the byte at 710 before the lock and the
+    /// entry at 1152 inside it, and a Ferroan refusal that left the byte behind
+    /// would mark a group no presence wears. The pin's own 703 test stays in
+    /// `AttachmentsModule.AttachObjectInternal`, ahead of both, so on a
+    /// single-threaded frame the two answer together and only the racing
+    /// crossing receiver reaches this one.
     /// Returns the seated root uuid, or `None` when the presence or the group is
-    /// absent, and then writes neither half. (Q571a)
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// absent or the bound refused, and then writes neither half. (Q571a, Q571c)
     fn add_attachment(&self, agent: Uuid, local_id: u32, point: u8) -> Option<Uuid> {
         let avatar = self.presences.get(&agent)?;
         let (_, root) = self.objects.parts_of(local_id)?;
         let root_id = root.local_id;
         let uuid = root.uuid;
+        match avatar.attachments.add_within(
+            PresenceAttachment {
+                root_local_id: root_id,
+                uuid,
+                point,
+            },
+            crate::attachments::MAX_AGENT_ATTACHMENTS,
+        ) {
+            Ok(()) => {}
+            Err(observed) => {
+                scene_attachments::refuse_attachment_bound(agent, observed);
+                return None;
+            }
+        }
         self.objects.set_attachment(root_id, point);
-        avatar.attachments.add(PresenceAttachment {
-            root_local_id: root_id,
-            uuid,
-            point,
-        });
         Some(uuid)
     }
 
@@ -34546,6 +34564,7 @@ mod tests {
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
+    mod attach;
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;
