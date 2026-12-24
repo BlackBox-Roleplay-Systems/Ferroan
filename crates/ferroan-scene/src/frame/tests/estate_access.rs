@@ -16,12 +16,12 @@
 //! many packets a full list answers (63 ids a packet, 6509-6513).
 //!
 //! The cap's two sides are recorded, and the row that commits the 500th entry
-//! carries the reply bit clear: a recorded full list would put 500 uuids on
-//! the `lists=` line, so that row queues no pair and its `users=` field
-//! collapses to the `base=`/`count=` form the fixture's header names. The
-//! refusal beside it (`seed_access=500`) records the alert with nothing
-//! queued. Both sides are also built by hand below, where the 500-id list
-//! costs nothing and the packet count is the claim.
+//! carries bit 1024 set (`needReply` clear): a recorded full list would put
+//! 500 uuids on the `lists=` line, so that row queues no pair and its
+//! `users=` field collapses to the `base=`/`count=` form the fixture's header
+//! names. The refusal beside it (`seed_access=500`) records the alert with
+//! nothing queued. Both sides are also built by hand below, where the
+//! 500-id list costs nothing and the packet count is the claim.
 //!
 //! What the gate answers — who may change the estate at all, and the four
 //! refusals — is `ferroan-region`'s: the `access` rows replay through
