@@ -979,9 +979,18 @@ async fn a_get_region_reply_that_is_not_a_table_is_a_refusal() {
 
 // # The grammar the pin's parsers carry
 
-/// `Int32.TryParse`, `UInt32.TryParse` and `Convert.ToUInt64`: the trimmed text,
-/// one optional sign on the signed forms, ASCII digits and nothing else, and the
-/// range check that makes an overflow a failure rather than a wrap.
+/// `Int32.TryParse`, `UInt32.TryParse` and `Convert.ToUInt64`: the pin's probed
+/// integer grammar — the six whitespaces U+0009 through U+000D and U+0020 at the
+/// head, a trailing NUL after the digits and the trailing whitespace again, one
+/// optional sign on the signed forms, a `+` or a `-` on zero on the unsigned
+/// ones, ASCII digits and nothing else, and the range check that makes an
+/// overflow a failure rather than a wrap. The edges are [`crate::dotnet`]'s: the
+/// pin's own `PGSQLManager.CreateParameterValue` recorded the twenty spellings
+/// of `fixtures/friends/dotnet-parse.json` under `integer_cases` — a trailing
+/// NUL answers, the leading one and the NUL-then-space and NUL-then-tab
+/// spellings do not, and neither do U+00A0 and U+0085 — and the round-8 probe
+/// in `docs/found/Q33d.md` records the refusal of every white-space character
+/// outside the six, U+3000 among them, and the unsigned sign rule.
 #[test]
 fn the_number_grammar_is_the_pins() {
     assert_eq!(try_parse_i32("256"), 256);
@@ -998,10 +1007,42 @@ fn the_number_grammar_is_the_pins() {
     assert_eq!(try_parse_i32("1 2"), 0);
     assert_eq!(try_parse_i32("\u{667}\u{665}"), 0, "only ASCII digits");
 
+    // The fixture's own spellings and the probe's: the six whitespaces answer at
+    // either end, every white-space character outside them is the pin's refusal,
+    // and a NUL answers only at the end, after the digits and the trailing
+    // whitespace.
+    assert_eq!(try_parse_i32("\t5\n"), 5, "the six whitespaces answer");
+    assert_eq!(
+        try_parse_i32("\u{3000}5"),
+        0,
+        "U+3000 is not the pin's white"
+    );
+    assert_eq!(try_parse_i32("5\u{3000}"), 0);
+    assert_eq!(try_parse_i32("\u{a0}5"), 0, "the fixture's nbsp-leading");
+    assert_eq!(try_parse_i32("5\u{a0}"), 0, "the fixture's nbsp-trailing");
+    assert_eq!(try_parse_i32("5\0"), 5, "the fixture's trailing-nul");
+    assert_eq!(try_parse_i32("5 \0"), 5, "the fixture's space-then-nul");
+    assert_eq!(try_parse_i32("5\0\0"), 5, "the fixture's double-nul");
+    assert_eq!(try_parse_i32("5\0 "), 0, "the fixture's nul-then-space");
+    assert_eq!(try_parse_i32("5\0\t"), 0, "the fixture's nul-then-tab");
+    assert_eq!(try_parse_i32("\u{0}5"), 0, "the fixture's leading-nul");
+
     assert_eq!(try_parse_u32("4294967295"), u32::MAX);
-    assert_eq!(try_parse_u32("-1"), 0, "an unsigned form takes no sign");
-    assert_eq!(try_parse_u32("+1"), 0);
+    assert_eq!(
+        try_parse_u32("-1"),
+        0,
+        "a negative magnitude is the failure"
+    );
+    assert_eq!(
+        try_parse_u32("+1"),
+        1,
+        "the unsigned forms take a leading +"
+    );
+    assert_eq!(try_parse_u32("-0"), 0, "and a - on a value of zero");
     assert_eq!(try_parse_u32("4294967296"), 0);
+    assert_eq!(try_parse_u32("\u{3000}5"), 0);
+    assert_eq!(try_parse_u32("5\0"), 5);
+    assert_eq!(try_parse_u32("5\0 "), 0);
 
     assert_eq!(
         try_parse_u64("1101710651287552"),
@@ -1010,22 +1051,50 @@ fn the_number_grammar_is_the_pins() {
     );
     assert_eq!(try_parse_u64("0"), Some(0));
     assert_eq!(try_parse_u64("-1"), None, "Convert.ToUInt64 throws");
+    assert_eq!(try_parse_u64("-0"), Some(0), "the - on zero answers");
     assert_eq!(try_parse_u64("1.5"), None);
     assert_eq!(try_parse_u64(""), None);
     assert_eq!(try_parse_u64("18446744073709551615"), Some(u64::MAX));
     assert_eq!(try_parse_u64("18446744073709551616"), None);
+    assert_eq!(try_parse_u64("8\0"), Some(8), "the probe's trailing NUL");
+    assert_eq!(try_parse_u64("8\0 "), None, "the probe's nul-then-space");
+    assert_eq!(try_parse_u64("\u{3000}8"), None, "the probe's U+3000");
 }
 
 /// `Boolean.TryParse` of the text the pin's own responder writes: the capitalised
 /// pair from `Boolean.ToString` and the lowercase pair `GetRegionCore` writes at
-/// 181 and 185. Anything else is false, and text with surrounding whitespace
-/// parses.
+/// 181 and 185. Anything else is false, and the probed rule's edges parse: NUL
+/// and every `White_Space` character trim from both ends in any interleaving,
+/// the round-8 probe in `docs/found/Q33d.md` — while U+200B and U+FEFF are
+/// neither white nor NUL and an interior NUL or space survives the trim, so
+/// each of those is the pin's refusal.
 #[test]
 fn the_boolean_grammar_is_the_pins() {
-    for parsed in ["True", "true", "TRUE", " true ", "tRuE"] {
+    for parsed in [
+        "True",
+        "true",
+        "TRUE",
+        " true ",
+        "tRuE",
+        "\0True",
+        "True\0",
+        "True \0",
+        "True\u{a0}",
+    ] {
         assert!(dotnet_bool_parse(parsed), "{parsed:?} parses as true");
     }
-    for refused in ["False", "false", "", "   ", "yes", "1", "Tru"] {
+    for refused in [
+        "False",
+        "false",
+        "",
+        "   ",
+        "yes",
+        "1",
+        "Tru",
+        "T\0rue",
+        "\u{200b}True",
+        "True x",
+    ] {
         assert!(!dotnet_bool_parse(refused), "{refused:?} does not");
     }
 }

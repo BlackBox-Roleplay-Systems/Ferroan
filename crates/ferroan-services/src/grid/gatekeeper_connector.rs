@@ -734,97 +734,45 @@ fn bool_member(members: &[(String, XmlValue)], name: &str) -> Result<bool, Strin
     }
 }
 
-/// `Boolean.TryParse`'s grammar, probe-verified for the same rule in
-/// [`crate::region::remote_admin`] and recorded in `docs/found/Q693.md`: the
-/// trimmed text equal to `true` in any case, and nothing else — not a digit,
-/// not `yes`, not an empty string.
+/// `Boolean.TryParse`'s grammar, the probed boolean rule: NUL and every
+/// `White_Space` character trimmed from both ends in any interleaving, the
+/// words `true` and `false` in any case, and nothing else.
+/// [`crate::dotnet::parse_bool`] carries it, the round-8 probe in
+/// `docs/found/Q33d.md` measured it on the .NET 10 the pin ships, and Q693's
+/// 22 December probe adds that the trim is `TryParse`'s own — `Nwc.XmlRpc`
+/// 1.10.0.4 trims no string member. A failure answers the false the out
+/// parameter carries, which is what the pin assigns.
 fn dotnet_bool_parse(text: &str) -> bool {
-    text.trim().eq_ignore_ascii_case("true")
+    crate::dotnet::parse_bool(text).unwrap_or(false)
 }
 
-/// `Int32.TryParse` (143, 147, 281–299): the trimmed text, one optional sign,
-/// ASCII digits and nothing else, in the i32 range. A failure answers the zero
-/// the out parameter carries, which is what the pin assigns.
+/// `Int32.TryParse` (143, 147, 281–299): the pin's probed integer grammar —
+/// the six whitespaces U+0009 through U+000D and U+0020 at the head, a
+/// trailing NUL after the digits and the trailing whitespace again, one
+/// optional sign, ASCII digits and nothing else, in the i32 range — which
+/// [`crate::dotnet::parse_i32`] carries and the pin's own
+/// `PGSQLManager.CreateParameterValue` recorded for twenty spellings in
+/// `fixtures/friends/dotnet-parse.json`, the round-8 probe in
+/// `docs/found/Q33d.md` widening the refusal to every white-space character
+/// outside the six. A failure answers the zero the out parameter carries,
+/// which is what the pin assigns.
 fn try_parse_i32(text: &str) -> i32 {
-    let (negative, digits) = split_number(text, true);
-    let mut magnitude: i64 = 0;
-    for byte in digits {
-        match magnitude
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(i64::from(byte - b'0')))
-        {
-            Some(next) => magnitude = next,
-            None => return 0,
-        }
-    }
-    let limit: i64 = if negative { 1 << 31 } else { (1 << 31) - 1 };
-    if magnitude > limit {
-        return 0;
-    }
-    if negative {
-        // i32::MIN has no positive counterpart to negate.
-        if magnitude == 1 << 31 {
-            i32::MIN
-        } else {
-            -(magnitude as i32)
-        }
-    } else {
-        magnitude as i32
-    }
+    crate::dotnet::parse_i32(text).unwrap_or(0)
 }
 
-/// `UInt32.TryParse` (316): as [`try_parse_i32`] without the sign, which the
-/// unsigned parser refuses, and in the u32 range.
+/// `UInt32.TryParse` (316): [`try_parse_i32`]'s edges to the u32 range, with
+/// the unsigned sign rule the probe records — a leading `+` answers, and a
+/// leading `-` only on a value of zero — and a failure again answering the
+/// zero the out parameter carries.
 fn try_parse_u32(text: &str) -> u32 {
-    let (negative, digits) = split_number(text, false);
-    if negative {
-        return 0;
-    }
-    let mut magnitude: u64 = 0;
-    for byte in digits {
-        match magnitude
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(u64::from(byte - b'0')))
-        {
-            Some(next) => magnitude = next,
-            None => return 0,
-        }
-    }
-    u32::try_from(magnitude).unwrap_or(0)
+    crate::dotnet::parse_u32(text).unwrap_or(0)
 }
 
 /// `Convert.ToUInt64` (128), which throws instead of answering a zero: an `Err`
-/// is the throw 151–156 catches.
+/// is the throw 151–156 catches. The edges are [`crate::dotnet::parse_u64`]'s,
+/// the same probed rule to the u64 width.
 fn try_parse_u64(text: &str) -> Option<u64> {
-    let (negative, digits) = split_number(text, false);
-    if negative || digits.is_empty() {
-        return None;
-    }
-    let mut magnitude: u64 = 0;
-    for byte in digits {
-        magnitude = magnitude
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(u64::from(byte - b'0')))?;
-    }
-    Some(magnitude)
-}
-
-/// The white and sign `NumberStyles.Integer` allows, and the digits that must
-/// follow it. `char::is_whitespace` is Rust's Unicode white-space set, which is
-/// .NET's `Char.IsWhiteSpace` set; no recording carries white in any of these
-/// members, so the set is not witnessed and the narrower ASCII one would answer
-/// the same on every captured body.
-fn split_number(text: &str, signed: bool) -> (bool, &[u8]) {
-    let trimmed = text.trim_matches(char::is_whitespace);
-    let (negative, rest) = match trimmed.as_bytes().first() {
-        Some(b'-') if signed => (true, &trimmed[1..]),
-        Some(b'+') if signed => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
-        return (false, &[]);
-    }
-    (negative, rest.as_bytes())
+    crate::dotnet::parse_u64(text)
 }
 
 #[cfg(test)]
