@@ -45,6 +45,7 @@ pub mod presence;
 pub mod profiles;
 pub mod regions;
 mod request_query;
+pub mod root;
 
 mod dotnet;
 
