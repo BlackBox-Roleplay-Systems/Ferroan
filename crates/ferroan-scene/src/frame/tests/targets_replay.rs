@@ -1668,8 +1668,9 @@ fn a_gone_script_thread_loses_its_posts_under_one_bound() {
         "the bound left no line in the diag ring"
     );
     assert!(
-        ring.last().is_some_and(|line| line.contains("configured=0 observed=1")
-            && line.contains("route=target-walk")),
+        ring.last()
+            .is_some_and(|line| line.contains("configured=0 observed=1")
+                && line.contains("route=target-walk")),
         "the ring's line does not carry the zero bound and the walk as its route"
     );
     // The ring's line count is not compared against the three hits on purpose.
