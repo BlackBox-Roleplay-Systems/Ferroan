@@ -895,7 +895,7 @@ static partial class RecordOracle
             // gives it no buoyancy (3957) so the hover alone holds it at the
             // surface - `HoverWaterOnly` (3975) makes the hover's base the water
             // level and its target that plus `HoverHeight` (2361-2364, 2379).
-            // Both recordings leave the hull at the same height, 0.039977 m
+            // Both recordings leave the hull at the same height, 0.039976 m
             // below that target and inside the hover law's own butter zone of
             // `AT_HOVER_HEIGHT_TOLERANCE` 0.05 times the 0.8 efficiency
             // (`HalcyonVehicleLaws.cs` 516-517 and 538-539), which is why the

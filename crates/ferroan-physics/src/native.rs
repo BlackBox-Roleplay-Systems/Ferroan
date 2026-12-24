@@ -62314,7 +62314,7 @@ mod tests {
     // acting on the hull: 10 m/s along x - the pin's own `Blowing(10f)`,
     // `VehicleWindTests.cs` 58 - pushes it at 0.02 x 10 = 0.2 m/s^2 and pitches
     // it about local y at 0.1 x 10. The calm arm is the control and it does not
-    // move. Both arms end at the same height, 0.039977 m below the hover target
+    // move. Both arms end at the same height, 0.039976 m below the hover target
     // `HoverWaterOnly` picks from the water surface (`VehicleController.cs`
     // 2361-2364, 2379) and inside the hover law's own 0.05 x 0.8 = 0.04 m butter
     // zone (`HalcyonVehicleLaws.cs` 516-517, 538-539), so the wind carries the hull
