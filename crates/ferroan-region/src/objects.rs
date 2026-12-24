@@ -13,8 +13,7 @@ use std::time::Instant;
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
     BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, StoredLand,
-    remove_group, remove_land_object, save_groups, store_default_parcel_if_absent,
-    store_land_object,
+    remove_land_object, store_default_parcel_if_absent, store_land_object, write_backup_batch,
 };
 use uuid::Uuid;
 
@@ -285,23 +284,20 @@ async fn write_default_parcel(
     result
 }
 
+/// One batch, one transaction. [`write_backup_batch`] replaces every saved
+/// group's rows and deletes every removed group's inside a single transaction on
+/// all three backends, so the abort a runtime stop's `save-join` leg performs rolls
+/// the whole batch back. Writing the two halves through [`ferroan_scene::save_groups`]
+/// and [`ferroan_scene::remove_group`] would commit them separately and leave a
+/// batch half written whenever the abort landed between them.
 async fn write_batch(store: &ObjectStore, region: Uuid, batch: &BackupBatch) -> Result<(), String> {
     if batch.save.is_empty() && batch.delete.is_empty() {
         return Ok(());
     }
     let pool = open_pool(store).await?;
-    let result = async {
-        save_groups(&pool, region, &batch.save)
-            .await
-            .map_err(|error| error.to_string())?;
-        for group in &batch.delete {
-            remove_group(&pool, region, *group)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    }
-    .await;
+    let result = write_backup_batch(&pool, region, batch)
+        .await
+        .map_err(|error| error.to_string());
     pool.close().await;
     result
 }
@@ -699,6 +695,93 @@ mod tests {
         assert!(
             held.iter().all(|parcel| parcel.id != land.parcel.id),
             "the second removal took the stored parcel"
+        );
+    }
+
+    /// One batch is one transaction, so a delete the store refuses rolls the
+    /// saves of the same batch back with it.
+    ///
+    /// The trigger refuses the third statement of `delete_group`, which is the
+    /// statement that runs after the batch's saves have been written. With the
+    /// two halves committed separately — `save_groups` and `remove_group` each
+    /// open and commit their own transaction — the edited rows would survive the
+    /// refusal, and the store would hold them beside a group that was never
+    /// removed: a batch half written, which is what a runtime stop's `save-join`
+    /// abort used to leave. This asserts the saves did not survive.
+    #[tokio::test]
+    async fn a_batch_whose_delete_is_refused_writes_no_saves_either() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-objects-atomic");
+        let path = dir.path().join("OpenSim.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/objects.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let store = ObjectStore {
+            connection,
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let region = Uuid::parse_str(REGION).unwrap();
+        let stored = load_stored_objects(Some(&store), region).await.unwrap();
+        assert!(
+            stored.groups.len() >= 2,
+            "the fixture needs two groups, to save one and refuse the other"
+        );
+        let mut edited = stored.groups[0].clone();
+        let edited_root = edited.parts[0].uuid;
+        edited.parts[0].name = "edited root".to_owned();
+        let removed = stored.groups[1].parts[0].uuid;
+
+        let pool = open_pool(&store).await.unwrap();
+        // INFALLIBLE: the store this test built is SQLite, the kind `sqlite()`
+        // answers for.
+        let sqlite = pool.sqlite().unwrap();
+        // Scoped to the removed group's own rows, which is what keeps the
+        // trigger off the save half of the batch: `insert_prim` is an
+        // `INSERT OR REPLACE`, so an unscoped `BEFORE DELETE` trigger on `prims`
+        // also fires while the saves are being written and the batch fails in
+        // both halves, witnessing nothing.
+        sqlx::query(&format!(
+            "CREATE TRIGGER refuse_group_delete BEFORE DELETE ON prims \
+             WHEN OLD.SceneGroupID = '{removed}' \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+        ))
+        .execute(sqlite)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let batch = BackupBatch {
+            save: vec![edited],
+            delete: vec![removed],
+        };
+        let error = write_batch(&store, region, &batch).await.unwrap_err();
+        assert!(
+            error.contains("refused"),
+            "the batch failed for a reason other than the refused delete: {error}"
+        );
+
+        let after = load_stored_objects(Some(&store), region).await.unwrap();
+        let root = after
+            .groups
+            .iter()
+            .find(|group| {
+                group
+                    .parts
+                    .first()
+                    .is_some_and(|part| part.uuid == edited_root)
+            })
+            .expect("the edited group is still in the store");
+        assert_ne!(
+            root.parts[0].name, "edited root",
+            "the batch's saves were committed before the refused delete, so the \
+             store holds a half-written batch"
+        );
+        assert!(
+            after
+                .groups
+                .iter()
+                .any(|group| group.parts.first().is_some_and(|part| part.uuid == removed)),
+            "the refused delete removed the group anyway"
         );
     }
 }

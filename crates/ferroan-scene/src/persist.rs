@@ -60,7 +60,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use ferroan_diag::{
     Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LAND_REMOVALS, REGION_LAND_STORES,
     REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
@@ -555,15 +555,31 @@ pub async fn save_groups(
             "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
         ));
     };
-    let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
+    save_groups_in(&mut tx, region, groups).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`save_groups`]'s writes over a transaction the caller opens and commits.
+///
+/// The split exists for [`write_backup_batch`], which runs a batch's saves and
+/// removes in one transaction. The counts are not checked here: [`save_groups`]
+/// checks them for its own batch and [`write_backup_batch`] checks them for
+/// its, before either opens a transaction.
+async fn save_groups_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    region: Uuid,
+    groups: &[ObjectGroup],
+) -> Result<(), ObjectError> {
+    let region_text = uuid_text(region);
     for group in groups {
         let Some(root) = group.parts.first() else {
             continue;
         };
         let group_id = uuid_text(root.uuid);
         for part in &group.parts {
-            delete_part(&mut tx, &uuid_text(part.uuid)).await?;
+            delete_part(tx, &uuid_text(part.uuid)).await?;
         }
         for (index, part) in group.parts.iter().enumerate() {
             let start = if index == 0 {
@@ -571,14 +587,13 @@ pub async fn save_groups(
             } else {
                 None
             };
-            insert_prim(&mut tx, part, &group_id, &region_text, start).await?;
-            insert_shape(&mut tx, part).await?;
+            insert_prim(tx, part, &group_id, &region_text, start).await?;
+            insert_shape(tx, part).await?;
             for item in &part.items {
-                insert_item(&mut tx, part, item).await?;
+                insert_item(tx, part, item).await?;
             }
         }
     }
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 
@@ -605,6 +620,94 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
     let mut tx = sqlite.begin().await.map_err(store)?;
     delete_group(&mut tx, &uuid_text(group), &uuid_text(region)).await?;
     tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// One prim backup batch as one transaction: every group's rows replaced and
+/// every removed group's rows deleted, or none of them.
+///
+/// [`save_groups`] and [`remove_group`] each commit their own transaction, so a
+/// writer stopped between them leaves the saves committed and the deletes rolled
+/// back or never started — a batch half written, with the store holding edited
+/// rows for a group the region no longer has and holding the removed group's
+/// rows as though it still did. That is not a hypothetical stopping point: the
+/// region's backup writer is aborted whenever a runtime stop's `save-join` wait
+/// is cut short or its caller is abandoned inside it
+/// (`crates/ferroan-region/src/region_stop.rs`), because dropping a `JoinHandle`
+/// detaches the task behind it and the writer would go on holding the region's
+/// object store with nothing able to observe or stop it. The abort lands at the
+/// writer's next await point, which is inside whichever call is running.
+///
+/// So the batch is one transaction on all three backends, and an abort rolls the
+/// whole batch back instead of splitting it. D72's write rule is one transaction
+/// per store call; this is the one caller whose call *is* the batch. The counts
+/// are checked here as [`save_groups`] checks them, before any row is written,
+/// so a batch over a linkset or task-item bound refuses without opening a
+/// transaction.
+pub async fn write_backup_batch(
+    pool: &Pool,
+    region: Uuid,
+    batch: &BackupBatch,
+) -> Result<(), ObjectError> {
+    check_counts(&batch.save)?;
+    if batch.save.is_empty() && batch.delete.is_empty() {
+        return Ok(());
+    }
+    // The dispatch matches [`Backend`] with no wildcard arm, for the reason
+    // `writes_object_backup`'s match states beside it: a backend the region
+    // claims to write and that has no arm here drops that region's batches while
+    // every test that can run stays green. That is not hypothetical. This
+    // function's first cut had a MySQL arm and a SQLite arm, written before Q75b
+    // taught `save_groups` and `remove_group` a PostgreSQL one, and the merge
+    // that brought Q75b in left `writes_object_backup` answering true for
+    // `ObjectStoreKind::Postgres` while this function refused every batch —
+    // quietly, because the writer logs the refusal and a runtime stop seals
+    // itself `Stopped` either way. An exhaustive match would not have compiled
+    // until the third arm was written, so a fourth backend fails the build the
+    // same way until its policy is stated here.
+    //
+    // Each arm's `let Some` is unreachable: the arm is chosen by `pool.backend()`
+    // and the three accessors answer for the same `Inner` that field records.
+    // The fallback stays so the function answers an error rather than panicking
+    // if the two ever disagree.
+    match pool.backend() {
+        Backend::Sqlite => {
+            let Some(sqlite) = pool.sqlite() else {
+                return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+            };
+            let mut tx = sqlite.begin().await.map_err(store)?;
+            save_groups_in(&mut tx, region, &batch.save).await?;
+            let region_text = uuid_text(region);
+            for group in &batch.delete {
+                delete_group(&mut tx, &uuid_text(*group), &region_text).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
+        Backend::Mysql => {
+            let Some(mysql) = pool.mysql() else {
+                return Err(ObjectError::Store("connection is not MySQL".to_owned()));
+            };
+            let mut tx = mysql.begin().await.map_err(store)?;
+            crate::persist_mysql::save_groups_in(&mut tx, region, &batch.save).await?;
+            for group in &batch.delete {
+                crate::persist_mysql::remove_group_in(&mut tx, *group).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
+        Backend::Postgres => {
+            let Some(postgres) = pool.postgres() else {
+                return Err(ObjectError::Store(
+                    "connection is not PostgreSQL".to_owned(),
+                ));
+            };
+            let mut tx = postgres.begin().await.map_err(store)?;
+            crate::persist_pgsql::save_groups_in(&mut tx, region, &batch.save).await?;
+            for group in &batch.delete {
+                crate::persist_pgsql::remove_group_in(&mut tx, *group).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
+    }
     Ok(())
 }
 
@@ -3531,6 +3634,343 @@ mod tests {
                 assert_eq!(recorded.location, "32, 40, 22", "case {name}: the position");
                 assert_eq!(recorded.reason, "parcel autoreturn", "case {name}");
             }
+        }
+    }
+}
+
+/// The live-server witness for [`write_backup_batch`]'s MySQL and PostgreSQL
+/// arms, and the reason it exists is the gap the SQLite arm's own witness
+/// leaves: a batch that is one transaction per backend is three bodies, and
+/// only one of them is proved here.
+///
+/// Each test skips with a printed reason when its URL variable is unset, as the
+/// repository's other server-backed tests do. CI's `checks-linux` job sets both
+/// (`.github/workflows/ci.yml` 114–115) after loading
+/// `fixtures/db/mysql/schema.sql` and `fixtures/db/postgres/schema.sql` into its
+/// service containers (161, 170–171) and before the `cargo xtask check` that
+/// runs this crate's tests (182), so they run there and not only on a host that
+/// provisioned a server by hand. **The citation is by line because the diff that
+/// adds these tests names no workflow**, and a reader of this file alone cannot
+/// check the claim: without it the two arms look like guards that skip forever,
+/// which is the opposite of what they are.
+///
+/// The groups are the committed object fixture's own, read through the SQLite
+/// arm and written to the live server, so no test hand-builds an `ObjectGroup`
+/// whose fields could drift from the writer's. What refuses the delete differs
+/// per server, and each test's own doc says why: PostgreSQL gets a `BEFORE
+/// DELETE` trigger on `prims` scoped by `SceneGroupID`, MySQL a foreign key from
+/// a guard table, because creating a trigger there needs a privilege the CI
+/// service user does not hold. Either way the refusal lands on the third
+/// statement of `remove_group_in`, after the saves are written and inside the
+/// batch's one transaction. Each witness reads the store back, removes what it
+/// created, and only then asserts, so a failed assertion does not leave the
+/// server altered for the next test.
+#[cfg(test)]
+mod backup_batch_live {
+    use super::{BackupBatch, ObjectGroup, Pool, Uuid, uuid_text, write_backup_batch};
+
+    /// The region the committed object fixture stores its groups under.
+    fn region() -> Uuid {
+        Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("a valid uuid")
+    }
+
+    /// The name the witness writes over a seeded group's root, distinct from
+    /// every name the fixture holds so the assertion cannot pass by accident.
+    const EDITED: &str = "edited by the batch witness";
+
+    fn live_url(variable: &str) -> Option<String> {
+        let url = std::env::var(variable).ok()?;
+        if url.is_empty() {
+            return None;
+        }
+        Some(url)
+    }
+
+    /// A pool for one of the two live servers. The URL variable holds a sqlx
+    /// URL, which `Pool::open`'s ADO-style key parser does not take.
+    async fn live_pool(variable: &str) -> Pool {
+        let url = std::env::var(variable).unwrap_or_else(|_| panic!("{variable} is unset"));
+        let pool = Pool::connect_sqlx_url(&url)
+            .await
+            .unwrap_or_else(|error| panic!("{variable} connect: {error}"));
+        pool.require_stores(&["RegionStore"])
+            .await
+            .unwrap_or_else(|error| panic!("{variable} RegionStore schema: {error}"));
+        pool
+    }
+
+    /// The fixture's groups, in the order it stores them. The two tests below
+    /// take the first two: one each removes, and one to save or to edit.
+    async fn fixture_groups() -> Vec<ObjectGroup> {
+        let dir = ferroan_testkit::TempDir::new("ferroan-scene-backup-batch-live");
+        let path = dir.path().join("OpenSim.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/objects.db");
+        std::fs::copy(&fixture, &path)
+            .unwrap_or_else(|error| panic!("copy {}: {error}", fixture.display()));
+        let connection = format!("Data Source={};Version=3", path.display());
+        let groups = crate::objects::open_objects(
+            &connection,
+            region(),
+            crate::objects::ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("read the object fixture: {error}"));
+        assert!(
+            groups.len() >= 2,
+            "the fixture needs two groups, to save one and refuse the other"
+        );
+        groups
+    }
+
+    /// A batch whose delete the server refuses must leave the saves of the same
+    /// batch unwritten. This is the MySQL arm.
+    ///
+    /// Red with the arm's transaction split in two — `save_groups_in` committed
+    /// before `remove_group_in` ran — because then the saved group's rows are in
+    /// the store afterwards and the store holds a half-written batch.
+    ///
+    /// The refusal is a foreign key from a guard table this test owns, and not
+    /// the `BEFORE DELETE` trigger the other two witnesses use. The reason is
+    /// privileges, not taste, and it is measured rather than assumed. MySQL
+    /// refuses `CREATE TRIGGER` through the prepared-statement protocol
+    /// (`ERROR 1295 (HY000): This command is not supported in the prepared
+    /// statement protocol yet`), which is what `sqlx::query` sends, so the DDL
+    /// has to go through `raw_sql`; and with binary logging on — which the
+    /// `mysql:8.4` image ships on, CI's service container included — creating a
+    /// trigger needs the SUPER privilege, which the `ferroan` user that a CI job
+    /// grants database-level rights only does not have (`ERROR 1419 (HY000)`). A
+    /// trigger would therefore redden or silently skip the one job that could
+    /// run it. A foreign key needs no such privilege: `CREATE`, `REFERENCES`,
+    /// `INSERT` and `DELETE` on the database are enough, so this runs where CI
+    /// runs, and `ON DELETE RESTRICT` refuses exactly the row the guard names.
+    ///
+    /// The batch saves a group the store does not hold, so the save half writes
+    /// with `REPLACE INTO prims` as an insert rather than a replace. The control
+    /// below proves that the guard cannot be what fails the saves: it saves the
+    /// same group with the guard in place and requires success. The PostgreSQL
+    /// arm has no privilege constraint and witnesses the stronger shape, an
+    /// existing row's edit rolled back.
+    #[tokio::test]
+    async fn a_mysql_batch_whose_delete_is_refused_writes_no_saves_either() {
+        if live_url("FERROAN_MYSQL_URL").is_none() {
+            eprintln!("FERROAN_MYSQL_URL is unset; the MySQL backup-batch witness was not run");
+            return;
+        }
+        let pool = live_pool("FERROAN_MYSQL_URL").await;
+        let mysql = pool.mysql().cloned().expect("a MySQL pool");
+        let region = region();
+        let groups = fixture_groups().await;
+        let removed = groups[0].clone();
+        let saved = groups[1].clone();
+        let removed_id = uuid_text(removed.parts[0].uuid);
+        let saved_id = uuid_text(saved.parts[0].uuid);
+
+        // Only the group the batch removes is in the store, so the group it
+        // saves is a fresh insert and not a replace.
+        super::save_groups(&pool, region, std::slice::from_ref(&removed))
+            .await
+            .unwrap_or_else(|error| panic!("seed the removed group: {error}"));
+
+        // DDL goes through `raw_sql` for the reason the doc above states, and
+        // `raw_sql` takes several statements at once, so a leftover guard table
+        // from an earlier run that panicked before its cleanup cannot stop this
+        // one. The column's charset and collation are `prims.UUID`'s exactly: an
+        // FK whose sides differ answers `ERROR 3780` and the guard is not built.
+        sqlx::raw_sql(
+            "DROP TABLE IF EXISTS q805_batch_guard; \
+             CREATE TABLE q805_batch_guard ( \
+               prim CHAR(36) CHARACTER SET latin1 COLLATE latin1_swedish_ci NOT NULL, \
+               CONSTRAINT q805_batch_guard_fk FOREIGN KEY (prim) REFERENCES prims(UUID) \
+                 ON DELETE RESTRICT) ENGINE=InnoDB",
+        )
+        .execute(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("create the guard table: {error}"));
+        sqlx::query(&format!(
+            "INSERT INTO q805_batch_guard (prim) VALUES ('{removed_id}')"
+        ))
+        .execute(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("insert the guard row: {error}"));
+
+        let batch = BackupBatch {
+            save: vec![saved.clone()],
+            delete: vec![removed.parts[0].uuid],
+        };
+        let error = write_backup_batch(&pool, region, &batch)
+            .await
+            .expect_err("the guarded delete must fail the batch");
+        assert!(
+            error.to_string().contains("foreign key"),
+            "the batch failed for a reason other than the guarded delete: {error}"
+        );
+
+        let saved_rows: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM prims WHERE SceneGroupID = '{saved_id}'"
+        ))
+        .fetch_one(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("count the saved group's rows: {error}"));
+        let survivors: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM prims WHERE SceneGroupID = '{removed_id}'"
+        ))
+        .fetch_one(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("count the removed group's rows: {error}"));
+
+        // The control against vacuity: this save has the same shape as the
+        // batch's and succeeds with the guard in place, so the failure above
+        // came from the delete and not from the saves.
+        super::save_groups(&pool, region, std::slice::from_ref(&saved))
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the save half failed while the guard was in place, so the \
+                 guard refuses a save and this witness proves nothing: {error}"
+                )
+            });
+
+        leave_nothing_behind_mysql(&mysql, &removed_id, &saved_id).await;
+
+        assert_eq!(
+            saved_rows, 0,
+            "the batch's save half committed before the refused delete, so the \
+             store holds a half-written batch"
+        );
+        assert!(survivors > 0, "the refused delete removed the group anyway");
+    }
+
+    /// The same witness against the PostgreSQL arm.
+    #[tokio::test]
+    async fn a_postgres_batch_whose_delete_is_refused_writes_no_saves_either() {
+        if live_url("FERROAN_POSTGRES_URL").is_none() {
+            eprintln!(
+                "FERROAN_POSTGRES_URL is unset; the PostgreSQL backup-batch witness was not run"
+            );
+            return;
+        }
+        let pool = live_pool("FERROAN_POSTGRES_URL").await;
+        let postgres = pool.postgres().cloned().expect("a PostgreSQL pool");
+        let region = region();
+        let groups = fixture_groups().await;
+        let (removed, edited) = (groups[0].clone(), groups[1].clone());
+        let removed_id = uuid_text(removed.parts[0].uuid);
+        let edited_root = uuid_text(edited.parts[0].uuid);
+        let seeded_name = edited.parts[0].name.clone();
+        let mut edited_later = edited.clone();
+        edited_later.parts[0].name = EDITED.to_owned();
+
+        super::save_groups(&pool, region, &[removed, edited])
+            .await
+            .unwrap_or_else(|error| panic!("seed the two groups: {error}"));
+
+        sqlx::query(
+            "CREATE FUNCTION q805_refuse_group_delete() RETURNS trigger \
+             LANGUAGE plpgsql AS $fn$ BEGIN \
+             RAISE EXCEPTION 'refused by the witness'; END $fn$",
+        )
+        .execute(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("create the refusal function: {error}"));
+        sqlx::query(&format!(
+            "CREATE TRIGGER q805_refuse_group_delete BEFORE DELETE ON prims \
+             FOR EACH ROW WHEN (OLD.\"SceneGroupID\" = '{removed_id}'::uuid) \
+             EXECUTE FUNCTION q805_refuse_group_delete()"
+        ))
+        .execute(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("create the refusal trigger: {error}"));
+
+        let batch = BackupBatch {
+            save: vec![edited_later],
+            delete: vec![Uuid::parse_str(&removed_id).expect("a valid uuid")],
+        };
+        let error = write_backup_batch(&pool, region, &batch)
+            .await
+            .expect_err("the refused delete must fail the batch");
+        assert!(
+            error.to_string().contains("refused"),
+            "the batch failed for a reason other than the refused delete: {error}"
+        );
+
+        let name: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT \"Name\" FROM prims WHERE \"UUID\" = '{edited_root}'::uuid"
+        ))
+        .fetch_optional(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("read the edited root back: {error}"));
+        let survivors: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM prims WHERE \"SceneGroupID\" = '{removed_id}'::uuid"
+        ))
+        .fetch_one(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("count the removed group's roots: {error}"));
+
+        leave_nothing_behind_postgres(&postgres, &removed_id, &edited_root).await;
+
+        assert_eq!(
+            name.as_deref(),
+            Some(seeded_name.as_str()),
+            "the batch's save half committed before the refused delete, so the \
+             store holds a half-written batch"
+        );
+        assert!(survivors > 0, "the refused delete removed the group anyway");
+    }
+
+    /// The MySQL arm's cleanup: the trigger and the two seeded groups' rows, in
+    /// the order `persist_mysql::remove_group_in` deletes them so no subquery
+    /// outlives the table it reads. The server is left as found.
+    async fn leave_nothing_behind_mysql(mysql: &sqlx::MySqlPool, removed: &str, edited: &str) {
+        // The guard table is DDL, so it goes raw for the reason the witness
+        // above states. It is dropped first: until it is, the rows below cannot
+        // be deleted, because the guard is what refuses them.
+        sqlx::raw_sql("DROP TABLE IF EXISTS q805_batch_guard")
+            .execute(mysql)
+            .await
+            .unwrap_or_else(|error| panic!("drop the guard table: {error}"));
+        let statements = [
+            format!(
+                "DELETE FROM primitems WHERE primID IN \
+                 (SELECT UUID FROM prims WHERE SceneGroupID IN ('{removed}', '{edited}'))"
+            ),
+            format!(
+                "DELETE FROM primshapes WHERE UUID IN \
+                 (SELECT UUID FROM prims WHERE SceneGroupID IN ('{removed}', '{edited}'))"
+            ),
+            format!("DELETE FROM prims WHERE SceneGroupID IN ('{removed}', '{edited}')"),
+        ];
+        for statement in &statements {
+            sqlx::query(statement)
+                .execute(mysql)
+                .await
+                .unwrap_or_else(|error| panic!("clean up after the MySQL witness: {error}"));
+        }
+    }
+
+    /// The PostgreSQL arm's cleanup, in the order
+    /// `persist_pgsql::remove_group_in` deletes them.
+    async fn leave_nothing_behind_postgres(postgres: &sqlx::PgPool, removed: &str, edited: &str) {
+        let statements = [
+            "DROP TRIGGER IF EXISTS q805_refuse_group_delete ON prims".to_owned(),
+            "DROP FUNCTION IF EXISTS q805_refuse_group_delete()".to_owned(),
+            format!(
+                "DELETE FROM PRIMITEMS WHERE \"primID\" in \
+                 (SELECT \"UUID\" FROM PRIMS WHERE \"SceneGroupID\" in ('{removed}'::uuid, '{edited}'::uuid))"
+            ),
+            format!(
+                "DELETE FROM PRIMSHAPES WHERE \"UUID\" in \
+                 (SELECT \"UUID\" FROM PRIMS WHERE \"SceneGroupID\" in ('{removed}'::uuid, '{edited}'::uuid))"
+            ),
+            format!(
+                "DELETE FROM PRIMS WHERE \"SceneGroupID\" in ('{removed}'::uuid, '{edited}'::uuid)"
+            ),
+        ];
+        for statement in &statements {
+            sqlx::query(statement)
+                .execute(postgres)
+                .await
+                .unwrap_or_else(|error| panic!("clean up after the PostgreSQL witness: {error}"));
         }
     }
 }

@@ -101,11 +101,41 @@ and warns that the test grid, including Robust's private services, is exposed
 beyond loopback. Wildcard, broadcast and multicast addresses are refused.
 Automated checks use loopback; external-network access is not part of them.
 
+Add `--rust login` to leave the grid up with the login and the seven services
+it subsumes served by `ferroan-robust` instead of by C# Robust (Q815):
+
+```sh
+cargo xtask live up grid --region ferroan --rust login
+```
+
+The wiring is the login run's and not a second copy of it: the service set is
+read from `rust_service_union` through the spec this form's own flag names, and
+the SQLite fixtures, the ini, the account provisioning and the region rewrites
+are `grid.rs`'s and `assets.rs`'s. Any other `--rust` name is refused by name.
+`--bind` moves C# Robust and the two regions only, because `assets::services_ini`
+writes the Rust listener on loopback, and the command says so on stderr. The
+report prints `login_uri` for whichever server answers login, then `rust_http`
+and `rust_services_pid` for that listener and its process, and a `serves:` line
+with one `name=server` pair per service in the order the ini sections appear.
+The Rust services process carries a grid-state identity record and leaves the
+grid's ownership detached, so `cargo xtask live down` stops it, including after
+an interrupted start. The pin's grid-info surface stays with C# Robust in both
+forms: `ferroan-robust` refuses a `[GridInfoService]` beside its
+`[LoginService]`, and no row owns the merged root router that would close it
+([found record](found/Q815.md)). The maintainer's Firestorm steps for this setup
+are [MANUAL_CHECKS.md](MANUAL_CHECKS.md#first-login-through-ferroans-login-server).
+
 Run `cargo xtask live down` from the same worktree after logging out, or to
 recover an interrupted launch. Stop this setup before starting other live
 commands. `cargo xtask live persistent-grid-check` automates startup, two bot
 logins through the printed URL, strict LogoutReply checks and bounded service
 cleanup between sessions, then shutdown and process/listener cleanup checks.
+`--rust login` runs the same check against that form, with the Rust listener in
+the report and one more process and listener to prove stopped. Its settle and
+its post-login offline observation read Presence and GridUser from that listener
+and not from Robust's private port, which no longer serves either once the login
+subsumes them, and it also fetches `/get_grid_info` from the printed URL and
+records which server answers it.
 The CI live job runs this check. Firestorm observations remain pending until
 the maintainer records them; this command does not pass G2.
 
@@ -149,6 +179,18 @@ The return teleport requires a fresh `RegionHandshake` and `AgentMovementComplet
 ## Experience service
 
 `cargo xtask live experience` (P5.51, Q640) starts the pinned C# Robust with `ExperienceServiceConnector` enabled — the `[ServiceList]` line `GridServer.ini.example` 128 comments out at Pin10 — over a MySQL `Experience` store, the only one the pin has. It starts its own `mysql:8.4` container, creates a database named for the process, and waits for the store constructor to run the pin's `Experience` migration (version 4, three tables); a fresh database is the whole of the store setup. It then replays the committed Pin10 capture [fixtures/experience](../fixtures/experience/README.md) against the live process, every recorded step including the three Robust answers from its own path and method lookup, and compares each recorded status, content type and body byte. The content type is compared after trimming the whitespace around `;`, because the capture stores .NET's `ContentType.ToString()` and the wire header may omit that space. The pass line is `experience: match (80 http records against the MySQL capture at <pin>)`. The capture must name the pin the harness builds; a capture from another pin stops the command and names both. When the command ends the Robust process stops and the container is removed, and the database goes with it. No Ferroan store is built or started; the Ferroan Experience service is P1.12 and replays the same capture in `crates/ferroan-services`. The command takes `--db mysql` or no `--db`; any other database is refused, the pin having no other Experience store. It runs on Linux, needs the Docker daemon and the `mysql:8.4` image, and is not part of the ordinary CI.
+
+## Hypergrid pair baselines
+
+`cargo xtask live hg-pair` (Q37a1b) records the Pin10-to-Pin10 hypergrid baselines into [fixtures/hg-baseline](../fixtures/hg-baseline/README.md). It starts two HG grids from the one `grid_hg.rs` template Q37a1a delivered — `Ferroan HG` at 1002,1000, the second grid's own identity relabelled, and `Ferroan HG Partner` at 1004,1000 — each with its own three port slots, its own provisioned estate-owner account and region, and, because SQLite has no `IRegionData` and a hyperlink row only exists in a store that persists, its own MySQL `regions` database in the schema server the harness already knows. Only this run form needs that container; the databases are named for the process and dropped on every exit path. The plain first grid does not start, and no existing run form starts more processes than it did before.
+
+For each grid the run records `/helo` on GET, HEAD and POST, the grid info in its REST and JSON forms and through the root XML-RPC call, the root's refusal of a body that is not XML-RPC, the pin's own gatekeeper `link_region` for a known, an unknown and an empty region name, the console `link-region` operations that link the pair both ways and fail three ways, and both grids' `regions` tables. The five HTTP route steps and two XML-RPC steps per grid replay in `crates/ferroan-robust/tests/hg_baseline.rs` against `status_router` from each grid's `ini` projection; the gatekeeper probes, console operations and dumps record the pin's C# behaviour for Q37b1/Q37b2 to replay when the gatekeeper surface is ported, and Ferroan serves no gatekeeper at this pin. The recording carries the pin's quirk that `GatekeeperServiceConnector.LinkRegion` returns true on a false `result`, and that the responder drops the `reason` out-parameter, rather than resolving either.
+
+Every read is bounded before it allocates: a probe reply at [`live.hg-reply-bytes`](limits/live.hg-reply-bytes.md) (1 MiB), a `regions` dump at [`live.hg-dump-bytes`](limits/live.hg-dump-bytes.md) (4 MiB), the console log at `live.hg-log-bytes` (32 MiB), the committed fixture at 1 MiB. The run asserts a band on every console operation rather than only its text — `immediate` under five seconds, `caller-timeout` at least nine, the connector's own ten-second `HttpClient` against a listener that never answers — so an operation outside its band means the thing it measured did not happen.
+
+The pair costs 5.3 to 10.0 seconds to start per grid, witnessed to all of its log lines including the MySQL region row, and 796 to 925 MiB of RSS across the four processes (each Robust 170 to 212 MiB, each region 222 to 258 MiB); the run takes 72.3 to 114 seconds once the build is out of the way and 1m26s to 3m27s with it in. Those ranges are the record of every `live hg-pair` verify run this item's gate chains have witnessed on this host, each listed with its own line in `docs/found/Q37a1b.md`, and every one of those runs matched the committed fixture at the pin. A run outside a range moves that range and adds a line to the list rather than falsifying the sentence; the list, not a numeral here, is the count. All four sampled processes are the pin's own build — `start_hg_region` passes `ferroan: false`, so the region takes `start_region`'s `OpenSim.Server.RegionServer` arm, `xtask/src/grid.rs` 3896-3904 — which puts the spread on host load rather than on what the pair costs. No figure here is a bound. The recording folds four things so a second run reproduces it byte for byte: the eight ports become fixed tokens with a digit run after a `-` never replaced (the sentinel UUID carries `1111` and `9999` sections), XML-RPC struct members ride in ordinal key order the way `fixtures/grid/gridinfo.json` already carries, `last_seen` folds to `zero` or `clock`, and the two columns the pin draws per process — `regionSecret` and `regionMapTexture` — fold to the class of value they are. Per-run headers are not recorded.
+
+`--write` re-records the committed fixture and nothing else; without it the run compares and reports the first difference, which is the gate. The live job runs it in `services_grid` after the presence compare databases, the MySQL container it needs, and the merge queue carries it: the step adds about a minute and a half to a job whose 36-run maximum was 46m18s, measured against the 70-minute limit then in force, and whose limit this row re-derives to 80 on Q28g's method over the merged step set — the derivation sits in the comment beside `timeout-minutes` in [.github/workflows/live.yml](../.github/workflows/live.yml).
 
 ## Memory
 

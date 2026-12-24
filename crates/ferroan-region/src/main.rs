@@ -61,6 +61,7 @@ use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
+use ferroan_region::region_stop::{LiveBackup, finish_object_backup};
 use ferroan_region::remote_admin::RemoteAdmin;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{AcceptedAgent, SimulationState};
@@ -605,11 +606,6 @@ fn finish_region(
     }
 }
 
-struct LiveBackup {
-    tx: tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
-    task: tokio::task::JoinHandle<()>,
-}
-
 /// SQLite and MySQL regions queue prim backup on the frame and write it here
 /// (Q75, P2.9b). Another store logs once and does not write. `PeriodicBackup`
 /// stays the scene default, true.
@@ -647,7 +643,7 @@ async fn start_object_backup(
     if let Err(error) = install_backup(frame, policy).await {
         tracing::warn!("ferroan-region: backup policy was not installed: {error}");
     }
-    Some(LiveBackup { tx, task })
+    Some(LiveBackup::new(tx, task))
 }
 
 async fn install_backup(
@@ -684,185 +680,6 @@ fn default_parcel_identity(
         claim_date: 0,
         local_id: 1,
     }
-}
-
-/// `Backup(true)` after the circuits have drained, then tell the writer to exit.
-/// The finish message is acknowledged before this drops the frame. The circuit's
-/// login callback can still hold that frame, so the writer must not wait for
-/// every sender to disappear.
-async fn finish_object_backup(
-    frame: Option<Arc<TerrainFrame>>,
-    backup: &mut Option<LiveBackup>,
-    simulation: &mut SimulationState,
-) -> Result<(), String> {
-    let mut failure: Option<String> = None;
-    // The answer is collected first and both sends made after it, so the
-    // frame's flush and the writer's channel are settled before either send
-    // goes out. `None` is the no-answer shape: no frame, or a flush that was
-    // not collected — the finish message still goes out below.
-    let mut answer = None;
-    if let Some(frame) = frame.as_ref() {
-        match frame.force_backup() {
-            Ok(pending) => match pending.wait().await {
-                Ok(collected) => answer = Some(collected),
-                Err(error) => {
-                    let error = error.to_string();
-                    tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
-                    remember(&mut failure, error);
-                }
-            },
-            Err(error) => {
-                let error = error.to_string();
-                tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
-                remember(&mut failure, error);
-            }
-        }
-    }
-    if let Some(live) = backup.as_ref()
-        && let Err(error) = send_shutdown_backup(live, answer).await
-    {
-        remember(&mut failure, error);
-    }
-    simulation.release_scene();
-    drop(frame);
-    if let Some(live) = backup.take() {
-        drop(live.tx);
-        let _ = live.task.await;
-    }
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-/// The shutdown's sends to the writer, in order (Q648, and reordered by the
-/// review FIX of Q224): **the answer's removals first**, on one message of their
-/// own, then every parcel store write it carries — each on its own message, in
-/// the order the frame queued them — then the answer's batch, then the finish
-/// message the writer exits on. All are blocking sends on the writer's channel,
-/// so the land writes are on the channel ahead of the finish message and the
-/// writer stores them before it exits. `answer` is `None` when the frame
-/// produced no answer, and the finish message still goes out. A first failure
-/// does not stop the next: the pin's `StoreLandObject` and the object backup are
-/// separate calls and one failing never stops the other, so every error is
-/// remembered.
-///
-/// **The removals precede the stores because the stores are on separate
-/// messages** (Q224's review FIX). A join behind a full channel leaves the frame
-/// an answer carrying the slaves' removals and the master's store, and sending
-/// the stores first commits the master's union bitmap over slave rows still
-/// standing — the state the next load reads back as the older slave, the cells
-/// only the master owned lost to `ParcelMap::insert` dropping the overlap. A
-/// removal that failed twice therefore skips the land stores, for the reason
-/// `write_land` skips its store: committing the master over a row still standing
-/// *is* that state. The skip is the whole pending list and not the one parcel
-/// the failed removal named, because the answer carries no pairing between them;
-/// it can drop a store that had nothing to do with the removal, and losing an
-/// edit at shutdown is the lesser bad of the two. The object batch still runs,
-/// the pin's object backup being a separate call.
-///
-/// The stores are a list and not Q648's one write because a divide leaves two
-/// parcels pending at once (Q224): an answer that carried one would drop the
-/// other on the one path whose purpose is to lose nothing.
-///
-/// [`finish_object_backup`] and the full-channel shutdown test both call this,
-/// so the send that reads `answer.land` is the one the test drives rather than
-/// a copy of it: the test hands over the answer a full channel produced and
-/// asserts on what the reopened store holds.
-async fn send_shutdown_backup(
-    live: &LiveBackup,
-    answer: Option<ferroan_scene::ForcedBackupAnswer>,
-) -> Result<(), String> {
-    let mut failure = None;
-    if let Some(answer) = answer {
-        // Every removal ahead of every store, the pin's order for a join and
-        // the one `write_land` runs inside a message carrying both. Guard and
-        // send share one condition: no removals puts no message on the channel.
-        let mut removals_failed = false;
-        if !answer.removals.is_empty()
-            && let Err(error) = send_backup(
-                live,
-                ferroan_scene::BackupBatch::default(),
-                None,
-                answer.removals,
-                false,
-            )
-            .await
-        {
-            tracing::error!("ferroan-region: shutdown parcel removal failed: {error}");
-            remember(&mut failure, error);
-            removals_failed = true;
-        }
-        if removals_failed {
-            // Said once: the reason is one, and the list is one answer's.
-            tracing::error!("ferroan-region: shutdown parcel stores skipped: a removal failed");
-        } else {
-            for land in answer.land {
-                if let Err(error) = send_backup(
-                    live,
-                    ferroan_scene::BackupBatch::default(),
-                    Some(land),
-                    Vec::new(),
-                    false,
-                )
-                .await
-                {
-                    tracing::error!("ferroan-region: shutdown parcel store failed: {error}");
-                    remember(&mut failure, error);
-                }
-            }
-        }
-        if let Err(error) = send_backup(live, answer.batch, None, Vec::new(), false).await {
-            tracing::error!("ferroan-region: shutdown backup failed: {error}");
-            remember(&mut failure, error);
-        }
-    }
-    if let Err(error) = send_backup(
-        live,
-        ferroan_scene::BackupBatch::default(),
-        None,
-        Vec::new(),
-        true,
-    )
-    .await
-    {
-        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
-        remember(&mut failure, error);
-    }
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-fn remember(failure: &mut Option<String>, error: String) {
-    *failure = Some(match failure.take() {
-        Some(first) => format!("{first}; {error}"),
-        None => error,
-    });
-}
-
-async fn send_backup(
-    live: &LiveBackup,
-    batch: ferroan_scene::BackupBatch,
-    land: Option<ferroan_scene::StoredLand>,
-    removals: Vec<uuid::Uuid>,
-    finish: bool,
-) -> Result<(), String> {
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    live.tx
-        .send(ferroan_scene::QueuedBackup {
-            batch,
-            land,
-            removals,
-            done: Some(done_tx),
-            finish,
-        })
-        .await
-        .map_err(|_| "shutdown backup was not queued".to_owned())?;
-    done_rx
-        .await
-        .map_err(|_| "shutdown backup did not answer".to_owned())?
 }
 
 async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
@@ -2721,6 +2538,12 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 
 #[cfg(test)]
 mod tests {
+    // Q648's full-channel shutdown test drives the send helper the process
+    // shutdown's `finish_object_backup` calls, and Q805 moved that helper and
+    // `LiveBackup` into the library, so the test reaches it from there. Q224's
+    // shutdown tests reach the one-message `send_backup` the same way.
+    use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
+
     use super::*;
 
     /// The `region.info-writes` `refuse` counter's serialization lock. The
@@ -6205,9 +6028,9 @@ mod tests {
         pool.close().await;
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
         let inbox = frame.take_backup_inbox().expect("backup inbox");
-        let mut backup = Some(LiveBackup {
-            tx: frame.backup_sender(),
-            task: ferroan_region::objects::spawn_backup_writer(
+        let mut backup = Some(LiveBackup::new(
+            frame.backup_sender(),
+            ferroan_region::objects::spawn_backup_writer(
                 inbox,
                 ferroan_region::config::ObjectStore {
                     connection: connection.clone(),
@@ -6221,7 +6044,7 @@ mod tests {
                     local_id: 1,
                 },
             ),
-        });
+        ));
         install_backup(&frame, ferroan_scene::BackupPolicy::default())
             .await
             .unwrap();
@@ -6305,7 +6128,7 @@ mod tests {
         simulation.keep_scene(Arc::clone(&frame));
         let saved = tokio::time::timeout(
             Duration::from_secs(15),
-            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation),
+            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation, None),
         )
         .await
         .expect("shutdown backup timed out while the circuit held the frame");
@@ -6495,7 +6318,7 @@ mod tests {
         // batch send and only the finish message goes out, the arm
         // `finish_object_backup` takes when the frame produced no answer.
         let live = backup.take().unwrap();
-        let saved = send_shutdown_backup(&live, None).await;
+        let saved = send_shutdown_backup(&live, None, None).await;
         assert!(saved.is_ok(), "{saved:?}");
         drop(live.tx);
         live.task.await.unwrap();
@@ -6619,7 +6442,7 @@ mod tests {
         // `answer.land` itself, so dropping the write there — the loss 5338124
         // fixed — leaves the reopened store below without the edit and reddens
         // this test.
-        let saved = send_shutdown_backup(&live, Some(answer)).await;
+        let saved = send_shutdown_backup(&live, Some(answer), None).await;
         assert!(saved.is_ok(), "{saved:?}");
         drop(live.tx);
         live.task.await.unwrap();
@@ -6734,7 +6557,7 @@ mod tests {
                 },
             ),
         };
-        let saved = send_shutdown_backup(&live, Some(answer)).await;
+        let saved = send_shutdown_backup(&live, Some(answer), None).await;
         assert!(saved.is_ok(), "{saved:?}");
         drop(live.tx);
         live.task.await.unwrap();
@@ -6962,6 +6785,7 @@ mod tests {
             None,
             Vec::new(),
             false,
+            None,
         )
         .await
         .expect("the writer answers a message of its own");
@@ -6974,6 +6798,7 @@ mod tests {
                 land: vec![master],
                 removals: vec![cover.id],
             }),
+            None,
         )
         .await;
         assert!(saved.is_ok(), "{saved:?}");
@@ -7048,6 +6873,7 @@ mod tests {
                 land: vec![master],
                 removals: vec![cover.id],
             }),
+            None,
         )
         .await;
         let error = saved.expect_err("a removal that fails twice is reported");
