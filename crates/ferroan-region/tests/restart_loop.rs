@@ -91,14 +91,14 @@ use ferroan_scene::TerrainFrame;
 /// twenty restarts and the first one.
 const GENERATIONS: usize = 21;
 
-/// How long one generation waits for the process's own counts to come back to
-/// the level the first generation left. The physics worker is detached when the
-/// frame's last handle drops — `ferroan-physics`'s `thread.rs` says so at
-/// `impl Drop for Physics`, and `frame/run.rs` at the one place that starts it —
-/// so it leaves on its own a few scheduler turns later and the count is not
-/// level at the instant the frame is dropped. This bound is what the claim
-/// rests on: a worker that has not finished inside it fails the test on the
-/// count, and the count says which one.
+/// How long the one wait at the end of the test gives the process's own counts
+/// to come back to the level they held before the first start. The physics worker
+/// is detached when the frame's last handle drops — `ferroan-physics`'s
+/// `thread.rs` says so at `impl Drop for Physics`, and `frame/run.rs` at the one
+/// place that starts it — so it leaves on its own a few scheduler turns later and
+/// the count is not level at the instant the frame is dropped. This bound is what
+/// the claim rests on: a worker that has not finished inside it fails the test on
+/// the count, and the count says which one.
 const SETTLE: Duration = Duration::from_secs(10);
 
 /// How often the settle poll reads the counts.
