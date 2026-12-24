@@ -657,14 +657,14 @@ impl EnvironmentModule {
     /// `env.DayLength` and `env.DayOffset` on it in place (20928, 20938) and
     /// hands the same object to `StoreOnRegion(env)` (20951);
     /// `llReplaceEnvironment` does the same at 20970, 20977, 20982 and 20988.
-    /// Two consequences follow and this accessor carries both. A write reaches
-    /// the stored row and the default together, because they are the one object
-    /// the getter answers, so a region with no stored row mutates `m_DefaultEnv`
-    /// — the process static Q569c's note says one load serves for every region —
-    /// and a region with one does not touch its default. And nothing between the
-    /// two writes and the store can observe the old value, so the store's
-    /// read-modify-write sees the assignment and not a copy of the row before
-    /// it.
+    /// Two consequences follow and this accessor carries both, the first only
+    /// until a store has run: a write reaches the stored row and the default
+    /// together while they are the one object the getter answers, so a region
+    /// with no stored row mutates `m_DefaultEnv` — Q569c's process static — and
+    /// a region with one does not. And nothing between the two writes and the
+    /// store observes the old value, so the store sees the assignment and not a
+    /// copy of the row before it. After a store from the default they are equal
+    /// copies, not one object — `docs/found/Q462.md`'s sixteenth bullet.
     ///
     /// `None` is the state [`Self::get_region_environment`] answers `None` for,
     /// and the pin's body answers -1 on it (20911, 20971) before any write, so
@@ -1433,15 +1433,18 @@ mod tests {
         pool.close().await;
     }
 
-    /// The store's aliasing step and the only observable it has. After a store of
-    /// the **default**, the pin's two fields name the same object (239), so a
-    /// later `ResetEnvironmentSettings` — which nulls the region row at 229-230 —
-    /// still answers the stored environment, where a port that restored only the
-    /// region slot would answer none. `docs/found/Q462.md`'s ninth bullet records
-    /// the divergence and this is the test that reddens when the assignment at
-    /// `store_region_environment`'s tail is deleted; every other test in either
-    /// crate stays green without it, because `store_on_region` fills the region
-    /// slot at 442 and `get_region_environment` answers `region_env.or(default_env)`.
+    /// The store's aliasing step and the only observable it has, witnessed over
+    /// **one** store. After a store of the **default** the pin's two fields name
+    /// the same object (239), so a later reset — which nulls the region row at
+    /// 229-230 — still answers it, where a port that restored only the region
+    /// slot answers none. This reddens when the assignment at
+    /// `store_region_environment`'s tail is deleted and every other test in
+    /// either crate stays green without it, because `store_on_region` fills the
+    /// region slot at 442 and `get_region_environment` answers
+    /// `region_env.or(default_env)`. `docs/found/Q462.md`'s ninth bullet records
+    /// that; the sixteenth the residual: 239 assigns a reference and this port
+    /// clones a value, so a second set after a store reaches the region copy
+    /// alone, and no test asserts that answer because it is the wrong one.
     #[tokio::test]
     async fn a_store_of_the_default_leaves_both_slots_answering_it_after_a_reset() {
         let _sink = sink_guard();
