@@ -357,26 +357,51 @@ fn alike_lists<K: Ord + std::fmt::Debug>(
     Ok(())
 }
 
-/// One group's roles as a comparable key — the role id, the name, the powers
-/// and the member count — so a Local and a Remote answer can be compared
-/// without the store's plan order mattering: the pin's role statements carry no
-/// `ORDER BY`, and `fixtures/groups/README.md` records the order flipping in
-/// about one run in ten on the C# side alone.
+/// One group's roles as a comparable key, so a Local and a Remote answer can be
+/// compared without the store's plan order mattering: the pin's role statements
+/// carry no `ORDER BY`, and `fixtures/groups/README.md` records the order
+/// flipping in about one run in ten on the C# side alone. Every field the two
+/// connectors answer is in the key, so the comparison covers the settings the
+/// create writes — the title and the description as much as the powers.
 #[cfg(target_os = "linux")]
 async fn role_keys(
     client: &ferroan_region::groups::GroupsClient,
     group: uuid::Uuid,
-) -> Result<Vec<(u128, String, u64, i32)>, String> {
+) -> Result<Vec<RoleKey>, String> {
     client
         .group_roles(uuid::Uuid::nil(), group)
         .await
-        .map(|roles| {
-            roles
-                .into_iter()
-                .map(|role| (role.role_id.as_u128(), role.name, role.powers, role.members))
-                .collect()
-        })
+        .map(|roles| roles.into_iter().map(RoleKey::of).collect())
         .map_err(|error| error.to_string())
+}
+
+/// One role of [`role_keys`]' comparison: the six fields
+/// `GroupsService._GetGroupRoles` (1074-1097) fills and
+/// `GroupsDataUtils.GroupRolesData` (357-369) renders, so the two connectors
+/// are compared on all of them and not only on the ids.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct RoleKey {
+    role_id: u128,
+    name: String,
+    title: String,
+    description: String,
+    powers: u64,
+    members: i32,
+}
+
+#[cfg(target_os = "linux")]
+impl RoleKey {
+    fn of(role: ferroan_services::groups::RoleRecord) -> Self {
+        Self {
+            role_id: role.role_id.as_u128(),
+            name: role.name,
+            title: role.title,
+            description: role.description,
+            powers: role.powers,
+            members: role.members,
+        }
+    }
 }
 
 /// One agent's role-member pairs in one group, as a comparable key: the role id
@@ -647,30 +672,31 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
             local_three.clone(),
             role_keys(&remote, created).await?,
         )?;
-        let mut names: Vec<&str> = local_three
-            .iter()
-            .map(|(_, name, _, _)| name.as_str())
-            .collect();
+        let mut names: Vec<&str> = local_three.iter().map(|key| key.name.as_str()).collect();
         names.sort_unstable();
         if names != ["Everyone", "Officers", "Owners"] {
             return fail(format!("the create left {names:?}"));
         }
-        for (_, name, powers, members) in &local_three {
+        for key in &local_three {
             // `add_agent_to_group_row` (1793-1801) adds the founder to Everyone
             // and to the role it is given, so the create leaves it holding
             // Everyone and Owners; TB331 is the Officers row, which the pin's
-            // dead second membership call never stores.
-            let expected = match name.as_str() {
+            // dead second membership call never stores. The title and the
+            // description of each are the ones `CreateGroup` builds (866-867,
+            // 878-880 and 891-893), and the `alike_lists` above compared them
+            // on both connectors, which is what the README's claim rests on.
+            let expected = match key.name.as_str() {
                 "Everyone" => (ferroan_services::groups::DEFAULT_EVERYONE_POWERS, 1),
                 "Officers" => (ferroan_services::groups::OFFICERS_POWERS, 0),
                 "Owners" => (ferroan_services::groups::OWNER_POWERS, 1),
                 other => return fail(format!("the create left a {other} role")),
             };
-            if (*powers, *members) != expected {
+            if (key.powers, key.members) != expected {
                 return fail(format!(
-                    "the {name} role carries {powers} powers and {members} members, \
+                    "the {} role carries {} powers and {} members, \
                      expected {expected:?} (TB331: the dead second membership call \
-                     leaves the founder out of Officers)"
+                     leaves the founder out of Officers)",
+                    key.name, key.powers, key.members
                 ));
             }
         }
