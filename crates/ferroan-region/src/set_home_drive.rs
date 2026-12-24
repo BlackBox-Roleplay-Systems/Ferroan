@@ -708,9 +708,9 @@ mod tests {
     }
 
     /// One admitted request for `owner`'s parcel, with the facts the frame froze.
-    /// The parcel has no group, which is the skip at 264-269 and keeps the group
-    /// client out of the picture: `GroupsClient::default` has no connector, as
-    /// the test above relies on.
+    /// The parcel has no group, which is the skip `group_powers` makes and keeps
+    /// the group client out of the picture: `GroupsClient::default` has no
+    /// connector, as the test above relies on.
     fn job(agent: Uuid, owner: Uuid) -> SetHomeJob {
         SetHomeJob {
             agent,
