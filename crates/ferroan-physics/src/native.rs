@@ -63581,9 +63581,9 @@ mod tests {
         // The replay is the pin's own loop over the pin's own scenario, with the
         // pin's own clock, water, terrain and wind, so on the platform the
         // recording was taken on every field of every sample the replay reads the
-        // recording's own bits, and every aggregate figure is bit-compared here
-        // and nowhere else: off this gate the row sets the per-sample envelope,
-        // the bands and the widest deviation, and nothing in this block.
+        // recording's own bits, and the summary figures the `sail` line does not
+        // carry are bit-compared here and nowhere else: off this gate the row sets
+        // the per-sample envelope, the bands and the widest deviation.
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
                 assert_eq!(
@@ -63802,8 +63802,8 @@ mod tests {
         );
 
         // The pair's own figures, and the row's question answered on them: with
-        // the wind the hull sails 47.646 m and pitches to 42.0 degrees, and
-        // without it the hull does not move at all.
+        // the wind the hull sails 47.646 m and pitches to 0.73 degrees (the pin's
+        // own unit, `Harness.cs` 2013), and without it the hull does not move.
         assert!(
             wind_replay.sail.distance > 1.0,
             "the wind arm sailed {} m, and a channel that carries no wind has nothing to prove",
@@ -63843,9 +63843,9 @@ mod tests {
         );
         assert!(
             wind_replay.sail.max_tilt > 0.5,
-            "the wind arm's largest tilt was {} rad, {} degrees",
-            wind_replay.sail.max_tilt,
-            wind_replay.sail.max_tilt * 180.0 / std::f32::consts::PI
+            "the wind arm's largest tilt was {} degrees, which is the pin's own \
+             unit (`Harness.cs` 2013)",
+            wind_replay.sail.max_tilt
         );
         assert_eq!(
             calm_replay.sail.max_tilt.to_bits(),
