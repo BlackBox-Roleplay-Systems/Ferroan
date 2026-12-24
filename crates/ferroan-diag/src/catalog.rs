@@ -836,6 +836,35 @@ pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// `region.item-delete-jobs` and `region.take-jobs` do for the same two arms of
 /// their own queues.
 pub const REGION_ATTACHMENT_SAVE_JOBS: &str = "region.attachment-save-jobs";
+/// The region stop's wait for the worn attachment's queued saves
+/// (`region.attachment-save-drain`, Q571h). The five seconds are
+/// [`REGION_STOP_BOUND`]'s own figure — `crate::region_stop::STOP_BOUND`, the
+/// same wait a runtime region stop gives each of its six steps — and they get
+/// their own id because `region.stop-bound`'s row enumerates those six waits and
+/// one file per entry (D-Q790) means a seventh belongs in its own file rather
+/// than as an edit to another item's. The wait is in the process shutdown
+/// (`stage_shutdown`) and in the registration-failure cascade, not in a runtime
+/// region stop, so the row's own subject differs too.
+///
+/// The pin bounds nothing here because it has nothing to bound: `Scene.Close()`
+/// never derezes attachments, so no save is ever in flight at a shutdown, and
+/// `UpdateKnownItem` runs synchronously on the module's own thread inside
+/// `DeRezAttachments` (`AttachmentsModule.cs` 546–574 at Pin10 `7dbaf74dd6`).
+/// Ferroan's frame thread does not block on HTTP (D6), so a save the three exits
+/// hand over can still be queued when the region stops, and this is the bound on
+/// waiting for it.
+///
+/// A crossing is reported with the bound as both the configured and the observed
+/// value in milliseconds, under the step `attachment-save-drain`, and the worker
+/// task is aborted: every other worker `stage_shutdown` meets is aborted without
+/// being waited for first, and this one is waited for because a detach that
+/// already handed its save over is the difference between an attachment that
+/// survives the logout and one that does not. A save the drain did not reach is
+/// lost the way the pin loses every one at process shutdown — the item keeps the
+/// asset it had before the detach — and the readout is the worker's own last log
+/// line, not a retry, because `UpdateKnownItem` has no retry and no queue to
+/// retry from.
+pub const REGION_ATTACHMENT_SAVE_DRAIN: &str = "region.attachment-save-drain";
 /// Attachments one presence wears (`region.attachments`, Q571c). The count is
 /// the pin's `Constants.MaxAgentAttachments` (38,
 /// `Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the

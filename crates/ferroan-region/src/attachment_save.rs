@@ -84,14 +84,22 @@ impl SaveWorker {
     /// The region stop's bounded wait: signal the drain, give it
     /// [`STOP_BOUND`], and end the task when it runs past.
     ///
-    /// A wait that crosses the bound is reported through `region.stop-bound`
-    /// under the step `attachment-save-drain` and the task is aborted, which is
-    /// what every other worker in `stage_shutdown` does without waiting first
-    /// (`crates/ferroan-region/src/startup.rs` 2244–2276). A save the drain did
-    /// not reach is lost the way the pin loses every one at process shutdown —
-    /// the item keeps the asset it had before the detach — and the readout is
-    /// the worker's own last log line, not a retry: the pin's `UpdateKnownItem`
-    /// has no retry and no queue to retry from.
+    /// A wait that crosses the bound is reported through
+    /// `region.attachment-save-drain` under the step `attachment-save-drain`
+    /// and the task is aborted, which is what every other worker
+    /// `stage_shutdown` meets does without waiting first
+    /// (`crates/ferroan-region/src/startup.rs`). A save the drain did not reach
+    /// is lost the way the pin loses every one at process shutdown — the item
+    /// keeps the asset it had before the detach — and the readout is the worker's
+    /// own last log line, not a retry: the pin's `UpdateKnownItem` has no retry
+    /// and no queue to retry from.
+    ///
+    /// The five seconds are `region.stop-bound`'s own figure and carry their own
+    /// id, because that row enumerates the six waits of a runtime region stop and
+    /// one file per entry (D-Q790) puts a seventh in its own file
+    /// (`docs/limits/region.attachment-save-drain.md`). This wait is in the
+    /// process shutdown and in the registration-failure cascade, so the subject
+    /// differs as well.
     pub async fn stop(&mut self) {
         let Some(stop) = self.stop.take() else {
             // A second stop has nothing left to signal, and the task has either
@@ -108,7 +116,7 @@ impl SaveWorker {
         {
             let millis = u64::try_from(STOP_BOUND.as_millis()).unwrap_or(u64::MAX);
             ferroan_diag::drop_bound(
-                ferroan_diag::REGION_STOP_BOUND,
+                ferroan_diag::REGION_ATTACHMENT_SAVE_DRAIN,
                 ferroan_diag::Kind::Hard,
                 millis,
                 millis,
@@ -1020,12 +1028,13 @@ mod tests {
 
     /// 1106 `sp.ControllingClient?.SendInventoryItemCreateUpdate(item, 0)`: the
     /// saved item rides back to the wearer as a create-update, which a viewer
-    /// reads as an upsert. The packet is the copy reply's own builder, so what
-    /// this pins is that the worker posts it and that it carries the saved
-    /// item's ids and the five folded masks.
+    /// reads as an upsert. The packet is the builder the buy copy's reply uses
+    /// (`crates/ferroan-scene/src/create_update.rs`), so what this pins is that
+    /// the worker posts it and that it carries the saved item's ids and the five
+    /// folded masks.
     ///
     /// Expectation source: `LLClientView.SendInventoryItemCreateUpdate`
-    /// 2861–2920 at Pin10, including the `& 0x2000ff` wire mask at 2901.
+    /// 2861–2918 at Pin10, including the `& 0x2000ff` wire mask at 2901.
     #[tokio::test]
     async fn the_reply_carries_the_saved_item_to_the_wearer() {
         let (base, services) = mock_services(ItemAnswer::Worn, Answer::Admitted, false).await;
@@ -1248,11 +1257,11 @@ mod tests {
     }
 
     /// The region stop's bounded wait: the signal ends the taking, the drain
-    /// finishes the jobs the frame already handed over, and the wait is
-    /// `region.stop-bound`'s own. The pin has no shutdown save at all —
-    /// `Scene.Close()` never derezes attachments — so what this pins is
-    /// Ferroan's, and a save the drain did not reach is lost the way the pin
-    /// loses every one at process shutdown.
+    /// finishes the jobs the frame already handed over, and the wait is the five
+    /// seconds `region.attachment-save-drain` bounds. The pin has no shutdown
+    /// save at all — `Scene.Close()` never derezes attachments — so what this
+    /// pins is Ferroan's, and a save the drain did not reach is lost the way the
+    /// pin loses every one at process shutdown.
     #[tokio::test]
     async fn the_region_stop_drains_the_queued_saves() {
         let (base, services) = mock_services(ItemAnswer::Worn, Answer::Admitted, false).await;

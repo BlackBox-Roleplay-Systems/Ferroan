@@ -2324,11 +2324,11 @@ async fn stage_shutdown(
     // The attachment save worker is the one worker here that is waited for
     // rather than aborted first (Q571h): a detach that handed its save over
     // before the stop gets to write it, under the same five seconds the three
-    // servers below are given, and reported through `region.stop-bound` when it
-    // runs past. The pin has no shutdown save at all — `Scene.Close()` never
-    // derezes attachments — so a save the drain does not reach is lost the way
-    // the pin loses it, with the item still pointing at the asset it had before
-    // the detach.
+    // servers below are given, and reported through `region.attachment-save-drain`
+    // when it runs past. The pin has no shutdown save at all — `Scene.Close()`
+    // never derezes attachments — so a save the drain does not reach is lost the
+    // way the pin loses it, with the item still pointing at the asset it had
+    // before the detach.
     if let Some(worker) = attachment_save.as_mut() {
         worker.stop().await;
     }
