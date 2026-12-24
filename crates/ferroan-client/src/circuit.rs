@@ -3882,7 +3882,7 @@ impl State {
             // and the frame body's own enabled gate refuses, which is the same
             // observable answer. NeedValidateIDs already checked the packet's
             // agent and session: 113 is `NotTrusted` and carries both
-            // (`message_template.msg` 2411–2417).
+            // (`message_template.msg` 2411–2420).
             if let Ok(request) = packet.decode::<ObjectDetach>() {
                 for block in &request.object_data {
                     self.post_scene(
@@ -3921,7 +3921,7 @@ impl State {
             // must: 397 carries no `AgentData` block (`message_template.msg`
             // 8589–8595), only `ObjectData`, so the template's id check finds no
             // offsets for it and `valid_packet_ids` lets it through unchecked.
-            // A mismatched agent posts nothing, as 9409–9410 returns. Its `is
+            // A mismatched agent posts nothing, as 9409 returns. Its `is
             // null` guard (9404–9405) is the module's subscription and Ferroan's
             // frame body refuses on its own enabled gate, as the two arms above
             // record. The item id is a UUID and the frame matches it against the

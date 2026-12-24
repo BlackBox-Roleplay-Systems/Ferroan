@@ -137,7 +137,7 @@ impl Scene {
     ///
     /// The pin's `silent` argument has no Ferroan counterpart:
     /// `DeleteSceneObject` (`Scene.cs` 2923–2926) forwards it to 2934, whose
-    /// only use of it is `group.DeleteGroupFromScene(silent)` at 2978, and
+    /// only use of it is `group.DeleteGroupFromScene(silent)` at 2977, and
     /// Ferroan's [`StoredScene::remove_group`] broadcasts nothing either way —
     /// a removal reaches the viewers only through the caller's own kill
     /// packets, which [`Self::moved_away`] raises before this call on the near
@@ -255,10 +255,10 @@ impl Scene {
 
     /// `AttachmentsModule.Client_OnDetachAttachmentIntoInv` (1518–1534),
     /// reached from packet 397 (`DetachAttachmentIntoInv`), whose handler
-    /// `HandleDetachAttachmentIntoInv` (`LLClientView.cs` 9402–9413) checks
+    /// `HandleDetachAttachmentIntoInv` (`LLClientView.cs` 9402–9412) checks
     /// `ObjectData.AgentID` against the client's own agent and invokes with the
     /// item id. 397's `ObjectData` is a `Single` block, so one post carries one
-    /// item (`message_template.msg` 8587–8593).
+    /// item (`message_template.msg` 8589–8595).
     ///
     /// 1525–1532 walk the presence's attachments and detach the FIRST whose
     /// `FromItemID` equals the packet's and is not zero, then return. The nil
@@ -426,7 +426,7 @@ impl Scene {
     /// 1030's `HasGroupChanged` gate and 1040's clear are not here and cannot
     /// be: Ferroan carries `timeLastChanged` and no `m_hasGroupChanged` bool,
     /// the same departure the repo records twice for the pin's
-    /// `HasInventoryChanged` (`stored_scene.rs` 7577 and 7805). Every save this
+    /// `HasInventoryChanged` (`stored_scene.rs` 7622 and 7850). Every save this
     /// row posts therefore writes, where the pin writes only for a group some
     /// earlier edit marked; `docs/found/Q571h.md` records it for the manager.
     fn post_attachment_save(&self, agent: Uuid, item: Uuid, group: crate::ObjectGroup) {
