@@ -6373,10 +6373,13 @@ mod tests {
     }
 
     /// The five calls with no connector answer the empty shape the pin's own
-    /// reads answer for a failed call: no list, a false, no notice and no
-    /// notices. An unopened local service is the one case that must not
-    /// pretend to have called, and `a_read_before_the_open_answers_loudly`
-    /// carries it.
+    /// reads answer for a reply with no body: no list, a false, no notice and
+    /// no notices. A call that fails outright is not that case — the pin's
+    /// `MakeRequest` throws on a failure (`GroupsServiceRemoteConnector.cs`
+    /// 709-727, `WebUtil.cs` 1278), and all five propagate the error here —
+    /// so neither answers a failure with an empty shape. An unopened local
+    /// service is the one case that must not pretend to have called, and
+    /// `a_read_before_the_open_answers_loudly` carries it.
     #[tokio::test]
     async fn the_five_new_calls_answer_the_empty_shape_with_no_connector() {
         let client = GroupsClient::default();
