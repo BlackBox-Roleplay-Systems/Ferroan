@@ -578,7 +578,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn the_collect_round_stops_at_its_cap_and_the_rest_rides_the_drain() {
+    async fn the_collect_round_stops_at_its_cap_while_arrivals_continue() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q30-roundcap");
         let scope = Uuid::nil();
         let scope_folder = dir.path().join(scope.to_string());
@@ -589,19 +589,30 @@ mod tests {
         let (queue, handle) = ZoomQueue::spawn_with_handle(Arc::clone(&st), Duration::from_secs(2));
         PEAK_BATCH.store(0, Ordering::Relaxed);
 
-        // One coordinate arms the fuse; 1499 more arrive while the worker
-        // still collects — past the point the round may keep more, and past
-        // the channel's depth into the drop readout. The enqueue loop is
-        // synchronous, so on this single-threaded runtime the whole burst
-        // lands before the worker's first recv.
-        queue.enqueue(scope, 0, 0);
-        for i in 1..1500 {
+        // Phase one fills the channel exactly to its depth, with no drops.
+        // The enqueue loop is synchronous and the runtime is
+        // single-threaded, so the worker has not run yet.
+        for i in 0..ZoomQueue::CAPACITY {
+            queue.enqueue(scope, i as i32, 0);
+        }
+        // The pause gives the worker the floor to arm the fuse and collect
+        // from the full channel — a bare yield could resume this task
+        // before the worker's first poll, and the second phase must land
+        // after the round is armed and still inside its window.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Phase two arrives inside the fuse window phase one armed: the
+        // sustained arrival the `mapimage.zoom-queue` round bound exists
+        // for. A round that kept collecting through these would hand
+        // `process` more than the cap; the bound stops the round full and
+        // the arrivals ride the drain pass or a later round instead.
+        for i in (ZoomQueue::CAPACITY as i32)..1500 {
             queue.enqueue(scope, i, 0);
         }
 
-        // The armed coordinate's level-2 parent appears: the round processed
-        // it. The round stopped at the cap even though more items were in
-        // flight — the deepest round handed to `process` never passes it.
+        // The armed coordinate's level-2 parent appears: a round processed
+        // it. 1500 coordinates arrived through the fuse window, and no
+        // round handed `process` more than the cap.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let parent = scope_folder.join("map-2-0-0-objects.jpg");
         while !parent.is_file() {
@@ -618,8 +629,8 @@ mod tests {
             ZoomQueue::CAPACITY
         );
 
-        // Dropping the queue ends the worker; the drained rest is done
-        // before the exit.
+        // Dropping the queue ends the worker; the arrivals after the full
+        // round are done before the exit.
         drop(queue);
         handle.await.expect("the worker task ends cleanly");
     }
