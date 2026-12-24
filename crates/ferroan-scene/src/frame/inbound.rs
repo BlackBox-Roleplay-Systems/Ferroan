@@ -349,6 +349,19 @@ pub(super) enum Inbound {
         category: Uuid,
         blocks: Vec<(u32, u8, i32)>,
     },
+    /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
+    /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
+    /// circuit's own agent as the wearer. The frame runs
+    /// `AttachmentsModule.Client_OnObjectAttach` (1454–1503) into `AttachObject`
+    /// (594–601) over `AttachObjectInternal` (613–746). The pin's
+    /// `HandleObjectAttach` (`LLClientView.cs` 9414–9422) reads `ObjectData[0]`
+    /// and no later block, so one post carries one object however many the
+    /// packet holds — unlike `ObjectDrop` (114), whose handler loops.
+    ObjectAttach {
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+    },
     /// `ObjectDeselect`. A still prim sends no terse update.
     ObjectDeselect {
         local_ids: Vec<u32>,
@@ -652,6 +665,62 @@ impl AttachmentList {
     /// serialization at this part, so there is nothing to clear yet.
     pub(super) fn add(&self, attachment: PresenceAttachment) {
         self.lock().push(attachment);
+    }
+
+    /// The append behind the bound's re-test (Q571c, P2.13c). The pin tests
+    /// `attachments.Count - toRemove.Count >= Constants.MaxAgentAttachments`
+    /// (`AttachmentsModule.cs` 703) on the copy `sp.GetAttachments()` took at
+    /// 677, and takes `sp.AttachmentsSyncLock` only at 714, so on the pin's
+    /// single-threaded frame the count it reads and the append at 1152 are the
+    /// same moment and the window between them cannot open. Ferroan cannot rest
+    /// on that: P2.13f's crossing receiver calls the same writer from the
+    /// inbound `PUT /agent/{id}/` handler and its `apply_agent_data`, which is
+    /// not the region frame loop (`Scene.cs` 3292 through
+    /// `EntityTransferModule.HandleIncomingAttachments` 3147). So this re-reads
+    /// the list and re-tests it under one hold of the list's lock, immediately
+    /// before the append, and the bound holds whichever thread calls.
+    ///
+    /// This is **not** a cap in [`Self::add`], which stays the unbound append
+    /// the pin's 5858 is and keeps its one test caller: the row decides the
+    /// enforcement point, and a cap inside `add` would test the count the
+    /// caller already read rather than the one the list holds at the append
+    /// (`crates/ferroan-scene/entries/child-agents-and-culling.md`). The
+    /// answer is `Err` with the count the lock found, so the caller reports
+    /// `region.attachments` with an observed value it read inside the lock and
+    /// not one it inferred, and appends nothing.
+    pub(super) fn add_within(
+        &self,
+        attachment: PresenceAttachment,
+        max: usize,
+    ) -> Result<(), usize> {
+        let mut list = self.lock();
+        if list.len() >= max {
+            return Err(list.len());
+        }
+        list.push(attachment);
+        Ok(())
+    }
+
+    /// The same bound read without the append (Q571c): `Ok(())` while the list
+    /// holds fewer than `max`, `Err` with the count the lock found when it does
+    /// not.
+    ///
+    /// [`Self::add_within`] is the test that **holds**, because it reads and
+    /// appends under one hold of the lock and no other thread can seat between
+    /// the two. This is that read taken earlier, for a caller with a side
+    /// effect it cannot take back: `AttachObjectInternal`'s 725–726 leg posts a
+    /// take-copy job for a group with no item id and writes an appearance row
+    /// and arms the save for one with, and it runs before the seat, so a refusal
+    /// at the seat would leave both behind. It cannot be the only test — P2.13f's
+    /// crossing receiver can seat between this read and the append — and the
+    /// seat's own refusal answers false through `attach_to_agent`, so no save is
+    /// armed behind that one either. (Q571c)
+    pub(super) fn room(&self, max: usize) -> Result<(), usize> {
+        let list = self.lock();
+        if list.len() >= max {
+            return Err(list.len());
+        }
+        Ok(())
     }
 
     /// `ScenePresence.GetAttachmentsCount` (5873). The C# reads `Count` outside
@@ -1137,6 +1206,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             group_id,
         } => scene.apply_parcel_deed(agent, local_id, group_id),
+        Inbound::ObjectAttach {
+            agent,
+            local_id,
+            point,
+        } => scene.client_on_object_attach(agent, local_id, point),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectDrop { agent, local_id } => {
             scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())
