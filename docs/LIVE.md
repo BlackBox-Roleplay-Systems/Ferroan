@@ -101,11 +101,41 @@ and warns that the test grid, including Robust's private services, is exposed
 beyond loopback. Wildcard, broadcast and multicast addresses are refused.
 Automated checks use loopback; external-network access is not part of them.
 
+Add `--rust login` to leave the grid up with the login and the seven services
+it subsumes served by `ferroan-robust` instead of by C# Robust (Q815):
+
+```sh
+cargo xtask live up grid --region ferroan --rust login
+```
+
+The wiring is the login run's and not a second copy of it: the service set is
+read from `rust_service_union` through the spec this form's own flag names, and
+the SQLite fixtures, the ini, the account provisioning and the region rewrites
+are `grid.rs`'s and `assets.rs`'s. Any other `--rust` name is refused by name.
+`--bind` moves C# Robust and the two regions only, because `assets::services_ini`
+writes the Rust listener on loopback, and the command says so on stderr. The
+report prints `login_uri` for whichever server answers login, then `rust_http`
+and `rust_services_pid` for that listener and its process, and a `serves:` line
+with one `name=server` pair per service in the order the ini sections appear.
+The Rust services process carries a grid-state identity record and leaves the
+grid's ownership detached, so `cargo xtask live down` stops it, including after
+an interrupted start. The pin's grid-info surface stays with C# Robust in both
+forms: `ferroan-robust` refuses a `[GridInfoService]` beside its
+`[LoginService]`, and no row owns the merged root router that would close it
+([found record](found/Q815.md)). The maintainer's Firestorm steps for this setup
+are [MANUAL_CHECKS.md](MANUAL_CHECKS.md#first-login-through-ferroans-login-server).
+
 Run `cargo xtask live down` from the same worktree after logging out, or to
 recover an interrupted launch. Stop this setup before starting other live
 commands. `cargo xtask live persistent-grid-check` automates startup, two bot
 logins through the printed URL, strict LogoutReply checks and bounded service
 cleanup between sessions, then shutdown and process/listener cleanup checks.
+`--rust login` runs the same check against that form, with the Rust listener in
+the report and one more process and listener to prove stopped. Its settle and
+its post-login offline observation read Presence and GridUser from that listener
+and not from Robust's private port, which no longer serves either once the login
+subsumes them, and it also fetches `/get_grid_info` from the printed URL and
+records which server answers it.
 The CI live job runs this check. Firestorm observations remain pending until
 the maintainer records them; this command does not pass G2.
 
