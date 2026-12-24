@@ -1295,15 +1295,19 @@ fn a_frame_walks_its_avatar_on_jolt_terrain_and_onto_a_prim() {
 /// surface is that surface's own height.
 ///
 /// The captured file is the expectation every plane assertion here is checked
-/// against, and all 15 of its `plane` rows are either that shape or the unit W:
-/// `avatar-pair`'s contact point Z 3.0 answers W 3.0, `avatar-repeat-window`'s
-/// 1.0 answers 1.0, and the four unit-W rows are the four nothing qualified for
-/// — `avatar-no-feet` on both its frames, `avatar-sleeps` on the frame whose set
-/// is empty, and `avatar-pair`'s second recipient. `cargo xtask jolt file`
-/// writes it from compiled pinned C# and `collision.rs`'s replay test compares
-/// Rust's `ActorSets::dispatch` against every row of it, so a rig that drives
-/// the same dispatch lands on the recording's numbers and not merely on numbers
-/// that could be made to agree.
+/// against, and its fifteen `plane` rows split three ways. Four are the unit W,
+/// the four nothing qualified for — `avatar-pair`'s second recipient,
+/// `avatar-no-feet` on both its frames and `avatar-sleeps` on the frame whose set
+/// is empty. Nine are that shape: `avatar-pair`'s contact point Z 3.0 answers
+/// W 3.0 and `avatar-repeat-window`'s 1.0 answers 1.0 among them. Two are
+/// neither, `avatar-feet-threshold` at a normal Z of 0.51 and `avatar-two-points`
+/// at 0.9, the strict-threshold probe and the lowest-of-two probe. None of the
+/// fifteen carries a normal with a non-zero X or Y, so no recorded case is tilted
+/// and the slope below is witnessed by the worker alone. `cargo xtask
+/// jolt file` writes it from compiled pinned C# and `collision.rs`'s replay test
+/// compares Rust's `ActorSets::dispatch` against every row of it, so a rig that
+/// drives the same dispatch lands on the recording's numbers and not merely on
+/// numbers that could be made to agree.
 ///
 /// How far the contact point can sit from the surface it rests on is the one
 /// number these tests allow themselves, and it is the tolerance the terse
