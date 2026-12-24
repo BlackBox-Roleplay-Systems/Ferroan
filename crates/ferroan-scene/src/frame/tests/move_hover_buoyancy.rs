@@ -991,3 +991,270 @@ fn the_hover_trio_refuses_a_child_caller_the_move_pair_does_not() {
         "the buoyancy's forward names the root"
     );
 }
+
+// ── The motion ──────────────────────────────────────────────────────────────
+//
+// The tests above witness the row's guards, stores and write shapes without
+// stepping anything. These three step a real worker, because what the row buys
+// a region is a prim that moves: the call has to travel from the LSL binding
+// through the handler, the stored scene and the forward to the worker's target
+// seam, and the body the region placed has to be the one that answers it.
+//
+// Every step here is deterministic, so none of these rides the wall clock:
+// `drive` opens the worker with `[Jolt] PhysicsStepRate = 0`, which is one
+// backend step per heartbeat (`Physics::effective_rate` 0.0, as the recorded
+// course's test reads it), and `beat` asserts that count on every one. The
+// three laws are the Q128 ones in `target_body`, and the pinned courses that
+// record them bit for bit — `fixtures/jolt-record/targets.txt`,
+// `hover-ground.txt` and `float-on-water.txt` — are replayed by the worker's
+// own recorded-course test, which reaches the host seams (`arm_target`,
+// `command_target`, `placed_views`) and so carries the recording's own harness
+// parameters. The frame worker cannot: `target_settings` fixes the region's
+// defaults — `LINEAR_DAMPING` 0.02, `MAX_LINEAR_SPEED` 500, `script_gravity`
+// 1.0 — while the recordings carry the damping, gravity and ground each of
+// them was taken with, so bit-exactness stays a host-level witness and what
+// these three add is the frame's half of the chain: the motion, on the body
+// the region placed, from a call a script made.
+
+/// Where `drive` places the box: the region's middle, 15 m over the terrain.
+const MOTION_AT: [f32; 3] = [128.0, 128.0, 40.0];
+
+/// The terrain `drive` lays, in metres, and the waterless surface a
+/// `HoverMeasure::Ground` spring aims at.
+const MOTION_GROUND: f32 = 25.0;
+
+/// One heartbeat, and the assertion that makes every test below
+/// deterministic: rate 0 is exactly one backend step.
+fn beat(physics: &Physics) {
+    let stepped = physics
+        .heartbeat(1.0 / 11.0)
+        .expect("the worker takes the heartbeat");
+    assert_eq!(stepped.count, 1, "rate 0 is one step per heartbeat");
+}
+
+/// The placed prim's position and velocity, read off the worker.
+fn motion_of(physics: &Physics, root: u32) -> ([f32; 3], [f32; 3]) {
+    let state = physics
+        .scene_prim_state(root)
+        .expect("the worker answers")
+        .expect("a placed physical root has an actor");
+    (state.position, state.velocity)
+}
+
+/// The distance from one position to another.
+fn gap(from: [f32; 3], to: [f32; 3]) -> f32 {
+    let delta = [from[0] - to[0], from[1] - to[1], from[2] - to[2]];
+    (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt()
+}
+
+/// The speed a velocity vector carries.
+fn speed_of(velocity: [f32; 3]) -> f32 {
+    (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]).sqrt()
+}
+
+/// The five checkpoints the two motion tests below read, in heartbeats of
+/// 1/11 s: just under a second in, then out to ten times the 1.0 s tau.
+const MOTION_CHECKS: [u32; 5] = [10, 30, 60, 90, 120];
+
+/// The motion `llMoveToTarget` buys: a physical prim travels to its target and
+/// settles there. The spring turns the body's gravity off
+/// (`step_move_spring`'s `set_gravity(false)`) and writes its velocity every
+/// slice, so the prim holds the height it was placed at while the gap closes.
+/// The law is the critically damped one — `drag` equal to `stiffness` at
+/// `frequency = 1 / tau`, the branch `step_general` takes — but the drive
+/// carries the difference between the velocity it wrote and the one the body
+/// answered with (`move_carry`, read back as `pose.velocity` on the next
+/// slice), so the gap does not close on the bare curve. This test therefore
+/// claims the motion's two ends and not its rate: a quarter of the twelve
+/// metres covered in the first second, every checkpoint lower than the one
+/// before it, and the last of them on the target and at rest.
+#[test]
+fn a_physical_prim_travels_to_its_target_and_settles() {
+    let (physics, mut scene, root) = drive(true);
+    let target = [MOTION_AT[0] + 12.0, MOTION_AT[1], MOTION_AT[2]];
+    let call = move_call(root, target, 1.0);
+    assert_eq!(
+        scene.scene_call(&call, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the binding answers the pin's void"
+    );
+    assert_eq!(
+        scene.move_forwarded,
+        vec![(root, MoveWrite::Arm { target, tau: 1.0 })],
+        "the handler forwarded the arm the motion runs on"
+    );
+
+    let mut gaps = Vec::new();
+    let mut heights = Vec::new();
+    let mut speeds = Vec::new();
+    for beat_index in 1..=120u32 {
+        beat(&physics);
+        if !MOTION_CHECKS.contains(&beat_index) {
+            continue;
+        }
+        let (position, velocity) = motion_of(&physics, root);
+        gaps.push(gap(position, target));
+        heights.push(position[2]);
+        speeds.push(speed_of(velocity));
+    }
+
+    // The target is twelve metres east of where `drive` places the box, so the
+    // distance covered is the gap the first checkpoint found subtracted from
+    // twelve. A quarter of it is the claim; the measurement leaves the rest to
+    // the carry, which is why this is not a bound on the curve.
+    assert!(
+        12.0 - gaps[0] > 3.0,
+        "one second in the prim has covered more than a quarter of the twelve metres: {} covered, {gaps:?}",
+        12.0 - gaps[0]
+    );
+    for pair in gaps.windows(2) {
+        assert!(
+            pair[1] < pair[0],
+            "the gap must close at every checkpoint, not overshoot and wander: {gaps:?}"
+        );
+    }
+    assert!(
+        gaps[4] < 0.05,
+        "the prim must settle on its target: {gaps:?}"
+    );
+    assert!(
+        speeds[4] < 0.05,
+        "and come to rest there, as the recorded course's settle witness reads: {}",
+        speeds[4]
+    );
+    for (index, height) in heights.iter().enumerate() {
+        assert!(
+            (height - MOTION_AT[2]).abs() < 0.5,
+            "the drive turns gravity off, so the height holds at checkpoint {index}: {height}"
+        );
+    }
+}
+
+/// The motion `llSetHoverHeight` buys: the prim holds the ground plus its
+/// height. The worker refreshes the drive's environment every Update
+/// (`step_target`'s `set_environment`, from the heightmap `set_scene_terrain`
+/// laid), so the surface the spring aims at is the region's real ground and
+/// not the flat zero the settings were built with — the prim descends from
+/// where it was placed to 25 + 5 and stays there, gravity off while the hover
+/// is armed, so it neither sinks to the terrain nor rises past its height.
+#[test]
+fn a_hovering_prim_holds_the_ground_plus_its_height() {
+    let (physics, mut scene, root) = drive(true);
+    let height = 5.0;
+    let hold = MOTION_GROUND + height;
+    let call = hover_call(
+        ferroan_scripting::scene_ids::SCENE_SET_HOVER_HEIGHT,
+        root,
+        height,
+        0,
+        1.0,
+    );
+    assert_eq!(
+        scene.scene_call(&call, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the binding answers the pin's void"
+    );
+    assert_eq!(
+        scene.hover_forwarded,
+        vec![(
+            root,
+            HoverWrite::Set {
+                height,
+                hover_type: 0,
+                tau: 1.0,
+                repel: false,
+            }
+        )],
+        "the handler forwarded the hover the motion runs on"
+    );
+
+    let mut heights = Vec::new();
+    let mut vertical = Vec::new();
+    for beat_index in 1..=120u32 {
+        beat(&physics);
+        if !MOTION_CHECKS.contains(&beat_index) {
+            continue;
+        }
+        let (position, velocity) = motion_of(&physics, root);
+        heights.push(position[2]);
+        vertical.push(velocity[2]);
+    }
+
+    assert!(
+        heights[0] > MOTION_AT[2] - 5.0,
+        "one second in the prim is still above its hold: {heights:?}"
+    );
+    for pair in heights.windows(2) {
+        assert!(
+            pair[1] < pair[0],
+            "the prim descends to its height and stays above it, so every checkpoint is lower: {heights:?}"
+        );
+    }
+    for (index, height) in heights.iter().enumerate() {
+        assert!(
+            *height > MOTION_GROUND + 0.5,
+            "the hover holds the prim off the terrain at checkpoint {index}: {height}"
+        );
+    }
+    assert!(
+        (heights[4] - hold).abs() < 0.05,
+        "the prim must settle at ground plus height ({hold}): {heights:?}"
+    );
+    assert!(
+        vertical[4].abs() < 0.05,
+        "and hold it, not oscillate past it: {}",
+        vertical[4]
+    );
+}
+
+/// The motion `llSetBuoyancy` buys, in two phases on one prim. With the stored
+/// buoyancy at its default the body feels the whole region and falls; a value
+/// past 1.0 inverts the factor, `script_gravity_factor` being
+/// `(1 - buoyancy) * modifier`, so the same body rises. The setter writes the
+/// factor to the body and wakes it (`ApplyScriptGravity`, `JoltPrim.cs`
+/// 2021-2027) and stores the field the next walk's `step_target` reads back,
+/// so the change reaches the body the region placed and not a copy of it.
+#[test]
+fn a_prim_falls_under_the_default_and_rises_when_buoyancy_inverts_gravity() {
+    let (physics, mut scene, root) = drive(true);
+
+    // The default: ten heartbeats of the whole region pulling down.
+    for _ in 0..10 {
+        beat(&physics);
+    }
+    let (fallen, _) = motion_of(&physics, root);
+    assert!(
+        fallen[2] < MOTION_AT[2] - 1.0,
+        "the default buoyancy leaves the body under the full region: {}",
+        fallen[2]
+    );
+
+    // Past 1.0 the factor inverts and the body rises out of the fall.
+    let call = buoyancy_call(root, 2.0);
+    assert_eq!(
+        scene.scene_call(&call, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the binding answers the pin's void"
+    );
+    assert_eq!(
+        scene.buoyancy_forwarded,
+        vec![(root, 2.0)],
+        "the handler forwarded the buoyancy the motion runs on"
+    );
+    for _ in 0..40 {
+        beat(&physics);
+    }
+    let (risen, _) = motion_of(&physics, root);
+    assert!(
+        risen[2] > fallen[2] + 15.0,
+        "buoyancy 2.0 must lift the body well clear of where it had fallen: {} after {}, risen {}",
+        risen[2],
+        fallen[2],
+        risen[2] - fallen[2]
+    );
+    assert_eq!(
+        scene.objects.buoyancy(root),
+        2.0,
+        "and the frame remembers the value the body moved on"
+    );
+}

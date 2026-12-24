@@ -8998,6 +8998,46 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Every `(root, value)` pair the `llSetBuoyancy` handler (Q466a)
+    /// forwarded to the worker's buoyancy seam, in call order, refusals
+    /// included. Tests only, the [`Request::FloatOnWaterForwarded`] shape
+    /// [`TerrainFrame::vehicle_forwarded`] rides: the seam stores the value
+    /// on the part and nothing reads the forward back, so this is the
+    /// handler's forward made readable on the frame thread after the run.
+    #[cfg(test)]
+    pub(crate) fn buoyancy_forwarded(&self) -> Result<Pending<Vec<(u32, f32)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BuoyancyForwarded { reply })?;
+        Ok(answer)
+    }
+
+    /// Every `(root, call)` pair the `llSetHoverHeight`, `llStopHover` and
+    /// `llGroundRepel` handlers (Q466a) forwarded to the worker's hover seam,
+    /// in call order. Tests only, the [`Request::VehicleForwarded`] shape
+    /// [`TerrainFrame::vehicle_forwarded`] rides: the worker's controller
+    /// keeps the record and nothing in a scene reads it back, so this is the
+    /// handler's forward made readable on the frame thread after the run.
+    #[cfg(test)]
+    pub(crate) fn hover_forwarded(&self) -> Result<Pending<Vec<(u32, HoverWrite)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::HoverForwarded { reply })?;
+        Ok(answer)
+    }
+
+    /// Every `(root, call)` pair the `llMoveToTarget` and
+    /// `llStopMoveToTarget` handlers (Q466a) forwarded to the worker's target
+    /// seam, in call order. Tests only, the [`Request::VehicleForwarded`]
+    /// shape [`TerrainFrame::vehicle_forwarded`] rides: the worker's
+    /// controller keeps the record and nothing in a scene reads it back, so
+    /// this is the handler's forward made readable on the frame thread after
+    /// the run.
+    #[cfg(test)]
+    pub(crate) fn move_forwarded(&self) -> Result<Pending<Vec<(u32, MoveWrite)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::MoveForwarded { reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -34491,6 +34531,7 @@ mod tests {
     mod make_notecard_replay;
     mod map_replay;
     mod move_hover_buoyancy;
+    mod move_hover_buoyancy_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod notecard_sync_oracle_replay;
