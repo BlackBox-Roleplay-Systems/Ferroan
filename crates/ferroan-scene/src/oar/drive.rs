@@ -397,6 +397,7 @@ mod tests {
         assert!(sender.try_send(message()).is_ok());
         let _limits = crate::parcels::limits_lock();
         let before = hits(STOPPED);
+        let queue_before = hits(QUEUE);
         let waiting = {
             let sender = sender.clone();
             tokio::spawn(async move {
@@ -404,6 +405,21 @@ mod tests {
                 push(&sender, message(), &mut reported).await
             })
         };
+        // The spawned task does not run until this one yields, and a
+        // `try_send` on a channel whose receiver is gone answers `Closed`
+        // even with the buffer full, so the receiver has to outlive the
+        // walk's first poll or the test re-runs the closed arm and witnesses
+        // nothing the closed-queue test does not. One yield lets it see
+        // `Full`, report the queue's own id and park in `send`; the queue
+        // counter moving is the witness it got that far.
+        tokio::task::yield_now().await;
+        assert_eq!(
+            hits(QUEUE),
+            queue_before + 1,
+            "the walk reached the wait and reported it"
+        );
+        // The stop lands here, inside the wait: the queue is full and the
+        // walk is parked in `send`.
         drop(receiver);
         assert!(
             !waiting.await.expect("the wait answers"),
