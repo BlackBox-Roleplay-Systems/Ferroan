@@ -314,45 +314,98 @@ pub struct CharacterMovement {
     pub flying: bool,
 }
 
+/// One avatar to create, with the intent it is pushed with on the same post
+/// (Q153c, the independent review's FIX 2).
+///
+/// The pin has no frame between a create and its first intent: `CreateCharacterInternal`
+/// calls `PushMovement` straight after `_backend.CreateCharacter`, "so frame 1
+/// already has flying/desired set and reports a valid state"
+/// (`JoltCharacter.cs` 155-174), and `ScenePresence.AddToPhysicalScene` then sets
+/// `SetAlwaysRun`, whose setter pushes again (`ScenePresence.cs` 5550-5559,
+/// `JoltCharacter.cs` 429-432). A handle-keyed movement list cannot carry that:
+/// the handle does not exist until the worker answers, and the answer arrives
+/// after the step. So the intent rides the create.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterCreate {
+    /// The `CharacterDesc` `CreateCharacter` receives.
+    pub desc: crate::MarkerDesc,
+    /// `DesiredVelocity()` (`JoltCharacter.cs` 254-265) as the presence already
+    /// holds it, which `PushMovement` (239-248) sends with the stored latch and
+    /// the flying flag.
+    pub desired: [f32; 3],
+    /// `_jumpLatched` (`JoltCharacter.cs` 245), false at construction.
+    pub jump: bool,
+    /// `_flying` (`JoltCharacter.cs` 104), which the constructor stores from
+    /// `AddAvatar`'s `isFlying` and the backend reads to scale gravity.
+    pub flying: bool,
+}
+
+/// One character's position set, on the post that carries it (Q153c, the
+/// independent review's FIX 1).
+///
+/// `SetCharacterTransform` (`JoltPhysicsBackend.cs` 3795-3807) is what the
+/// actor's `Position` setter forwards (`JoltCharacter.cs` 281-293), which is
+/// what `ScenePresence.AbsolutePosition`'s setter writes
+/// (`ScenePresence.cs` 829-843) on a teleport, a bot teleport and a ban
+/// enforcement. The controller takes the position and the rotation and is marked
+/// `Placed`, so the next step reads the placed set-out and the drain does not
+/// hand the old position back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterTransform {
+    /// The handle `add_character` returned for this character.
+    pub handle: u32,
+    /// The position the scene wrote, in region coordinates, the capsule centre.
+    pub position: [f32; 3],
+    /// The rotation the actor holds, which the pin forwards beside the position.
+    pub orientation: [f32; 4],
+}
+
 /// One heartbeat's character work: what the frame's owner decided this frame,
 /// applied on the physics thread before the step (Q153c).
 ///
-/// The three lists are the pin's three entry points and their order is the
-/// frame's, not the pin's: `RemoveAvatar` and `CreateAvatar` run outside
-/// `Simulate` on the login and leave threads (`JoltScene.cs` 1157-1231), and
-/// `PushMovement` runs from `ScenePresence.Update` before it (`JoltCharacter.cs`
-/// 239-248). Ferroan's frame thread owns the scene (D39) and makes one blocking
-/// post per frame, so all three ride that post and the thread applies them in
-/// the order here — removes, then creates, then movement — before anything it
-/// steps. A frame with no characters to change sends empty lists, and the
-/// heartbeat costs what it costs today.
+/// The four lists are the pin's entry points and their order is the frame's, not
+/// the pin's: `RemoveAvatar` and `CreateAvatar` run outside `Simulate` on the
+/// login and leave threads (`JoltScene.cs` 1157-1231), `PushMovement` runs from
+/// `ScenePresence.Update` before it (`JoltCharacter.cs` 239-248) and the
+/// `AbsolutePosition` setter's `SetCharacterTransform` runs on the teleport
+/// thread (`ScenePresence.cs` 829-843). Ferroan's frame thread owns the scene
+/// (D39) and makes one blocking post per frame, so all of them ride that post
+/// and the thread applies them in the order here — removes, then creates with
+/// the intent each is pushed with, then position sets, then movement — before
+/// anything it steps. A frame with no characters to change sends empty lists,
+/// and the heartbeat costs what it costs today.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CharacterWork {
-    /// Avatars to create, in the order the frame walked them. Each descriptor's
-    /// `user_data` is that avatar's local id, which the pin's `CreateAvatar`
-    /// puts on the record as `LocalID` (`JoltCharacter.cs` 100, 165) and the drain
-    /// echoes back (`SceneCharacterState::user_data`).
-    pub create: Vec<crate::MarkerDesc>,
+    /// Avatars to create, in the order the frame walked them, each with the
+    /// intent the pin pushes on the same post. Each descriptor's `user_data` is
+    /// that avatar's local id, which the pin's `CreateAvatar` puts on the record
+    /// as `LocalID` (`JoltCharacter.cs` 100, 165) and the drain echoes back
+    /// (`SceneCharacterState::user_data`).
+    pub create: Vec<CharacterCreate>,
     /// Handles to remove. A handle the scene does not hold is reported, not
     /// fatal: the frame's owner and the scene can disagree for one frame when
     /// a create was refused.
     pub remove: Vec<u32>,
+    /// Position sets for live characters, by handle, applied after the creates
+    /// and before the movements. An empty list is the ordinary frame.
+    pub transforms: Vec<CharacterTransform>,
     /// The movement each live character reads on this heartbeat's step, by
     /// handle.
     pub movement: Vec<CharacterMovement>,
 }
 
 /// One character operation the physics thread refused, and the id it names: a
-/// local id for a [`CharacterWork::create`], a handle for a
-/// [`CharacterWork::remove`] or a [`CharacterWork::movement`]. The frame logs
-/// one line per entry; the list is bounded by the work it answers, which is
-/// bounded by the region's presence count and, for a create, by
+/// local id for a [`CharacterWork::create`] or a [`CharacterWork::create`]'s
+/// pushed intent, a handle for a [`CharacterWork::remove`], a
+/// [`CharacterWork::transform`] or a [`CharacterWork::movement`]. The frame
+/// logs one line per entry; the list is bounded by the work it answers, which
+/// is bounded by the region's presence count and, for a create, by
 /// `physics.scene-characters`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CharacterRefusal {
     /// The id the operation named.
     pub id: u32,
-    /// Which of the three it was.
+    /// Which of the four it was.
     pub op: CharacterOp,
 }
 
@@ -363,6 +416,9 @@ pub enum CharacterOp {
     Create,
     /// `RemoveCharacter` found no such handle (3760).
     Remove,
+    /// `SetCharacterTransform` refused the position, the orientation or the
+    /// handle (3795-3807).
+    Transform,
     /// `SetCharacterMovement` refused the desired velocity or the handle (3954).
     Movement,
 }
@@ -2915,12 +2971,15 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // The frame's characters first, before anything this heartbeat
             // steps or casts: `CreateAvatar` and `RemoveAvatar` run outside
             // `Simulate` on the login and leave threads (`JoltScene.cs`
-            // 1157-1231) and `PushMovement` runs from `ScenePresence.Update`
-            // before it (`JoltCharacter.cs` 239-248), so by the time the pin
-            // steps, every character it steps already holds this frame's
-            // intent. A heartbeat with no characters leaves this alone, and the
-            // answer the frame gets back carries the creates' handles with the
-            // states, so the owner learns both from the one wait (Q153c).
+            // 1157-1231), `PushMovement` runs from `ScenePresence.Update`
+            // before it (`JoltCharacter.cs` 239-248) and the `AbsolutePosition`
+            // setter's `SetCharacterTransform` runs on the teleport thread
+            // (`ScenePresence.cs` 829-843). So by the time the pin steps, every
+            // character it steps already holds this frame's intent, its placed
+            // position and the push the create made behind itself. A heartbeat
+            // with no characters leaves this alone, and the answer the frame gets
+            // back carries the creates' handles with the states, so the owner
+            // learns both from the one wait (Q153c).
             let character_job = characters;
             let mut character_answer = match character_job.as_ref() {
                 Some(job) => match engine.scene.as_mut() {
@@ -3914,11 +3973,11 @@ mod tests {
 
     /// Q153c first-pass review, check 4: the frame's reconcile reads this
     /// answer, so every refusal rule on that side assumes the worker answers a
-    /// refused create, a refused remove and a refused movement with the
-    /// [`CharacterOp`] and the id the work carried. Nothing proved it — every
-    /// scene-side refusal test hand-builds its [`CharacterAnswer`] — so this
-    /// posts real [`CharacterWork`] through
-    /// [`Physics::frame_tick_held_characters`] carrying all three and reads the
+    /// refused create, a refused remove, a refused position set and a refused
+    /// movement with the [`CharacterOp`] and the id the work carried. Nothing
+    /// proved it — every scene-side refusal test hand-builds its
+    /// [`CharacterAnswer`] — so this posts real [`CharacterWork`] through
+    /// [`Physics::frame_tick_held_characters`] carrying all four and reads the
     /// answer back.
     ///
     /// Two posts, because the disagreement the [`CharacterWork`] doc describes
@@ -3926,10 +3985,10 @@ mod tests {
     /// positive control: a scene that could not make one at all would refuse
     /// everything below and prove nothing. The second removes the handle that
     /// post answered — which succeeds, so the remove door is witnessed open —
-    /// and then names a slot the scene never allocated in `remove`, that same
-    /// now-dead handle in `movement`, and a descriptor whose position is not
-    /// finite in `create`, which is the refusal [`RegionScene::add_character`]
-    /// documents for a field the pin guards.
+    /// and then names a slot the scene never allocated in `remove`, the same
+    /// slot in `transforms`, that same now-dead handle in `movement`, and a
+    /// descriptor whose position is not finite in `create`, which is the refusal
+    /// [`RegionScene::add_character`] documents for a field the pin guards.
     #[test]
     fn a_refused_character_work_answers_one_refusal_per_entry_with_its_id() {
         let shipped =
@@ -3940,17 +3999,24 @@ mod tests {
             .set_scene_terrain(&vec![25.0f32; cells])
             .expect("the terrain");
 
-        /// One descriptor as the frame's reconcile builds it, at a size the
-        /// pin's own `BuildStandingCapsule` cooks.
-        fn standing(user_data: u32) -> crate::MarkerDesc {
-            crate::marker_descriptor(crate::MarkerRequest {
-                position: [170.0, 60.0, 26.0],
-                orientation: [0.0, 0.0, 0.0, 1.0],
-                size: crate::DEFAULT_AVATAR_SIZE,
-                jump_speed: 6.0,
-                subscribed_ms: 0,
-                user_data,
-            })
+        /// One create as the frame's reconcile builds it: a descriptor at a size
+        /// the pin's own `BuildStandingCapsule` cooks, with the intent the
+        /// presence already holds, which `CreateCharacterInternal` pushes behind
+        /// the create (`JoltCharacter.cs` 155-174).
+        fn standing(user_data: u32) -> CharacterCreate {
+            CharacterCreate {
+                desc: crate::marker_descriptor(crate::MarkerRequest {
+                    position: [170.0, 60.0, 26.0],
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: 6.0,
+                    subscribed_ms: 0,
+                    user_data,
+                }),
+                desired: [0.0, 0.0, 0.0],
+                jump: false,
+                flying: false,
+            }
         }
 
         let (_pose, first) = physics
@@ -3982,7 +4048,7 @@ mod tests {
         let slot_bits = (1_u32 << 24) - 1;
         let never = (handle & !slot_bits) | 7;
         let mut refused = standing(4243);
-        refused.position = [f32::NAN, 60.0, 26.0];
+        refused.desc.position = [f32::NAN, 60.0, 26.0];
 
         let (_pose, answer) = physics
             .frame_tick_held_characters(
@@ -3991,6 +4057,11 @@ mod tests {
                 CharacterWork {
                     create: vec![refused],
                     remove: vec![handle, never],
+                    transforms: vec![CharacterTransform {
+                        handle: never,
+                        position: [170.0, 60.0, 26.0],
+                        orientation: [0.0, 0.0, 0.0, 1.0],
+                    }],
                     movement: vec![CharacterMovement {
                         handle,
                         desired: [1.0, 0.0, 0.0],
@@ -4017,6 +4088,10 @@ mod tests {
                     op: CharacterOp::Create,
                 },
                 CharacterRefusal {
+                    id: never,
+                    op: CharacterOp::Transform,
+                },
+                CharacterRefusal {
                     id: handle,
                     op: CharacterOp::Movement,
                 },
@@ -4027,6 +4102,108 @@ mod tests {
         assert!(
             answer.states.is_empty(),
             "the step drained a character the same post removed: {answer:?}"
+        );
+    }
+
+    /// Q153c's second-pass FIX 2 on the worker side: the intent a create carries
+    /// has to reach the step the same post takes, because the pin's
+    /// `CreateCharacterInternal` pushes it behind `CreateCharacter` "so frame 1
+    /// already has flying/desired set and reports a valid state"
+    /// (`JoltCharacter.cs` 155-174). A handle-keyed list cannot carry it — the
+    /// handle does not exist until this post answers — so the frame's recording
+    /// compare is the other half of the witness and this is the cheap one.
+    ///
+    /// Two creates on one post, and the second's intent is not finite. The push
+    /// door refuses that, which is the refusal [`CharacterOp::Movement`] names
+    /// for a handle the create just made, and the create itself must still answer
+    /// or the frame loses a character it was told to build.
+    ///
+    /// What proves the push ran is the first character's `asked_velocity`:
+    /// `rec.StepVelocity` is the velocity the step asked for, and the recording's
+    /// first stepped state carries `ax 404CCCCD`, the 3.2 its `intent_desired`
+    /// asked for. An intent that never arrived reads zero there and the position
+    /// does not move.
+    #[test]
+    fn a_create_carries_its_intent_into_the_step_the_same_post_takes() {
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![25.0f32; cells])
+            .expect("the terrain");
+
+        /// One create as the frame's reconcile builds it, at the seat the pin's
+        /// `ArrivalCentreZ` lifts an arrival to and at the recording's own jump
+        /// speed.
+        fn create(user_data: u32, position: [f32; 3], desired: [f32; 3]) -> CharacterCreate {
+            CharacterCreate {
+                desc: crate::marker_descriptor(crate::MarkerRequest {
+                    position,
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: 4.0,
+                    subscribed_ms: 0,
+                    user_data,
+                }),
+                desired,
+                jump: false,
+                flying: false,
+            }
+        }
+
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let spawn = [170.0f32, 60.0, 25.0 + stand_half + 0.01];
+        let (_pose, answer) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![
+                        create(4242, spawn, [3.2, 0.0, 0.0]),
+                        create(4243, [180.0, 60.0, spawn[2]], [f32::NAN, 0.0, 0.0]),
+                    ],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the post");
+
+        let asked: Vec<u32> = answer.created.iter().map(|pair| pair.0).collect();
+        assert_eq!(
+            asked,
+            vec![4242, 4243],
+            "a refused push must not lose the create: {answer:?}"
+        );
+        assert_eq!(
+            answer.refused,
+            vec![CharacterRefusal {
+                id: answer.created[1].1,
+                op: CharacterOp::Movement,
+            }],
+            "the non-finite intent refused at the push door and nowhere else: {answer:?}"
+        );
+        let stepped = answer
+            .states
+            .first()
+            .expect("the post stepped a character it created");
+        assert_eq!(
+            stepped.user_data, 4242,
+            "the first drained state is the first create: {answer:?}"
+        );
+        assert_eq!(
+            [stepped.asked_velocity[0], stepped.asked_velocity[1]],
+            [3.2, 0.0],
+            "the step did not ask for the horizontal intent the create carried; \
+             the vertical is the gravity the controller integrates, which the \
+             recording's own first stepped state carries in its `az`: {stepped:?}"
+        );
+        assert!(
+            stepped.asked_velocity[2] < 0.0,
+            "the step asked for no gravity: {stepped:?}"
+        );
+        assert!(
+            stepped.position[0] > spawn[0],
+            "the character did not move on the intent: {stepped:?}"
         );
     }
 

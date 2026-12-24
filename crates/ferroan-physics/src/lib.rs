@@ -329,9 +329,9 @@ pub use terrain_probe::{
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
 };
 pub use thread::{
-    BodyEdit, BodyReply, CharacterAnswer, CharacterMovement, CharacterOp, CharacterRefusal,
-    CharacterWork, HeldWork, InertiaData, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal,
-    SpawnError, Step, StockBox,
+    BodyEdit, BodyReply, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
+    CharacterRefusal, CharacterTransform, CharacterWork, HeldWork, InertiaData, Physics, Pose,
+    REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step, StockBox,
 };
 pub use vehicle_body::{
     MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,
