@@ -33,7 +33,9 @@ use tracing_subscriber::util::SubscriberInitExt;
 use uuid::Uuid;
 
 pub use console::{Answer, ConsoleHandle};
-pub use redact::{MAX_SECRETS, SessionSecrets, redact, register_circuit_code, register_secret};
+pub use redact::{
+    MAX_SECRETS, SessionSecrets, redact, register_circuit_code, register_secret, secret_count,
+};
 
 use layer::LogLayer;
 use level::RuntimeLevel;
@@ -59,6 +61,12 @@ pub enum LogError {
     Directory(String),
     #[error("OTLP export: {0}")]
     Export(String),
+    /// A global default stands that this crate did not install.
+    ///
+    /// The second and every later [`install`] in one process re-points the
+    /// slot the first one won instead of answering this, so the error names
+    /// only the case where something outside `ferroan-log` took the process's
+    /// one subscriber slot first.
     #[error("a log subscriber is already installed")]
     AlreadyInstalled,
 }
@@ -287,6 +295,75 @@ pub async fn listen(router: axum::Router) -> Result<ConsoleListen, LogError> {
     })
 }
 
+/// The slot the process's one tracing registry reads.
+///
+/// `tracing_core` keeps a single global default dispatcher and nothing can
+/// release it: `try_init` and `set_global_default` are both one-shot, so a
+/// process has one subscriber for its life. A region that starts again in the
+/// same process — `ferroan-region`'s restart loop, Q819 — therefore does not
+/// install a second one. It opens its own [`Hub`], as the first start did, and
+/// re-points this slot at it; the events already in flight on the replaced hub
+/// finish on it, and the replaced hub's own [`Guard`] stops its console and
+/// flushes its exporter when that start ends.
+///
+/// The slot is a [`Mutex`] and not an `OnceLock` so the whole first-install
+/// decision is one critical section: a second [`install`] that raced the first
+/// re-points the slot the first one won, and never opens a second subscriber.
+static SLOT: Mutex<Option<Arc<HubSlot>>> = Mutex::new(None);
+
+/// One swappable [`Hub`] behind the registry's single default.
+pub(crate) struct HubSlot {
+    hub: std::sync::RwLock<Arc<Hub>>,
+}
+
+impl HubSlot {
+    fn new(hub: Arc<Hub>) -> Self {
+        Self {
+            hub: std::sync::RwLock::new(hub),
+        }
+    }
+
+    /// Point the registry at `hub` from now on.
+    fn replace(&self, hub: Arc<Hub>) {
+        if let Ok(mut current) = self.hub.write() {
+            *current = hub;
+        }
+    }
+
+    /// The hub events go to now, or `None` while a swap holds the write lock.
+    fn current(&self) -> Option<Arc<Hub>> {
+        self.hub.read().ok().as_deref().map(Arc::clone)
+    }
+}
+
+/// Install this process's logging, or re-point it at a new run's settings.
+///
+/// The first call opens the hub, installs the one subscriber `tracing_core`
+/// allows a process and returns the [`Guard`] that keeps it alive. A second
+/// call in the same process — a region that started again, which
+/// `ferroan_region::region_restart`'s loop drives, Q819 — opens its own hub
+/// from the settings it was given and points the registry at that one instead:
+/// the subscriber cannot be replaced and cannot be released, so the hub behind
+/// it can. Events stop reaching the replaced hub at the swap, and the replaced
+/// hub's own [`Guard`] stops its console and flushes its exporter when the
+/// start that holds it ends; the hub itself — the daily file's descriptor with
+/// it, and everything the replaced console's command table holds — goes a step
+/// later, at the next swap that takes the slot's reference off it, because the
+/// slot holds one until then. In a restart loop that is the next start's
+/// [`install`], which is still before that start binds a listener.
+///
+/// Everything per run therefore travels with the hub: the daily file, the
+/// format, the level and its categories, the remote console and its command
+/// table, and the OTLP exporter. A command registered against the first run's
+/// [`Guard`] is not in the second run's table, because the second run's console
+/// state is a new one and [`Guard::register_console_command`] pushes into that.
+///
+/// The diagnostics side is not re-pointed here. `ferroan_diag::set_redactor`
+/// and `ferroan_diag::install_panic_hook` are once-per-process and idempotent,
+/// `ferroan_diag::set_context` is overwritten by this call and again by the
+/// start that follows it, and the counters and rate-limit windows are the
+/// caller's to clear: `ferroan_region::region_restart` calls
+/// `ferroan_diag::reset_run` between the two starts.
 pub fn install(settings: &Settings) -> Result<Guard, LogError> {
     ferroan_diag::set_redactor(redact::redact);
     ferroan_diag::set_context(
@@ -300,13 +377,28 @@ pub fn install(settings: &Settings) -> Result<Guard, LogError> {
     {
         owned.log_dir = Some(PathBuf::from(dir));
     }
+    // The hub opens before the slot is consulted, so a failed first install
+    // still tears down the daily file and the exporter it opened: both are
+    // locals of this function and drop on the `?` below.
     let (hub, exporter) = Hub::open(&owned)?;
-    tracing_subscriber::registry()
-        .with(LogLayer {
-            hub: Arc::clone(&hub),
-        })
-        .try_init()
-        .map_err(|_| LogError::AlreadyInstalled)?;
+    let mut slot = SLOT.lock().unwrap_or_else(|poison| poison.into_inner());
+    match slot.as_ref() {
+        // A region that started before this one in the same process. The
+        // registry's default already stands and is this crate's own, so the
+        // new run re-points it and keeps its own settings.
+        Some(installed) => installed.replace(Arc::clone(&hub)),
+        None => {
+            let fresh = Arc::new(HubSlot::new(Arc::clone(&hub)));
+            tracing_subscriber::registry()
+                .with(LogLayer {
+                    hub: Arc::clone(&fresh),
+                })
+                .try_init()
+                .map_err(|_| LogError::AlreadyInstalled)?;
+            *slot = Some(fresh);
+        }
+    }
+    drop(slot);
     Ok(Guard { hub, exporter })
 }
 
@@ -892,7 +984,9 @@ fn capture(settings: &Settings, body: impl FnOnce()) -> Vec<String> {
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let (mut hub, _task) = Hub::open(settings).expect("hub");
     Arc::get_mut(&mut hub).expect("hub").lines = Mutex::new(LineOut::Buffer(Arc::clone(&buffer)));
-    let subscriber = tracing_subscriber::registry().with(LogLayer { hub });
+    let subscriber = tracing_subscriber::registry().with(LogLayer {
+        hub: Arc::new(HubSlot::new(hub)),
+    });
     ferroan_testkit::log_capture::with_default(subscriber, body);
     buffer.lock().expect("buffer").clone()
 }
@@ -1403,6 +1497,115 @@ mod tests {
             .find_map(|line| line.strip_prefix(&needle))
             .and_then(|rest| rest.trim().parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The slot the registry reads now, as a pointer, or `None` while nothing
+    /// has been installed. A pointer and not the hub behind it: the point of the
+    /// slot is that the thing the registry reads is the same for the whole
+    /// process, and the thing behind it is not.
+    fn installed_slot() -> Option<*const HubSlot> {
+        SLOT.lock().expect("the slot").as_ref().map(Arc::as_ptr)
+    }
+
+    /// The hub the registry reads now, as a pointer.
+    fn installed_hub() -> Option<*const Hub> {
+        SLOT.lock()
+            .expect("the slot")
+            .as_ref()
+            .and_then(|installed| installed.current())
+            .map(|hub| Arc::as_ptr(&hub))
+    }
+
+    /// Q819: a region that starts again in this process re-points the registry
+    /// instead of failing, and each start's events reach its own hub.
+    ///
+    /// Both halves are the loop's. The first is that [`install`] ended in
+    /// `tracing_subscriber`'s `try_init`, which answers `AlreadyInstalled` once
+    /// any global default stands, so a second `serve` failed in `stage_config`
+    /// before any stage ran — `crates/ferroan-region/src/main.rs`'s `serve` test
+    /// documented that as the reason it was the only test that could call
+    /// `serve`. The second is why the fix is a slot and not a second
+    /// subscriber: `tracing_core` keeps one default and nothing can release it,
+    /// so what a restart can replace is the hub behind it, and an event of the
+    /// second start reaching the first hub would write into a region that had
+    /// already stopped.
+    ///
+    /// The foreign-default half of the error's meaning is witnessed in
+    /// `crates/ferroan-log/tests/reinstall.rs`, in a binary of its own: taking
+    /// the global default first is what this test cannot do and still let
+    /// [`install`] succeed once.
+    #[test]
+    fn a_second_install_re_points_the_registry_and_keeps_the_starts_apart() {
+        // The two always-interested dispatchers, so neither of the events below
+        // is skipped for a callsite cached as uninterested before anything was
+        // installed. `ferroan-testkit`'s own module doc carries the reason.
+        ferroan_testkit::log_capture::keep_callsites_interested();
+
+        let first_lines = Arc::new(Mutex::new(Vec::new()));
+        let first = install(&sample(false)).expect("the first install");
+        let first_hub = Arc::as_ptr(&first.hub);
+        *first.hub.lines.lock().expect("the lines") = LineOut::Buffer(Arc::clone(&first_lines));
+        let slot = installed_slot();
+        assert!(slot.is_some(), "the first install left no slot");
+        assert_eq!(
+            installed_hub(),
+            Some(first_hub),
+            "the first install's hub is not the one the registry reads"
+        );
+
+        tracing::info!("q819 first start");
+
+        // The old start ends before the new one begins, which is the order
+        // `serve`'s local `Guard` gives. Dropping it stops that console and takes
+        // its exporter; the hub itself is released a step later, by the re-point
+        // below taking the slot's reference off it.
+        drop(first);
+
+        let second_lines = Arc::new(Mutex::new(Vec::new()));
+        let second = install(&sample(false)).expect("a second install re-points");
+        let second_hub = Arc::as_ptr(&second.hub);
+        *second.hub.lines.lock().expect("the lines") = LineOut::Buffer(Arc::clone(&second_lines));
+
+        assert_eq!(
+            installed_slot(),
+            slot,
+            "the second install replaced the slot rather than re-pointing it, so a \
+             second subscriber stands where tracing_core allows one"
+        );
+        assert_ne!(first_hub, second_hub, "the two starts share one hub");
+        assert_eq!(
+            installed_hub(),
+            Some(second_hub),
+            "the registry still reads the hub of the start that stopped"
+        );
+
+        tracing::info!("q819 second start");
+
+        let first_lines = first_lines.lock().expect("the first lines");
+        let second_lines = second_lines.lock().expect("the second lines");
+        assert_eq!(
+            first_lines
+                .iter()
+                .filter(|line| line.contains("q819"))
+                .count(),
+            1,
+            "the first start's hub wrote more than its own line: {first_lines:?}"
+        );
+        assert!(
+            first_lines
+                .iter()
+                .all(|line| !line.contains("q819 second start")),
+            "the second start's event reached the hub of the start that stopped: \
+             {first_lines:?}"
+        );
+        assert_eq!(
+            second_lines
+                .iter()
+                .filter(|line| line.contains("q819"))
+                .count(),
+            1,
+            "the second start's hub did not write its own line: {second_lines:?}"
+        );
     }
 
     #[test]

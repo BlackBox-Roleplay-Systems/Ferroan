@@ -9,12 +9,31 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
+use std::sync::Arc;
+
 use crate::Hub;
+use crate::HubSlot;
 use crate::otlp::{LogRecord, SpanRecord};
 use crate::redact::{self, MAX_RECORD_BYTES, OMISSION};
 
+/// The layer the process's one tracing registry holds, for the process's life.
+///
+/// It holds a slot and not a [`Hub`], because `tracing_core`'s global default
+/// dispatcher cannot be released: a region that starts again in the same
+/// process re-points the slot at its own hub instead of installing a second
+/// subscriber, and a hub that has been replaced stops receiving events the
+/// moment the swap lands. [`HubSlot::current`] answers `None` only while a
+/// hub is being swapped in, so every entry point below reads it once and
+/// returns when there is none.
 pub(crate) struct LogLayer {
-    pub(crate) hub: std::sync::Arc<Hub>,
+    pub(crate) hub: Arc<HubSlot>,
+}
+
+impl LogLayer {
+    /// This run's hub, cloned out of the slot under one read lock.
+    fn hub(&self) -> Option<Arc<Hub>> {
+        self.hub.current()
+    }
 }
 
 #[derive(Clone)]
@@ -38,10 +57,8 @@ where
         if attrs.metadata().name() != "login" {
             return;
         }
-        if !self
-            .hub
-            .allows(attrs.metadata().target(), attrs.metadata().level())
-        {
+        let Some(hub) = self.hub() else { return };
+        if !hub.allows(attrs.metadata().target(), attrs.metadata().level()) {
             return;
         }
         let mut fields = EventFields::default();
@@ -58,10 +75,8 @@ where
     }
 
     fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
-        if !self
-            .hub
-            .allows(event.metadata().target(), event.metadata().level())
-        {
+        let Some(hub) = self.hub() else { return };
+        if !hub.allows(event.metadata().target(), event.metadata().level()) {
             return;
         }
         let mut fields = EventFields::default();
@@ -82,7 +97,7 @@ where
             trace_id = Some(mark.trace_id.clone());
             span_id = Some(mark.span_id.clone());
         }
-        self.hub.emit(
+        hub.emit(
             event.metadata().level(),
             event.metadata().target(),
             crate::Emitted {
@@ -102,8 +117,9 @@ where
         let Some(mark) = span.extensions().get::<SpanMark>().cloned() else {
             return;
         };
+        let Some(hub) = self.hub() else { return };
         let end = crate::timefmt::stamp(std::time::SystemTime::now()).unix_nano;
-        self.hub.export_span(SpanRecord {
+        hub.export_span(SpanRecord {
             name: "login".to_owned(),
             trace_id: mark.trace_id.clone(),
             span_id: mark.span_id.clone(),
@@ -112,7 +128,7 @@ where
             agent_id: mark.agent_id.clone(),
         });
         let body = format!("trace span=login trace_id={}", mark.trace_id);
-        self.hub.export_log(LogRecord {
+        hub.export_log(LogRecord {
             unix_nano: end,
             severity_number: 9,
             severity_text: "INFO".to_owned(),
