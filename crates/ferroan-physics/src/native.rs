@@ -63265,10 +63265,10 @@ mod tests {
                     ),
                 }
                 // The wind is read in every collision step and nowhere else:
-                // `SimulateWind` runs once per step (`VehicleController.cs`
-                // 1225) and `Arm` re-reads the region's module every step
-                // (`VehicleStepProvider.cs` 75). The calm arm's scene holds no
-                // module, so nothing is asked of it and nothing is.
+                // `SimulateWind` runs once per step (`VehicleController.cs` 1225),
+                // each step sampling the module `Arm` captured once before the
+                // Update (75; its field at 48 says `OnStep` never looks it up,
+                // 178 is the sample). The calm arm's scene holds no module.
                 let asked = probe_count.reads.load(std::sync::atomic::Ordering::Relaxed);
                 let expected = if injected {
                     (index as u64 + 1) * steps
@@ -63816,10 +63816,10 @@ mod tests {
         );
         // The wind arm's speed is an order of magnitude above the calm arm's, and
         // the comparison that carries is the difference and not a multiple: the
-        // calm hull's only motion is the 0.5 m drop the scenario places the box
-        // by, it tops out at 0.36138517 m/s on its second heartbeat and is at
-        // rest from there, so the recorded ratio is 9.986 and a round 10 would be
-        // off by the drop's own decay.
+        // calm hull never leaves the vertical (`vx`, `vy` 0.0 in all 264 samples)
+        // and falls the 0.5 m the scenario places the box by, topping out at
+        // 0.36138517 m/s on the ninth heartbeat (`peak_t` 0.8181818181818182 =
+        // 9 x 1/11), rebounding after it and at rest only from i = 39.
         assert!(
             wind_replay.sail.peak_speed - calm_replay.sail.peak_speed > 3.0,
             "the wind arm's peak speed {} against the calm arm's {}",
