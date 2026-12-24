@@ -47,7 +47,7 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
@@ -431,6 +431,12 @@ fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, S
     // and left the child dropped would let the cross compile outlive the task
     // that was told to fail; `reap_and_fail` is what keeps that from happening,
     // on the two pipe paths and on the wait below.
+    //
+    // The echo inside `drain` was that path. `print!` and `eprint!` panic on a
+    // write error, so a stdout the reader had closed — `cargo xtask check
+    // --windows | head`, with Rust ignoring `SIGPIPE` — unwound through here
+    // with the child dropped and the cargo left running. It does not panic
+    // now: a sink that refuses a write stops the echo and the read goes on.
     let stderr = match child.stderr.take() {
         Some(pipe) => pipe,
         None => return Err(reap_and_fail(&mut child, "cargo gave no stderr pipe")),
@@ -439,8 +445,12 @@ fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, S
         Some(pipe) => pipe,
         None => return Err(reap_and_fail(&mut child, "cargo gave no stdout pipe")),
     };
-    let worker = thread::spawn(move || drain(stderr, true));
-    let printed = drain(stdout, false);
+    let worker = thread::spawn(move || {
+        let mut sink = io::stderr();
+        drain(stderr, &mut sink)
+    });
+    let mut sink = io::stdout();
+    let printed = drain(stdout, &mut sink);
     let status = match child.wait() {
         Ok(status) => status,
         Err(error) => {
@@ -486,10 +496,25 @@ fn tool_var(prefix: &str) -> String {
     )
 }
 
-/// Copies one pipe to the terminal and returns what it held.
-fn drain<R: Read>(pipe: R, to_stderr: bool) -> String {
+/// Copies one pipe to `sink` and returns every byte the pipe held.
+///
+/// A sink that refuses a write stops the echo and nothing else. `print!` and
+/// `eprint!` panic on one, and a panic in here unwinds out of `cross_clippy`
+/// with the cargo `Child` still alive: dropping a `Child` neither kills nor
+/// reaps it, so the cross compile would outlive the task that was told to
+/// fail and would go on writing into this check's own target folder, which is
+/// the leak `reap_and_fail` exists to close. The path is reachable from a
+/// command line rather than only in theory — `cargo xtask check --windows |
+/// head` closes stdout for real, and Rust ignores `SIGPIPE`, so the write
+/// comes back `EPIPE` instead of killing the process.
+///
+/// A sink the caller closed is the caller's choice, so the echo stops in
+/// silence and no note goes into what is returned: the bytes are accumulated
+/// whatever the sink does, and the report keeps the whole of the run.
+fn drain<R: Read, W: Write>(pipe: R, sink: &mut W) -> String {
     let mut text = String::new();
     let mut reader = io::BufReader::new(pipe);
+    let mut echo = true;
     loop {
         let mut line = Vec::new();
         match reader.read_until(b'\n', &mut line) {
@@ -501,10 +526,10 @@ fn drain<R: Read>(pipe: R, to_stderr: bool) -> String {
             }
         }
         let line = String::from_utf8_lossy(&line);
-        if to_stderr {
-            eprint!("{line}");
-        } else {
-            print!("{line}");
+        if echo && sink.write_all(line.as_bytes()).is_err() {
+            // A sink that has refused one write has no reason to take the
+            // next, so the echo stops and the read does not.
+            echo = false;
         }
         text.push_str(&line);
     }
@@ -1165,6 +1190,57 @@ mod tests {
         assert!(output.status.success());
         let text = fs::read_to_string(&log).expect("read the log");
         assert!(text.contains("cc: -c src/a.c -o obj/a.o"), "{text}");
+    }
+
+    /// A sink that refuses every write: the shape a closed pipe gives back.
+    struct BrokenSink;
+
+    impl Write for BrokenSink {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "the sink is closed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "the sink is closed"))
+        }
+    }
+
+    /// A sink that takes every write and keeps what it was given.
+    struct RecordingSink(Vec<u8>);
+
+    impl Write for RecordingSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_reader_survives_a_sink_that_refuses_every_write() {
+        // `print!` and `eprint!` panic when the write fails, and a panic
+        // between `spawn()` and `wait()` drops the cargo `Child` un-killed
+        // and un-reaped, so the cross compile outlives the task that was told
+        // to fail and keeps writing into this check's own target folder. The
+        // path is a command line away, not a hypothetical: `cargo xtask check
+        // --windows | head` closes stdout, and Rust ignores `SIGPIPE`, so the
+        // write comes back `EPIPE`. The reader must stop echoing and go on.
+        let held = drain(&b"one\ntwo\n"[..], &mut BrokenSink);
+        assert_eq!(held, "one\ntwo\n");
+    }
+
+    #[test]
+    fn the_reader_echoes_what_the_pipe_held() {
+        // The other half of the same function: a sink that takes the write
+        // still gets every byte, so stopping the echo on an error did not
+        // cost the live copy the comment above the pipes promises.
+        let mut sink = RecordingSink(Vec::new());
+        let held = drain(&b"first\nsecond\n"[..], &mut sink);
+        assert_eq!(held, "first\nsecond\n");
+        assert_eq!(String::from_utf8_lossy(&sink.0), "first\nsecond\n");
     }
 
     #[test]
