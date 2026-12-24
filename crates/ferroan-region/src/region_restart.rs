@@ -169,8 +169,8 @@
 //!   second start is offset by the whole of the first. Most consumers compare
 //!   two readings inside one run, so this is benign there; the values that cross
 //!   a run boundary are the access-list transaction stamps
-//!   (`frame.rs` 17796 into `parcels/access.rs` 349) and the frame-health stamps
-//!   whose non-zero property `frame.rs` 45740–45744 reasons about. **Not
+//!   (`frame.rs` 17795 into `parcels/access.rs` 349) and the frame-health stamps
+//!   whose non-zero property `frame.rs` 45755–45759 reasons about. **Not
 //!   cleared by [`prepare`]**: releasing it needs a cell `OnceLock` is not, and
 //!   the change belongs with the measurement of what reads it. Recorded here so
 //!   the next reader does not take it for covered.
