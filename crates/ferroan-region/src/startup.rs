@@ -111,15 +111,15 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &object_backup,
     )
     .await?;
-    // Q690: attach the region's stop. Two of the four pieces the handle takes
-    // are left out on purpose, and docs/found/Q690.md records both. `kick`
-    // would carry the sender that flips the circuits watch, which ends
-    // `stage_circuits`'s dispatch task and with it the process, and the
-    // remote-admin listener is what answers the call that stops the region
-    // (`region_stop.rs`'s module doc, "What this path leaves out"). `save`
-    // cannot be shared: `LiveBackup` owns the writer's task handle and
-    // `finish_object_backup` takes it, so a second owner would either rob the
-    // process shutdown of the backup or leave the writer detached from it.
+    // Q690: attach the region's stop. `kick` is left out because the sender that
+    // flips the circuits watch ends `stage_circuits`'s dispatch task and with it
+    // the process, and the remote-admin listener is what answers the call that
+    // stops the region; `RegionStop::stop` takes `Scene.Close`'s kick loop over
+    // the sessions instead. `save` is this region's writer through the queue-only
+    // seat: a stop queues the batch `Backup(true)` collected on it and leaves the
+    // writer's task handle to the shutdown, which sends the finish message and
+    // joins it. A store that writes no backups has no writer and the seat is
+    // `None`, the absence `start_object_backup` logged.
     stop_slot.install(Arc::new(ferroan_region::region_stop::RegionStop::new(
         config.id,
         config.name.clone(),
@@ -127,7 +127,9 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         simulation.clone(),
         None,
         start_chat.clone(),
-        None,
+        object_backup
+            .as_ref()
+            .map(|live| BackupSink::Shared(live.sender())),
         ferroan_region::region_stop::STOP_BOUND,
     )));
     let mut region_write_drive = stage_estate(
@@ -1916,7 +1918,7 @@ async fn stage_http(
 async fn stage_register(
     config: &RegionConfig,
     mut simulation: &mut SimulationState,
-    mut object_backup: &mut Option<LiveBackup>,
+    object_backup: &mut Option<LiveBackup>,
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2059,9 +2061,9 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
-        if let Err(backup) =
-            finish_object_backup(terrain, &mut object_backup, &mut simulation, None).await
-        {
+        // The owned seat: the batch, the finish message, then the writer joined.
+        let mut seat = object_backup.take().map(BackupSink::Owned);
+        if let Err(backup) = finish_object_backup(terrain, &mut seat, &mut simulation, None).await {
             tracing::error!("ferroan-region: shutdown backup failed: {backup}");
         }
         return Err(error.into());
@@ -2156,7 +2158,7 @@ async fn stage_shutdown(
     meters: &Arc<RegionMeters>,
     grid: GridClient,
     mut simulation: &mut SimulationState,
-    mut object_backup: &mut Option<LiveBackup>,
+    object_backup: &mut Option<LiveBackup>,
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2317,6 +2319,8 @@ async fn stage_shutdown(
             .unwrap_or_else(|poison| poison.into_inner())
             .close();
     }
-    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation, None).await;
+    // The owned seat, as `stage_register`'s abort cascade takes it.
+    let mut seat = object_backup.take().map(BackupSink::Owned);
+    let saved = finish_object_backup(terrain_hold, &mut seat, &mut simulation, None).await;
     finish_region(outcome, deregistered, saved)
 }

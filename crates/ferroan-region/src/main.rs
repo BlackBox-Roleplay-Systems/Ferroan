@@ -61,7 +61,7 @@ use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
-use ferroan_region::region_stop::{LiveBackup, finish_object_backup};
+use ferroan_region::region_stop::{BackupSink, LiveBackup, finish_object_backup};
 use ferroan_region::remote_admin::RemoteAdmin;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{AcceptedAgent, SimulationState};
@@ -6027,7 +6027,7 @@ mod tests {
         pool.close().await;
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
         let inbox = frame.take_backup_inbox().expect("backup inbox");
-        let mut backup = Some(LiveBackup::new(
+        let mut backup = Some(BackupSink::Owned(LiveBackup::new(
             frame.backup_sender(),
             ferroan_region::objects::spawn_backup_writer(
                 inbox,
@@ -6043,7 +6043,7 @@ mod tests {
                     local_id: 1,
                 },
             ),
-        ));
+        )));
         install_backup(&frame, ferroan_scene::BackupPolicy::default())
             .await
             .unwrap();
@@ -7496,22 +7496,27 @@ mod tests {
             1,
             "serve installs one handle into the slot"
         );
-        // The handle's eight arguments, and the two this row leaves out. `kick`
-        // is the sender that flips the circuits watch, which ends the dispatch
-        // task that answers the very call the stop runs for, and `save` cannot
-        // be shared because `LiveBackup` owns the writer's task handle; both
-        // seats are `None` here and docs/found/Q690.md records why. A `Some` in
-        // either seat, or a ninth argument, reddens this.
+        // The handle's eight arguments, and the one seat this row leaves empty.
+        // `kick` is the sender that flips the circuits watch, which ends the
+        // dispatch task that answers the very call the stop runs for, so the stop
+        // takes `Scene.Close`'s kick loop over the sessions when it is `None`;
+        // `save` is the process's writer through the queue-only seat, so a stop
+        // writes the batch `Backup(true)` collected and leaves the writer's task
+        // handle to the shutdown that ends and joins it. A watch sender in the
+        // `kick` seat, an owned writer in the `save` seat, or a ninth argument
+        // reddens this.
         assert!(
             squashed_driver.contains(concat!(
                 "stop_slot.install(Arc::new(",
                 "ferroan_region::region_stop::RegionStop::new(",
                 "config.id,config.name.clone(),terrain.clone(),simulation.clone(),",
-                "None,start_chat.clone(),None,",
+                "None,start_chat.clone(),",
+                "object_backup.as_ref().map(|live|BackupSink::Shared(live.sender())),",
                 "ferroan_region::region_stop::STOP_BOUND,)))"
             )),
             "the handle takes the region's id, name, frame, simulation and chat \
-             route with the stop bound, and leaves `kick` and `save` `None`"
+             route with the stop bound, no circuits watch, and the process's \
+             writer through the queue-only seat"
         );
     }
 

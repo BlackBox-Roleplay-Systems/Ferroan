@@ -35,14 +35,21 @@
 //! stop runs them in that order:
 //!
 //! 1. **agents** — `SimulationState::stop_accepting`, the admission the process
-//!    shutdown closes at `startup.rs` 1868; then the circuit watch flip (1869),
-//!    which is what makes every connected viewer's dispatch task send
-//!    `CircuitStop::Shutdown` (`circuit_dispatch.rs` 646 and 651): a reliable
-//!    `KickUser` carrying the pin's own text `The simulator is going down.`
-//!    (`crates/ferroan-client/src/circuit.rs` 2757–2770) and then
-//!    `DisableSimulator` (2749–2756), the two packets `Scene.Close`'s kick loop
+//!    shutdown closes at `startup.rs` 1868; then the viewers are told, and there
+//!    are two ways to tell them. A handle holding the circuits-watch sender
+//!    flips it (1869), which is what makes every connected viewer's dispatch task
+//!    send `CircuitStop::Shutdown` (`circuit_dispatch.rs` 657): a
+//!    reliable `KickUser` carrying the pin's own text `The simulator is going
+//!    down.` (`crates/ferroan-client/src/circuit.rs` 2863–2874) and then
+//!    `DisableSimulator` (2855–2862), the two packets `Scene.Close`'s kick loop
 //!    and `SendShutdownConnectionNotice` send (`Scene.cs` 1596 and 1598,
-//!    `LLClientView.cs` 698–714 and 6113–6116). Then the admissions the drive
+//!    `LLClientView.cs` 698–714 and 6113–6116). That flip ends the dispatch and
+//!    with it the process, so a runtime stop installs no watch and takes the
+//!    pin's own loop instead: `SimulationState::kick_every_circuit`,
+//!    `Scene.cs` 1584–1599's `ForEachScenePresence`, which puts the same two
+//!    packets down each session's own `cancel` channel and leaves the dispatch
+//!    taking logins, a root agent as `Shutdown` and a child as `DisableSimulator`
+//!    alone on the pin's `IsChildAgent` split. Then the admissions the drive
 //!    spawned are aborted and every staged close taken
 //!    (`startup.rs` 1930–1931), the Robust-side `CloseAgent` leg.
 //! 2. **listeners** — the region's chat route, `StartChat::close`
@@ -50,7 +57,11 @@
 //!    are not the region's; see "What this path leaves out".
 //! 3. **saves** — [`finish_object_backup`], the same call `startup.rs` 2051
 //!    makes, which is `Backup(true)` (`Scene.cs` 1616) and the pin's synchronous
-//!    persist of every dirty object.
+//!    persist of every dirty object. The batch it collects is written through the
+//!    seat in `Parts::save`: the process shutdown owns the writer, so it sends the
+//!    batch and the finish message and then joins it, while a runtime stop queues
+//!    on the writer the process still holds and leaves it alone — [`BackupSink`]
+//!    is the difference, and a stop with no seat at all writes nothing.
 //! 4. **the frame** — the scene release and the frame's told-to-stop inside that
 //!    same call, then [`TerrainFrame::stop`], the request the frame's own `Drop`
 //!    sends (`crates/ferroan-scene/src/frame.rs` 8279–8291). **The handle keeps
@@ -60,13 +71,12 @@
 //!    *joins* the thread — runs when the last handle goes, not inside the stop.
 //!    That is deliberate: joining is an unbounded wait, and this path bounds
 //!    its waits and arranges every crossing to leave the work owned ("The
-//!    bounds" below). The
-//!    pin does not free its scene
-//!    in `Close()` either, and it does not join its heartbeat thread:
-//!    `Scene.Close()` never names `m_heartbeatThread` (`Scene.cs` 455, written
-//!    only at 1685–1687) and the loop ends when `Update`'s condition sees
-//!    `m_shuttingDown` (`Scene.cs` 1752), so `Close()` returns while the thread
-//!    may still be inside one more frame. Who owns the handle's lifetime — and
+//!    bounds" below). The pin does not free its scene in `Close()` either, and
+//!    it does not join its heartbeat thread: `Scene.Close()` never names
+//!    `m_heartbeatThread` (`Scene.cs` 455, written only at 1685–1687) and the
+//!    loop ends when `Update`'s condition sees `m_shuttingDown` (`Scene.cs`
+//!    1752), so `Close()` returns while the thread may still be inside one more
+//!    frame. Who owns the handle's lifetime — and
 //!    with it the frame's — is Q690's, which stores the handle in the `StopSlot`
 //!    `remote_admin::AdminRegion` carries.
 //!
@@ -182,9 +192,9 @@
 //!   nothing: the drain task is spawned inside `stage_circuits` and awaited there
 //!   as a local (1838, 1873), as the drive workers' are, so no handle carries it
 //!   to a stop and a stop answers `Stopped` while the region's dispatch tasks are
-//!   still sending `CircuitStop::Shutdown` and finishing. Q690 leaves `kick`
-//!   `None`, since a sender here would end `stage_circuits`'s dispatch task and
-//!   with it the process, so a stop kicks no viewer.
+//!   still sending and finishing. Q690 installs no sender for it — one would end
+//!   `stage_circuits`'s task and with it the process — so the runtime stop tells
+//!   each circuit down over its own `cancel` instead.
 //! - **The heartbeat restart** `GetHealth` can trigger through `CheckHeartbeat`
 //!   (`Scene.cs` 6062 and 6134–6141) is not ported; see
 //!   [`ferroan_scene::frame_health`]'s module doc. Q692 owns a restart.
@@ -248,6 +258,50 @@ impl LiveBackup {
     }
 }
 
+/// Where a stop writes the batch `Backup(true)` collected.
+///
+/// The two seats differ in what the stop may do to the writer afterwards, and
+/// that difference is the reason the seat exists. The process shutdown owns the
+/// writer, so it ends the writer after the batch and joins it, and [`WriterGuard`]
+/// is what makes "joined or cancelled" a property of the type. A runtime stop
+/// must not do either: the writer is the process's, the shutdown still has to
+/// finish and join it, and a stop that sent the finish message would leave the
+/// shutdown's own send answering "not queued" on a channel its writer has closed.
+/// So a runtime stop takes the queue and leaves the writer alone.
+///
+/// Before this seat existed production installed [`RegionStop`] with no writer at
+/// all, and [`finish_object_backup`] collected the batch, committed it — which is
+/// what clears the scene's dirty bits — and then dropped it on the floor: every
+/// dirty object a close or a delete collected was gone from memory with nothing
+/// written. The pending land write went the same way only where the process's own
+/// backup channel was full: `Request::ForcedBackup` calls `flush_pending_land`
+/// before it takes the slot, and that puts the write on the channel outright, so
+/// a channel with room keeps it whatever this seat is.
+/// [docs/found/Q690.md](../../../docs/found/Q690.md) records the pin's own order
+/// (`Scene.cs` 1616's `Backup(true)` runs inside `Close`, and
+/// `OpenSimBase.RemoveRegion` 695–706 reaches the same `Close` after
+/// `DeleteAllSceneObjects`).
+pub enum BackupSink {
+    /// The writer this caller owns: its queue and its task, which the stop ends
+    /// and joins. The process shutdown's seat.
+    Owned(LiveBackup),
+    /// A clone of a writer somebody else owns and joins: the queue only. A
+    /// runtime stop's seat, and what [`BackupSink::sender`] hands a stop whose
+    /// writer the process still holds.
+    Shared(tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>),
+}
+
+impl BackupSink {
+    /// A clone of the writer's queue, whichever seat holds it.
+    #[must_use]
+    pub fn sender(&self) -> tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup> {
+        match self {
+            Self::Owned(live) => live.sender(),
+            Self::Shared(tx) => tx.clone(),
+        }
+    }
+}
+
 /// The backup writer's handle, owned for the length of the leg that joins it.
 ///
 /// [`finish_object_backup`] takes the [`LiveBackup`] out of `parts.save` before
@@ -283,10 +337,16 @@ impl Drop for WriterGuard {
     }
 }
 
-/// `Backup(true)` after the circuits have drained, then tell the writer to exit.
-/// The finish message is acknowledged before this drops the frame. The circuit's
-/// login callback can still hold that frame, so the writer must not wait for
-/// every sender to disappear.
+/// `Backup(true)` after the circuits have drained, and then the writer's last
+/// word when the caller owns it. The batch is acknowledged before this drops the
+/// frame. The circuit's login callback can still hold that frame, so the writer
+/// must not wait for every sender to disappear.
+///
+/// `backup` is the seat, borrowed and taken at the join leg and not before. An
+/// owned seat gets the batch, the finish message and the join; a shared one gets
+/// the batch alone, because the writer belongs to the process shutdown that joins
+/// it ([`BackupSink`]); `None` is a region whose store writes no backups, and the
+/// collected batch then has nowhere to go.
 ///
 /// `bound` is `None` for the process shutdown, which has always waited on every
 /// one of these without one, and [`STOP_BOUND`] for a runtime stop, whose caller
@@ -298,7 +358,7 @@ impl Drop for WriterGuard {
 /// taking), `save-finish` (either answer) and `save-join` (the writer's exit).
 pub async fn finish_object_backup(
     frame: Option<Arc<TerrainFrame>>,
-    backup: &mut Option<LiveBackup>,
+    backup: &mut Option<BackupSink>,
     simulation: &mut SimulationState,
     bound: Option<Duration>,
 ) -> Result<(), String> {
@@ -334,14 +394,40 @@ pub async fn finish_object_backup(
             }
         }
     }
-    if let Some(live) = backup.as_ref()
-        && let Err(error) = send_shutdown_backup(live, answer, bound).await
-    {
-        remember(&mut failure, error);
+    match backup.as_ref() {
+        Some(BackupSink::Owned(live)) => {
+            if let Err(error) = send_shutdown_backup(live, answer, bound).await {
+                remember(&mut failure, error);
+            }
+        }
+        Some(BackupSink::Shared(tx)) => {
+            if let Err(error) = send_collected_backup(tx, answer, bound).await {
+                remember(&mut failure, error);
+            }
+        }
+        // No writer, so nowhere to write: this is a store that does not write
+        // backups, which `start_object_backup` logs once and installs no writer
+        // for. The collected batch has nowhere to go and the frame has already
+        // committed it, so the loss is the store's own and not this path's.
+        None => {}
     }
     simulation.release_scene();
     drop(frame);
-    if let Some(LiveBackup { tx, task }) = backup.take() {
+    // The seat is taken here and here only, and only the owned one ends a
+    // writer. A shared one belongs to the process shutdown, which sends the
+    // finish message and joins it; a runtime stop queued the batch on it and has
+    // no business ending it.
+    //
+    // Taking it at the join rather than at the call is what keeps the writer
+    // owned across a stop that is abandoned inside the sends. Both sends are
+    // bounded and a runtime stop's caller is a request handler, so a disconnect
+    // drops this future between them; a seat moved in by value would go with it,
+    // and dropping a `JoinHandle` detaches the task behind it, leaving the region's
+    // object store held by a writer nothing can observe and no retry able to find.
+    // Borrowed, the seat stays in [`Parts::save`] until the one leg that owns the
+    // handle is about to start, so the retry the [`StopGuard`] release invites
+    // joins or aborts the writer the abandoned stop started.
+    if let Some(BackupSink::Owned(LiveBackup { tx, task })) = backup.take() {
         drop(tx);
         // The writer's exit is a wait like the other two: a task that never
         // returns would hold this caller past every bound the stop claims.
@@ -423,13 +509,13 @@ pub async fn send_shutdown_backup(
 ) -> Result<(), String> {
     let mut failure = None;
     if let Some(answer) = answer
-        && let Err(error) = send_backup(live, answer.batch, answer.land, false, bound).await
+        && let Err(error) = send_backup(&live.tx, answer.batch, answer.land, false, bound).await
     {
         tracing::error!("ferroan-region: shutdown backup failed: {error}");
         remember(&mut failure, error);
     }
     if let Err(error) = send_backup(
-        live,
+        &live.tx,
         ferroan_scene::BackupBatch::default(),
         None,
         true,
@@ -446,8 +532,11 @@ pub async fn send_shutdown_backup(
     }
 }
 
+/// One send on a writer's queue, with its answer awaited. Shared by both seats:
+/// the process shutdown's two sends go through [`send_shutdown_backup`], and a
+/// runtime stop's one send through [`send_collected_backup`].
 async fn send_backup(
-    live: &LiveBackup,
+    tx: &tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
     batch: ferroan_scene::BackupBatch,
     land: Option<ferroan_scene::StoredLand>,
     finish: bool,
@@ -463,20 +552,45 @@ async fn send_backup(
     // The writer's queue is bounded, so this send waits on a writer that has
     // stopped taking — the same stall the answer below waits on, and a stop that
     // bounded only the answer would hang here first (Q805's self-review).
-    match within(bound, live.tx.send(queued), "save-queue").await {
+    match within(bound, tx.send(queued), "save-queue").await {
         Some(Ok(())) => {}
         // INFALLIBLE: the sender errs only when the channel is closed, which is
         // the answer the original code gave the same case.
-        Some(Err(_closed)) => return Err("shutdown backup was not queued".to_owned()),
-        None => return Err("the shutdown backup was not queued in time".to_owned()),
+        Some(Err(_closed)) => return Err("the backup was not queued".to_owned()),
+        None => return Err("the backup was not queued in time".to_owned()),
     }
     match within(bound, done_rx, "save-finish").await {
-        Some(Ok(answered)) => answered.map_err(|_| "shutdown backup did not answer".to_owned()),
+        Some(Ok(answered)) => answered.map_err(|_| "the backup did not answer".to_owned()),
         // INFALLIBLE: the sender is dropped only when the writer task is gone,
         // which is the answer the original code gave the same case.
-        Some(Err(_recv)) => Err("shutdown backup did not answer".to_owned()),
-        None => Err("the shutdown backup did not finish in time".to_owned()),
+        Some(Err(_recv)) => Err("the backup did not answer".to_owned()),
+        None => Err("the backup did not finish in time".to_owned()),
     }
+}
+
+/// A runtime stop's one send: the batch `Backup(true)` collected, queued on a
+/// writer the process still owns, with **no** finish message after it.
+///
+/// The pin's `Close` ends at `Backup(true)` (`Scene.cs` 1616) — it never tells
+/// the store to exit, because the process is still up and the scene's own
+/// heartbeat backups continue until the shutdown. [`send_shutdown_backup`] sends
+/// the finish message because it runs on the shutdown's exit leg, which is the
+/// writer's last word; a stop that sent one here would leave the shutdown's own
+/// send answering "not queued" on a channel its writer had already closed. So
+/// the two differ in that second message and nothing else.
+///
+/// An uncollected batch is `Ok`: there is nothing to write, and the frame has
+/// already committed what it collected — that is [`finish_object_backup`]'s own
+/// order, and the reason a `None` answer is not a failure here.
+async fn send_collected_backup(
+    tx: &tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
+    answer: Option<ferroan_scene::ForcedBackupAnswer>,
+    bound: Option<Duration>,
+) -> Result<(), String> {
+    let Some(answer) = answer else {
+        return Ok(());
+    };
+    send_backup(tx, answer.batch, answer.land, false, bound).await
 }
 
 /// Await `future` under `bound`, or report the step that ran past it and answer
@@ -530,8 +644,13 @@ struct Parts {
     frame: Option<Arc<TerrainFrame>>,
     simulation: Mutex<SimulationState>,
     /// The circuit dispatch's stop watch, the sender `stage_circuits` creates
-    /// (`startup.rs` 1835) and flips at 1869. `None` for a region whose dispatch
-    /// was never spawned, which is what a frame built without one has.
+    /// (`startup.rs` 1835) and flips at 1869. Flipping it ends the dispatch and
+    /// with it the process, so a runtime stop that has to answer its caller
+    /// installs no watch and [`RegionStop::stop`] takes the other way:
+    /// [`SimulationState::kick_every_circuit`], the pin's own loop over the
+    /// sessions. `None` therefore means "kick the viewers one circuit at a time"
+    /// rather than "kick nobody", and the only region that skips the leg
+    /// altogether is one with no sessions to kick.
     kick: Option<watch::Sender<bool>>,
     /// The task this region's staged-close leg spawned, kept here so the decided
     /// closes it owns outlive the wait for them.
@@ -580,7 +699,18 @@ struct Parts {
     /// around this slot could not end the task even if ending it were right;
     /// [`WriterGuard`]'s own doc says why it is not.
     chat_join: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    save: Mutex<Option<LiveBackup>>,
+    /// The writer this region's stop writes through, and the only seat of it.
+    /// [`finish_object_backup`] takes it at the join leg and not before, so a stop
+    /// abandoned inside the sends leaves the writer here for the retry to join or
+    /// abort, and one that reaches the join leaves the slot empty for good.
+    ///
+    /// Two kinds, and the difference is what the stop may do to the writer after
+    /// the batch — see [`BackupSink`]. The process shutdown installs an owned
+    /// writer and ends it; a runtime stop installs a shared queue and leaves the
+    /// writer to the shutdown. Production's `serve` installs the shared seat,
+    /// cloned from the [`LiveBackup`] `main.rs` built for this region's object
+    /// store, which is the same writer the process shutdown owns.
+    save: Mutex<Option<BackupSink>>,
 }
 
 /// The guard [`RegionStop::stop`] takes, held for the length of one call.
@@ -618,9 +748,9 @@ struct Parts {
 ///
 /// One leg is not idempotent when it is cut short, and it is recorded here
 /// rather than left to the next reader. The save: a stop abandoned after
-/// [`finish_object_backup`] took the writer has already handed both batches to
-/// it, so the retry finds no writer and skips the leg rather than writing a
-/// second copy. The staged closes were a second such leg and are not one now:
+/// [`finish_object_backup`] took the seat has already handed that writer the
+/// collected batch, so a retry finds no seat and skips the leg rather than
+/// writing a second copy. The staged closes were a second such leg and are not one now:
 /// `child_drive::close_staged_closes` drains the book before it sends anything
 /// (`crates/ferroan-region/src/child_drive.rs` over `children.rs` 417–436), so a
 /// leg awaited inline lost the closes not yet sent when its wait was cut short,
@@ -688,7 +818,7 @@ impl RegionStop {
         simulation: SimulationState,
         kick: Option<watch::Sender<bool>>,
         chat: Option<Arc<std::sync::Mutex<StartChat>>>,
-        save: Option<LiveBackup>,
+        save: Option<BackupSink>,
         bound: Duration,
     ) -> Self {
         Self {
@@ -770,11 +900,25 @@ impl RegionStop {
         // the end needs the state mutably.
         let mut simulation = self.parts.simulation.lock().await;
         let mut save = self.parts.save.lock().await;
-        // 1. agents. The admission closes and the watch flips, in the order
-        // `stage_circuits` runs them (startup.rs 1868–1869).
+        // 1. agents. The admission closes, and then the viewers are told. Two
+        // ways to tell them and `kick` decides which runs: the circuits watch,
+        // which ends `stage_circuits` and with it the process
+        // (startup.rs 1868–1869), or `Scene.Close`'s own kick loop over the
+        // sessions (`Scene.cs` 1584–1599), which leaves the dispatch taking
+        // logins so the listener can still write the reply to the call that
+        // asked for this stop. A runtime stop has no watch to flip — flipping one
+        // would abort the remote-admin task before that reply went out — so it
+        // takes the second way and the pin's loop is the one that runs.
         simulation.stop_accepting();
         if let Some(kick) = &self.parts.kick {
             let _ = kick.send(true);
+        } else {
+            let told = simulation.kick_every_circuit();
+            if told > 0 {
+                tracing::info!(
+                    "ferroan-region: the simulator is going down; {told} circuit(s) were told"
+                );
+            }
         }
         // The admissions the drive spawned outlive the drive task, so they are
         // aborted and their staged closes taken (startup.rs 1930–1931).
@@ -914,7 +1058,7 @@ mod tests {
     use crate::simulation::SimulationState;
     use crate::simulation_client::RegionEnd;
 
-    use super::{LiveBackup, RegionStop, STOP_BOUND, StopAnswer};
+    use super::{BackupSink, LiveBackup, RegionStop, STOP_BOUND, StopAnswer};
 
     /// A region config built the way `main.rs`'s shutdown-save test builds one:
     /// the ini shape [`RegionConfig::from_configs`] reads, with a listener port
@@ -1204,7 +1348,7 @@ mod tests {
             simulation(),
             None,
             None,
-            Some(backup),
+            Some(BackupSink::Owned(backup)),
             bound,
         );
         let _serial = BOUND_LOCK.lock().await;
@@ -1310,7 +1454,7 @@ mod tests {
             simulation(),
             None,
             None,
-            Some(backup),
+            Some(BackupSink::Owned(backup)),
             bound,
         );
         let _serial = BOUND_LOCK.lock().await;
@@ -1412,7 +1556,7 @@ mod tests {
             simulation(),
             None,
             None,
-            Some(backup),
+            Some(BackupSink::Owned(backup)),
             bound,
         );
         let _serial = BOUND_LOCK.lock().await;
@@ -1482,7 +1626,7 @@ mod tests {
             simulation(),
             None,
             None,
-            Some(backup),
+            Some(BackupSink::Owned(backup)),
             bound,
         );
         let _serial = BOUND_LOCK.lock().await;
@@ -2026,5 +2170,80 @@ mod tests {
 
         let answered = super::within(None, std::future::ready(7), "test-step").await;
         assert_eq!(answered, Some(7), "an absent bound must wait and answer");
+    }
+
+    /// The runtime stop's seat is the process's writer and not its own, so the
+    /// stop queues the batch `Backup(true)` collected and has no word in ending
+    /// that writer. `Scene.Close` ends at `Backup(true)` (`Scene.cs` 1616): the
+    /// process is still up and the scene's own heartbeat backups run until the
+    /// shutdown, so a finish message here would close the queue the shutdown's
+    /// own send is waiting on.
+    ///
+    /// No writer task runs. What is under test is what the stop puts on the
+    /// queue and what it leaves for the shutdown, and the queue itself is the
+    /// witness: one job, `finish` clear, and nothing behind it once the stop has
+    /// answered — a second send would already be on the queue by then, since it
+    /// runs inside `finish_object_backup` and not after it.
+    #[tokio::test]
+    async fn a_runtime_stop_queues_its_batch_and_leaves_the_writer_to_the_process() {
+        let region = frame();
+        assert!(ticking(&region).await, "the frame never started");
+
+        // The process's queue, and the sender the process shutdown holds.
+        let (tx, mut rx) = mpsc::channel::<ferroan_scene::QueuedBackup>(4);
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Shared Writer Region",
+            Some(Arc::clone(&region)),
+            simulation(),
+            None,
+            None,
+            Some(BackupSink::Shared(tx.clone())),
+            STOP_BOUND,
+        );
+        let running = tokio::spawn(async move { stop.stop().await });
+
+        // The one job, answered the way `run_backup_writer` answers it so the
+        // stop's own wait ends.
+        let job = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .expect("the collected batch never reached the writer's queue")
+            .expect("the queue closed before the batch arrived");
+        if let Some(done) = job.done {
+            let _ = done.send(Ok(()));
+        }
+        let answer = tokio::time::timeout(Duration::from_secs(30), running)
+            .await
+            .expect("the stop hung after its batch was queued")
+            .expect("the stop's task panicked");
+        assert_eq!(answer, StopAnswer::Stopped);
+        assert!(
+            door_closed(&region).await,
+            "the stop did not reach the frame"
+        );
+        assert!(
+            !job.finish,
+            "a runtime stop sent the process's writer its finish message"
+        );
+        match rx.try_recv() {
+            Err(mpsc::error::TryRecvError::Empty) => {}
+            Err(other) => panic!("the queue refused the check: {other:?}"),
+            Ok(_) => panic!("a runtime stop queued a second job on the process's writer"),
+        }
+
+        // The shutdown's seat is still live, so the message that ends the writer
+        // is still accepted — which is what leaving the store running buys.
+        let queued = tx
+            .send(ferroan_scene::QueuedBackup {
+                batch: ferroan_scene::BackupBatch::default(),
+                land: None,
+                done: None,
+                finish: true,
+            })
+            .await;
+        assert!(
+            queued.is_ok(),
+            "the runtime stop closed the process's backup queue"
+        );
     }
 }
