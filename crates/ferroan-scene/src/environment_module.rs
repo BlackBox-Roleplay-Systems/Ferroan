@@ -861,22 +861,22 @@ mod tests {
     /// A scoped subscriber that discards everything, installed first by every
     /// test that calls port code carrying a logging callsite.
     ///
-    /// `tracing` caches each callsite's first `Interest` answer for the life
-    /// of the process. A first fire on a thread with no scoped default caches
-    /// `Interest::never()`: the `JustOne` rebuilder resolves through
-    /// `get_default`, which answers `Dispatch::none()` on such a thread, and
-    /// `NoSubscriber` answers `never()`. A `never()` callsite then skips
-    /// `Event::dispatch` entirely until some later `Dispatch::new` rebuilds
-    /// it, so the pin replay — which captures the same callsites under scoped
-    /// subscribers and asserts their lines — can lose an event to a parallel
-    /// unit test's unguarded fire; that race dropped the WindLight migration
-    /// line intermittently under load. A real subscriber here makes the
-    /// test's own fires register as `always()` instead.
+    /// The race this used to guard against is fixed once, in
+    /// `ferroan_testkit::log_capture` (Q817): `tracing` cached a callsite's
+    /// first `Interest` answer from whichever thread registered it, so a first
+    /// fire on a thread holding no scoped default cached `Interest::never()`
+    /// and the pin replay — which captures the same callsites under scoped
+    /// subscribers and asserts their lines — lost an event to a parallel unit
+    /// test's unguarded fire. That dropped the WindLight migration line
+    /// intermittently under load. This guard is the scoped discard that stood
+    /// in front of the race; what it costs now is the formatting of these
+    /// tests' own lines, which no assertion reads.
     fn sink_guard() -> tracing::dispatcher::DefaultGuard {
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(std::io::sink)
-            .finish();
-        tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber))
+        ferroan_testkit::log_capture::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::sink)
+                .finish(),
+        )
     }
 
     /// The cap gate (76-92): an absent section, a value other than
@@ -1824,7 +1824,7 @@ mod pin_replay {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        tracing::subscriber::with_default(subscriber, body);
+        ferroan_testkit::log_capture::with_default(subscriber, body);
         collected(&lines)
     }
 
@@ -1837,8 +1837,7 @@ mod pin_replay {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let guard = tracing::dispatcher::set_default(&dispatch);
+        let guard = ferroan_testkit::log_capture::set_default(subscriber);
         let output = body.await;
         drop(guard);
         (output, collected(&lines))
