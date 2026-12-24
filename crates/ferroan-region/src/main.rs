@@ -2270,6 +2270,15 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
+                // The frame built the `ScriptQuestion` whole from the script's
+                // `llRequestPermissions` (Q809): the task and item ids, the
+                // root part's name and owner, the requested mask and the
+                // script's experience id. Like the control packet above it
+                // carries no `AgentData`, so there is no session for the
+                // circuit to stamp.
+                ferroan_scene::AvatarPacket::ScriptQuestion(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptQuestion(packet));
+                }
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
                 // override are the circuit's, as they are for `RegionInfo`
