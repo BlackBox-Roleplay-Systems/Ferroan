@@ -75,7 +75,7 @@
 //! * The five-minute `dnscache` behind `RegionURI.ResolveDNS` (`Util.cs` 1779)
 //!   is not ported; [`super::region_uri`] bounds each lookup instead.
 //!
-//! `TryUnlinkRegion` (418–447), `RemoveHyperlinkRegion` (502–505) and the
+//! `TryUnlinkRegion` (418–445), `RemoveHyperlinkRegion` (502–505) and the
 //! console commands (516–794) are Q37a2b's.
 
 use std::sync::Arc;
@@ -126,7 +126,7 @@ pub enum LinkError {
     Remote(#[from] ConnectorError),
 }
 
-/// The constructor's four `[GridService]` keys (78–95), read by
+/// The constructor's four `[GridService]` keys (71–95), read by
 /// [`HypergridLinker::open`].
 #[derive(Clone, Debug)]
 pub struct LinkerSettings {
@@ -159,7 +159,7 @@ pub struct HypergridLinker<D: RegionStore + ?Sized> {
     sender: Arc<dyn GatekeeperSender>,
     grid_info: GridInfo,
     settings: LinkerSettings,
-    /// `lock (this)` (277), held across the gatekeeper call by
+    /// `lock (this)` (283), held across the gatekeeper call by
     /// [`HypergridLinker::try_create_link`]. The `RegionURI` form (163) is
     /// called without it at the pin and is called without it here.
     lock: Mutex<()>,
@@ -167,7 +167,7 @@ pub struct HypergridLinker<D: RegionStore + ?Sized> {
 
 impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     /// `new HypergridLinker(config, gridService, db)` (65–131), the link half
-    /// of it: the gate at 65–72, the four keys at 78–95, the `GridInfo` and its
+    /// of it: the gate at 65–72, the four keys at 71–95, the `GridInfo` and its
     /// throw at 93–95, and the connector at 99. The console registrations
     /// (116–131) are Q37a2b's.
     ///
@@ -228,7 +228,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     }
 
     /// The constructor over the config, for the caller that has nothing else to
-    /// read: the four keys at 78–95 and the gate at 65–72.
+    /// read: the four keys at 71–95 and the gate at 65–72.
     pub fn open(
         config: &Config,
         store: Arc<D>,
@@ -254,7 +254,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         )
     }
 
-    /// `m_ScopeID` (85–87). Part one reads it nowhere: `TryUnlinkRegion` (428)
+    /// `m_ScopeID` (85–87). Part one reads it nowhere: `TryUnlinkRegion` (423 and 431)
     /// and the auto-mapping statics (50–52) do, and they are Q37a2b's.
     pub fn scope_id(&self) -> Uuid {
         self.settings.scope_id
@@ -279,7 +279,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     /// first arm (163–167) always: no asset service is loaded, so the tile is
     /// not retrieved and the placeholder is what a linked region carries.
     pub fn get_map_image(&self, region_id: Uuid, image_url: &str) -> Uuid {
-        // 176–178: the debug line the pin writes before it decides.
+        // 177–178: the debug line the pin writes before it decides.
         tracing::debug!(
             "[GATEKEEPER SERVICE CONNECTOR]: Map image at {image_url}, cached at {}",
             self.map_tile_path(region_id)
@@ -287,7 +287,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         map_image()
     }
 
-    /// `Path.Combine(storagePath, name + ".jpg")` (177), for the log line above
+    /// `Path.Combine(storagePath, name + ".jpg")` (176), for the log line above
     /// and nothing else.
     fn map_tile_path(&self, region_id: Uuid) -> String {
         if self.settings.map_tile_directory.is_empty() {
@@ -296,7 +296,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         format!("{}/{region_id}.jpg", self.settings.map_tile_directory)
     }
 
-    /// `LinkRegion(UUID scopeID, RegionURI rurl)` (145–161): the map search's
+    /// `LinkRegion(UUID scopeID, RegionURI rurl)` (145–160): the map search's
     /// entry. An invalid URI and a local grid both answer null, and the
     /// coordinate is drawn rather than given.
     pub async fn link_region(
@@ -320,7 +320,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         self.create_link_uri(scope, xloc, 0, uri, Uuid::nil()).await
     }
 
-    /// `LinkRegion(UUID scopeID, string regionDescriptor)` (138–142), the form
+    /// `LinkRegion(UUID scopeID, string regionDescriptor)` (138–143), the form
     /// with no caller in the pin's tree: it draws a coordinate and hands the
     /// descriptor to [`HypergridLinker::link_region_coords`].
     ///
@@ -344,20 +344,20 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     }
 
     /// `TryLinkRegionToCoords(UUID, string, int, int, UUID, out string)`
-    /// (253–271), the member `IGridService.cs` 130 declares.
+    /// (253–274), the member `IGridService.cs` 130 declares.
     ///
     /// Nothing at the pin reaches it. The comment over the private overload at
     /// 242 calls it "From the command line link-region (obsolete) and the map",
-    /// but `RunLinkRegionCommand` (562–578) calls `TryCreateLink` (276–283)
+    /// but `RunLinkRegionCommand` (562–578) calls `TryCreateLink` (281–287)
     /// directly and never splits a descriptor, and `GridService.GetRegionByURI`
-    /// (584) calls `LinkRegion(UUID, RegionURI)` (145–161); the one caller in
-    /// the tree is `LinkRegion(UUID, string)` (138–142), which nothing calls.
+    /// (584) calls `LinkRegion(UUID, RegionURI)` (145–160); the one caller in
+    /// the tree is `LinkRegion(UUID, string)` (138–143), which nothing calls.
     /// It is ported because the row names it, and because its `out reason` is
     /// the one public reading of the shared tail's reason. The console command's
     /// own entry, `TryCreateLink` under the lock, is Q37a2b's.
     ///
     /// [`build_hg_region_uri`] splits the descriptor into the address and the
-    /// name, and 266 then overwrites the *answered* region's name with the
+    /// name, and 269 then overwrites the *answered* region's name with the
     /// address and the name joined and no separator. The stored row keeps the
     /// reply's `external_name`, which the remote gatekeeper built as its own
     /// URI with its slash, a space and the name (`GatekeeperService.cs` 240),
@@ -374,7 +374,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     ) -> Result<(Option<GridRegion>, String), LinkError> {
         let mut reason = String::new();
         let Some((server_uri, region_name)) = build_hg_region_uri(descriptor) else {
-            // 259–262.
+            // 261–265.
             reason = "Wrong URI format for link-region".to_owned();
             return Ok((None, reason));
         };
@@ -392,15 +392,15 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
             )
             .await?;
         if let Some(region) = linked.as_mut() {
-            // 266: `regInfo.RegionName = serverURI + regionName`.
+            // 269: `regInfo.RegionName = serverURI + regionName`.
             region.region_name = Some(format!("{server_uri}{region_name}"));
         }
         Ok((linked, reason))
     }
 
-    /// `TryCreateLink(...)` (276–283): the `lock (this)` around the string form
+    /// `TryCreateLink(...)` (281–287): the `lock (this)` around the string form
     /// of `TryCreateLinkImpl`. The lock is what stops two links from passing the
-    /// free-coordinate check at 337–347 for the same coordinate.
+    /// free-coordinate check at 335–343 for the same coordinate.
     #[allow(clippy::too_many_arguments)]
     async fn try_create_link(
         &self,
@@ -430,7 +430,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     }
 
     /// `TryCreateLinkImpl(UUID, int, int, RegionURI, UUID, out GridRegion)`
-    /// (163–241): the row is filled from the URI, then the shared tail.
+    /// (163–240): the row is filled from the URI, then the shared tail.
     ///
     /// This form has no `out reason`; every refusal here is a log line and a
     /// null, which is why `finish_link` takes a reason it cannot answer with.
@@ -449,7 +449,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
             world_to_region_loc(xloc),
             world_to_region_loc(yloc)
         );
-        // 172–180: the free-coordinate check, before the row is built.
+        // 169–178: the free-coordinate check, before the row is built.
         if self.occupied(scope, xloc, yloc).await?.is_some() {
             tracing::warn!(
                 "[HYPERGRID LINKER]: Coordinates <{}, {}> are already occupied",
@@ -473,7 +473,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         region.internal_end_point_port = Some(0);
 
         let mut reason = String::new();
-        // 201: the call. `None` on a zero id, as 205–209 answers.
+        // 201: the call. `None` on a zero id, as 204–208 answers.
         let linked = self.finish_link(scope, region, &mut reason, None).await?;
         if linked.is_none() {
             tracing::warn!("[HYPERGRID LINKER]: Unable to link region: {reason}");
@@ -546,15 +546,15 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         region.scope_id = scope;
         region.estate_owner = owner;
 
-        // 328–334: the same-grid refusal, before the coordinate is taken. This
-        // check is the string form's own; the `RegionURI` form made it at 149.
+        // 327–332: the same-grid refusal, before the coordinate is taken. This
+        // check is the string form's own; the `RegionURI` form made it at 150.
         let server = region.server_uri.clone().unwrap_or_default();
         if self.is_local_grid(&server) {
             tracing::info!("[HYPERGRID LINKER]: Cannot hyperlink to regions on the same grid");
             *reason = "Cannot hyperlink to regions on the same grid".to_owned();
             return Ok(None);
         }
-        // 337–347: the free-coordinate check, after the row this time.
+        // 335–343: the free-coordinate check, after the row this time.
         if let Some(occupied) = self
             .occupied(scope, region.region_loc_x, region.region_loc_y)
             .await?
@@ -570,7 +570,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
             *reason = "Coordinates are already in use".to_owned();
             return Ok(None);
         }
-        // 350–359: `new IPEndPoint(IPAddress.Parse("0.0.0.0"), 0)` inside a
+        // 345–354: `new IPEndPoint(IPAddress.Parse("0.0.0.0"), 0)` inside a
         // `try` whose `catch` answers `"Internal error"`. Neither literal
         // throws, so the arm is unreachable and the port stands at zero.
         region.internal_end_point_port = Some(0);
@@ -584,7 +584,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         .await
     }
 
-    /// The tail both `TryCreateLinkImpl` bodies share (199–241 and 361–416):
+    /// The tail both `TryCreateLinkImpl` bodies share (199–240 and 361–416):
     /// the gatekeeper call, the zero-id refusal, the row already stored under
     /// the id the reply named, and then the name, the map tile, the secret and
     /// the stored hyperlink row.
@@ -610,22 +610,22 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         )
         .await?;
         // The seven outs as they stand when the call answered, whose two size
-        // defaults are `Constants.RegionSize` (200–201, 361–362).
+        // defaults are `Constants.RegionSize` (199–200, 361–362).
         let link: RemoteLink = report.link;
         if !report.linked {
-            // 203 and 365: the connector already wrote its reason in.
+            // 202 and 364: the connector already wrote its reason in.
             reason.clone_from(&link.reason);
             return Ok(None);
         }
         if link.region_id.is_nil() {
-            // 205–209 and 367–371.
+            // 204–208 and 366–371.
             if let Some(text) = zero_id {
                 *reason = text.to_owned();
             }
             return Ok(None);
         }
 
-        // 211–219 and 373–381: a row already stored under that id wins, and the
+        // 210–217 and 373–380: a row already stored under that id wins, and the
         // row this call built is discarded. The guard ends with its block:
         // [`GridRegion::from_row`] locks the same row's fields again and a
         // `MutexGuard` is not reentrant.
@@ -645,7 +645,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         region.region_id = link.region_id;
         region.region_size_x = link.size_x;
         region.region_size_y = link.size_y;
-        // 227–231 and 393–397: the external name when the reply carried one,
+        // 223–226 and 399–402: the external name when the reply carried one,
         // and the address itself when it did not.
         region.region_name = if link.external_name.is_empty() {
             Some(region.server_uri.clone().unwrap_or_default())
@@ -657,11 +657,11 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
             region.region_name.as_deref().unwrap_or(""),
             link.handle
         );
-        // 234 and 400: the map tile.
+        // 231 and 407: the map tile.
         region.terrain_image = self.get_map_image(link.region_id, &link.image_url);
-        // 237 and 403: the origin's coordinates, stored in the secret.
+        // 234 and 410: the origin's coordinates, stored in the secret.
         region.region_secret = Some(link.handle.to_string());
-        // 240 and 406: the hyperlink row.
+        // 236 and 412: the hyperlink row.
         self.add_hyperlink_region(&region).await?;
         tracing::info!(
             "[HYPERGRID LINKER]: Successfully linked to region {} at <{}, {}> with image {}",
@@ -688,7 +688,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     /// `AddHyperlinkRegion(GridRegion, ulong)` (493–500):
     /// `RegionInfo2RegionData` (`GridService.cs` 745–758) with the flags cell
     /// overwritten, then `Store`. The handle the pin takes as its second
-    /// argument is the one already written into `region_secret` at 403, so the
+    /// argument is the one already written into `region_secret` at 410, so the
     /// row carries it and this does not take it twice.
     async fn add_hyperlink_region(&self, region: &GridRegion) -> Result<(), LinkError> {
         let mut data = region_fields(region)?;
@@ -724,7 +724,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
 /// `Random.Shared.Next(0, short.MaxValue) << 8` (141, 156): a drawn coordinate
 /// on the region grid. `Next`'s upper bound is exclusive, so the draw is
 /// `[0, 32766]` and the shift cannot leave `i32`. The pin's two `sizeX`/`sizeY`
-/// out defaults (200–201, 361–362) read the same `Constants.RegionSize` the
+/// out defaults (199–200, 361–362) read the same `Constants.RegionSize` the
 /// connector's [`RemoteLink::defaults`] already carry, so nothing here restates
 /// it.
 fn map_xloc(draw: i32) -> i32 {
