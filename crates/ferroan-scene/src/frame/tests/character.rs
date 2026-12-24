@@ -1755,6 +1755,65 @@ fn the_plane_of_a_slope_is_tilted_and_its_w_is_the_projection() {
     );
 }
 
+/// The full block's head, on a plane a real worker answered.
+/// `CreateAvatarUpdateBlock` writes `data.CollisionPlane` into the first sixteen
+/// bytes of the 76-byte block (`LLClientView.cs` 7429 at Pin10) with no zero
+/// substitution, and the terse builder tests for zero and puts `Vector4.UnitW` in
+/// its place instead (7300-7304). [`Scene::full_of`] is the scene half of that
+/// block, and the plane tests above read [`crate::frame::terse_of`], the other
+/// builder; this reads this one on the same frame and the same answered plane, so
+/// a builder that wrote the constant or a zero of its own reddens here and not
+/// only in the terse half.
+///
+/// The bytes belong to the client, which writes `LiveAvatar.collision_plane` at
+/// `blob[0..16]` (`AvatarWire::live_update`, pinned by
+/// `a_live_update_writes_the_presence_values`), and the region copies the field
+/// across in `SceneFeed::take_avatar_packets`. What only this test can witness is
+/// the half the presence owns: that the plane the dispatch answered is the one the
+/// block leads with.
+///
+/// The seated read is not a second plane to answer. The pin's
+/// `PhysicsCollisionUpdate` returns early for a child agent, and a sit that removes
+/// the seat puts the plane back, so a seated presence carries the constant — which
+/// `the_seat_going_puts_the_plane_back` and the sit tests witness — and the
+/// standing read below is the only branch a character answers.
+#[test]
+fn the_full_block_leads_with_the_plane_the_worker_answered() {
+    const TERRAIN: f32 = 25.0;
+    const FRAMES: u32 = 20;
+
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0005, TERRAIN);
+    let _viewer = super::open_stored_viewer(&mut scene, agent);
+
+    let mut last = crate::terse::UNIT_W;
+    for frame in 0..FRAMES {
+        last = plane_frame(&physics, &mut scene, &mut map, agent, frame).0;
+    }
+    assert_ne!(
+        last,
+        crate::terse::UNIT_W,
+        "the avatar never landed on the terrain, so there is no plane for the \
+         block to lead with"
+    );
+
+    let full = scene.full_of(agent).expect("the viewer is attached");
+    assert_eq!(
+        full.collision_plane, last,
+        "the full block did not lead with the plane the presence holds: {:?}",
+        full.collision_plane
+    );
+    assert_ne!(
+        full.collision_plane,
+        crate::terse::UNIT_W,
+        "and it led with the constant instead"
+    );
+    // The standing read, which is the branch above: the world position and no
+    // parent. Read here so a builder that took the seated read's offset for a
+    // standing avatar cannot pass on the plane alone.
+    assert_eq!(full.position, scene.presences[&agent].pose.position);
+    assert_eq!(full.parent, 0);
+}
+
 /// With the switch off nothing changes: the stand-in owns the pose, posts through
 /// the door it uses today, is answered no plane, and keeps the constant
 /// `ScenePresence.cs` 311 gives it.
@@ -1769,6 +1828,7 @@ fn the_plane_of_a_slope_is_tilted_and_its_w_is_the_projection() {
 fn the_stand_in_keeps_its_constant_plane_with_the_switch_off() {
     let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0003, 25.0);
     scene.pose_owner = PoseOwner::StandIn;
+    let _viewer = super::open_stored_viewer(&mut scene, agent);
     assert!(
         scene.presences[&agent].body.steps(),
         "the presence is a walker the stand-in owns, so the switch is the only \
@@ -1799,6 +1859,16 @@ fn the_stand_in_keeps_its_constant_plane_with_the_switch_off() {
         terse.collision_plane,
         crate::terse::UNIT_W,
         "and the terse block carried it"
+    );
+    // And the other builder. `CreateAvatarUpdateBlock` writes the plane at the
+    // head of the 76-byte block and substitutes nothing (`LLClientView.cs` 7429),
+    // so the stand-in's full block leads with the same constant and not with the
+    // zeros of a plane nobody wrote.
+    let full = scene.full_of(agent).expect("the viewer is attached");
+    assert_eq!(
+        full.collision_plane,
+        crate::terse::UNIT_W,
+        "and the full block carried it"
     );
 }
 
