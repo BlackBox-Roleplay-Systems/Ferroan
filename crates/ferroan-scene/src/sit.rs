@@ -26,10 +26,10 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //     (FindNextAvailableSitTarget 3438-3481, SendSitResponse 3483-3565
-//      including the engine seat height 3500-3501 and 3516, the zero-height
-//      default of AddToPhysicalScene 5540-5542, HandleAgentSit's
-//      explicit-target seat pose 3817-3919, the seated AbsolutePosition
-//      getter 786-822, SIT_TARGET_ADJUSTMENT 181 and
+//      including the engine seat height 3500-3501 and 3516, StandUp's stand
+//      pose 3358-3414, the zero-height default of AddToPhysicalScene
+//      5540-5542, HandleAgentSit's explicit-target seat pose 3817-3919, the
+//      seated AbsolutePosition getter 786-822, SIT_TARGET_ADJUSTMENT 181 and
 //      ScriptedSitOnlyRefusesManualSit 3636-3647)
 //   Source/OpenSim.Framework/AvatarAppearance.cs
 //     (SetSize 488-514 with AVBOXAJUST 44 and AVBOXMINZ 48: the avatar box
@@ -67,6 +67,11 @@
 //!   (3500-3501): half the Z of the avatar box the factory gives the physics
 //!   actor, computed here from the stored appearance height because the
 //!   stand-in avatar carries no physics actor.
+//! - [`stand_pose`] is `StandUp`'s pose (3358-3414): the position and rotation
+//!   a stand leaves the presence with, off the seat's group-relative position
+//!   or the sit target's world position. Q199b moved it out of the frame's
+//!   NPC stand route so all three of Ferroan's stand routes run this one
+//!   computation, and the stand a viewer asks for now has a pose at all.
 //!
 //! The engine branch's Jolt `SitAvatar` dispatch has no Ferroan host: it is
 //! reserved for P3.78 and P3.79 (Q173 reserved it in `sit_ray.rs` 76-81), so
@@ -371,16 +376,41 @@ const AVATAR_BOX_ADJUST: f32 = 0.2;
 /// `AvatarAppearance.AVBOXMINZ` (48): the box Z floors at 1.2 (511-512).
 const AVATAR_BOX_MIN_Z: f32 = 1.2;
 
+/// `ScenePresence.AddToPhysicalScene`'s zero default (5540-5542), applied once:
+/// a stored `Appearance.AvatarHeight` of exactly zero becomes 1.9 before the
+/// actor is made, and Ferroan's stand-in avatar carries no actor to take it for
+/// it. The pin's test is `== 0` and not `<= 0`, so a negative height is not
+/// substituted and reaches 3408's `> 0` as itself; a non-finite one is not
+/// substituted either, and D210 records the pin carrying it through.
+///
+/// Every consumer of the inbound height reads it through here, or through
+/// [`seated_avatar_height`] which adds D210's non-finite divergence on top: the
+/// engine seat (3500-3501), the explicit target's lift (3895) and, since Q199b,
+/// the stand's appearance-height arm (3408-3409). D210's own words are that the
+/// guard covers the consumers of that height and not one of them; a consumer
+/// left off reads one avatar's height two ways, and Q199b's self-review found
+/// exactly that at the stand.
+pub(crate) fn arrival_avatar_height(avatar_height: f32) -> f32 {
+    if avatar_height == 0.0 {
+        DEFAULT_AVATAR_HEIGHT
+    } else {
+        avatar_height
+    }
+}
+
 /// The inbound appearance height both seat consumers read, with the pin's own
 /// default and D210's divergence applied once, so the engine seat and the
 /// explicit target's lift cannot disagree about a malformed float.
 ///
-/// A zero height takes the 1.9 default because the pin takes it:
-/// `ScenePresence.AddToPhysicalScene` sets a zero stored `Appearance.AvatarHeight`
-/// to 1.9 (5540-5542) before the actor is made, and Ferroan's stand-in avatar
-/// carries no actor to take it for it. A height that is not finite also takes
-/// it, where the pin would carry a NaN into the position because both clamp
-/// comparisons at 499-503 are false for NaN (D210).
+/// A zero height takes the 1.9 default because the pin takes it, through
+/// [`arrival_avatar_height`]: `ScenePresence.AddToPhysicalScene` sets a zero
+/// stored `Appearance.AvatarHeight` to 1.9 (5540-5542) before the actor is made,
+/// and Ferroan's stand-in avatar carries no actor to take it for it. A height
+/// that is not finite also takes it, where the pin would carry a NaN into the
+/// position because both clamp comparisons at 499-503 are false for NaN (D210).
+/// That second half is this pair's own and not the pin's, so the stand's 3408
+/// does not take it: `> 0` is false for a non-finite height there as well, and
+/// 3411's 0.9 is the pin's own answer for it.
 ///
 /// The same value reaches both seats: the engine branch through
 /// `PhysicsActor.Size.Z * 0.5` (3500-3501) and the explicit target's through
@@ -388,11 +418,10 @@ const AVATAR_BOX_MIN_Z: f32 = 1.2;
 /// other left a non-finite height seating an explicit-target sit at a NaN
 /// position, which is the propagation D210 records the guard as preventing.
 fn seated_avatar_height(avatar_height: f32) -> f32 {
-    if avatar_height == 0.0 || !avatar_height.is_finite() {
-        DEFAULT_AVATAR_HEIGHT
-    } else {
-        avatar_height
+    if !avatar_height.is_finite() {
+        return DEFAULT_AVATAR_HEIGHT;
     }
+    arrival_avatar_height(avatar_height)
 }
 
 /// The engine branch's seat height, `ScenePresence.SendSitResponse`'s
@@ -423,6 +452,162 @@ pub fn sit_seat_height(avatar_height: f32) -> f32 {
     let box_z = (height + AVATAR_BOX_ADJUST).max(AVATAR_BOX_MIN_Z);
     // 3500-3501: m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5.
     box_z * 0.5
+}
+
+/// The 0.65 m a stand steps along the yaw of the new body rotation, and the
+/// 0.1 it adds to half the sit height (`ScenePresence.cs` 3386).
+const STAND_STEP_FORWARD: f32 = 0.65;
+const STAND_LIFT: f32 = 0.1;
+/// The 0.9 the sit-target stand path lifts by when the appearance carries no
+/// height (`ScenePresence.cs` 3411).
+const STAND_NO_HEIGHT_LIFT: f32 = 0.9;
+
+/// `StandUp`'s yaw-only rotation with its Z and W normalised
+/// (`ScenePresence.cs` 3373-3385 and 3393-3405, the same dance on both paths):
+/// the (0, 0, Z, W) pair scaled by `1 / sqrt(W² + Z²)` while that is above zero,
+/// and (0, 0, 0, 1) when it is not — which a NaN pair answers too, `t > 0` being
+/// false for it.
+fn stand_yaw(rotation: [f32; 4]) -> [f32; 4] {
+    let (z, w) = (rotation[2], rotation[3]);
+    let t = w * w + z * z;
+    if t > 0.0 {
+        let scale = 1.0 / t.sqrt();
+        [0.0, 0.0, z * scale, w * scale]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// What [`stand_pose`] reads off the seat: the four figures `StandUp` takes from
+/// the seat part and its group (`ScenePresence.cs` 3361-3362, 3368, 3390 and
+/// 3392) and the presence's own two inputs, the body rotation 3364 turns by the
+/// stand rotation and the sit height 3386 reads back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StandPoseFacts {
+    /// `part.ParentGroup.RootPart.RotationOffset` (3361): the seat group's root
+    /// rotation, which both branches' stand rotation starts from.
+    pub root_rotation: [f32; 4],
+    /// `part.ParentGroup.AbsolutePosition` (3362): the seat group's absolute
+    /// position, which the zero-`StandOffset` branch stands from.
+    pub group_absolute: [f32; 3],
+    /// `m_pos` (3362): the seat offset, group-relative — the viewer's
+    /// `ObjectSeat::offset` or the NPC's `SitSeat::offset`, both writes of the
+    /// pin's one field.
+    pub seat_offset: [f32; 3],
+    /// The presence's `m_bodyRot`: the second factor of 3364's
+    /// `standRotation *= m_bodyRot`.
+    pub body_rotation: [f32; 4],
+    /// `part.StandOffset` (3368): zero takes the group-relative branch, and
+    /// anything else the part's own world position and rotation.
+    pub stand_offset: [f32; 3],
+    /// `part.GetWorldPosition()` (3390): the sit-target branch's stand position,
+    /// which replaces 3362's group-relative one.
+    pub part_position: [f32; 3],
+    /// `part.GetWorldRotation()` (3392): the sit-target branch's stand
+    /// rotation, which turns the stand offset and nothing else — 3364-3365's
+    /// write has already happened and the part's rotation never reaches `m_pos`.
+    pub part_rotation: [f32; 4],
+    /// `m_sitAvatarHeight` (370, sampled at 3500-3501 and read at 3386): the
+    /// actor-box height the sit kept, or the field's 2.0 default where no actor
+    /// was there to sample.
+    pub sit_avatar_height: f32,
+    /// `Appearance.AvatarHeight` (3408) as the presence carries it after
+    /// arrival's substitution, [`arrival_avatar_height`], or `None` for the
+    /// pin's null `Appearance`. A height 3408's `> 0` refuses — a negative, or a
+    /// non-finite one, D210 — and `None` alike take 3411's 0.9. A zero does not
+    /// reach here: the pin made it 1.9 at 5540-5542.
+    pub appearance_height: Option<f32>,
+}
+
+/// The pose a stand leaves the presence with: `m_pos` (3414) and `m_bodyRot`
+/// (3365).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StandPose {
+    /// The standing position.
+    pub position: [f32; 3],
+    /// The standing body rotation, `RootPart.RotationOffset * m_bodyRot`
+    /// (3361-3365), which both branches carry: 3392 reassigns the local
+    /// `standRotation`, not the field the pin wrote at 3365.
+    pub rotation: [f32; 4],
+}
+
+/// `StandUp`'s pose: the one computation all three of Ferroan's stand routes
+/// run (`ScenePresence.cs` 3358-3414 at Pin10).
+///
+/// Q199b moved this out of the frame's NPC stand route, which was the only
+/// place it existed, so that the viewer's two — `clear_seat`, which the re-sit
+/// and the teleport's `StandUp(false)` run, and `release_object_seat_after_stand`,
+/// which the `CONTROL_STAND_UP` control's reconcile runs once `Body::apply` has
+/// stood the presence up on its own — write a pose too. Two copies of these
+/// eight terms were one away from disagreeing; the pin has one because every
+/// stand it answers calls this method.
+///
+/// Two terms are easy to get wrong and the pin's shape says why:
+///
+/// - **3365's write is unconditional on both branches.** The sit-target branch
+///   reassigns the local `standRotation` at 3392 and never re-writes `m_bodyRot`,
+///   so a stand off a rotated sit target keeps the group root's rotation turned
+///   by the body's, not the part's world rotation. [`StandPose::rotation`]
+///   returns the 3365 value on both branches for that reason, and the part's
+///   world rotation appears only in 3393's yaw normalisation.
+/// - **The two branches read different heights.** 3386 lifts by half
+///   `m_sitAvatarHeight` — the actor-box height the sit kept at 3500-3501 —
+///   while 3409-3411 lifts by half `Appearance.AvatarHeight` or by 0.9. A stand
+///   off a sit target with no sit height sampled therefore lifts by 1.0 of the
+///   wrong quantity, which is why the viewer's sit route now samples it too
+///   (`frame.rs`, `send_sit_response`, before the engine seat) rather than
+///   leaving the field at its 2.0 default.
+///
+/// A ground sit reaches none of this: 3338's `satOnObject` is false, the pin
+/// recomputes nothing and 3417-3418 re-adds the actor. Ferroan's routes read
+/// that as `None` from the seat lookup and call the body's `stand_up` alone.
+pub fn stand_pose(facts: &StandPoseFacts) -> StandPose {
+    // 3361-3362: the seat group's absolute position plus the seat offset turned
+    // by the root's rotation, while `standRotation` is still the root's.
+    let turned = rotate_vec(facts.seat_offset, facts.root_rotation);
+    let sit_world = [
+        facts.group_absolute[0] + turned[0],
+        facts.group_absolute[1] + turned[1],
+        facts.group_absolute[2] + turned[2],
+    ];
+    // 3364-3365: the stand rotation turns the body rotation, and the field is
+    // written here — before the branch, so both carry it.
+    let stand_rotation = quat_mul(facts.root_rotation, facts.body_rotation);
+    if facts.stand_offset == [0.0, 0.0, 0.0] {
+        // 3373-3386: the yaw of the new body rotation, normalised, turning a
+        // step forward and a lift of half the kept sit height plus 0.1.
+        let adjustment = rotate_vec(
+            [
+                STAND_STEP_FORWARD,
+                0.0,
+                facts.sit_avatar_height * 0.5 + STAND_LIFT,
+            ],
+            stand_yaw(stand_rotation),
+        );
+        StandPose {
+            position: add_vec(sit_world, adjustment),
+            rotation: stand_rotation,
+        }
+    } else {
+        // 3390-3392: the part's own world position and rotation replace both,
+        // and the part's rotation turns the stand offset.
+        let mut adjustment = rotate_vec(facts.stand_offset, stand_yaw(facts.part_rotation));
+        // 3408-3411: half the appearance height plus 0.1, or 0.9 with no
+        // appearance. A height that is not greater than zero — including NaN,
+        // for which the comparison is false — takes the 0.9.
+        adjustment[2] += match facts.appearance_height {
+            Some(height) if height > 0.0 => 0.5 * height + STAND_LIFT,
+            _ => STAND_NO_HEIGHT_LIFT,
+        };
+        StandPose {
+            position: add_vec(facts.part_position, adjustment),
+            rotation: stand_rotation,
+        }
+    }
+}
+
+fn add_vec(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 /// The recorded explicit-target seat poses, `fixtures/sit-pose/poses.txt`,
