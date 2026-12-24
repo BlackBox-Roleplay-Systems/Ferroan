@@ -116,9 +116,9 @@ use ferroan_protocol::msgs::{
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
-    packet_ack, start_ping_check,
+    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
+    logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -692,6 +692,22 @@ pub enum SceneCall {
     /// already seated the avatar inline, so this is the child and
     /// already-seated guards and nothing else. One post, no answer.
     AgentSit,
+    /// `ScriptAnswerYes` (132, Q809): the granter's viewer answered a running
+    /// script's `llRequestPermissions`. The three fields are the packet's own
+    /// `Data` block — `TaskID`, `ItemID` and `Questions` — and the answering
+    /// agent is the circuit's, not the packet's `AgentData`, which the pin
+    /// ignores (`LLClientView.cs` 10121-10125 hands the three to the event and
+    /// nothing else; `LSLSystemAPI.cs` 3317 writes `client.AgentId`). One post,
+    /// no answer: the pin's handler returns void, and the grant and the
+    /// `run_time_permissions` post are the script's own thread's business.
+    /// The template carries no `ScriptAnswerNo` and the pin registers no other
+    /// answer packet (8516 is the only registration), so a "no" arrives here
+    /// as a `Questions` word lacking the requested bits.
+    ScriptAnswer {
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -1143,6 +1159,16 @@ pub struct UdpCounters {
 struct CountingSocket {
     inner: UdpSocket,
     udp: Mutex<Option<Arc<UdpCounters>>>,
+    /// The region's frame health (Q805), the same `Arc` the frame's handle
+    /// holds. This socket is the one place a datagram enters and leaves the
+    /// region, so it stamps `Scene.ThreadAlive`'s two directions here: the pin
+    /// stamps them from its LLUDP inbound and outbound packet threads
+    /// (`LLUDPServer.cs` 1848 and 1894, `Scene.cs` 6468–6479), which cycle
+    /// whether or not a viewer sends, and Ferroan has no such threads — its
+    /// datagrams arrive on one shared read loop that blocks in `recv_from`
+    /// (`read_loop`, below). `None` while no region has attached its health,
+    /// which is what a socket built without one stamps nothing.
+    health: Mutex<Option<Arc<ferroan_scene::FrameHealth>>>,
     log: Mutex<Option<Arc<DatagramLog>>>,
 }
 
@@ -1151,6 +1177,7 @@ impl CountingSocket {
         Ok(Self {
             inner: UdpSocket::bind(address).await?,
             udp: Mutex::new(None),
+            health: Mutex::new(None),
             log: Mutex::new(None),
         })
     }
@@ -1165,6 +1192,20 @@ impl CountingSocket {
 
     fn counters(&self) -> Option<Arc<UdpCounters>> {
         self.udp
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn set_health(&self, health: Arc<ferroan_scene::FrameHealth>) {
+        *self
+            .health
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(health);
+    }
+
+    fn health(&self) -> Option<Arc<ferroan_scene::FrameHealth>> {
+        self.health
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
@@ -1208,6 +1249,7 @@ impl DatagramIo for UdpSocket {
 impl DatagramIo for CountingSocket {
     async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let counters = self.counters();
+        let health = self.health();
         let log = self.capture();
         let result = self.inner.recv_from(buf).await;
         if let Ok((size, _)) = &result {
@@ -1215,6 +1257,11 @@ impl DatagramIo for CountingSocket {
                 udp.packets_in.fetch_add(1, Ordering::Relaxed);
                 udp.bytes_in
                     .fetch_add(u64::try_from(*size).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+            // `Scene.ThreadAlive(1)` (`Scene.cs` 6468–6473), the direction code
+            // the datagram log below already carries as 1 (Q805).
+            if let Some(health) = &health {
+                health.note_incoming(ferroan_scene::clock_ms(std::time::Instant::now()));
             }
             if let Some(log) = &log {
                 log.write(1, &buf[..*size]);
@@ -1224,6 +1271,7 @@ impl DatagramIo for CountingSocket {
     }
     async fn send_to(&self, buf: &[u8], to: SocketAddr) -> io::Result<usize> {
         let counters = self.counters();
+        let health = self.health();
         let log = self.capture();
         let result = self.inner.send_to(buf, to).await;
         if let Ok(size) = &result {
@@ -1231,6 +1279,11 @@ impl DatagramIo for CountingSocket {
                 udp.packets_out.fetch_add(1, Ordering::Relaxed);
                 udp.bytes_out
                     .fetch_add(u64::try_from(*size).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+            // `Scene.ThreadAlive(2)` (`Scene.cs` 6474–6478), the direction code
+            // the datagram log below already carries as 2 (Q805).
+            if let Some(health) = &health {
+                health.note_outgoing(ferroan_scene::clock_ms(std::time::Instant::now()));
             }
             if let Some(log) = &log {
                 log.write(2, &buf[..*size]);
@@ -1879,6 +1932,17 @@ impl State {
                 // trait. The packet carries no `AgentData`, so there is no
                 // session to stamp.
                 AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
+                // `SendScriptQuestion` (Q809) writes the `ScriptQuestion` the
+                // same way — `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 12498), 188 marked `Unencoded`
+                // (`message_template.msg` 4245): reliable and plain, and no
+                // `AgentData` block for a session to stamp. The packet's
+                // `Experience` group is a second `Single` block in the
+                // template and the generated writer emits it after `Data`
+                // whatever the experience id is, which is the shape
+                // `fixtures/oracle/packet/ScriptQuestion.bin` carries: 70
+                // bytes, 60 of body, the last 16 the block.
+                AvatarPacket::ScriptQuestion(packet) => encode_payload(packet.as_ref())?,
                 // `SendRemoveInventoryItem` (270, Q571d): the sender sets
                 // `Header.Zerocoded` on a packet class whose constructor
                 // leaves it off, so the template's `Unencoded` is overridden
@@ -3515,6 +3579,26 @@ impl State {
             // which the authenticated context already holds, so the unencoded
             // body needs no decode.
             self.post_scene(expect.agent_id, SceneCall::AgentSit);
+        } else if packet.id == ScriptAnswerYes::ID {
+            // `LLClientView.HandleScriptAnswerYes` (10121-10125 at Pin10)
+            // reads the three `Data` fields and nothing else: the packet's
+            // `AgentData` is the viewer's own claim and the pin never reads
+            // it, so the answering agent is the circuit's authenticated one
+            // and `LSLSystemAPI.cs` 3317 writes that one onto the item. The
+            // packet is `NotTrusted` and carries `AgentID` at body offset 0
+            // and `SessionID` at 16, so `valid_packet_ids` has already held
+            // both against this circuit before the chain runs and a claim
+            // naming another agent never reaches the frame.
+            if let Ok(answer) = packet.decode::<ScriptAnswerYes>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ScriptAnswer {
+                        task_id: answer.data.task_id,
+                        item_id: answer.data.item_id,
+                        questions: answer.data.questions,
+                    },
+                );
+            }
         } else if packet.id == RequestObjectPropertiesFamily::ID {
             if let Ok(request) = packet.decode::<RequestObjectPropertiesFamily>() {
                 self.post_scene(
@@ -6413,6 +6497,17 @@ impl CircuitServer {
         self.inner.shared.socket.set_counters(udp);
         self
     }
+    /// Attach the region's frame health (Q805), the same `Arc` the frame's
+    /// handle holds, so this socket stamps `Scene.ThreadAlive`'s two directions
+    /// (`Scene.cs` 6468–6479) on every datagram it receives and sends. The
+    /// pin's stamps come from its LLUDP packet threads rather than from the
+    /// socket, and [docs/found/Q805.md](../../../docs/found/Q805.md) records
+    /// what that difference leaves.
+    #[must_use]
+    pub fn with_frame_health(self, health: Arc<ferroan_scene::FrameHealth>) -> Self {
+        self.inner.shared.socket.set_health(health);
+        self
+    }
     pub fn with_handshake(self, handshake: HandshakeConfig) -> Self {
         *self
             .inner
@@ -7828,6 +7923,9 @@ mod tests {
                 | SceneCall::XferRequest { .. }
                 | SceneCall::XferConfirm { .. }
                 | SceneCall::XferAbort { .. }
+                // Q809's permission answer is a post with no answer, like the
+                // five above it.
+                | SceneCall::ScriptAnswer { .. }
                 | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

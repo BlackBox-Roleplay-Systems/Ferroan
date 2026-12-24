@@ -1073,6 +1073,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::XferRequest { .. }
             | SceneCall::XferConfirm { .. }
             | SceneCall::XferAbort { .. }
+            // Q809's permission answer is a post with no answer, like the five
+            // above it.
+            | SceneCall::ScriptAnswer { .. }
             | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -15500,6 +15503,86 @@ async fn a_fed_sit_response_is_the_captured_datagram() {
     );
 }
 
+/// The two packet stamps the region's frame health reads (Q805). The pin stamps
+/// `Scene.ThreadAlive(1)` and `ThreadAlive(2)` from its LLUDP packet threads
+/// (`LLUDPServer.cs` 1848 and 1894, `Scene.cs` 6468–6479); Ferroan's counting
+/// socket is the one place a datagram enters and leaves the region, so it stamps
+/// there. The two directions are stamped separately — a receive moves the
+/// incoming stamp and leaves the outgoing one, and the send does the reverse —
+/// and a socket that never attached a health stamps nothing at all.
+#[tokio::test]
+async fn the_counting_socket_stamps_both_frame_health_directions() {
+    let health = Arc::new(ferroan_scene::FrameHealth::new());
+    // Read the clock once so the process epoch exists, then let it move: 0 is
+    // what an unwritten stamp reads as, and the first reading of a fresh epoch
+    // is 0, so an assert on "moved" needs a clock that has moved.
+    let epoch = ferroan_scene::FrameHealth::now();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    let attached = CircuitServer::bind()
+        .await
+        .unwrap()
+        .with_frame_health(Arc::clone(&health));
+    let socket = &attached.inner.shared.socket;
+    let address = socket.local_addr().unwrap();
+
+    let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    peer.send_to(&[7; 3], address).await.unwrap();
+    let mut incoming = [0u8; 8];
+    let (size, from) = socket.recv_from(&mut incoming).await.unwrap();
+    assert_eq!(size, 3);
+    assert_eq!(&incoming[..size], &[7; 3]);
+    assert!(
+        health.stamps().last_incoming > epoch,
+        "the receive did not stamp the incoming direction"
+    );
+    assert_eq!(
+        health.stamps().last_outgoing,
+        0,
+        "the receive stamped the outgoing direction"
+    );
+
+    let before = health.stamps().last_outgoing;
+    let sent = socket.send_to(&[9; 2], from).await.unwrap();
+    assert_eq!(sent, 2);
+    assert!(
+        health.stamps().last_outgoing > before,
+        "the send did not stamp the outgoing direction"
+    );
+    // Neither stamp belongs to the socket: the frame's tick is the run loop's and
+    // the login is an arrival's.
+    assert_eq!(
+        health.stamps().last_frame_tick,
+        0,
+        "a socket stamped the frame's tick"
+    );
+    assert_eq!(health.stamps().last_login, 0, "a socket stamped a login");
+
+    // A socket with no health attached moves the datagram and stamps nothing.
+    let bare = CircuitServer::bind().await.unwrap();
+    assert!(
+        bare.inner.shared.socket.health().is_none(),
+        "a socket built without a health attached one"
+    );
+    let untouched = health.stamps().last_incoming;
+    let address = bare.inner.shared.socket.local_addr().unwrap();
+    peer.send_to(&[5; 1], address).await.unwrap();
+    let mut buffer = [0u8; 8];
+    let (size, _) = bare
+        .inner
+        .shared
+        .socket
+        .recv_from(&mut buffer)
+        .await
+        .unwrap();
+    assert_eq!(size, 1);
+    assert_eq!(
+        health.stamps().last_incoming,
+        untouched,
+        "a socket with no health stamped the region's"
+    );
+}
+
 // ---- Q511: the name door, the region-by-name read behind `RegionName` ----
 
 /// A name source that answers with whatever the test queued, in order, and
@@ -16307,6 +16390,284 @@ async fn an_xfer_download_walks_out_through_the_circuit_and_back() {
         ],
         "the walk the frame ran, in order"
     );
+}
+
+/// Q809's permission answer at the wire: the captured `ScriptAnswerYes`
+/// datagram posts `SceneCall::ScriptAnswer` with the packet's three `Data`
+/// fields and the circuit's authenticated agent — not the packet's own
+/// `AgentData`, which `LLClientView.HandleScriptAnswerYes`
+/// (`LLClientView.cs` 10121-10125 at Pin10) never reads and
+/// `LSLSystemAPI.cs` 3317 writes onto the item as `client.AgentId`.
+///
+/// `fixtures/oracle/packet/ScriptAnswerYes.bin` is the OpenMetaverse oracle's
+/// datagram for the template's `ScriptAnswerYes Low 132 NotTrusted Unencoded`
+/// (`message_template.msg` 2798-2813), generated at the revision
+/// `fixtures/oracle/manifest.json` names by `cargo xtask oracle generate`;
+/// its four ids all carry the generator's fill
+/// `00112233-4455-6677-8899-aabbccddeeff` and its word the bytes
+/// `04 03 02 01`. The circuit's expect carries the same fill because the
+/// template's `AgentData` holds both ids and `valid_packet_ids` holds them
+/// against the viewer before the chain runs — which is also what makes the
+/// second half of this case the witness of the claim: a packet whose
+/// `AgentData` names another agent, or another session, is dropped at that
+/// check and posts nothing, so the only agent that can reach the post is the
+/// circuit's authenticated one.
+#[tokio::test]
+async fn the_pinned_script_answer_yes_datagram_posts_the_circuits_agent() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ScriptAnswerYes.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+
+    // The captured datagram: the posted agent is the circuit's, and the
+    // three `Data` fields are the capture's own.
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the captured answer posted once");
+        let (agent, call) = &calls[0];
+        assert_eq!(
+            *agent, expect.agent_id,
+            "the posted agent is the circuit's authenticated one"
+        );
+        match call {
+            SceneCall::ScriptAnswer {
+                task_id,
+                item_id,
+                questions,
+            } => {
+                assert_eq!(*task_id, fill, "the capture's TaskID");
+                assert_eq!(*item_id, fill, "the capture's ItemID");
+                assert_eq!(
+                    *questions,
+                    i32::from_le_bytes([0x04, 0x03, 0x02, 0x01]),
+                    "the capture's word, little-endian on the wire"
+                );
+            }
+            other => panic!("expected a permission answer, got {other:?}"),
+        }
+    }
+
+    // The capture's four ids are one fill, so it cannot tell the arm's
+    // mapping apart; a synthetic packet gives every slot its own value — the
+    // way `object_buy_posts_every_block_and_drops_a_mismatch` does for
+    // ObjectBuy — and a transposition of any pair in the arm fails here. The
+    // word is negative: the wire's S32 posts as the signed integer the pin's
+    // `Questions` field is, and `ALL_PERMISSIONS` (-1) is one a real viewer
+    // can send.
+    let mut synthetic = ScriptAnswerYes::default();
+    synthetic.agent_data.agent_id = expect.agent_id;
+    synthetic.agent_data.session_id = expect.session_id;
+    synthetic.data.task_id = Uuid::from_u128(0x8090_0001);
+    synthetic.data.item_id = Uuid::from_u128(0x8090_0011);
+    synthetic.data.questions = -1;
+    let synthetic_bytes = wire(&synthetic, 9, &[]);
+    let packet = parse_packet(&synthetic_bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, synthetic_bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            calls.len(),
+            2,
+            "the synthetic answer posted beside the captured one"
+        );
+        let (agent, call) = &calls[1];
+        assert_eq!(*agent, expect.agent_id, "the posted agent is the circuit's");
+        match call {
+            SceneCall::ScriptAnswer {
+                task_id,
+                item_id,
+                questions,
+            } => {
+                assert_eq!(
+                    *task_id,
+                    Uuid::from_u128(0x8090_0001),
+                    "TaskID posts as task_id"
+                );
+                assert_eq!(
+                    *item_id,
+                    Uuid::from_u128(0x8090_0011),
+                    "ItemID posts as item_id"
+                );
+                assert_eq!(*questions, -1, "the word posts as the signed S32");
+            }
+            other => panic!("expected a permission answer, got {other:?}"),
+        }
+    }
+
+    // The packet's `AgentData` cannot smuggle an agent in: the body starts
+    // after the six-byte header and the four-byte message number, and the
+    // capture's `AgentID` and `SessionID` are the first two ids in it.
+    let (_, id_len) =
+        ferroan_protocol::MsgId::decode(&bytes[ferroan_protocol::packet::HEADER_SIZE..]).unwrap();
+    let agent_at = ferroan_protocol::packet::HEADER_SIZE + id_len;
+    let mut forged_agent = bytes.clone();
+    forged_agent[agent_at..agent_at + 16].copy_from_slice(Uuid::from_u128(99).as_bytes());
+    let packet = parse_packet(&forged_agent).unwrap();
+    assert!(
+        !valid_packet_ids(&packet, &expect),
+        "the forged agent is held against the circuit"
+    );
+    state
+        .handle(&io, peer(), &expect, &packet, forged_agent.len())
+        .await
+        .unwrap();
+
+    let mut forged_session = bytes.clone();
+    forged_session[agent_at + 16..agent_at + 32].copy_from_slice(Uuid::from_u128(98).as_bytes());
+    let packet = parse_packet(&forged_session).unwrap();
+    assert!(
+        !valid_packet_ids(&packet, &expect),
+        "the forged session is held against the circuit"
+    );
+    state
+        .handle(&io, peer(), &expect, &packet, forged_session.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        calls.len(),
+        2,
+        "the forged claims posted nothing beside the captured and synthetic answers"
+    );
+}
+
+/// Q809's question at the wire: the `ScriptQuestion` the frame built leaves
+/// the task outbox as the pinned capture's packet —
+/// `fixtures/oracle/packet/ScriptQuestion.bin`, the OpenMetaverse oracle's
+/// datagram for the template's `ScriptQuestion Low 188 Trusted Unencoded`
+/// (`message_template.msg` 4245-4260), generated at the revision
+/// `fixtures/oracle/manifest.json` names by `cargo xtask oracle generate`,
+/// which `LLClientView.SendScriptQuestion` (`LLClientView.cs` 12481-12499 at
+/// Pin10) writes through `OutPacket` on the task category. The capture
+/// settles what the template's second `Single` group means on the wire: the
+/// `Experience` block is emitted after `Data` whatever the experience id is
+/// — 70 bytes, the last 16 the block carrying the generator's fill — which
+/// is the shape `scene_permissions.rs`'s unconditional encode matches.
+/// `crates/ferroan-protocol/tests/oracle_fixtures.rs` already re-encodes the
+/// capture through the generated struct, so what this covers is the half
+/// that file cannot reach — the arm of `take_avatar_packets` that carries
+/// the frame's packet, and the two payload flags it gives it.
+///
+/// The second packet is one field past the capture's: an arm that hardcoded
+/// the capture's fields would answer the first and hand the second back as
+/// the first's bytes.
+#[tokio::test]
+async fn the_script_question_leaves_the_outbox_as_the_captured_packet() {
+    use ferroan_protocol::{Msg, msgs::ScriptQuestion};
+
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/oracle/packet/ScriptQuestion.bin"
+    ))
+    .unwrap();
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(packet.id, <ScriptQuestion as Msg>::ID);
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(188));
+    assert!(packet.reliable(), "`OutPacket` writes a reliable packet");
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 188 Unencoded and the send path writes it plain"
+    );
+
+    // The capture's own fields, read back through the generated struct: the
+    // message the outbox must reproduce is the one the frame's
+    // `send_script_question` builds, field for field, experience included.
+    let captured = ScriptQuestion::decode(&packet.body).unwrap();
+    let stepped = ScriptQuestion {
+        data: ferroan_protocol::msgs::script_question::Data {
+            item_id: Uuid::from_u128(0x8090_0011),
+            ..captured.data.clone()
+        },
+        ..captured.clone()
+    };
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ScriptQuestion(Box::new(captured)));
+        packets.push(crate::AvatarPacket::ScriptQuestion(Box::new(stepped)));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ScriptQuestion::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both questions left the outbox");
+    for payload in queued.iter() {
+        assert!(payload.reliable, "`SendScriptQuestion` is reliable");
+        assert_eq!(
+            payload.coding,
+            Coding::Plain,
+            "the template marks 188 Unencoded"
+        );
+    }
+    // The first is the capture's own message number and body, byte for byte
+    // past the capture's six-byte header.
+    assert_eq!(
+        queued[0].bytes,
+        bytes[ferroan_protocol::packet::HEADER_SIZE..],
+        "the coded part of the capture"
+    );
+    // The second carries its own item id, read back off the wire the way the
+    // viewer reads it, and is not the first's bytes.
+    let (_, id_len) = ferroan_protocol::MsgId::decode(&queued[1].bytes).unwrap();
+    let decoded = ScriptQuestion::decode(&queued[1].bytes[id_len..]).unwrap();
+    assert_eq!(decoded.data.item_id, Uuid::from_u128(0x8090_0011));
+    assert_ne!(queued[1].bytes, queued[0].bytes);
 }
 
 /// `ObjectDrop` (114, Q571d) posts one `SceneCall::ObjectDrop` per block, the

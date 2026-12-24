@@ -240,6 +240,13 @@ pub(super) struct Scene {
     /// started, read at the top of the run loop. `region_start_time` answers
     /// it and `region_up_time` the difference from now (Q460).
     pub(super) unix_start: i64,
+    /// The region's frame health (Q805): the same [`Arc`] the frame's handle
+    /// holds, so the run loop writes `Scene.m_lastFrameTick` and
+    /// `m_firstHeartbeat` (`Scene.cs` 1964, 1971–1972) and the root arrival
+    /// writes `m_LastLogin` (3476) on state a query outside the frame thread
+    /// reads. The two packet stamps are written by the circuit's counting
+    /// socket, not from here.
+    pub(super) health: Arc<crate::frame_health::FrameHealth>,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and
@@ -816,6 +823,20 @@ pub(super) struct Scene {
     pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
+    /// The permission questions an `llRequestPermissions` has left open against
+    /// a granter's viewer (Q809, P4.12a), keyed by the asking script's
+    /// inventory item — the pin's one `m_waitingForScriptAnswer` and one
+    /// `m_requestedPerms` per script instance (`LSLSystemAPI.cs` 3166-3168 at
+    /// Pin10 `7dbaf74dd6`), which die with that instance and which
+    /// `CancelPermissionRequests` (3177-3194) ends on a reset, an unload and an
+    /// owner change. Ferroan's registry is scene state, so an entry outlives a
+    /// stopped script until that script's answer arrives or the request that
+    /// opened it is replaced; [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`] is
+    /// the bound and a request that would open one more is refused with a
+    /// readout. The frame thread owns the map alone (D39): an answer arrives on
+    /// the inbound queue and is applied in frame order, and the question it
+    /// matches is the one this map held when the answer was applied.
+    pub(super) perms_questions: HashMap<Uuid, PermsQuestion>,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
     /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
     /// handler posts one per admitted start, after the copied item has
@@ -1130,6 +1151,10 @@ impl SceneBridge for FrameBridge {
     fn release_listens(&self, item: Option<Uuid>, forget: bool) {
         self.deliver_release(item, forget);
     }
+
+    fn end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.deliver_end_permissions(owner, item);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1188,6 +1213,40 @@ impl FrameBridge {
             .send(Request::ListenRelease {
                 item,
                 forget,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One permission end on the frame's request channel, blocked until it has
+    /// landed (Q809's review FIX). The shape is [`Self::deliver_release`]'s and
+    /// for the same reason: the grant, the open question and the control
+    /// registrations are scene state the frame thread owns alone (D39), and the
+    /// reset's ordering is a fact rather than an argument about the channel only
+    /// once the script thread has waited for the answer — the drive's next slice
+    /// runs the fresh `state_entry`, whose own `llGetPermissions` has to read the
+    /// zeroed grant.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states: the end is the same thread's,
+    /// made between two of its own calls and never beside one, the drive's reset
+    /// arm running it straight after the listen release above.
+    ///
+    /// A closed channel or a dropped reply means the frame has stopped and the
+    /// region is closing, as it does for the release: there is no grant left to
+    /// end and no manager to end it from, so this returns nothing and reports
+    /// nothing. The pin's `EndPermissions` answers void too.
+    pub(super) fn deliver_end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::PermsEnd {
+                owner,
+                item,
                 reply: reply_tx,
             })
             .is_err()

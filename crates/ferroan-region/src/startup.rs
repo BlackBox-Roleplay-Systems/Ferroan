@@ -491,12 +491,20 @@ async fn stage_listeners(
         let meters = Arc::clone(&meters);
         Arc::new(move || meters.diag_lines())
     });
-    let circuit = CircuitServer::bind_at(config.udp_bind)
+    let mut circuit = CircuitServer::bind_at(config.udp_bind)
         .await?
         .with_handshake(config.handshake.clone())
         .with_timing(config.circuit_timing)?
         .with_throttle(config.circuit_throttle)
         .with_udp_counters(meters.udp());
+    // The region's frame health (Q805): the same `Arc` the frame's handle holds,
+    // so the socket stamps the two packet directions `Scene.ThreadAlive` stamps
+    // from the pin's LLUDP threads (`Scene.cs` 6468–6479). A region whose scene
+    // has not loaded has no frame and no health to attach, and its readout stays
+    // in the pin's "still starting" branch (`Scene.cs` 6064–6070).
+    if let Some(frame) = terrain.as_deref() {
+        circuit = circuit.with_frame_health(frame.health());
+    }
     if let Some(path) = &config.udp_capture
         && let Err(error) = circuit.open_datagram_log(path)
     {
@@ -541,6 +549,17 @@ async fn stage_listeners(
         name: config.name.clone(),
         frame: terrain.clone(),
     };
+    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
+    // through its scene, so all three are the configuration's own reads:
+    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
+    // (RegionInfo.cs 703, whose shipped default is the zero id) and
+    // `[GridUserService] GridUserServerURI`, the last behind the client the
+    // region already builds for startup registration below.
+    let admin_services = || ferroan_region::remote_admin::AdminServices {
+        accounts_uri: config.user_account_server_uri.clone(),
+        scope_id: config.scope_id,
+        grid_user: GridUserClient::new(&config.grid_user_server_uri),
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound. The
@@ -552,7 +571,8 @@ async fn stage_listeners(
         BindPolicy::Shared => Some(Arc::new(
             RemoteAdmin::new(&config.remote_admin)?
                 .with_create_context(create_context.clone())
-                .with_region(admin_region()),
+                .with_region(admin_region())
+                .with_services(admin_services()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -569,7 +589,8 @@ async fn stage_listeners(
                 Arc::new(
                     RemoteAdmin::new(&config.remote_admin)?
                         .with_create_context(create_context.clone())
-                        .with_region(admin_region()),
+                        .with_region(admin_region())
+                        .with_services(admin_services()),
                 ),
                 *address,
                 *port,
@@ -917,7 +938,9 @@ async fn stage_workers(
                 let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
-                        let backup_tx = object_backup.as_ref().map(|backup| backup.tx.clone());
+                        let backup_tx = object_backup
+                            .as_ref()
+                            .map(ferroan_region::region_stop::LiveBackup::sender);
                         take_drive = Some(ferroan_region::take_drive::spawn(
                             inbox,
                             inventory,
@@ -2020,7 +2043,7 @@ async fn stage_register(
             let _ = task.await;
         }
         if let Err(backup) =
-            finish_object_backup(terrain, &mut object_backup, &mut simulation).await
+            finish_object_backup(terrain, &mut object_backup, &mut simulation, None).await
         {
             tracing::error!("ferroan-region: shutdown backup failed: {backup}");
         }
@@ -2277,6 +2300,6 @@ async fn stage_shutdown(
             .unwrap_or_else(|poison| poison.into_inner())
             .close();
     }
-    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
+    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation, None).await;
     finish_region(outcome, deregistered, saved)
 }
