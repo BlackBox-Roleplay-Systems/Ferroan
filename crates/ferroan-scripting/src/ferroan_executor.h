@@ -344,11 +344,12 @@ extern "C" {
  * rezzed root's key the region posts to the scripts of the prim a rez named,
  * `LSLSystemAPI.cs` 6418-6423 at Pin10; 21 was this row's by the time this
  * merge landed, so it moved to 22 behind Q372's http response event), and the
- * four target events Q466 delivers: 26 AT_TARGET, 27 NOT_AT_TARGET,
- * 28 AT_ROT_TARGET and 29 NOT_AT_ROT_TARGET (25 was Q474's final_damage by the
- * time this row arrived, so the chase leaves the four 26 through 29; this row's
- * 15 December draft held 17 through 20, which origin/main's Q273a email, Q450b
- * rez post, Q243 link message and Q432d control event all publish).
+ * four target events Q466 delivers: 27 AT_TARGET, 28 NOT_AT_TARGET,
+ * 29 AT_ROT_TARGET and 30 NOT_AT_ROT_TARGET (25 was Q474's final_damage and 26
+ * Q809's run_time_permissions by the time this row arrived, so the chase leaves
+ * the four 27 through 30; this row's 15 December draft held 17 through 20,
+ * which origin/main's Q273a email, Q450b rez post, Q243 link message and Q432d
+ * control event all publish).
  * A drive's completion list writes the codes positive for an event that ran
  * to completion and negative for one the pin dropped without running it
  * (Q245): a state change's posted STATE_EXIT when the departing state has no
@@ -545,7 +546,7 @@ typedef struct FerroanUrlBridge {
  * target's handle in `handle`, and the four kinds' arguments — the target and
  * group positions in `target`/`pos` and the target and group rotations in
  * `target_rot`/`rot` — of which the two `at` kinds each read one pair and the
- * two `not_at` kinds read none. The Rust side fills one per kind-14 head and
+ * two `not_at` kinds read none. The Rust side fills one per kind-15 head and
  * passes its address; the shim copies the struct and validates the index
  * before anything runs, which is the boundary validation doing its job for a
  * kind whose arguments are not scalar. Fixed size, no length field and no

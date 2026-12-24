@@ -1179,7 +1179,7 @@ struct FerroanUrlBridge {
 }
 
 /// The C struct of `ferroan_executor.h`, mirrored: the values one posted
-/// target event carries (Q466). The script thread fills one per kind-14 head
+/// target event carries (Q466). The script thread fills one per kind-15 head
 /// and passes its address for the call; the shim copies it and validates the
 /// engine's event index before anything runs. Every field is four bytes, so
 /// the layout carries no padding and the two declarations cannot drift in
@@ -3416,10 +3416,10 @@ fn region_continue_inner(
         _ => core::ptr::null(),
     };
     // The target head's values (Q466): the C struct the boundary reads for a
-    // kind-14 head, built from the posted payload, which stays in the session's
+    // kind-15 head, built from the posted payload, which stays in the session's
     // queue for the call's duration as the other payloads do. The value is owned
     // by this frame and lives to the call below; every other kind passes null,
-    // and the boundary refuses a kind-14 head without one.
+    // and the boundary refuses a kind-15 head without one.
     let target_head;
     let head_target = match head {
         Some(crate::events::PostRef::Target(target)) => {
