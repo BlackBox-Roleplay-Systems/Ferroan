@@ -7588,9 +7588,7 @@ impl StoredScene {
         let mut group = self.snapshot_group(root)?;
         // 1269 reads the root's attached position, so it is taken before the
         // writes below rather than through the borrow the writes hold.
-        let Some(attached) = group.parts.first().map(|part| part.attached_pos) else {
-            return None;
-        };
+        let attached = group.parts.first().map(|part| part.attached_pos)?;
         // 1262: the root's parent word back to 0. A worn root carries the
         // wearer's local id there from `AttachToAgent`'s 1144.
         if let Some(part) = group.parts.first_mut() {
