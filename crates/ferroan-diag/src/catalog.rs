@@ -539,7 +539,7 @@ pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
 /// Access and ban rows one parcel may hold when `ClientOnParcelEjectUser`
 /// bans its target (Q658a). The pin places no cap on this path either:
 /// `LandManagementModule.ClientOnParcelEjectUser`
-/// (`LandManagementModule.cs` 2618-2627) builds an `AccessListEntry` carrying
+/// (`LandManagementModule.cs` 2618-2627) builds a `LandAccessEntry` carrying
 /// the target's id, `AccessList.Ban` and `Expires = 0` and adds it to
 /// `land.LandData.ParcelAccessList`, and `LandData.cs` 574-584 is a plain
 /// property over one field, so nothing counts the list — no count, limit or
