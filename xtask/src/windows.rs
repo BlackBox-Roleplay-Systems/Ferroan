@@ -459,10 +459,7 @@ fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, S
             // exiting with a thread still holding a copy of the log, which is
             // the same shape of leak `reap_and_fail` exists to close on the
             // process side.
-            let problem = reap_and_fail(
-                &mut child,
-                &format!("could not wait for cargo: {error}"),
-            );
+            let problem = reap_and_fail(&mut child, &format!("could not wait for cargo: {error}"));
             let _ = worker.join();
             return Err(problem);
         }
@@ -1070,7 +1067,15 @@ mod tests {
             (
                 "j.cpp",
                 "obj/j.obj",
-                vec!["-nologo", "-MD", "-Fo", "obj/j.obj", "-c", "/Tp", "src/j.cpp"],
+                vec![
+                    "-nologo",
+                    "-MD",
+                    "-Fo",
+                    "obj/j.obj",
+                    "-c",
+                    "/Tp",
+                    "src/j.cpp",
+                ],
             ),
         ] {
             let source = fixture.dir.path().join("src").join(name);
@@ -1086,7 +1091,8 @@ mod tests {
             );
             let held = fs::read(&source).expect("read the source back");
             assert_eq!(
-                held, body,
+                held,
+                body,
                 "{} wrote over the source it was given: {}",
                 CC_NAME,
                 args.join(" ")
@@ -1246,11 +1252,17 @@ mod tests {
 
     impl Write for BrokenSink {
         fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-            Err(io::Error::new(io::ErrorKind::BrokenPipe, "the sink is closed"))
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the sink is closed",
+            ))
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            Err(io::Error::new(io::ErrorKind::BrokenPipe, "the sink is closed"))
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the sink is closed",
+            ))
         }
     }
 
