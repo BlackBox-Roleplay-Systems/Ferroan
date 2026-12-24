@@ -61,7 +61,7 @@ use crate::name_requests::{
     NAME_REQUEST_PLACES, NAME_REQUEST_WAITING, OPEN_AGENT_REQUESTS_PER_SCRIPT,
 };
 use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
-use std::sync::mpsc::Sender;
+use std::sync::{Mutex, mpsc::Sender};
 use std::time::{Duration, Instant};
 
 /// The longest the replay waits for the frame's answer to a scene call or for a
@@ -505,6 +505,15 @@ fn ad_limit_hits(limit: &str) -> u64 {
         .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
         .unwrap_or(0)
 }
+
+/// The per-script bound's counter is process-wide, and libtest runs this
+/// binary's tests in parallel, so any test that drives a refusal on it or
+/// reads it as a delta takes this guard — a reader would otherwise read
+/// inside a driver's window: the cap test's seventeenth ask raises the bound
+/// while the cache tripwire asserts it unmoved. The bound reports from the
+/// agent-data route alone, and the cap test is the only one that asks one
+/// script past the cap.
+static SCRIPT_OPEN_GUARD: Mutex<()> = Mutex::new(());
 
 // ── The recording, read ──────────────────────────────────────────────────────
 
@@ -1325,9 +1334,11 @@ fn the_primwide_prim_says_the_lines_the_recording_carries() {
 /// asks from one script, the inbox undrained, leave the six places held, the
 /// waiters full at `OPEN_AGENT_REQUESTS_PER_SCRIPT - NAME_REQUEST_PLACES`, and
 /// the 17th ask refused on `script.open-agent-requests` — while the account
-/// queue, [`crate::name_requests::ACCOUNT_JOBS`] deep, holds the six and never
-/// reports, and the region's places bound never fires because the waiters never
-/// reach [`NAME_REQUEST_WAITING`].
+/// queue, [`crate::name_requests::ACCOUNT_JOBS`] deep, holds the six and cannot
+/// report, and the region's places bound cannot fire because the waiters never
+/// reach [`NAME_REQUEST_WAITING`]. The queue's own state witnesses both, and
+/// neither region counter is read here: the places bound's counter belongs to
+/// another row's test, which raises it in this binary.
 ///
 /// The 17th ask keeps the key its sleep owes and raises no event, because no job
 /// is in flight for one to come back to — the answer the missing service gets,
@@ -1337,12 +1348,15 @@ fn the_primwide_prim_says_the_lines_the_recording_carries() {
 /// back (`DrainAsyncQueue` 3516-3522 at Pin10).
 #[test]
 fn the_per_script_cap_refuses_the_seventeenth_ask_and_keeps_the_key() {
+    // The counter is process-wide and libtest runs this binary in parallel:
+    // see SCRIPT_OPEN_GUARD.
+    let _counter_guard = SCRIPT_OPEN_GUARD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let reach = ad_reach_for("region");
     let frame = ad_scene(&reach);
     let mut inbox = frame.account_inbox().expect("the frame holds the inbox");
     let before_script = ad_limit_hits(ferroan_diag::SCRIPT_OPEN_AGENT_REQUESTS);
-    let before_places = ad_limit_hits(ferroan_diag::REGION_NAME_REQUEST_PLACES);
-    let before_account = ad_limit_hits(ferroan_diag::REGION_ACCOUNT_LOOKUP_JOBS);
 
     // The asks are of this fixture's own generated keys, because the cap counts
     // requests and not identities and the oracle pins no id past the offer's.
@@ -1386,6 +1400,13 @@ fn the_per_script_cap_refuses_the_seventeenth_ask_and_keeps_the_key() {
         stats.entered,
         OPEN_AGENT_REQUESTS_PER_SCRIPT
     );
+    assert!(
+        stats.waiters < NAME_REQUEST_WAITING,
+        "the {} waiters reached the region's places bound of {}, so the bound could \
+         fire from this drive",
+        stats.waiters,
+        NAME_REQUEST_WAITING
+    );
 
     // The inbox holds exactly the six jobs the places let through, and no more.
     let mut jobs: Vec<AccountJob> = Vec::new();
@@ -1403,27 +1424,23 @@ fn the_per_script_cap_refuses_the_seventeenth_ask_and_keeps_the_key() {
         inbox.try_recv().is_err(),
         "the inbox holds a seventh job the places never let through"
     );
+    assert!(
+        jobs.len() < crate::name_requests::ACCOUNT_JOBS,
+        "the inbox holds {} of the account queue's {} jobs, so the account bound \
+         could fire from this drive",
+        jobs.len(),
+        crate::name_requests::ACCOUNT_JOBS
+    );
 
     // The 17th ask is the one past the per-script bound, and it is the one that
-    // reports; the two region bounds never fired.
+    // reports. The two region bounds are witnessed by the queue state above and
+    // not by their counters: the places bound's counter belongs to another row's
+    // test, which raises it in this binary, so a delta read here would race it.
     assert_eq!(
         ad_limit_hits(ferroan_diag::SCRIPT_OPEN_AGENT_REQUESTS),
         before_script + 1,
         "the {}th ask is the one past the per-script cap, and it is the one that reports",
         OPEN_AGENT_REQUESTS_PER_SCRIPT + 1
-    );
-    assert_eq!(
-        ad_limit_hits(ferroan_diag::REGION_NAME_REQUEST_PLACES),
-        before_places,
-        "the waiters never reached {}, so the region's places bound has no hit to report",
-        NAME_REQUEST_WAITING
-    );
-    assert_eq!(
-        ad_limit_hits(ferroan_diag::REGION_ACCOUNT_LOOKUP_JOBS),
-        before_account,
-        "the queue holds {} of its {} jobs, so the account bound has no hit to report",
-        NAME_REQUEST_PLACES,
-        crate::name_requests::ACCOUNT_JOBS
     );
 
     // Answering one job gives its place back and runs the next waiter's request:
@@ -1757,6 +1774,11 @@ fn the_rig_door_owes_the_sleeps_the_recording_measured() {
 /// for it or redden here.
 #[test]
 fn ferroan_caches_neither_lookup_and_two_calls_leave_two_jobs() {
+    // The counter is process-wide and libtest runs this binary in parallel:
+    // see SCRIPT_OPEN_GUARD.
+    let _counter_guard = SCRIPT_OPEN_GUARD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let reach = ad_account_reach();
     let frame = ad_scene(&reach);
     let mut inbox = frame.account_inbox().expect("the frame holds the inbox");
