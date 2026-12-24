@@ -28968,9 +28968,7 @@ mod tests {
             let mut sends = Vec::new();
             let mut time = 0.0;
             for _ in 0..8 {
-                scene
-                    .update((1.0 / HEARTBEAT_HZ) as f32, 6)
-                    .expect("step");
+                scene.update((1.0 / HEARTBEAT_HZ) as f32, 6).expect("step");
                 let contacts: Vec<crate::ContactReport> = scene
                     .drain_contacts()
                     .iter()

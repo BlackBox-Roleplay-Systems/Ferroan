@@ -5018,7 +5018,11 @@ mod tests {
         fn at_rest(user_data: u32, x: f32, window: i32) -> CharacterCreate {
             CharacterCreate {
                 desc: crate::marker_descriptor(crate::MarkerRequest {
-                    position: [x, 60.0, TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)],
+                    position: [
+                        x,
+                        60.0,
+                        TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE),
+                    ],
                     orientation: [0.0, 0.0, 0.0, 1.0],
                     size: crate::DEFAULT_AVATAR_SIZE,
                     jump_speed: 6.0,
@@ -5035,7 +5039,10 @@ mod tests {
         /// answered none. An avatar the frame did not tell is absent and keeps
         /// the plane it had, which is the whole of the third assertion below.
         fn plane_of(planes: &[(u32, [f32; 4])], local_id: u32) -> Option<[f32; 4]> {
-            planes.iter().find(|(id, _)| *id == local_id).map(|(_, p)| *p)
+            planes
+                .iter()
+                .find(|(id, _)| *id == local_id)
+                .map(|(_, p)| *p)
         }
 
         let (windowed, blind) = (11u32, 22u32);
@@ -5044,10 +5051,7 @@ mod tests {
                 1.0 / 11.0,
                 Vec::new(),
                 CharacterWork {
-                    create: vec![
-                        at_rest(windowed, 100.0, 100),
-                        at_rest(blind, 120.0, 0),
-                    ],
+                    create: vec![at_rest(windowed, 100.0, 100), at_rest(blind, 120.0, 0)],
                     ..CharacterWork::default()
                 },
             )
@@ -5175,7 +5179,11 @@ mod tests {
                 CharacterWork {
                     create: vec![CharacterCreate {
                         desc: crate::marker_descriptor(crate::MarkerRequest {
-                            position: [100.0, 60.0, TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)],
+                            position: [
+                                100.0,
+                                60.0,
+                                TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE),
+                            ],
                             orientation: [0.0, 0.0, 0.0, 1.0],
                             size: crate::DEFAULT_AVATAR_SIZE,
                             jump_speed: JUMP_SPEED,
@@ -5212,7 +5220,10 @@ mod tests {
             local_id: u32,
         ) -> (Option<[f32; 4]>, Option<&'a crate::SceneCharacterState>) {
             (
-                planes.iter().find(|(id, _)| *id == local_id).map(|(_, p)| *p),
+                planes
+                    .iter()
+                    .find(|(id, _)| *id == local_id)
+                    .map(|(_, p)| *p),
                 states.iter().find(|state| state.user_data == local_id),
             )
         }
@@ -5256,37 +5267,45 @@ mod tests {
 
         // Airborne: the plane goes, and the character is above its seat and off the
         // ground. Both halves, because a plane that went while the character never
-        // left would prove nothing about the jump.
+        // left would prove nothing about the jump. The whole rise is walked and not
+        // one frame of it, so the peak and the ground state are read off the arc:
+        // no frame of the rise may answer a plane. The walk stops past the apex,
+        // where the fall begins and the landing check below owns the plane again.
         let mut gone = None;
         let mut rise = 0.0f32;
         let mut off_ground = false;
+        let mut last_z = rest_z;
         for frame in 0..40u32 {
             let (_pose, answer) = physics
                 .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
                 .expect("an airborne heartbeat");
             let (plane, state) = answered(&answer.planes, &answer.states, local_id);
-            if let Some(state) = state {
-                rise = rise.max(state.position[2] - rest_z);
-                off_ground |= state.ground_state != 0;
-            }
+            let rising = match state {
+                Some(state) => {
+                    let z = state.position[2];
+                    rise = rise.max(z - rest_z);
+                    off_ground |= state.ground_state != 0;
+                    let rising = z > last_z;
+                    last_z = z;
+                    rising
+                }
+                None => true,
+            };
             match plane {
-                None => {
-                    gone.get_or_insert(frame);
-                    break;
-                }
-                Some(plane) if plane == crate::UNIT_W => {
-                    gone.get_or_insert(frame);
-                    break;
-                }
-                Some(plane) => panic!(
+                Some(plane) if plane != crate::UNIT_W && rising => panic!(
                     "frame {frame}: the character is off the ground and still told \
                      a plane: {plane:?}"
                 ),
+                _ => {
+                    gone.get_or_insert(frame);
+                }
+            }
+            if gone.is_some() && !rising {
+                break;
             }
         }
-        let gone = gone.unwrap_or_else(|| {
-            panic!("the jump never took the plane away; rise {rise}")
-        });
+        let gone =
+            gone.unwrap_or_else(|| panic!("the jump never took the plane away; rise {rise}"));
         assert!(
             rise > MIN_RISE,
             "the character rose {rise} m, which is not a jump off {JUMP_SPEED} m/s"
@@ -5305,16 +5324,17 @@ mod tests {
                 .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
                 .expect("a falling heartbeat");
             let (plane, state) = answered(&answer.planes, &answer.states, local_id);
-            if let (Some(plane), Some(state)) = (plane, state) {
-                if plane != crate::UNIT_W && state.supported {
-                    assert!(
-                        (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
-                        "the landing's plane's W is {:?} and the terrain is {TERRAIN}",
-                        plane[3]
-                    );
-                    landed.get_or_insert(frame);
-                    break;
-                }
+            if let (Some(plane), Some(state)) = (plane, state)
+                && plane != crate::UNIT_W
+                && state.supported
+            {
+                assert!(
+                    (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                    "the landing's plane's W is {:?} and the terrain is {TERRAIN}",
+                    plane[3]
+                );
+                landed.get_or_insert(frame);
+                break;
             }
         }
         assert!(
