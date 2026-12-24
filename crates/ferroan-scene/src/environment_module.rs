@@ -1433,6 +1433,79 @@ mod tests {
         pool.close().await;
     }
 
+    /// The store's aliasing step and the only observable it has. After a store of
+    /// the **default**, the pin's two fields name the same object (239), so a
+    /// later `ResetEnvironmentSettings` — which nulls the region row at 229-230 —
+    /// still answers the stored environment, where a port that restored only the
+    /// region slot would answer none. `docs/found/Q462.md`'s ninth bullet records
+    /// the divergence and this is the test that reddens when the assignment at
+    /// `store_region_environment`'s tail is deleted; every other test in either
+    /// crate stays green without it, because `store_on_region` fills the region
+    /// slot at 442 and `get_region_environment` answers `region_env.or(default_env)`.
+    #[tokio::test]
+    async fn a_store_of_the_default_leaves_both_slots_answering_it_after_a_reset() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        // The state a region with no stored row is in when a script calls
+        // `llSetEnvironment`: the default resolved through the null-asset branch
+        // (170) and the region slot empty, so the store below takes the default
+        // half and `from_default` at 477 is true.
+        let mut module = module();
+        module.region_loaded(None, no_asset).await.unwrap();
+        assert!(module.region_environment().is_none());
+        assert!(module.default_environment().is_some());
+
+        // The setter's own write, through the mutable slot the frame's two
+        // handlers reach (20910, 20970), and off the fresh initialisers at
+        // `ViewerEnvironment.cs` 79-80 so the words below cannot pass by accident.
+        let written = (33_000, -1_500);
+        {
+            let environment = module
+                .get_region_environment_mut()
+                .expect("the default answered the mutable slot");
+            environment.day_length = written.0;
+            environment.day_offset = written.1;
+        }
+
+        module.store_region_environment(&pool).await;
+        assert!(module.region_environment().is_some(), "239 stored the row");
+
+        // 250-257's store half: the null environment removes the region row at
+        // 229 and the counter goes to -1 at 230.
+        module.reset_environment_settings(&pool, REGION).await;
+        assert!(
+            module.region_environment().is_none(),
+            "the reset removed the row"
+        );
+        assert_eq!(module.region_environment_version(), -1);
+
+        // The pin answers the stored row here, because m_DefaultEnv still names
+        // it (1007-1010). A port that restored only the region slot answers none.
+        // This is the assertion the assignment below exists for, and it is placed
+        // ahead of the slot's own so that deleting the assignment reddens here and
+        // not on a state a reader would have to trace back to a divergence.
+        let after = module
+            .get_region_environment()
+            .expect("the pin answers the stored environment after the reset");
+        assert_eq!(
+            (after.day_length, after.day_offset),
+            written,
+            "the environment the reset left does not answer the words the store wrote"
+        );
+
+        // The slot behind that answer, asserted last: 442 filled the region slot
+        // on its own, so this is the one that says 239 also gave the default the
+        // object it stored back.
+        assert!(
+            module.default_environment().is_some(),
+            "239 left m_DefaultEnv naming the object it stored"
+        );
+        pool.close().await;
+    }
+
     /// The lookup (987-1010): parcel land data first, then the region
     /// environment, then the default. West carries the 111/222 cell, East
     /// none, and the stored row is 333/444.
