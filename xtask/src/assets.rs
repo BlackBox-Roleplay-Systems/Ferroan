@@ -867,9 +867,23 @@ fn services_ini(
              LibraryService = \"OpenSim.Services.InventoryService.dll:LibraryService\"\n    \
              WelcomeMessage = \"Welcome, Avatar!\"\n    \
              AllowRemoteSetLoginLevel = \"false\"\n    \
-             AllowLoginFallbackToAnyRegion = false\n",
+             AllowLoginFallbackToAnyRegion = false\n\n\
+             [GridInfoService]\n    \
+             login = http://127.0.0.1:{port}/\n    \
+             gridname = \"Ferroan Test Grid\"\n    \
+             gridnick = \"ferroan\"\n",
             module = ferroan_services::login::PIN_MODULE,
         ));
+        // Q816: the grid-info surface moves to `ferroan-robust` with the
+        // login. `grid.rs`'s `robust_ini` templates `[GridInfoService]` for
+        // C# Robust unconditionally, and this carries the same three values
+        // with one difference: `login` names *this* process's port, because
+        // that is the URL a Grid Manager is told to log in at and the one
+        // whose root the merged dispatch (`BaseHttpServer.cs` 659-693) now
+        // answers `get_grid_info` on. The section was unreachable before Q816
+        // — `main.rs` refused it beside `[LoginService]` — and
+        // `status.rs`'s three simple-stream routes read it, so `/get_grid_info`
+        // answers on the printed login URL.
     }
     if let Some(metrics) = metrics_port {
         ini.push_str(&format!(
@@ -1312,6 +1326,12 @@ mod tests {
         assert!(grid_only.starts_with(
             "[Network]\n    port = 8080\n    bind_ip_address = \"127.0.0.1\"\n\n[GridService]\n"
         ));
+        // Q816: the grid-info section belongs to the login form alone, so a
+        // grid-only ini carries none and C# Robust keeps the surface.
+        assert!(
+            !grid_only.contains("[GridInfoService]"),
+            "the grid-only ini carries a grid-info section: {grid_only}"
+        );
         assert!(
             grid_only
                 .contains("LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"")
@@ -1450,13 +1470,22 @@ mod tests {
             !login.contains("FriendsService ="),
             "the login ini names a friends service the grid carries no section for: {login}"
         );
+        // Q816: the grid-info surface, with the three values `robust_ini`
+        // writes and its `login` naming *this* process's port — the URL the
+        // report prints as the login URL, and the one whose root answers
+        // `get_grid_info` once the merged root dispatch owns `/`.
+        assert!(login.contains("\n[GridInfoService]\n"));
+        assert!(login.contains("login = http://127.0.0.1:8080/"));
+        assert!(login.contains("gridname = \"Ferroan Test Grid\""));
+        assert!(login.contains("gridnick = \"ferroan\""));
         // Presence is the Null provider, not a database: SQLite has no
         // IPresenceData, and the sessions stay in this process.
         assert!(login.contains("OpenSim.Services.PresenceService.dll:PresenceService"));
         assert!(!login.contains("ConnectionString = \"Data Source=Presence"));
 
         // The library alone satisfies the guard that needs at least one
-        // service, and writes both sections and nothing else.
+        // service, and writes the library, the login and — from Q816 — the
+        // grid-info sections, and nothing else.
         let alone = services_ini(
             GridServiceDatabases {
                 asset: None,
@@ -1479,7 +1508,17 @@ mod tests {
         assert!(alone.starts_with(
             "[Network]\n    port = 8080\n    bind_ip_address = \"127.0.0.1\"\n\n[LibraryService]\n"
         ));
-        assert!(alone.ends_with("AllowLoginFallbackToAnyRegion = false\n"));
+        // The tail is the grid-info section, which Q816 added beside the
+        // login: its `login` value is this process's own port, so a Grid
+        // Manager pointed at the printed login URL is told to log in where
+        // the merged root dispatch answers.
+        assert!(alone.ends_with(
+            "AllowLoginFallbackToAnyRegion = false\n\n\
+             [GridInfoService]\n    \
+             login = http://127.0.0.1:8080/\n    \
+             gridname = \"Ferroan Test Grid\"\n    \
+             gridnick = \"ferroan\"\n"
+        ));
     }
 
     /// Q34f: the profiles database alone writes the `[UserProfilesService]`

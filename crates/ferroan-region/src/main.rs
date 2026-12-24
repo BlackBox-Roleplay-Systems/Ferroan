@@ -61,6 +61,7 @@ use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
+use ferroan_region::region_stop::{LiveBackup, finish_object_backup};
 use ferroan_region::remote_admin::RemoteAdmin;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{AcceptedAgent, SimulationState};
@@ -605,11 +606,6 @@ fn finish_region(
     }
 }
 
-struct LiveBackup {
-    tx: tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
-    task: tokio::task::JoinHandle<()>,
-}
-
 /// SQLite and MySQL regions queue prim backup on the frame and write it here
 /// (Q75, P2.9b). Another store logs once and does not write. `PeriodicBackup`
 /// stays the scene default, true.
@@ -647,7 +643,7 @@ async fn start_object_backup(
     if let Err(error) = install_backup(frame, policy).await {
         tracing::warn!("ferroan-region: backup policy was not installed: {error}");
     }
-    Some(LiveBackup { tx, task })
+    Some(LiveBackup::new(tx, task))
 }
 
 async fn install_backup(
@@ -684,118 +680,6 @@ fn default_parcel_identity(
         claim_date: 0,
         local_id: 1,
     }
-}
-
-/// `Backup(true)` after the circuits have drained, then tell the writer to exit.
-/// The finish message is acknowledged before this drops the frame. The circuit's
-/// login callback can still hold that frame, so the writer must not wait for
-/// every sender to disappear.
-async fn finish_object_backup(
-    frame: Option<Arc<TerrainFrame>>,
-    backup: &mut Option<LiveBackup>,
-    simulation: &mut SimulationState,
-) -> Result<(), String> {
-    let mut failure: Option<String> = None;
-    // The answer is collected first and both sends made after it, so the
-    // frame's flush and the writer's channel are settled before either send
-    // goes out. `None` is the no-answer shape: no frame, or a flush that was
-    // not collected — the finish message still goes out below.
-    let mut answer = None;
-    if let Some(frame) = frame.as_ref() {
-        match frame.force_backup() {
-            Ok(pending) => match pending.wait().await {
-                Ok(collected) => answer = Some(collected),
-                Err(error) => {
-                    let error = error.to_string();
-                    tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
-                    remember(&mut failure, error);
-                }
-            },
-            Err(error) => {
-                let error = error.to_string();
-                tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
-                remember(&mut failure, error);
-            }
-        }
-    }
-    if let Some(live) = backup.as_ref()
-        && let Err(error) = send_shutdown_backup(live, answer).await
-    {
-        remember(&mut failure, error);
-    }
-    simulation.release_scene();
-    drop(frame);
-    if let Some(live) = backup.take() {
-        drop(live.tx);
-        let _ = live.task.await;
-    }
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-/// The shutdown's two sends to the writer, in order (Q648): the `Backup(true)`
-/// answer's batch — carrying the pending default-parcel store write the frame's
-/// flush could not put on a full channel — and then the finish message the
-/// writer exits on. Both are blocking sends on the writer's channel, so the
-/// land write is on the channel ahead of the finish message and the writer
-/// stores it before it exits. `answer` is `None` when the frame produced no
-/// answer, and the finish message still goes out. A first failure does not stop
-/// the second: the pin's `StoreLandObject` and the object backup are separate
-/// calls and one failing never stops the other, so both errors are remembered.
-///
-/// [`finish_object_backup`] and the full-channel shutdown test both call this,
-/// so the send that reads `answer.land` is the one the test drives rather than
-/// a copy of it: the test hands over the answer a full channel produced and
-/// asserts on what the reopened store holds.
-async fn send_shutdown_backup(
-    live: &LiveBackup,
-    answer: Option<ferroan_scene::ForcedBackupAnswer>,
-) -> Result<(), String> {
-    let mut failure = None;
-    if let Some(answer) = answer
-        && let Err(error) = send_backup(live, answer.batch, answer.land, false).await
-    {
-        tracing::error!("ferroan-region: shutdown backup failed: {error}");
-        remember(&mut failure, error);
-    }
-    if let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), None, true).await {
-        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
-        remember(&mut failure, error);
-    }
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-fn remember(failure: &mut Option<String>, error: String) {
-    *failure = Some(match failure.take() {
-        Some(first) => format!("{first}; {error}"),
-        None => error,
-    });
-}
-
-async fn send_backup(
-    live: &LiveBackup,
-    batch: ferroan_scene::BackupBatch,
-    land: Option<ferroan_scene::StoredLand>,
-    finish: bool,
-) -> Result<(), String> {
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    live.tx
-        .send(ferroan_scene::QueuedBackup {
-            batch,
-            land,
-            done: Some(done_tx),
-            finish,
-        })
-        .await
-        .map_err(|_| "shutdown backup was not queued".to_owned())?;
-    done_rx
-        .await
-        .map_err(|_| "shutdown backup did not answer".to_owned())?
 }
 
 async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
@@ -2386,6 +2270,15 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
+                // The frame built the `ScriptQuestion` whole from the script's
+                // `llRequestPermissions` (Q809): the task and item ids, the
+                // root part's name and owner, the requested mask and the
+                // script's experience id. Like the control packet above it
+                // carries no `AgentData`, so there is no session for the
+                // circuit to stamp.
+                ferroan_scene::AvatarPacket::ScriptQuestion(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptQuestion(packet));
+                }
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
                 // override are the circuit's, as they are for `RegionInfo`
@@ -2654,6 +2547,11 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 
 #[cfg(test)]
 mod tests {
+    // Q648's full-channel shutdown test drives the send helper the process
+    // shutdown's `finish_object_backup` calls, and Q805 moved that helper and
+    // `LiveBackup` into the library, so the test reaches it from there.
+    use ferroan_region::region_stop::send_shutdown_backup;
+
     use super::*;
 
     /// The `region.info-writes` `refuse` counter's serialization lock. The
@@ -3938,7 +3836,7 @@ mod tests {
             .finish();
         // This thread's default, set before the region starts; the
         // current-thread runtime polls the region's tasks here.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
@@ -4006,7 +3904,7 @@ mod tests {
             .finish();
         // This thread's default, set before the region starts; the
         // current-thread runtime polls the region's tasks here.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
@@ -6138,9 +6036,9 @@ mod tests {
         pool.close().await;
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
         let inbox = frame.take_backup_inbox().expect("backup inbox");
-        let mut backup = Some(LiveBackup {
-            tx: frame.backup_sender(),
-            task: ferroan_region::objects::spawn_backup_writer(
+        let mut backup = Some(LiveBackup::new(
+            frame.backup_sender(),
+            ferroan_region::objects::spawn_backup_writer(
                 inbox,
                 ferroan_region::config::ObjectStore {
                     connection: connection.clone(),
@@ -6154,7 +6052,7 @@ mod tests {
                     local_id: 1,
                 },
             ),
-        });
+        ));
         install_backup(&frame, ferroan_scene::BackupPolicy::default())
             .await
             .unwrap();
@@ -6238,7 +6136,7 @@ mod tests {
         simulation.keep_scene(Arc::clone(&frame));
         let saved = tokio::time::timeout(
             Duration::from_secs(15),
-            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation),
+            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation, None),
         )
         .await
         .expect("shutdown backup timed out while the circuit held the frame");
@@ -6427,7 +6325,7 @@ mod tests {
         // batch send and only the finish message goes out, the arm
         // `finish_object_backup` takes when the frame produced no answer.
         let live = backup.take().unwrap();
-        let saved = send_shutdown_backup(&live, None).await;
+        let saved = send_shutdown_backup(&live, None, None).await;
         assert!(saved.is_ok(), "{saved:?}");
         drop(live.tx);
         live.task.await.unwrap();
@@ -6549,7 +6447,7 @@ mod tests {
         // `answer.land` itself, so dropping the write there — the loss 5338124
         // fixed — leaves the reopened store below without the edit and reddens
         // this test.
-        let saved = send_shutdown_backup(&live, Some(answer)).await;
+        let saved = send_shutdown_backup(&live, Some(answer), None).await;
         assert!(saved.is_ok(), "{saved:?}");
         drop(live.tx);
         live.task.await.unwrap();
@@ -7477,12 +7375,12 @@ mod tests {
         // so one squashed needle covers both shapes. Counting constructions
         // rather than matching a whole call keeps the check honest about a
         // trailing comma the two shapes differ in. The needle carries the
-        // create-context link Q689's listener builds between the construction
-        // and the region attachment, so it reddens if either link is dropped.
+        // create-context link Q689's listener builds and the services link
+        // Q694a's exists body posts through, so it reddens if either is dropped.
         let squashed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         let total = squashed.matches("RemoteAdmin::new(").count();
         let framed = squashed
-            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region())")
+            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region()).with_services(admin_services())")
             .count();
         // Two constructions — `BindPolicy::Shared` on the region's own HTTP
         // server and `BindPolicy::Listen` on a dedicated listener. A count that
@@ -7492,18 +7390,18 @@ mod tests {
             total, 2,
             "serve builds the remote admin twice, for the shared and the dedicated bind"
         );
-        // Every construction carries both attachments. A construction that
-        // skips `.with_region(admin_region())` is the mutation this refuses: a
-        // region-less body answers the same `success` true reply, so only
-        // this assertion reddens on it; skipping Q689's
-        // `.with_create_context(create_context.clone())` reddens it the same
-        // way and leaves create region unimplemented.
+        // Every construction carries all three attachments. Skipping
+        // `.with_region(admin_region())` is the first mutation this refuses: a
+        // region-less body answers the same `success` true reply. Skipping Q689's
+        // `.with_create_context(create_context.clone())` reddens it the same way
+        // and leaves create region unimplemented. Skipping Q694a's leaves
+        // `services` at `None`, so exists answers the pin's null-reference text.
         assert_eq!(
             framed, total,
             "every `RemoteAdmin::new` in serve attaches the region through
-             `with_region(admin_region())`, behind the create-context link
-             Q689 adds; a construction that skips a link writes no parcel
-             while answering the same reply"
+             `with_region(admin_region())` and the two services through
+             `with_services(admin_services())`, behind the create-context link
+             Q689 adds; skipping one writes no parcel or answers the throw"
         );
         // The region's frame is the loaded one: `frame: None` in the closure is
         // the mutation this refuses, in the shape `serve` now carries it.
@@ -8453,7 +8351,7 @@ mod tests {
         // This thread's default, set before the wiring runs; the
         // current-thread runtime polls `build_create_context` here, so the
         // warn is dispatched into this capture.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let dir = ferroan_testkit::TempDir::new("ferroan-region-missing-store");
         let store = dir.path().join("EstateStore.db");
         assert!(!store.exists(), "the folder must not hold the store file");
@@ -16107,12 +16005,23 @@ mod tests {
     /// `groups.rs` tests seed theirs: agent one is an East member, agent two
     /// holds East's owners role but has no principal row, and agent three is
     /// in no group. The scratch directory outlives the returned client, whose
-    /// store opens per lookup.
+    /// service holds both pools — the groups store and the grid user store,
+    /// as the shipped `SQLiteStandalone.ini` names them — open until the
+    /// caller closes it.
     async fn seeded_groups(scratch: &ferroan_testkit::TempDir) -> GroupsClient {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = scratch.path().join("os_groups_Store.db");
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/db/sqlite/os_groups_Store.db");
-        std::fs::copy(fixture, &path).unwrap();
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/os_groups_Store.db"),
+            &path,
+        )
+        .unwrap();
+        let user = scratch.path().join("griduser.db");
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/GridUserStore.db"),
+            &user,
+        )
+        .unwrap();
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -16142,7 +16051,12 @@ mod tests {
             &format!("Data Source={};Version=3", path.display()),
         );
         config.set("Groups", "Realm", "os_groups");
-        GroupsClient::from_config(&config).unwrap()
+        config.set(
+            "GridUserService",
+            "ConnectionString",
+            &format!("Data Source={};Version=3", user.display()),
+        );
+        GroupsClient::open(&config).await.unwrap()
     }
 
     /// The shipped config leaves the module off: the bridge answers no group
@@ -16171,7 +16085,7 @@ mod tests {
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups, source, Uuid::from_u128(3))
+        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(3))
             .reply()
             .await
             .unwrap();
@@ -16185,6 +16099,8 @@ mod tests {
         assert!(data.group_title.is_empty());
         assert_eq!(data.group_powers, 0);
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        groups.close().await;
+        scratch.assert_removed();
     }
 
     /// A member reads the seeded group with the account name attached: the
@@ -16197,7 +16113,7 @@ mod tests {
         let names = CountingNames::named(Some(UserName::new("First", "Last")));
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
             .reply()
             .await
             .unwrap();
@@ -16211,39 +16127,47 @@ mod tests {
         assert_eq!(data.first_name, "First");
         assert_eq!(data.last_name, "Last");
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        groups.close().await;
+        scratch.assert_removed();
     }
 
-    /// A groups store that cannot be opened refuses the bridge before any
-    /// name lookup: the circuit logs the failure and sends no 387, as C#'s
-    /// thrown read leaves the handler. `from_config` validates the connection
-    /// string only; the store opens per lookup.
+    /// A groups read that fails at runtime refuses the bridge before any name
+    /// lookup: the circuit logs the failure and sends no 387, as C#'s thrown
+    /// read leaves the handler. The service opened — it holds its pools and
+    /// `registered()` is true — and the failure is the store refusing the
+    /// read: the principals table is dropped under the opened client, so the
+    /// active-membership read answers a store error. A store that cannot open
+    /// at all stops startup before the bridge runs
+    /// (`GroupsClient::open`, covered in `groups.rs`).
     #[tokio::test]
-    async fn the_bridge_refuses_when_the_groups_store_cannot_be_opened() {
-        let mut config = Config::parse(
-            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
-        )
-        .unwrap();
-        config.set(
-            "DatabaseService",
-            "StorageProvider",
-            "OpenSim.Data.SQLite.dll",
-        );
-        config.set(
-            "Groups",
-            "ConnectionString",
-            "Data Source=/nonexistent-q745-directory/groups.db;Version=3",
-        );
-        config.set("Groups", "Realm", "os_groups");
-        let groups = GroupsClient::from_config(&config).unwrap();
+    async fn the_bridge_refuses_when_a_groups_read_fails() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
         assert!(groups.registered());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(scratch.path().join("os_groups_Store.db"))
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql("DROP TABLE os_groups_principals")
+            .execute(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
             .reply()
             .await;
         assert!(matches!(result, Err(SceneRefused)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
+        groups.close().await;
+        scratch.assert_removed();
     }
 
     /// The one production mapping into `RegionInfoModel::new` (Q616a). Its two

@@ -266,6 +266,7 @@ jobs:
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
           cargo xtask physics-sit verify
+          cargo xtask stand-pose verify
           cargo xtask remote-admin verify
           cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify
@@ -564,6 +565,9 @@ jobs:
     # history, the runner is slower than this box, and `docs/found/Q36g2.md`
     # and `docs/found/Q28g.md` carry the runs' own lines beside them. The
     # re-sizing is this merge's; the table above stays the 26-step sample's.
+    # `Record the hypergrid pair baselines` (Q37a1b) adds one more step at
+    # 1m29s; the branch's own derivation from its pre-Q36g2 base carried the
+    # merged set to 80 as well, and the two derivations agree. The limit stays 80.
     timeout-minutes: 80
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
@@ -658,6 +662,8 @@ jobs:
         run: cargo xtask live compare presence
       - name: Compare C# and Ferroan agent-preference services
         run: cargo xtask live compare agentprefs
+      - name: Record the hypergrid pair baselines
+        run: cargo xtask live hg-pair
       - name: Record the C# hop grid-user row
         run: cargo xtask live run hop grid
       - name: Check a region change with the Rust grid-user service

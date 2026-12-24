@@ -92,21 +92,26 @@ const MODULE: &str = "OpenSim.Services.InventoryService.dll:XInventoryService";
 #[cfg(target_os = "linux")]
 const FIXTURE: &str = "fixtures/inventory/service.json";
 #[cfg(target_os = "linux")]
-const STORE_FIXTURE: &str = "fixtures/db/sqlite/XInventoryStore.db";
+pub(crate) const STORE_FIXTURE: &str = "fixtures/db/sqlite/XInventoryStore.db";
 #[cfg(target_os = "linux")]
 const NAME: &str = "inventory";
+/// The Cargo profile this compare's `ferroan-robust` runs under. It compares
+/// answers and not times, so a `dev` build is the honest one; the tree compare
+/// in `inventory_tree.rs` (Q28g3) runs a `release` server, because it times them.
+#[cfg(target_os = "linux")]
+const COMPARE_PROFILE: &str = "dev";
 #[cfg(any(target_os = "linux", test))]
 const UUID_LEN: usize = 36;
 
 /// One posted form and, where the recording carries it, the pin's own answer.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone)]
-struct Form {
-    label: String,
-    body: String,
+pub(crate) struct Form {
+    pub(crate) label: String,
+    pub(crate) body: String,
     /// The step posts with an `X-SecondLife-Shard` header, the one recorded case
     /// whose configuration is not the default.
-    shard: bool,
+    pub(crate) shard: bool,
     /// `None` for the cases this row adds: their expectation is the C# side's
     /// live answer, which is the pin at the pin, and not a value typed here.
     recorded: Option<Recorded>,
@@ -352,7 +357,7 @@ mod index {
 /// the shape `UUID(string)` reads without truncating anything past the body
 /// (`tools/inventory-oracle/README.md`, the `Run` refusal).
 #[cfg(any(target_os = "linux", test))]
-fn seeded_id(agent: &str, value: u64) -> String {
+pub(crate) fn seeded_id(agent: &str, value: u64) -> String {
     let groups: Vec<&str> = agent.split('-').collect();
     format!(
         "{}-{}-{}-{}-{value:012x}",
@@ -378,7 +383,7 @@ fn agent_ranges(agent: &str) -> (u64, u64, u64) {
 /// pin's `OpenMetaverse.Types.dll`, and the value the recording's own
 /// `My Inventory` row carries.
 #[cfg(any(target_os = "linux", test))]
-const SKELETON: &[(i32, &str)] = &[
+pub(crate) const SKELETON: &[(i32, &str)] = &[
     (20, "Animations"),
     (13, "Body Parts"),
     (2, "Calling Cards"),
@@ -400,9 +405,9 @@ const SKELETON: &[(i32, &str)] = &[
     (57, "Materials"),
 ];
 #[cfg(any(target_os = "linux", test))]
-const ROOT_FOLDER_TYPE: i32 = 8;
+pub(crate) const ROOT_FOLDER_TYPE: i32 = 8;
 #[cfg(any(target_os = "linux", test))]
-const ROOT_FOLDER_NAME: &str = "My Inventory";
+pub(crate) const ROOT_FOLDER_NAME: &str = "My Inventory";
 
 /// The id of one agent's skeleton root.
 #[cfg(any(target_os = "linux", test))]
@@ -478,9 +483,9 @@ const INV_TYPE_WEARABLE: i32 = 18;
 /// carry the date, so a fixed value keeps a read's answer off the run's clock and
 /// stays the date the recording itself shows.
 #[cfg(any(target_os = "linux", test))]
-const SEEDED_CREATION: i64 = 1700000000;
+pub(crate) const SEEDED_CREATION: i64 = 1700000000;
 #[cfg(any(target_os = "linux", test))]
-const ZERO: &str = "00000000-0000-0000-0000-000000000000";
+pub(crate) const ZERO: &str = "00000000-0000-0000-0000-000000000000";
 /// What a cell or a reply field holding an id no seed wrote renders as, in the
 /// dump and in the fold alike.
 ///
@@ -495,7 +500,7 @@ const GENERATED: &str = "generated";
 /// The `inventoryfolders` and `inventoryitems` columns, in the order the
 /// recording's own seed writes them.
 #[cfg(target_os = "linux")]
-const FOLDER_COLUMNS: &[&str] = &[
+pub(crate) const FOLDER_COLUMNS: &[&str] = &[
     "folderName",
     "type",
     "version",
@@ -504,7 +509,7 @@ const FOLDER_COLUMNS: &[&str] = &[
     "parentFolderID",
 ];
 #[cfg(target_os = "linux")]
-const ITEM_COLUMNS: &[&str] = &[
+pub(crate) const ITEM_COLUMNS: &[&str] = &[
     "assetID",
     "assetType",
     "inventoryName",
@@ -532,7 +537,7 @@ const ITEM_COLUMNS: &[&str] = &[
 /// own constants and never outside input, but the quoting is the literal's own,
 /// so a name with a quote in it cannot break the statement.
 #[cfg(any(target_os = "linux", test))]
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
@@ -765,7 +770,7 @@ fn known_ids(recording: &Recording) -> Result<Vec<String>, String> {
 /// every byte outside the unreserved set becomes `%XX`, a space included, so the
 /// bodies this module adds read like the ones the fixture carries.
 #[cfg(any(target_os = "linux", test))]
-fn form_encode(text: &str) -> String {
+pub(crate) fn form_encode(text: &str) -> String {
     const UNRESERVED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~";
     let mut out = String::new();
     for byte in text.as_bytes() {
@@ -855,7 +860,7 @@ fn added_forms() -> Result<Vec<Form>, String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn form(label: &str, body: String) -> Form {
+pub(crate) fn form(label: &str, body: String) -> Form {
     Form {
         label: label.to_string(),
         body,
@@ -904,6 +909,7 @@ fn compare_linux() -> Result<String, String> {
         "csharp",
         &csharp_store,
         "",
+        COMPARE_PROFILE,
         &recording.forms,
         &recording.late,
         &mut csharp_fold,
@@ -912,6 +918,7 @@ fn compare_linux() -> Result<String, String> {
         "ferroan",
         &ferroan_store,
         "",
+        COMPARE_PROFILE,
         &recording.forms,
         &recording.late,
         &mut ferroan_fold,
@@ -935,11 +942,20 @@ fn compare_linux() -> Result<String, String> {
         left_counts.1,
         added.len()
     );
-    let csharp = post_forms("csharp", &csharp_store, "", &added, &[], &mut csharp_fold)?;
+    let csharp = post_forms(
+        "csharp",
+        &csharp_store,
+        "",
+        COMPARE_PROFILE,
+        &added,
+        &[],
+        &mut csharp_fold,
+    )?;
     let ferroan = post_forms(
         "ferroan",
         &ferroan_store,
         "",
+        COMPARE_PROFILE,
         &added,
         &[],
         &mut ferroan_fold,
@@ -1100,7 +1116,7 @@ fn uuid_at(body: &str, start: usize) -> Option<&str> {
 /// A server this command started, with the port it answers on. Dropping it stops
 /// it, so no phase can leave one running.
 #[cfg(target_os = "linux")]
-struct Side {
+pub(crate) struct Side {
     server: crate::form_compare::Running,
     port: u16,
     log: std::path::PathBuf,
@@ -1115,7 +1131,7 @@ impl Drop for Side {
 
 #[cfg(target_os = "linux")]
 impl Side {
-    fn post(&self, entry: &Form) -> Result<(u16, String, String), String> {
+    pub(crate) fn post(&self, entry: &Form) -> Result<(u16, String, String), String> {
         let reply = if entry.shard {
             crate::form_compare::post_request(
                 self.port,
@@ -1207,7 +1223,7 @@ fn apply_seed(database: &std::path::Path, statements: &[String]) -> Result<(i64,
 }
 
 #[cfg(target_os = "linux")]
-async fn open(database: &std::path::Path) -> Result<sqlx::SqliteConnection, String> {
+pub(crate) async fn open(database: &std::path::Path) -> Result<sqlx::SqliteConnection, String> {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(database))
         .await
@@ -1215,14 +1231,24 @@ async fn open(database: &std::path::Path) -> Result<sqlx::SqliteConnection, Stri
 }
 
 #[cfg(target_os = "linux")]
-fn side_store(name: &str, suffix: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn side_store(name: &str, suffix: &str) -> Result<std::path::PathBuf, String> {
     Ok(live::scratch_run().join(format!("{NAME}-{name}{suffix}.db")))
 }
 
 /// Start one side over one store and wait for it to listen and, on the C# side,
 /// for its connector to report loaded.
+///
+/// `profile` is the Cargo profile `ferroan-robust` is built and run under: the
+/// recording compare runs a `dev` server, because it compares answers and not
+/// times, and the tree compare (Q28g3) runs a `release` one, because it times
+/// them. The C# side is a Release publish either way (`live::grid_server_binary`).
 #[cfg(target_os = "linux")]
-fn start_side(name: &str, store: &std::path::Path, suffix: &str) -> Result<Side, String> {
+pub(crate) fn start_side(
+    name: &str,
+    store: &std::path::Path,
+    suffix: &str,
+    profile: &str,
+) -> Result<Side, String> {
     let run = live::scratch_run();
     std::fs::create_dir_all(&run)
         .map_err(|error| format!("could not create {}: {error}", run.display()))?;
@@ -1231,7 +1257,7 @@ fn start_side(name: &str, store: &std::path::Path, suffix: &str) -> Result<Side,
     let mut server = if name == "csharp" {
         start_csharp(store, port, &log, suffix)?
     } else if name == "ferroan" {
-        start_robust(store, port, &log, suffix)?
+        start_robust(store, port, &log, suffix, profile)?
     } else {
         return Err(format!("unknown side {name}"));
     };
@@ -1263,11 +1289,12 @@ fn post_forms(
     name: &str,
     store: &std::path::Path,
     suffix: &str,
+    profile: &str,
     forms: &[Form],
     late: &[(usize, String)],
     fold: &mut Fold,
 ) -> Result<Vec<Exchange>, String> {
-    let side = start_side(name, store, suffix)?;
+    let side = start_side(name, store, suffix, profile)?;
     let mut out = Vec::with_capacity(forms.len());
     for (index, entry) in forms.iter().enumerate() {
         // The fixture's own order. A statement it ran between two forms runs
@@ -1356,8 +1383,9 @@ fn start_robust(
     port: u16,
     log: &std::path::Path,
     suffix: &str,
+    profile: &str,
 ) -> Result<crate::form_compare::Running, String> {
-    let binary = live::build_binary("ferroan-robust")?;
+    let binary = live::build_binary_with_profile("ferroan-robust", profile)?;
     let run = live::scratch_run();
     let empty = run.join(format!("{NAME}-empty-rust{suffix}"));
     std::fs::create_dir_all(&empty)
@@ -1552,7 +1580,15 @@ fn run_over(
     // recording's forms, so the positions the fixture gave its statements do not
     // map onto it, and the store it copies already carries the one the first
     // phase applied.
-    post_forms(name, &target, suffix, forms, &[], &mut fold)
+    post_forms(
+        name,
+        &target,
+        suffix,
+        COMPARE_PROFILE,
+        forms,
+        &[],
+        &mut fold,
+    )
 }
 
 /// Both stores dumped row for row and compared, which is the same claim the

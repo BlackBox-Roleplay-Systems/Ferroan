@@ -86,6 +86,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut remote_load_drive,
         mut response_drive,
         mut notecard_drive,
+        mut account_drive,
         mut landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -162,6 +163,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut remote_load_drive,
         &mut response_drive,
         &mut notecard_drive,
+        &mut account_drive,
         &mut landmark_drive,
         &mut http,
         stop_http,
@@ -205,6 +207,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut region_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
+        &mut account_drive,
         &mut landmark_drive,
         &mut start_chat,
         &mut http,
@@ -252,6 +255,18 @@ async fn stage_config(
     // on the config the agent dispatch carries, for the caps module Q643
     // ports.
     config.resolve_experience().await?;
+    // The groups connector the shipped includes select (the standalone
+    // ini's `[Groups]` section names the local connector: the region's groups
+    // service over the `os_groups` tables): it opens here, before the terrain,
+    // as the pin's module loader initialises the connectors before the region
+    // loads. A local open that fails stops the start: the pin's
+    // `GroupsServiceLocalConnectorModule.Initialise` throws from its
+    // `GroupsServiceBase` constructor (74-94), and the loader calls
+    // `Initialise` outside the catch that wraps only `CreateInstance`
+    // (`RegionModulesControllerPlugin.cs` 173-184). Ferroan's `Pool::open`
+    // does not migrate (Q33a): a fresh groups.db stops the start here, and a
+    // C#-migrated file opens as at the pin (`docs/found/Q747.md`).
+    config.resolve_groups().await?;
     let terrain = load_terrain(&config).await?;
     // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
     // commands register only past the gate (111–121 returns before the
@@ -491,12 +506,20 @@ async fn stage_listeners(
         let meters = Arc::clone(&meters);
         Arc::new(move || meters.diag_lines())
     });
-    let circuit = CircuitServer::bind_at(config.udp_bind)
+    let mut circuit = CircuitServer::bind_at(config.udp_bind)
         .await?
         .with_handshake(config.handshake.clone())
         .with_timing(config.circuit_timing)?
         .with_throttle(config.circuit_throttle)
         .with_udp_counters(meters.udp());
+    // The region's frame health (Q805): the same `Arc` the frame's handle holds,
+    // so the socket stamps the two packet directions `Scene.ThreadAlive` stamps
+    // from the pin's LLUDP threads (`Scene.cs` 6468–6479). A region whose scene
+    // has not loaded has no frame and no health to attach, and its readout stays
+    // in the pin's "still starting" branch (`Scene.cs` 6064–6070).
+    if let Some(frame) = terrain.as_deref() {
+        circuit = circuit.with_frame_health(frame.health());
+    }
     if let Some(path) = &config.udp_capture
         && let Err(error) = circuit.open_datagram_log(path)
     {
@@ -541,6 +564,17 @@ async fn stage_listeners(
         name: config.name.clone(),
         frame: terrain.clone(),
     };
+    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
+    // through its scene, so all three are the configuration's own reads:
+    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
+    // (RegionInfo.cs 703, whose shipped default is the zero id) and
+    // `[GridUserService] GridUserServerURI`, the last behind the client the
+    // region already builds for startup registration below.
+    let admin_services = || ferroan_region::remote_admin::AdminServices {
+        accounts_uri: config.user_account_server_uri.clone(),
+        scope_id: config.scope_id,
+        grid_user: GridUserClient::new(&config.grid_user_server_uri),
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound. The
@@ -552,7 +586,8 @@ async fn stage_listeners(
         BindPolicy::Shared => Some(Arc::new(
             RemoteAdmin::new(&config.remote_admin)?
                 .with_create_context(create_context.clone())
-                .with_region(admin_region()),
+                .with_region(admin_region())
+                .with_services(admin_services()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -569,7 +604,8 @@ async fn stage_listeners(
                 Arc::new(
                     RemoteAdmin::new(&config.remote_admin)?
                         .with_create_context(create_context.clone())
-                        .with_region(admin_region()),
+                        .with_region(admin_region())
+                        .with_services(admin_services()),
                 ),
                 *address,
                 *port,
@@ -790,6 +826,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -843,6 +880,7 @@ async fn stage_workers(
     let mut remote_load_drive = None;
     let mut response_drive = None;
     let mut notecard_drive = None;
+    let mut account_drive = None;
     let mut landmark_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
@@ -917,7 +955,9 @@ async fn stage_workers(
                 let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
-                        let backup_tx = object_backup.as_ref().map(|backup| backup.tx.clone());
+                        let backup_tx = object_backup
+                            .as_ref()
+                            .map(ferroan_region::region_stop::LiveBackup::sender);
                         take_drive = Some(ferroan_region::take_drive::spawn(
                             inbox,
                             inventory,
@@ -1320,6 +1360,45 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the notecard queue was already taken");
             }
         }
+        // Q484b: the region's user-account reach, and the one worker that runs
+        // the lookups the frame thread may not (D39). `llRequestUsername` and
+        // `llName2Key` fall back to `World.UserAccountService.GetUserAccount`
+        // (`LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10) and the pin blocks on
+        // it inside the script engine's own body, so the lookup leaves the frame
+        // as a job and comes back through `account_resolved`. A region with no
+        // `[UserAccountService] UserAccountServerURI` installs no reach at all
+        // and answers the pin's null service — the two requests keep the query
+        // key their 100 ms `SysReturn` owes them and raise no event, and
+        // `llName2Key` answers the zero key.
+        if !config.user_account_server_uri.is_empty() {
+            let accounts: Arc<dyn ferroan_scene::name_requests::AccountNames> = Arc::new(
+                ferroan_region::grid::LaneAccountNames::new(&config.user_account_server_uri),
+            );
+            match frame.set_account_names(Some(Arc::clone(&accounts))) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the account reach was not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: the account reach was not installed: {error}");
+                }
+            }
+            match frame.account_inbox() {
+                Some(inbox) => {
+                    account_drive = Some(ferroan_region::account_drive::spawn(
+                        Arc::clone(frame),
+                        inbox,
+                        accounts,
+                    ));
+                }
+                None => {
+                    tracing::warn!("ferroan-region: the account queue was already taken");
+                }
+            }
+        }
         // The landmark fetch worker (Q448). `llRequestInventoryData`'s hits
         // queue their asset read here, as the pin queues every one on the
         // thread pool (`LSLSystemAPI.cs` 5912), and the worker runs the asset
@@ -1434,6 +1513,7 @@ async fn stage_workers(
         remote_load_drive,
         response_drive,
         notecard_drive,
+        account_drive,
         landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -1892,6 +1972,7 @@ async fn stage_register(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -1995,6 +2076,13 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
+        // The account lookup worker goes with it (Q484b): a lookup in flight is
+        // abandoned the same way, and the request it owed keeps the key its
+        // 100 ms `SysReturn` already gave it and raises no event.
+        if let Some(task) = account_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // The landmark fetch worker goes with it (Q448): a fetch in flight is
         // abandoned the way the notecard worker's is, and the answers it owed
         // are left without their events as the pin leaves them.
@@ -2020,7 +2108,7 @@ async fn stage_register(
             let _ = task.await;
         }
         if let Err(backup) =
-            finish_object_backup(terrain, &mut object_backup, &mut simulation).await
+            finish_object_backup(terrain, &mut object_backup, &mut simulation, None).await
         {
             tracing::error!("ferroan-region: shutdown backup failed: {backup}");
         }
@@ -2130,6 +2218,7 @@ async fn stage_shutdown(
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
@@ -2223,6 +2312,11 @@ async fn stage_shutdown(
         task.abort();
         let _ = task.await;
     }
+    // The account lookup worker goes with it (Q484b), as the notecard one does.
+    if let Some(task) = account_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
     if let Some(task) = landmark_drive.as_mut() {
         task.abort();
         let _ = task.await;
@@ -2277,6 +2371,6 @@ async fn stage_shutdown(
             .unwrap_or_else(|poison| poison.into_inner())
             .close();
     }
-    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
+    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation, None).await;
     finish_region(outcome, deregistered, saved)
 }

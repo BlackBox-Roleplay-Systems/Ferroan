@@ -121,6 +121,7 @@ mod estate_store;
 pub mod features;
 pub mod fixed6;
 mod frame;
+pub mod frame_health;
 mod gltf;
 pub mod grid_info;
 pub mod health;
@@ -146,6 +147,7 @@ pub mod media_write;
 mod merge;
 pub mod money;
 mod motion;
+pub mod name_requests;
 pub mod notecard;
 pub mod npc;
 pub mod oar;
@@ -292,6 +294,7 @@ pub use frame::{
     Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob,
     ViewerLink, landed_z, object_chat_packet,
 };
+pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
@@ -329,6 +332,7 @@ pub use persist::{
     MAX_BACKUP_FRAMES, QueuedBackup, StoredLand, TICKS_PER_SECOND, backup_copy_crc,
     backup_interval, column_dump, periodic_due, persist_window, persists, remove_group,
     save_groups, stamp_backup_copy, store_default_parcel_if_absent, store_land_object,
+    write_backup_batch,
 };
 pub use prim_appearance::{AppearanceEdit, ShapeFields};
 pub use prim_flags::{ExtraPhysics, PrimFlagEdit};

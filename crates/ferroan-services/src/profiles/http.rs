@@ -67,13 +67,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
-    Router,
-    body::Body,
-    extract::State,
-    extract::connect_info::ConnectInfo,
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::post,
+    Router, body::Body, extract::State, extract::connect_info::ConnectInfo, http::HeaderMap,
+    response::Response, routing::post,
 };
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool, PoolCloser};
@@ -84,9 +79,7 @@ use crate::account::{AccountService, AccountStore, SystemClock};
 use super::handlers::JsonRpcProfileHandlers;
 use super::service::ProfilesService;
 use super::store::ProfilesStore;
-use super::wire::{
-    JsonRpcRegistry, MAX_RPC_BODY_BYTES, WireReply, handle_post_root, refuse_oversize_body,
-};
+use super::wire::JsonRpcRegistry;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProfilesError {
@@ -214,6 +207,16 @@ impl ProfilesHttp {
             .unwrap_or((0, 0))
     }
 
+    /// The connector's JSON-RPC table, for the merged root dispatch
+    /// (`BaseHttpServer.cs` 659-693): the eighteen names when the section is
+    /// enabled and the empty registry when it is not, the empty registry being
+    /// the pin's own answer for a server no connector filled. The registry is
+    /// a clone, so holding it keeps the service and its pool alive while the
+    /// router serves, as `pools` does in `ferroan-robust`'s mount (Q34f).
+    pub fn root_json_registry(&self) -> JsonRpcRegistry {
+        self.registry.clone()
+    }
+
     pub fn into_router(self) -> Router {
         Router::new()
             .route("/", post(post_root))
@@ -223,66 +226,17 @@ impl ProfilesHttp {
 
 /// `BaseHttpServer`'s `POST /` for one request: the content-type switch, the
 /// body read to the wire layer's bound, and the caller's address and shard
-/// header for the handlers.
+/// header for the handlers. The implementation is [`crate::root::json_rpc_arm`],
+/// which is also the merged root's JSON-RPC arm, so the standalone route and
+/// the merged one cannot drift: the switch above has already matched the
+/// content type, and `handle_post_root` compares the request's own value again.
 async fn post_root(
     State(http): State<Arc<ProfilesHttp>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: Body,
 ) -> Response {
-    // The raw header is compared exactly (BaseHttpServer.cs 661-666); a
-    // missing or unreadable one is not the JSON-RPC type and is the 404.
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    // 1460: `request.Headers["X-SecondLife-Shard"] != null`.
-    let shard = headers.contains_key("X-SecondLife-Shard");
-    let bytes = match axum::body::to_bytes(body, MAX_RPC_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        // axum's own limit test, from its `to_bytes` documentation: the
-        // error's source is `LengthLimitError` exactly when the read stopped
-        // at the cap. Only that case is the bound being hit.
-        Err(error) if read_hit_the_cap(&error) => {
-            // The read stopped at the cap, so the body's length is unknown;
-            // the refusal reports the first size past it, as the friends route
-            // reports its query cap, and the 500 the in-layer check answers is
-            // the answer.
-            return wire_response(refuse_oversize_body(MAX_RPC_BODY_BYTES as u64 + 1));
-        }
-        // A transport error or an aborted client: the body never crossed the
-        // bound, so no limit hit is reported and the readout stays true to
-        // the bound it guards. The answer is the layer's own failure answer
-        // for a request it could not read, the same 500 with no body the
-        // refusal answers.
-        Err(_) => return wire_response(WireReply::empty(500)),
-    };
-    let reply = handle_post_root(content_type, &bytes, peer.ip(), shard, &http.registry).await;
-    wire_response(reply)
-}
-
-/// Whether a `to_bytes` error is the length limit being hit. axum's
-/// documentation for `to_bytes` gives this test — the error's own source is
-/// `http_body_util::LengthLimitError` when `Limited` stopped the read at the
-/// cap — and every other source is a transport error or an aborted client,
-/// which never crossed the bound and must not report a hit on it.
-fn read_hit_the_cap(error: &axum::Error) -> bool {
-    std::error::Error::source(error)
-        .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
-}
-
-/// One wire reply as an HTTP response: the status, the pin's default content
-/// type the capture records for every step, and the body bytes.
-fn wire_response(reply: WireReply) -> Response {
-    // The layer answers 200, 404 and 500; an unknown code would be a bug in
-    // this crate, and the pin's own failure answer is the 500.
-    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (
-        status,
-        [(header::CONTENT_TYPE, reply.content_type)],
-        reply.body,
-    )
-        .into_response()
+    crate::root::json_rpc_arm(&http.registry, &headers, peer, body).await
 }
 
 /// `UserProfilesService.cs` 49-60: `[UserProfilesService] UserAccountService`

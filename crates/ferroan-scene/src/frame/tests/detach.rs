@@ -1591,7 +1591,7 @@ fn capture_detach_logs(body: impl FnOnce()) -> String {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(Lines(Arc::clone(&lines)))
         .finish();
-    tracing::subscriber::with_default(subscriber, body);
+    ferroan_testkit::log_capture::with_default(subscriber, body);
     String::from_utf8(
         lines
             .lock()

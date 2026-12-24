@@ -23,6 +23,8 @@
 
 use super::*;
 
+use std::collections::VecDeque;
+
 use ferroan_scripting::ListenManager;
 
 /// The presences, the attached viewers and the board their blocks read.
@@ -240,6 +242,13 @@ pub(super) struct Scene {
     /// started, read at the top of the run loop. `region_start_time` answers
     /// it and `region_up_time` the difference from now (Q460).
     pub(super) unix_start: i64,
+    /// The region's frame health (Q805): the same [`Arc`] the frame's handle
+    /// holds, so the run loop writes `Scene.m_lastFrameTick` and
+    /// `m_firstHeartbeat` (`Scene.cs` 1964, 1971–1972) and the root arrival
+    /// writes `m_LastLogin` (3476) on state a query outside the frame thread
+    /// reads. The two packet stamps are written by the circuit's counting
+    /// socket, not from here.
+    pub(super) health: Arc<crate::frame_health::FrameHealth>,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and
@@ -758,6 +767,46 @@ pub(super) struct Scene {
     /// pin's own deferral has the same one-at-a-time shape (`Defer` parks the
     /// script in `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10).
     pub(super) pending_sync_reply: Option<(u32, Uuid, Sender<SceneAnswer>)>,
+    /// The reply of the one `llName2Key` call whose account lookup is in flight
+    /// (Q484b), parked the way Q376's synchronous notecard read parks one: the
+    /// handler takes the arm's sender out of the scene reply slot, so the
+    /// arm has nothing to answer with and the script thread waits for the
+    /// region's account worker instead of for the call. At most one entry, for
+    /// the bridge's one-call-in-flight rule, and `None` again once the answer
+    /// lands or the frame drops it.
+    pub(super) pending_name_reply: Option<Sender<SceneAnswer>>,
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: `Option<Arc<dyn AccountNames>>`, `None` for a region with
+    /// no `[UserAccountService] UserAccountServerURI`, which answers the pin's
+    /// own null-service answer — no account, and so the owed silence at
+    /// `LSLSystemAPI.cs` 4924-4925 for the two requests and the zero key for
+    /// `llName2Key`.
+    pub(super) account_names: Option<Arc<dyn crate::name_requests::AccountNames>>,
+    /// Cache-missed account lookups bound for the region's account worker
+    /// (Q484b).
+    pub(super) account_tx: tokio::sync::mpsc::Sender<crate::name_requests::AccountJob>,
+    /// Keeps the account channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _account_hold: Option<tokio::sync::mpsc::Receiver<crate::name_requests::AccountJob>>,
+    /// The places Q484b's two requests hold for their outstanding account
+    /// lookups, of at most [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) —
+    /// the pin's `MAX_ASYNC_WORKERS`. A request takes a place when the frame
+    /// accepts its lookup and gives it back when the answer lands; the requests
+    /// past the cap wait in [`Self::name_queue`]. Shared with the frame's handle
+    /// side, as `buy_waiting` and `notecard_waiting` are, so a reader can watch
+    /// the cap fill and drain without a round trip through the request loop.
+    pub(super) name_places: Arc<AtomicUsize>,
+    /// The count of requests waiting for a place. [`Self::name_queue`] holds the
+    /// jobs and the two move together at its only two ends, the push in
+    /// `name_request_enqueue` and the pop in `name_fill`.
+    pub(super) name_waiters: Arc<AtomicUsize>,
+    /// The lookups handed to the region's account worker since the frame opened,
+    /// the count the recording's `entered` line reads.
+    pub(super) name_entered: Arc<AtomicUsize>,
+    /// The jobs waiting for a place, in the FIFO order the pin's async queue
+    /// drains (`DrainAsyncQueue` 3503-3523), bounded by
+    /// [`NAME_REQUEST_WAITING`](crate::name_requests::NAME_REQUEST_WAITING).
+    pub(super) name_queue: VecDeque<crate::name_requests::AccountJob>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
@@ -816,6 +865,20 @@ pub(super) struct Scene {
     pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
+    /// The permission questions an `llRequestPermissions` has left open against
+    /// a granter's viewer (Q809, P4.12a), keyed by the asking script's
+    /// inventory item — the pin's one `m_waitingForScriptAnswer` and one
+    /// `m_requestedPerms` per script instance (`LSLSystemAPI.cs` 3166-3168 at
+    /// Pin10 `7dbaf74dd6`), which die with that instance and which
+    /// `CancelPermissionRequests` (3177-3194) ends on a reset, an unload and an
+    /// owner change. Ferroan's registry is scene state, so an entry outlives a
+    /// stopped script until that script's answer arrives or the request that
+    /// opened it is replaced; [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`] is
+    /// the bound and a request that would open one more is refused with a
+    /// readout. The frame thread owns the map alone (D39): an answer arrives on
+    /// the inbound queue and is applied in frame order, and the question it
+    /// matches is the one this map held when the answer was applied.
+    pub(super) perms_questions: HashMap<Uuid, PermsQuestion>,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
     /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
     /// handler posts one per admitted start, after the copied item has
@@ -1130,6 +1193,10 @@ impl SceneBridge for FrameBridge {
     fn release_listens(&self, item: Option<Uuid>, forget: bool) {
         self.deliver_release(item, forget);
     }
+
+    fn end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.deliver_end_permissions(owner, item);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1188,6 +1255,40 @@ impl FrameBridge {
             .send(Request::ListenRelease {
                 item,
                 forget,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One permission end on the frame's request channel, blocked until it has
+    /// landed (Q809's review FIX). The shape is [`Self::deliver_release`]'s and
+    /// for the same reason: the grant, the open question and the control
+    /// registrations are scene state the frame thread owns alone (D39), and the
+    /// reset's ordering is a fact rather than an argument about the channel only
+    /// once the script thread has waited for the answer — the drive's next slice
+    /// runs the fresh `state_entry`, whose own `llGetPermissions` has to read the
+    /// zeroed grant.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states: the end is the same thread's,
+    /// made between two of its own calls and never beside one, the drive's reset
+    /// arm running it straight after the listen release above.
+    ///
+    /// A closed channel or a dropped reply means the frame has stopped and the
+    /// region is closing, as it does for the release: there is no grant left to
+    /// end and no manager to end it from, so this returns nothing and reports
+    /// nothing. The pin's `EndPermissions` answers void too.
+    pub(super) fn deliver_end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::PermsEnd {
+                owner,
+                item,
                 reply: reply_tx,
             })
             .is_err()

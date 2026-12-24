@@ -980,6 +980,17 @@ enum Command {
         item: Uuid,
         post: LinksetDataPost,
     },
+    /// Post one `run_time_permissions` event to the held region-start session
+    /// `item` (Q809's channel): the granted mask, for the script whose
+    /// `llRequestPermissions` opened the question the granter answered. The
+    /// never-wait shape of `PostChanged`, and the frame posts it from inside
+    /// the scene call's answer, so a wait for admission would deadlock the
+    /// call in flight. An item the thread does not hold is dropped, as the
+    /// pin's `PostScriptEvent` answers false and its lane ignores the answer.
+    PostRunTimePermissions {
+        item: Uuid,
+        mask: i32,
+    },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
     SessionState {
@@ -2405,6 +2416,16 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // leaves with the clear and reports `FERROAN_RAN_LINKSET_DATA`
             // (23).
             SessionPost::LinksetData(_) => RanEvent::LinksetData,
+            // The run-time-permissions kind is Q809's: the pin posts the
+            // granted mask to the one script that asked, through
+            // `PostObjectEvent` and `DrainPrimLane` exactly as a link
+            // message's does (`LSLSystemAPI.cs` 3281-3283 and 3318-3320 into
+            // `PhloxEngine.cs` 1968-2059 at Pin10), and `Reset` signals each
+            // queued `PostedEvent` and clears it whatever its kind
+            // (RuntimeState.cs 410-423), so an event still queued at a reset
+            // leaves with the clear and reports
+            // `FERROAN_RAN_RUN_TIME_PERMISSIONS` (26).
+            SessionPost::RunTimePermissions(_) => RanEvent::RunTimePermissions,
         };
         dropped.push((event, false));
     }
@@ -5844,6 +5865,33 @@ impl ScriptThread {
         self.submit(Command::PostLinksetData { item, post })
     }
 
+    /// Post one `run_time_permissions` event to the held region-start session
+    /// `item` (Q809's channel): the granted mask, one LSL integer, the value
+    /// the pin's post builds as `(int)item.PermsMask` re-read after
+    /// `PermsChange` wrote the grant (`LSLSystemAPI.cs` 3281-3283 and
+    /// 3318-3320 at Pin10 `7dbaf74dd6`).
+    ///
+    /// The never-wait shape of [`Self::post_changed`], for the reason it
+    /// states and the sharpest instance of it: the frame writes the grant and
+    /// posts this from inside the answer to a scene call the script itself
+    /// made, so the script thread is already blocked on that call's reply and
+    /// a wait for admission would deadlock it. A full queue is
+    /// [`ScheduleError::Backlog`] the caller can log, and an item the thread
+    /// does not hold is dropped, as the pin's `PostScriptEvent` answers false
+    /// and its lane ignores the answer.
+    ///
+    /// A script whose state has no `run_time_permissions()` handler drops the
+    /// event at delivery, as the pin's `FindEventHandler` null does
+    /// (`PhloxExecutionScheduler.cs` 1811-1813).
+    ///
+    /// The mask is one integer with no length, so there is nothing here to cap
+    /// and no limit id: the hostile field of this flow is the answer packet's
+    /// mask word, which the frame bounds and AND-s against the requested mask
+    /// before it ever reaches this method.
+    pub fn post_run_time_permissions(&self, item: Uuid, mask: i32) -> Result<(), ScheduleError> {
+        self.submit(Command::PostRunTimePermissions { item, mask })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -7989,6 +8037,25 @@ fn script_main(
                 // `Command::PostListen` states (P4.21).
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::LinksetData(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostRunTimePermissions { item, mask } => {
+                // The same drop-not-held shape and the same runnable mark as
+                // the object_rez post: the pin reaches the scheduler through
+                // `PostObjectEvent` and `DrainPrimLane` exactly as a rez's
+                // does (`LSLSystemAPI.cs` 3281-3283 into `PhloxEngine.cs`
+                // 1968-2059 at Pin10), so a script the region let go between
+                // the grant write and this post loses the event with no
+                // readout. A state with no `run_time_permissions` handler
+                // drops the post at the delivery point, as the pin's
+                // `FindEventHandler` null does
+                // (`PhloxExecutionScheduler.cs` 1811-1813), and that drop is
+                // the engine's and not this loop's.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::RunTimePermissions(mask));
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }
@@ -10839,19 +10906,37 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// The shipped default path for a lane function nothing seats (P4.21):
-    /// `script_main` builds the lane with no registrations, and
-    /// `populate_start` installs `llRequestUsername` for every region script
-    /// while no production body for it exists yet, so a production script
-    /// calling it before its own wiring arrives parks and then faults with the
-    /// lane's own message. Q445's review FIX seats the six key-value names per
-    /// session at admission whether or not the start carries facts —
+    /// A name no body answers faults the session, and the fault is the route
+    /// that owns the name's (P4.21, Q484b's move). `script_main` builds the lane
+    /// with no registrations. Q445's review FIX seats the six key-value names
+    /// per session at admission whether or not the start carries facts —
     /// `a_facts_less_session_answers_the_pin_s_no_store_codes_on_the_six_key_value_names`
     /// drives them — so `llReadKeyValue` no longer faults here, and the
     /// mechanics tests that drove a stand-in under the six names ride
-    /// `llRequestSimulatorData`, the pin's own `Defer` call Q460 seats. The
-    /// session closes and no say reaches the sink: the handler is not resumed,
-    /// it is closed with, so the `llSay` after the call never runs.
+    /// `llRequestSimulatorData`, the pin's own `Defer` call Q460 seats. Q484b
+    /// (P4.G9.10b) then took the last of the two, `llRequestUsername`: the row
+    /// owns the function, so `populate_start` no longer registers it as a lane
+    /// placeholder (`executor.cpp` 12465's comment names the omission and the
+    /// table ordering that makes it necessary) and the name resolves to the
+    /// scene call (`src/bindings/request_username.cpp`, id 48403) whose frame
+    /// thread answers it. A thread with no scene bridge is the pin's host-less
+    /// run, and the answer the pin's own convention gives there is the bridge's
+    /// refusal. The session closes and no say reaches the sink: the handler is
+    /// not resumed, so the `llSay` after the call never runs.
+    ///
+    /// What the two routes differ on is the sink's one reading, and the
+    /// difference is asserted here rather than assumed. The lane's refusal
+    /// parks the session first, so the session is held when the fault lands and
+    /// `close_faulted` reports it to the region as a `RegionNote::Fault`; the
+    /// scene route's refusal is a kill at the call inside the first drive
+    /// (`executor.rs`'s `ferroan_scene_call`, which writes its text and returns
+    /// `SCENE_INTERNAL`), the session never becomes held, `close_faulted` finds
+    /// nothing to remove and returns without a note, and the region is told by
+    /// the start's own `Err` alone — the sink's sender simply goes away. So a
+    /// `Fault` note here would mean the name took the lane's route and not the
+    /// scene one, and the sender's disconnection is the reading that proves it
+    /// did. Either way no say is admitted, which is the half the two routes
+    /// share.
     #[test]
     fn a_lane_call_with_no_registered_body_faults_the_session() {
         let id = 112u128;
@@ -10873,29 +10958,32 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 test_routing(),
                 None,
             )
-            .expect_err("a call with no registered body must fault the session");
+            .expect_err("a name no body answers must fault the session");
         match &error {
             ScheduleError::Engine(message) => assert!(
-                message.contains(&format!("no service body is registered for {function}")),
-                "the fault must be the lane's own, got {message:?}"
+                message.contains("scene call without a host"),
+                "the fault must be the scene route's own, got {message:?}"
             ),
-            other => panic!("the session must close with the lane's fault, got {other:?}"),
+            other => panic!("the session must close with the route's fault, got {other:?}"),
         }
-        // The one note the sink got is that fault: no say reached it, so
-        // the handler was closed with and not resumed.
+        // The killing route's reading: the call dies inside the first drive, so
+        // the session was never held, `close_faulted` has nothing to remove and
+        // reports no note, and the sink's sender goes away with it. A
+        // `RegionNote::Fault` here would mean the name took the lane's route.
         match notes.recv_timeout(NOTE_WAIT) {
-            Ok(RegionNote::Fault(message)) => assert!(
-                message.contains(&format!("no service body is registered for {function}")),
-                "the sink's note must be the lane's own fault, got {message:?}"
+            Err(RecvTimeoutError::Disconnected) => {}
+            Ok(RegionNote::Fault(message)) => panic!(
+                "the scene route kills at the call and must report no note, but {function} \
+                 reported {message:?}"
             ),
             Ok(other) => panic!("no say may reach the sink, got {other:?}"),
-            Err(error) => panic!("the session must close with a fault note: {error}"),
+            Err(error) => panic!("{function} left a sender alive with nothing to read: {error}"),
         }
         assert_quiet(&notes);
         // The session is gone, not held with a call nothing will answer.
         assert!(
             thread.region_state(item(id)).unwrap().is_none(),
-            "a faulted lane call must leave nothing held"
+            "a faulted call must leave nothing held"
         );
         thread.stop().unwrap();
     }
@@ -11160,8 +11248,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// production region start boxes [`no_services_door`], and the pin's answer
     /// with no `IEmailModule` on the scene is `llGetNextEmail` returning without
     /// posting (`LSLSystemAPI.cs` 15456-15457 at Pin10 `7dbaf74dd6`). The test
-    /// above proves the opposite for a function nothing registered — that start
-    /// faults with the lane's own "no service body is registered" message — so
+    /// above proves the opposite for a name no body answers — that start faults
+    /// with the route that owns the name's own message — so
     /// this one proves the door the no-source start boxes is what keeps
     /// `llGetNextEmail` off that path. It drives the real region-start path on a
     /// thread with no source and asserts the pin's facts: the caller parks in
