@@ -191,6 +191,7 @@ static class Program
             ["create-region.json"] = Json(CreateRegionCases(revision)),
             ["messages.json"] = Json(MessageCases(revision)),
             ["reset-land.json"] = Json(ResetLandCases(revision)),
+            ["regions.json"] = Json(RegionCases(revision)),
         };
         var failed = false;
         foreach (var (name, bytes) in outputs)
@@ -2738,7 +2739,7 @@ static class Program
                 ["reply"] = Encoding.UTF8.GetString(bytes),
                 ["reply_members"] = Members(reply),
                 ["logs"] = new JsonArray(s_resetLogs.Lines.Select(line => (JsonNode)line.Text).ToArray()),
-                ["parcels"] = ParcelStates(world, before),
+                ["parcels"] = ParcelStates(world.Land, before),
             });
         }
         root["cases"] = cases;
@@ -2880,10 +2881,10 @@ static class Program
     }
 
     /// <summary>Every parcel's state after the call, in local-id order.</summary>
-    static JsonArray ParcelStates(FixtureWorld world, Dictionary<ILandObject, LandData> before)
+    static JsonArray ParcelStates(LandManagementModule world, Dictionary<ILandObject, LandData> before)
     {
         var array = new JsonArray();
-        foreach (var land in world.Land.AllParcels().OrderBy(p => p.LandData.LocalID))
+        foreach (var land in world.AllParcels().OrderBy(p => p.LandData.LocalID))
         {
             array.Add(new JsonObject
             {
@@ -5007,6 +5008,676 @@ static class Program
             .SetValue(plugin, new FixtureApplication(manager));
         return plugin;
     }
+    // ------------------------------------------------------- region lifecycle (Q690)
+
+    /// <summary>The password the region cases carry, the text <see cref="MsgCall"/> embeds.</summary>
+    static readonly string RegionPassword = "s3cret-pass";
+
+    /// <summary>One recorded <c>admin_delete_region</c>, <c>admin_close_region</c>,
+    /// <c>admin_modify_region</c> or <c>admin_region_query</c> call.</summary>
+    sealed class RegionCall
+    {
+        public string Label = "";
+        public string Method = "";
+        /// <summary>The members beyond the password.</summary>
+        public string Members = "";
+        public string Name = LifecycleRegion;
+        public UUID Id = LifecycleId;
+        /// <summary>The password the request carries, which the wrong-password case changes.</summary>
+        public string Password = RegionPassword;
+        /// <summary>Seats seated on the scene, as <see cref="MessageRegion"/> takes them.</summary>
+        public (UUID Agent, string First, string Last, bool Root)[] Seats = [];
+        /// <summary><c>RegionInfo.Persistent</c>, which is what gates the estate write.</summary>
+        public bool Persistent = true;
+        /// <summary>The region file the delete's cleanup half reaches, or empty.</summary>
+        public RegionFileSpec? File = null;
+        /// <summary>Run the same call a second time, as a second admin asking to stop a
+        /// region the first call already stopped.</summary>
+        public bool Twice = false;
+
+        /// <summary>The plugin's private body the registered name dispatches to,
+        /// which <see cref="InvokeBody"/> reflects. The four registrations at
+        /// 127-130 each name one; <see cref="MessageCall"/> and <see cref="AgentCall"/>
+        /// carry the body's name as their <c>Method</c>, while a region case carries
+        /// the registered name in its request, so the pair is read off the name.</summary>
+        public string Handler => Method switch
+        {
+            "admin_delete_region" => "XmlRpcDeleteRegionMethod",
+            "admin_close_region" => "XmlRpcCloseRegionMethod",
+            "admin_modify_region" => "XmlRpcModifyRegionMethod",
+            "admin_region_query" => "XmlRpcRegionQueryMethod",
+            _ => throw new InvalidOperationException($"{Method} has no region body"),
+        };
+    }
+
+    /// <summary>One region file a delete case leaves on disk for the cleanup to reach.</summary>
+    sealed class RegionFileSpec
+    {
+        /// <summary>The file's name inside the scratch directory.</summary>
+        public string Name = "";
+        /// <summary>The file's whole text before the call.</summary>
+        public string Text = "";
+    }
+
+    /// <summary>One case's world: the scene, its land channel and the recordings.</summary>
+    sealed class RegionFixture
+    {
+        public Scene Scene { get; set; } = null!;
+        public LandManagementModule Land { get; set; } = null!;
+        public SceneManager Manager { get; } = new();
+        public StubEstateService Estates { get; } = new();
+        /// <summary>Every call the application stub made, in order.</summary>
+        public List<string> Application { get; } = [];
+        /// <summary>Each seated presence's client, in seat order, for the kick readings.</summary>
+        public List<KickingClient> Clients { get; } = [];
+        /// <summary>The parcels' <c>LandData</c> references before the call.</summary>
+        public Dictionary<ILandObject, LandData> Before { get; } = [];
+        /// <summary>The scene's object-group count before the call.</summary>
+        public int ObjectsBefore { get; set; }
+        /// <summary>Where the case's region file lives, or null.</summary>
+        public string? RegionFilePath { get; set; }
+    }
+
+    /// <summary>
+    /// A seated presence's client that records what <c>Scene.Close</c> 1559-1636 sends
+    /// it. The stock <c>TestClient.Kick</c> 590 is empty, so without this override the
+    /// pin's kick half is not observable at all and "a region with an avatar in it"
+    /// would record nothing about the avatar. <c>SendShutdownConnectionNotice</c> 1015
+    /// is not virtual and its stock body is empty, so it stays unrecorded; the kick is
+    /// the half the reply's reader can be held to.
+    /// </summary>
+    sealed class KickingClient : TestClient
+    {
+        public List<string> Kicks { get; } = [];
+
+        public KickingClient(AgentCircuitData agentData, Scene scene) : base(agentData, scene)
+        {
+        }
+
+        public override void Kick(string message) => Kicks.Add(message ?? "");
+    }
+
+    /// <summary>
+    /// The four cases, in the order the brief names them: each method by name and by
+    /// id, an unknown region, missing parameters, a wrong password, a region with an
+    /// avatar in it, and a call during the stop.
+    /// </summary>
+    static IEnumerable<RegionCall> RegionCallList()
+    {
+        foreach (var method in new[]
+        {
+            "admin_delete_region", "admin_close_region", "admin_modify_region",
+            "admin_region_query",
+        })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} by name", Method = method,
+                Members = Str("region_name", LifecycleRegion),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} by id", Method = method,
+                Members = Str("region_id", LifecycleId.ToString()),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} by id and by name, the id winning", Method = method,
+                Members = Str("region_id", LifecycleId.ToString()) + Str("region_name", LifecycleRegion),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} on a name the manager holds no scene for", Method = method,
+                Members = Str("region_name", "NoSuchRegion"),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} on an id the manager holds no scene for", Method = method,
+                Members = Str("region_id", LifecycleAbsent.ToString()),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} with no region member at all", Method = method,
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} with an empty region_name and no id", Method = method,
+                Members = Str("region_name", ""),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} with a wrong password", Method = method,
+                Password = "not-the-password", Members = Str("region_name", LifecycleRegion),
+            };
+        }
+
+        // A region with an avatar in it. A root and a child, because `Scene.Close`
+        // 1583-1598 kicks only the root and sends every presence the shutdown notice.
+        foreach (var method in new[] { "admin_delete_region", "admin_close_region" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} on a region with a root and a child avatar", Method = method,
+                Members = Str("region_name", LifecycleRegion),
+                Seats =
+                [
+                    (LifecycleRoot, "Root", "Avatar", true),
+                    (LifecycleChild, "Child", "Avatar", false),
+                ],
+            };
+        }
+        foreach (var method in new[] { "admin_modify_region", "admin_region_query" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} on a region with a root avatar", Method = method,
+                Members = Str("region_name", LifecycleRegion),
+                Seats = [(LifecycleRoot, "Root", "Avatar", true)],
+            };
+        }
+
+        // A call during the stop: the second admin's call, after the first has
+        // answered and closed the scene.
+        foreach (var method in new[] { "admin_delete_region", "admin_close_region" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} called twice on the same region", Method = method,
+                Members = Str("region_name", LifecycleRegion), Twice = true,
+            };
+        }
+
+        // The modify body's two writes, each with the member the pin gates it on.
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region with public true", Method = "admin_modify_region",
+            Members = Str("region_name", LifecycleRegion) + Str("public", "true"),
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region with public false", Method = "admin_modify_region",
+            Members = Str("region_name", LifecycleRegion) + Str("public", "false"),
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region with public absent, the estate keeping its value",
+            Method = "admin_modify_region", Members = Str("region_name", LifecycleRegion),
+        };
+        foreach (var text in new[] { "t", "1", "f", "0", "yes", "TRUE", "False", "" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"admin_modify_region with public {(text.Length == 0 ? "<empty>" : text)}",
+                Method = "admin_modify_region",
+                Members = Str("region_name", LifecycleRegion) + Str("public", text),
+            };
+        }
+        foreach (var text in new[] { "true", "false", "1", "0" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"admin_modify_region with enable_voice {text}", Method = "admin_modify_region",
+                Members = Str("region_name", LifecycleRegion) + Str("enable_voice", text),
+            };
+        }
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region on a region that is not persistent",
+            Method = "admin_modify_region", Persistent = false,
+            Members = Str("region_name", LifecycleRegion) + Str("public", "true"),
+        };
+
+        // The delete's cleanup half, over the three region-file shapes the pin
+        // branches on at `OpenSimBase.cs` 712-741.
+        yield return new RegionCall
+        {
+            Label = "admin_delete_region with an .ini region file holding one section",
+            Method = "admin_delete_region", Members = Str("region_name", LifecycleRegion),
+            File = new RegionFileSpec
+            {
+                Name = "one-section.ini",
+                Text = "[LifecycleRegion]\nregion_start_x = 1000\nregion_start_y = 1000\n",
+            },
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_delete_region with an .ini region file holding two sections",
+            Method = "admin_delete_region", Members = Str("region_name", LifecycleRegion),
+            File = new RegionFileSpec
+            {
+                Name = "two-sections.ini",
+                Text = "[LifecycleRegion]\nregion_start_x = 1000\n" +
+                       "[OtherRegion]\nregion_start_x = 2000\n",
+            },
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_delete_region with an .xml region file",
+            Method = "admin_delete_region", Members = Str("region_name", LifecycleRegion),
+            File = new RegionFileSpec { Name = "region.xml", Text = "<RegionInfo/>\n" },
+        };
+    }
+
+    static readonly string LifecycleRegion = "LifecycleRegion";
+    static readonly UUID LifecycleId = UUID.Parse("00000690-0000-4000-8000-000000000001");
+    static readonly UUID LifecycleAbsent = UUID.Parse("00000690-0000-4000-8000-0000000000ff");
+    static readonly UUID LifecycleRoot = UUID.Parse("00000690-0000-4000-8000-0000000000a1");
+    static readonly UUID LifecycleChild = UUID.Parse("00000690-0000-4000-8000-0000000000c1");
+    static readonly uint LifecycleEstateId = 690;
+    static readonly UUID LifecycleEstateOwner = UUID.Parse("00000690-0000-4000-8000-0000000000e1");
+
+    /// <summary>
+    /// The region lifecycle's recording: one world per case, because delete and close
+    /// are destructive and a case must not read what the case before it tore down.
+    /// </summary>
+    static JsonNode RegionCases(string revision)
+    {
+        CultureInfo.CurrentCulture = new CultureInfo("en-US");
+        CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+        LoggerProvider.LoggerFactory = s_regionLogs;
+        var directory = Directory.CreateTempSubdirectory("ferroan-q690-region-");
+
+        var root = new JsonObject
+        {
+            ["revision"] = revision,
+            ["culture"] = "en-US",
+            ["region"] = new JsonObject
+            {
+                ["name"] = LifecycleRegion,
+                ["id"] = LifecycleId.ToString(),
+                ["estate_id"] = LifecycleEstateId,
+                ["estate_owner"] = LifecycleEstateOwner.ToString(),
+                ["public_access"] = false,
+                ["persistent"] = true,
+                // The three seeded parcels, by the flags each carries: nothing set,
+                // everything set, and an unrelated mask. The two voice bits are not
+                // named here on purpose — the recording carries the numbers the pinned
+                // body writes, so a port reads the bits off the fixture instead of
+                // guessing them.
+                ["parcels"] = new JsonArray(LifecycleSeeds().Select((spec, index) => (JsonNode)new JsonObject
+                {
+                    ["local_id"] = index + 1,
+                    ["name"] = spec.Name,
+                    ["owner"] = spec.Owner.ToString(),
+                    ["group"] = spec.Group.ToString(),
+                    ["flags"] = (long)spec.Flags,
+                }).ToArray()),
+            },
+        };
+        var cases = new JsonArray();
+        foreach (var call in RegionCallList())
+        {
+            // One world per case, and one world for a twice case: the second call
+            // has to meet what the first left, which is the whole reading of the
+            // pair. A second `BuildRegionFixture` would seat a fresh scene under
+            // the same name and the pair would record two first calls.
+            var fixture = BuildRegionFixture(call, directory);
+            cases.Add(RegionCaseNode(call, fixture, null));
+            if (call.Twice)
+                cases.Add(RegionCaseNode(call, fixture, "second call"));
+        }
+        root["cases"] = cases;
+        directory.Delete(recursive: true);
+        return root;
+    }
+
+    /// <summary>The three seeded parcels: nothing set, everything set, and an
+    /// unrelated mask. The two voice bits are not named, because the assembly that
+    /// declares <c>ParcelFlags</c> is not in the pin's tree; the flags the modify
+    /// cases leave behind are what names them.</summary>
+    static LifecycleSeed[] LifecycleSeeds() =>
+    [
+        new() { Name = "Nothing Set", Owner = LifecycleSeedOwner(1), Group = LifecycleSeedGroup(1), Flags = 0x0000_0000, FirstColumn = 0, LastColumnExclusive = 1 },
+        new() { Name = "Everything Set", Owner = LifecycleSeedOwner(2), Group = LifecycleSeedGroup(2), Flags = 0xFFFF_FFFF, FirstColumn = 1, LastColumnExclusive = 2 },
+        new() { Name = "Unrelated Mask", Owner = LifecycleSeedOwner(3), Group = LifecycleSeedGroup(3), Flags = 0x0000_0101, FirstColumn = 2, LastColumnExclusive = 4 },
+    ];
+
+    static UUID LifecycleSeedOwner(int index) =>
+        UUID.Parse($"00000690-0000-4000-8000-0000000000b{index}");
+
+    static UUID LifecycleSeedGroup(int index) =>
+        UUID.Parse($"00000690-0000-4000-8000-0000000000d{index}");
+
+    /// <summary>One seeded parcel of the region lifecycle's world.</summary>
+    sealed class LifecycleSeed
+    {
+        public string Name { get; init; } = "";
+        public UUID Owner { get; init; }
+        public UUID Group { get; init; }
+        public uint Flags { get; init; }
+        /// <summary>First four-metre cell column the parcel covers.</summary>
+        public int FirstColumn { get; init; }
+        /// <summary>One past the last cell column it covers.</summary>
+        public int LastColumnExclusive { get; init; }
+    }
+
+    static readonly CapturingLoggerFactory s_regionLogs = new();
+
+    /// <summary>One recorded case, labelled again when a second call follows the first.</summary>
+    static JsonNode RegionCaseNode(RegionCall call, RegionFixture fixture, string? again = null)
+    {
+        var plugin = Plugin(RegionPassword, []);
+        InstallRegionApplication(plugin, fixture);
+        var body = RegionBody(call);
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+        s_regionLogs.Lines.Clear();
+        string? threw = null;
+        JsonObject? reply = null;
+        try
+        {
+            var response = InvokeBody(plugin, request, caller, call.Handler);
+            var bytes = Serialize(response);
+            reply = new JsonObject
+            {
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply"] = Encoding.UTF8.GetString(bytes),
+                ["reply_members"] = Members(response),
+            };
+        }
+        catch (Exception error)
+        {
+            // A body that throws past `InvokeXmlRpcMethod`'s catch at 232-239 lands
+            // here. The recording says so rather than stopping the run, because the
+            // fixture's own scene is what a real region's scene is not.
+            threw = $"{error.GetType().FullName}: {error.Message}";
+        }
+        var node = new JsonObject
+        {
+            ["label"] = again is null ? call.Label : $"{call.Label} ({again})",
+            ["method"] = call.Method,
+            ["request"] = Encoding.UTF8.GetString(body),
+            ["threw"] = threw is null ? null : (JsonNode)threw,
+            ["logs"] = new JsonArray(
+                s_regionLogs.Lines.Select(line => (JsonNode)line.Text).ToArray()),
+        };
+        if (reply is not null)
+        {
+            foreach (var (key, value) in reply.AsObject())
+                node[key] = value?.DeepClone();
+        }
+        node["state"] = RegionStateNode(fixture);
+        return node;
+    }
+
+    /// <summary>One request body: the password the case carries, then its own members.</summary>
+    static byte[] RegionBody(RegionCall call) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>" + call.Method + "</methodName><params><param><value><struct>"
+        + "<member><name>password</name><value><string>" + call.Password + "</string></value></member>"
+        + call.Members
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>
+    /// The world one case runs against: a pinned <c>Scene</c> from the test stack, its
+    /// land channel and three seeded parcels, the estate settings the modify body
+    /// writes, an optional region file, optional seats, and the manager the two
+    /// destructive bodies close the scene out of.
+    /// </summary>
+    static RegionFixture BuildRegionFixture(RegionCall call, DirectoryInfo directory)
+    {
+        var fixture = new RegionFixture();
+        var scene = new SceneHelpers().SetupScene(
+            call.Name, call.Id, 1000, 1000, 16, 16, new IniConfigSource());
+        fixture.Scene = scene;
+        scene.RegionInfo.Persistent = call.Persistent;
+        // `SetupScene` gives the scene a random estate owner, which would make the
+        // recorded `StoreEstateSettings` line differ between a generate and a verify,
+        // so every field the body reads or records is pinned here.
+        scene.RegionInfo.EstateSettings.EstateID = LifecycleEstateId;
+        scene.RegionInfo.EstateSettings.EstateName = "Lifecycle Estate";
+        scene.RegionInfo.EstateSettings.EstateOwner = LifecycleEstateOwner;
+        scene.RegionInfo.EstateSettings.PublicAccess = false;
+        if (call.File is { } file)
+        {
+            var path = Path.Combine(directory.FullName, file.Name);
+            File.WriteAllText(path, file.Text);
+            scene.RegionInfo.RegionFile = path;
+            fixture.RegionFilePath = path;
+        }
+        var land = new LandManagementModule();
+        // `AddRegion`'s last call registers the two land console commands through
+        // `MainConsole.Instance`, as in `BuildResetWorld`.
+        MainConsole.Instance = new StubConsole();
+        land.AddRegion(scene);
+        // `SceneBase.LandChannel` 156 is a public field and the modify body reads it
+        // through `((Scene)scene).LandChannel` (1108), so the module is installed the
+        // way the region's own host installs it.
+        scene.LandChannel = land;
+        fixture.Land = land;
+        foreach (var spec in LifecycleSeeds())
+        {
+            var parcel = new LandObject(spec.Owner, false, scene);
+            parcel.LandData.Name = spec.Name;
+            parcel.LandData.GroupID = spec.Group;
+            parcel.LandData.Flags = spec.Flags;
+            var bitmap = new bool[4, 4];
+            for (var x = spec.FirstColumn; x < spec.LastColumnExclusive; x++)
+                for (var y = 0; y < 4; y++)
+                    bitmap[x, y] = true;
+            parcel.SetLandBitmap(bitmap);
+            land.AddLandObject(parcel);
+        }
+        fixture.Manager.Add(scene);
+        foreach (var (agent, first, last, root) in call.Seats)
+        {
+            var circuit = SceneHelpers.GenerateAgentData(agent);
+            circuit.firstname = first;
+            circuit.lastname = last;
+            if (root)
+            {
+                var client = new KickingClient(circuit, scene);
+                fixture.Clients.Add(client);
+                SceneHelpers.AddScenePresence(scene, client, circuit);
+            }
+            else
+            {
+                SceneHelpers.AddChildScenePresence(scene, circuit);
+            }
+        }
+        fixture.ObjectsBefore = ObjectGroups(scene);
+        foreach (var parcel in fixture.Land.AllParcels())
+            fixture.Before[parcel] = parcel.LandData;
+        return fixture;
+    }
+
+    /// <summary>
+    /// Installs the <c>m_application</c> the four bodies read. A real
+    /// <c>SceneManager</c> holding the case's scene answers the lookup and the close,
+    /// the recording <c>IEstateDataService</c> answers the estate write, and the two
+    /// destructive members run the wrapper the pin runs — see <see cref="RemoveRegion"/>.
+    /// Every other member throws, so an unnoticed dependency cannot pass silently.
+    /// </summary>
+    static void InstallRegionApplication(object plugin, RegionFixture fixture)
+    {
+        var application = SceneProxy.For<IOpenSimBase>((method, args) => method switch
+        {
+            "get_SceneManager" => fixture.Manager,
+            "get_EstateDataService" => fixture.Estates,
+            "RemoveRegion" => RemoveRegion(fixture, (Scene)args[0]!, (bool)args[1]!),
+            "CloseRegion" => CloseRegion(fixture, (Scene)args[0]!),
+            _ => throw new NotSupportedException(
+                $"IOpenSimBase.{method} is not part of the region fixture"),
+        });
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, application);
+    }
+
+    /// <summary>
+    /// <c>OpenSimBase.RemoveRegion</c> 695-743, in the pin's order and with its early
+    /// return. The region server is not on the oracle's build graph — adding it would
+    /// put the whole server, its database and its grid services into a fixture build —
+    /// so the wrapper's own lines run here and every call it makes runs pinned code:
+    /// <c>SceneManager.TrySetCurrentScene</c>, <c>Scene.DeleteAllSceneObjects</c>
+    /// 2877-2913 and <c>SceneManager.CloseScene</c> 482-488. The region-file cleanup
+    /// 712-741 is the pin's own text over <c>File</c> and Nini.
+    /// </summary>
+    static object? RemoveRegion(RegionFixture fixture, Scene scene, bool cleanup)
+    {
+        var manager = fixture.Manager;
+        if (CurrentSceneIs(manager, scene))
+        {
+            manager.TrySetCurrentScene("..");
+            fixture.Application.Add("TrySetCurrentScene ..");
+        }
+        fixture.Application.Add($"DeleteAllSceneObjects before={ObjectGroups(scene)}");
+        scene.DeleteAllSceneObjects();
+        fixture.Application.Add($"DeleteAllSceneObjects after={ObjectGroups(scene)}");
+        manager.CloseScene(scene);
+        fixture.Application.Add($"CloseScene {scene.RegionInfo.RegionName}");
+        if (!cleanup)
+            return null;
+        RemoveRegionFile(fixture, scene);
+        return null;
+    }
+
+    /// <summary><c>OpenSimBase.CloseRegion</c> 757-769: the current-scene guard and the close.</summary>
+    static object? CloseRegion(RegionFixture fixture, Scene scene)
+    {
+        var manager = fixture.Manager;
+        if (CurrentSceneIs(manager, scene))
+        {
+            manager.TrySetCurrentScene("..");
+            fixture.Application.Add("TrySetCurrentScene ..");
+        }
+        manager.CloseScene(scene);
+        fixture.Application.Add($"CloseScene {scene.RegionInfo.RegionName}");
+        return null;
+    }
+
+    /// <summary>Whether the manager's current scene is the one the call names.</summary>
+    static bool CurrentSceneIs(SceneManager manager, Scene scene) =>
+        manager.CurrentScene is { } current &&
+        current.RegionInfo.RegionID == scene.RegionInfo.RegionID;
+
+    /// <summary>
+    /// The cleanup half of <c>RemoveRegion</c> 712-741: an <c>.xml</c> is deleted whole
+    /// and logged, an <c>.ini</c> loses its region section and is deleted only when no
+    /// section is left, and the whole branch sits in the pin's swallowing catch.
+    /// </summary>
+    static void RemoveRegionFile(RegionFixture fixture, Scene scene)
+    {
+        var path = scene.RegionInfo.RegionFile;
+        if (string.IsNullOrEmpty(path))
+        {
+            fixture.Application.Add("region-file=<empty>");
+            return;
+        }
+        if (path.ToLowerInvariant().EndsWith(".xml"))
+        {
+            File.Delete(path);
+            fixture.Application.Add($"delete-region-file {Path.GetFileName(path)}");
+            return;
+        }
+        if (!path.ToLowerInvariant().EndsWith(".ini"))
+        {
+            fixture.Application.Add($"region-file=<unhandled suffix {Path.GetExtension(path)}>");
+            return;
+        }
+        try
+        {
+            var source = new IniConfigSource(path);
+            if (source.Configs[scene.RegionInfo.RegionName] is not null)
+            {
+                source.Configs.Remove(scene.RegionInfo.RegionName);
+                if (source.Configs.Count == 0)
+                {
+                    File.Delete(path);
+                    fixture.Application.Add("strip-region-file deleted");
+                }
+                else
+                {
+                    source.Save(path);
+                    fixture.Application.Add(
+                        $"strip-region-file saved remaining={source.Configs.Count}");
+                }
+            }
+            else
+            {
+                fixture.Application.Add("strip-region-file no section");
+            }
+        }
+        catch (Exception error)
+        {
+            // The pin's own catch is bare (`OpenSimBase.cs` 738-740), so its
+            // silence is not its reading. The exception's name and message are
+            // recorded; its trace is not, because a trace carries this build's
+            // line numbers and would move the recording on every edit above it.
+            fixture.Application.Add(
+                $"strip-region-file swallowed {error.GetType().Name}: {error.Message}");
+        }
+    }
+
+    /// <summary>The scene's object-group count, or null when the closed scene refuses to answer.</summary>
+    static int ObjectGroups(Scene scene)
+    {
+        try
+        {
+            return scene.GetSceneObjectGroups().Count;
+        }
+        catch (Exception)
+        {
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// What the world holds after the call: the scene's place in the manager, the flag
+    /// <c>Scene.Close</c> 1602 sets and never clears, the presences left on it and what
+    /// each seated client was sent, the parcels' flags, the estate the data service was
+    /// asked to store, the object count, the region file and the application's own
+    /// call trace.
+    /// </summary>
+    static JsonNode RegionStateNode(RegionFixture fixture)
+    {
+        var scene = fixture.Scene;
+        var manager = fixture.Manager;
+        manager.TryGetScene(scene.RegionInfo.RegionID, out var byId);
+        manager.TryGetScene(scene.RegionInfo.RegionName, out var byName);
+        var presences = new JsonArray();
+        foreach (var agent in new[] { LifecycleRoot, LifecycleChild })
+        {
+            var presence = scene.GetScenePresence(agent);
+            presences.Add(new JsonObject
+            {
+                ["agent"] = agent.ToString(),
+                ["on_scene"] = presence is not null,
+                ["is_child_agent"] = presence?.IsChildAgent ?? false,
+            });
+        }
+        var file = new JsonObject { ["name"] = null, ["exists"] = false, ["text"] = null };
+        if (fixture.RegionFilePath is { } path)
+        {
+            file["name"] = Path.GetFileName(path);
+            file["exists"] = File.Exists(path);
+            file["text"] = File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        return new JsonObject
+        {
+            ["in_manager_by_id"] = byId is not null,
+            ["in_manager_by_name"] = byName is not null,
+            ["shutting_down"] = scene.ShuttingDown,
+            ["persistent"] = scene.RegionInfo.Persistent,
+            ["objects_before"] = fixture.ObjectsBefore,
+            ["objects_after"] = ObjectGroups(scene),
+            ["presences"] = presences,
+            ["kicks"] = new JsonArray(
+                fixture.Clients.SelectMany(client => client.Kicks.Select(kick => (JsonNode)kick)).ToArray()),
+            ["parcels"] = ParcelStates(fixture.Land, fixture.Before),
+            ["public_access"] = scene.RegionInfo.EstateSettings.PublicAccess,
+            ["estate_calls"] = new JsonArray(
+                fixture.Estates.Calls.Select(call => (JsonNode)call).ToArray()),
+            ["region_file"] = file,
+            ["application"] = new JsonArray(
+                fixture.Application.Select(line => (JsonNode)line).ToArray()),
+        };
+    }
+
 }
 
 /// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>

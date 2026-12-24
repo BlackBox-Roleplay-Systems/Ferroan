@@ -49,6 +49,12 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // missing-store returns (D240).
     let (scripts_disabled, mut start_chat, mut object_backup, environment_module, _services) =
         stage_environment(&mut config, &terrain, &region_settings).await?;
+    // Q690: the region's runtime stop, which `admin_delete_region` and
+    // `admin_close_region` run. The slot is built here and the handle installed
+    // after `stage_workers`, which is the stage that yields the simulation the
+    // stop needs; the listener that carries the slot is built before it, so the
+    // slot is what carries the handle across that order.
+    let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
     let (
         mut shutdown,
         meters,
@@ -57,7 +63,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         metrics_listener,
         remote_admin_shared,
         remote_admin_listener,
-    ) = stage_listeners(&config, &terrain, &start_chat).await?;
+    ) = stage_listeners(&config, &terrain, &start_chat, &stop_slot).await?;
     let (
         fetch,
         caps,
@@ -105,6 +111,25 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &object_backup,
     )
     .await?;
+    // Q690: attach the region's stop. Two of the four pieces the handle takes
+    // are left out on purpose, and docs/found/Q690.md records both. `kick`
+    // would carry the sender that flips the circuits watch, which ends
+    // `stage_circuits`'s dispatch task and with it the process, and the
+    // remote-admin listener is what answers the call that stops the region
+    // (`region_stop.rs`'s module doc, "What this path leaves out"). `save`
+    // cannot be shared: `LiveBackup` owns the writer's task handle and
+    // `finish_object_backup` takes it, so a second owner would either rob the
+    // process shutdown of the backup or leave the writer detached from it.
+    stop_slot.install(Arc::new(ferroan_region::region_stop::RegionStop::new(
+        config.id,
+        config.name.clone(),
+        terrain.clone(),
+        simulation.clone(),
+        None,
+        start_chat.clone(),
+        None,
+        ferroan_region::region_stop::STOP_BOUND,
+    )));
     let mut region_write_drive = stage_estate(
         &config,
         &mut simulation,
@@ -460,6 +485,7 @@ async fn stage_listeners(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     start_chat: &Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
+    stop_slot: &Arc<ferroan_region::remote_admin::StopSlot>,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -544,10 +570,14 @@ async fn stage_listeners(
     // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
     // scene through `m_application.SceneManager`; a Ferroan region process
     // hosts one, so the identity and the frame behind it are attached here.
+    // The slot is Q690's: the two destructive bodies run the region's stop
+    // through it, and `serve` installs the handle into it after its workers
+    // exist.
     let admin_region = || ferroan_region::remote_admin::AdminRegion {
         id: config.id,
         name: config.name.clone(),
         frame: terrain.clone(),
+        stop: Arc::clone(stop_slot),
     };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch

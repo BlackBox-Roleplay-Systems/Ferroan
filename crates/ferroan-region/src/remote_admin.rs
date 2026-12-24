@@ -142,6 +142,18 @@ const ADMIN_GET_AGENTS: &str = "admin_get_agents";
 /// `XmlRpcTeleportAgentMethod` (2210–2263), registered as
 /// `admin_teleport_agent` (141).
 const ADMIN_TELEPORT_AGENT: &str = "admin_teleport_agent";
+/// `XmlRpcDeleteRegionMethod` (967–990), registered as
+/// `admin_delete_region` (127).
+const ADMIN_DELETE_REGION: &str = "admin_delete_region";
+/// `XmlRpcCloseRegionMethod` (1020–1044), registered as
+/// `admin_close_region` (128).
+const ADMIN_CLOSE_REGION: &str = "admin_close_region";
+/// `XmlRpcModifyRegionMethod` (1078–1125), registered as
+/// `admin_modify_region` (129).
+const ADMIN_MODIFY_REGION: &str = "admin_modify_region";
+/// `XmlRpcRegionQueryMethod` (1934–1961), registered as
+/// `admin_region_query` (130).
+const ADMIN_REGION_QUERY: &str = "admin_region_query";
 
 /// `Constants.TeleportFlags.ViaLocation` (`Constants.cs` 122, `1 << 4`), the
 /// flag `XmlRpcTeleportAgentMethod` passes at 2258.
@@ -178,6 +190,92 @@ pub struct AdminRegion {
     /// manager holds loaded scenes only, so a region whose frame is not there
     /// answers the not-found text, and the presence walks reach nobody.
     pub frame: Option<Arc<TerrainFrame>>,
+    /// The region's runtime stop, which Q805 built and Q690 stores, as
+    /// `docs/found/Q805.md` leaves the ownership. A listener a test built
+    /// without one answers [`STOP_NOT_ATTACHED`] from the two destructive
+    /// bodies; `serve` attaches the region's stop before the listener serves.
+    pub stop: Arc<StopSlot>,
+}
+
+/// Ferroan's own message for a region with no runtime stop attached, carried
+/// through the pin's catch at 232–239. Every production listener has one
+/// attached before it serves, and the pin has no state this answers.
+const STOP_NOT_ATTACHED: &str = "the region has no runtime stop attached";
+
+/// A slot holding the region's [`crate::region_stop::RegionStop`], and whether
+/// the region is still in the manager.
+///
+/// The handle is behind a lock because the two destructive bodies reach it
+/// through `&self` and an `Arc`, and because `serve` builds the region's stop
+/// only after its workers exist — later than the listener that carries the slot.
+///
+/// `closed` is the manager's dictionary. `SceneManager.CloseScene`
+/// (`Source/OpenSim.Region.Framework/Scenes/SceneManager.cs` 482–488) removes
+/// the scene from `m_localScenes` at 485 and only then calls `scene.Close()` at
+/// 487, and it does both without testing anything, so a region whose stop has
+/// been asked for — however that stop answers — is no longer in the manager and
+/// [`RemoteAdmin::region_for`] answers the pin's not-found text for it. The pin's
+/// `m_requestLock` (974, 1027) is what keeps two destructive bodies from
+/// crossing in the first place; `docs/found/Q805.md` records that its own guard
+/// covers a `Scene.Close` crossing and its dictionary covers the one after.
+#[derive(Default)]
+pub struct StopSlot {
+    inner: std::sync::Mutex<StopSlotInner>,
+}
+
+#[derive(Default)]
+struct StopSlotInner {
+    stop: Option<Arc<crate::region_stop::RegionStop>>,
+    closed: bool,
+}
+
+impl StopSlot {
+    /// An empty slot, the state a listener is built with.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach the region's stop. `serve` calls this once, after its workers
+    /// exist and before the listener serves.
+    pub fn install(&self, stop: Arc<crate::region_stop::RegionStop>) {
+        self.lock().stop = Some(stop);
+    }
+
+    /// Whether the region is still in the manager.
+    pub fn live(&self) -> bool {
+        !self.lock().closed
+    }
+
+    /// Run the region's stop, or `None` when no stop is attached.
+    ///
+    /// Either answer closes the slot. `SceneManager.CloseScene`
+    /// (`SceneManager.cs` 482–488) removes the scene from `m_localScenes` at 485
+    /// **before** it calls `scene.Close()` at 487 and without testing anything, so
+    /// a stop that crosses one already running is answered
+    /// [`crate::region_stop::StopAnswer::AlreadyClosing`] and still leaves the
+    /// region out of the manager — which is what makes the caller after it miss at
+    /// [`RemoteAdmin::region_for`] rather than answer a second success. Only the
+    /// absence of a stop leaves the region in, and that is
+    /// [`STOP_NOT_ATTACHED`], a state no production listener is in.
+    pub async fn stop(&self) -> Option<crate::region_stop::StopAnswer> {
+        let stop = self.lock().stop.clone()?;
+        let answer = stop.stop().await;
+        self.lock().closed = true;
+        Some(answer)
+    }
+
+    /// The lock, recovered from a poison rather than answered with a panic.
+    ///
+    /// The only writers hold the lock for a field assignment and an `await`
+    /// point sits outside it, so no panic can leave it poisoned; the recovery
+    /// keeps the crate's no-`unwrap` rule without pretending the state is
+    /// unknowable.
+    fn lock(&self) -> std::sync::MutexGuard<'_, StopSlotInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
@@ -586,7 +684,7 @@ impl RemoteAdmin {
         response(&data)
     }
 
-    /// One method body, in the pin's own order of names.
+    /// One method body, one arm per registered name.
     ///
     /// `members` is the request struct the two checks at 224–228 admitted. A
     /// name this build has not ported answers what the pin answers when a
@@ -630,6 +728,14 @@ impl RemoteAdmin {
             ADMIN_GET_AGENT_COUNT => self.agent_count(members).await,
             ADMIN_GET_AGENTS => self.get_agents(members).await,
             ADMIN_TELEPORT_AGENT => self.teleport_agent(members).await,
+            // Q690's four, in the pin's own order of their registrations
+            // (127–130). Unlike the create body they are methods of this type
+            // rather than functions beside it, because each reads the region the
+            // auth resolved and the stop the region carries.
+            ADMIN_DELETE_REGION => self.delete_region(members).await,
+            ADMIN_CLOSE_REGION => self.close_region(members).await,
+            ADMIN_MODIFY_REGION => self.modify_region(members).await,
+            ADMIN_REGION_QUERY => self.region_query(members).await,
             _ => Err(Throw::new(format!(
                 "method {name} is not implemented in this build"
             ))),
@@ -753,6 +859,320 @@ impl RemoteAdmin {
             return Err(TerrainError::Stopped);
         }
         frame.reset_land(reset)
+    }
+
+    /// The plugin's request lock, held across one of the three bodies that take
+    /// it.
+    ///
+    /// `m_requestLock` (`RemoteAdminPlugin.cs` 54) is one lock for the plugin,
+    /// taken at 703 by the create body and at 974, 1027 and 1085 by delete, close
+    /// and modify; the query body at 1934 takes none. [`CreateContext`] holds the
+    /// one Ferroan already has for create, so a listener that can serve
+    /// `admin_create_region` serialises all four the way the pin does — a slow
+    /// close blocks every other region admin operation, which
+    /// `crates/ferroan-region/src/region_stop.rs`'s module doc records as the
+    /// pin's own shape. A listener built without a context — a test's; `serve`
+    /// builds one wherever a policy binds a listener — holds nothing here, and
+    /// [docs/found/Q690.md](../../../docs/found/Q690.md) records that.
+    async fn request_guard(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        match &self.create_context {
+            Some(context) => Some(context.request_lock().lock().await),
+            None => None,
+        }
+    }
+
+    /// `XmlRpcDeleteRegionMethod` (967–990), registered as [`ADMIN_DELETE_REGION`]:
+    /// the region's objects, then the region, then its region file, in the order
+    /// `OpenSimBase.RemoveRegion` (`Source/OpenSim.Server.RegionServer/OpenSimBase.cs`
+    /// 695–743) runs them.
+    ///
+    /// 976 runs `CheckStringParameters` over `region_name` **before**
+    /// `CheckRegionParams` at 977, so a request carrying only a `region_id` is
+    /// refused with `missing string parameter region_name` and `accepted` false,
+    /// and a request carrying neither is refused there rather than by 2471's text.
+    /// `regions.json` records the pair that proves the order: case 5, delete with
+    /// no region member, answers `missing string parameter region_name`, and case
+    /// 13, the same request to `admin_close_region`, answers `no region_name or
+    /// region_id given`.
+    ///
+    /// The file branch (713–741) has no Ferroan counterpart. A region process hosts
+    /// one region and carries no region file of its own, so the emptiness test at
+    /// 713 answers `region-file=<empty>` for it — cases 0, 2, 32, 36 and 37 record
+    /// that — and `admin_create_region` does not record the path of the file it
+    /// wrote, so there is nothing to look up. [docs/found/Q690.md](../../../docs/found/Q690.md)
+    /// records the gap and the two faces the recording shows for a scene that does
+    /// have one: an `.xml` file is deleted at 717–721, and an `.ini` file survives,
+    /// because 726 hands `ConfigCollection.Remove` a section *name* where
+    /// `RegionInfo.WriteNiniConfig` 816 hands it an `IConfig`, the cast faults, and
+    /// the bare catch at 738–740 swallows it.
+    ///
+    /// 984–986 answer `success`, the region's name and its id. The id is the
+    /// `UUID` struct the pin assigns and its serializer has no XML-RPC mapping
+    /// for, so it goes out as the empty `<value />` [`write_element`] writes; the
+    /// name is the string. `create_region` answers the same member as a string
+    /// because 935 calls `.ToString()` on it, and the two spellings are the
+    /// recording's to tell apart.
+    async fn delete_region(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 969: the entry log, which runs before the lock at 974 as the create
+        // body's log runs before its own.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "DeleteRegion: new request"
+        );
+        let _lock = self.request_guard().await;
+        // 976, then 977. Either refusal carries `accepted` false into the reply,
+        // and the members a check pushed are what the Throw takes with it.
+        let mut pushed = Vec::new();
+        crate::create_region::check_strings(members, &mut pushed, &["region_name"]).map_err(
+            |message| Throw {
+                members: pushed,
+                message,
+            },
+        )?;
+        check_region_params(members)?;
+        // 980. `GetSceneFromRegionParams`'s `out` form (2475–2503) writes `error`
+        // and throws the same text, so the catch overwrites `error` with it and
+        // no member precedes it: case 3.
+        let (region, frame) = self.region_for(members).map_err(Throw::new)?;
+        // 705: `scene.DeleteAllSceneObjects()`. The pin runs it on its own thread
+        // before the close, so the body waits for the frame's answer and drops
+        // the count, which no member carries.
+        match frame.delete_all_scene_objects() {
+            Ok(pending) => {
+                if pending.wait().await.is_err() {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the region's objects could not be removed"
+                    );
+                    return Err(Throw::new(SCENE_NOT_RUNNING));
+                }
+            }
+            Err(_) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the region's objects could not be requested"
+                );
+                return Err(Throw::new(SCENE_NOT_RUNNING));
+            }
+        }
+        // 706 -> `SceneManager.CloseScene` 485–487: the dictionary removal and
+        // the close, which here is the region's stop. A stop still running
+        // answers `AlreadyClosing` and the body carries on, because the pin's
+        // `Close()` is `void` and 984–986 write `success` either way.
+        if region.stop.stop().await.is_none() {
+            return Err(Throw::new(STOP_NOT_ATTACHED));
+        }
+        let rows = vec![
+            ("success".to_owned(), Value::Boolean(true)),
+            ("region_name".to_owned(), Value::String(region.name.clone())),
+            ("region_id".to_owned(), Value::Nil),
+        ];
+        // 988: the complete log, inside the lock.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "DeleteRegion: request complete"
+        );
+        Ok(rows)
+    }
+
+    /// `XmlRpcCloseRegionMethod` (1020–1044), registered as [`ADMIN_CLOSE_REGION`]:
+    /// the region closed and nothing else.
+    ///
+    /// The difference from delete is `OpenSimBase`'s two methods: `CloseRegion`
+    /// (757–769) is `SceneManager.CloseScene` and no cleanup, so no objects are
+    /// removed and no region file is touched. 1029 is `CheckRegionParams` alone —
+    /// there is no `CheckStringParameters` here, which is the whole of why case 13
+    /// answers a different text from case 5.
+    ///
+    /// 1036–1038 answer as delete's do, and 1040 reassigns `response.Value` to the
+    /// same table it already held; the reassignment is inert and this build does
+    /// not reproduce it.
+    async fn close_region(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 1022: the entry log, before the lock at 1027.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "CloseRegion: new request"
+        );
+        let _lock = self.request_guard().await;
+        check_region_params(members)?;
+        let (region, _frame) = self.region_for(members).map_err(Throw::new)?;
+        if region.stop.stop().await.is_none() {
+            return Err(Throw::new(STOP_NOT_ATTACHED));
+        }
+        let rows = vec![
+            ("success".to_owned(), Value::Boolean(true)),
+            ("region_name".to_owned(), Value::String(region.name.clone())),
+            ("region_id".to_owned(), Value::Nil),
+        ];
+        // 1042: the complete log, inside the lock.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "CloseRegion: request complete"
+        );
+        Ok(rows)
+    }
+
+    /// `XmlRpcModifyRegionMethod` (1078–1125), registered as [`ADMIN_MODIFY_REGION`]:
+    /// the estate's `PublicAccess`, then the two voice bits on every parcel.
+    ///
+    /// 1093–1094 read `public` through the plugin's `GetBoolean` (2507–2528) with
+    /// the estate's current value as the default, so three answers differ: an
+    /// absent key and an unreadable word both keep the value, while a member the
+    /// deserializer boxes as null — a `<nil/>`, or an empty `<string></string>`,
+    /// which [`Value::parse`] boxes as null too — reaches `.ToLower()` on a null
+    /// and throws the null-reference text, which is case 50. The write is guarded
+    /// by `RegionInfo.Persistent` at 1095, a flag a Ferroan region configuration
+    /// does not carry; the store call goes when a store is configured and the
+    /// region is linked to an estate, and lands nowhere otherwise, which is
+    /// case 55's shape — the pin's non-persistent region changes its settings and
+    /// stores nothing.
+    ///
+    /// 1098–1117 run only when the key is present, and reach the parcels through
+    /// the frame's voice door, which ORs or AND-NOTs both bits and writes every
+    /// parcel back through `UpdateLandObject` (1115). The pin's loop is
+    /// synchronous, so the body waits for it: `regions.json`'s four voice cases
+    /// read the flags after the call, and the two it records for `public` alone
+    /// read `landdata_replaced` false, which is how the recording tells the two
+    /// halves apart.
+    async fn modify_region(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 1080: the entry log, before the lock at 1085.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "ModifyRegion: new request"
+        );
+        let _lock = self.request_guard().await;
+        check_region_params(members)?;
+        let (region, frame) = self.region_for(members).map_err(Throw::new)?;
+        // 1093–1096: the estate. The default the pin reads is the settings
+        // object's own current value, which here is the stored estate's, and
+        // false for a region no estate links — the pin's fresh `EstateSettings`.
+        let pool = self
+            .create_context
+            .as_ref()
+            .and_then(|context| context.estate.as_ref());
+        let estate = match pool {
+            Some(pool) => match ferroan_scene::load_estate(pool, region.id).await {
+                Ok(estate) => estate,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the region's estate could not be read: {error}"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
+        let current = estate.as_ref().is_some_and(|estate| estate.public_access);
+        let public = crate::create_region::plugin_get_bool(members, "public", current)
+            .map_err(Throw::new)?;
+        if let (Some(pool), Some(mut estate)) = (pool, estate) {
+            // 1096: `StoreEstateSettings`. The pin's guard is `Persistent`,
+            // which this configuration does not carry, so the store call stands
+            // in for it and a region with no store answers nothing.
+            estate.public_access = public;
+            if let Err(error) = ferroan_scene::write_estate(pool, &estate).await {
+                return Err(Throw::new(format!(
+                    "the region's estate could not be stored: {error}"
+                )));
+            }
+        }
+        // 1098: the voice half runs only when the key is present, `find` being
+        // the `ContainsKey`, and the default the pin passes is `true` (1100).
+        if find(members, "enable_voice").is_some() {
+            let on = crate::create_region::plugin_get_bool(members, "enable_voice", true)
+                .map_err(Throw::new)?;
+            // 1101–1115: every parcel's two bits. The body waits for the frame's
+            // answer and drops the parcel map, as [`Self::reset_land`] drops its
+            // own: the pin's `UpdateLandObject` keeps the land rows in memory
+            // and a production region's subscriptions persist them.
+            match frame.set_parcels_voice(ferroan_scene::parcels::ParcelVoice { on }) {
+                Ok(pending) => {
+                    if pending.wait().await.is_err() {
+                        tracing::warn!(
+                            target: "ferroan::remote-admin",
+                            "the region's parcels could not be written"
+                        );
+                        return Err(Throw::new(SCENE_NOT_RUNNING));
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the region's parcels could not be requested"
+                    );
+                    return Err(Throw::new(SCENE_NOT_RUNNING));
+                }
+            }
+        }
+        let rows = vec![
+            ("success".to_owned(), Value::Boolean(true)),
+            ("region_name".to_owned(), Value::String(region.name.clone())),
+            ("region_id".to_owned(), Value::Nil),
+        ];
+        // 1123: the complete log, inside the lock.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "ModifyRegion: request complete"
+        );
+        Ok(rows)
+    }
+
+    /// `XmlRpcRegionQueryMethod` (1934–1961), registered as [`ADMIN_REGION_QUERY`]:
+    /// the region's health, flags and message.
+    ///
+    /// It is the one body of the four that takes no `m_requestLock` (1934–1961 has
+    /// no `lock`), and the one whose `CheckRegionParams` at 1944 runs **outside**
+    /// its try: a request with no usable region parameter reaches the plugin's
+    /// catch and answers `success` false with `accepted` false, which is cases 29
+    /// and 30, while a miss inside the try is caught at 1951–1954 and answered as
+    /// a success carrying `error` as the null, which is cases 27 and 28.
+    ///
+    /// 1938–1941 initialise `health`, `flags` and `message` and set `success` true
+    /// before the check, and 1957–1960 set them again after; the second write is
+    /// the one that reaches the reply, and `message` is the empty string throughout
+    /// because `Scene.GetHealth` (`Scene.cs` 6038–6114) assigns it at 6058 and
+    /// never reassigns it. The three numbers are the frame's own reading, from the
+    /// same arithmetic the pin runs; `regions.json` records 0/0/"" because the
+    /// oracle's test scene never runs a heartbeat, and a live frame is not in
+    /// startup. [docs/found/Q690.md](../../../docs/found/Q690.md) records that the
+    /// reply's shape is what the recording fixes and those two numbers are not.
+    async fn region_query(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        check_region_params(members)?;
+        // 1938-1941 start the three readings at the pin's own zeros and 1957-1960
+        // write them after the try either way, so a miss answers the zeros under
+        // the null the catch wrote rather than dropping the members.
+        let mut health = 0;
+        let mut flags = 0;
+        let mut message = String::new();
+        let mut rows = Vec::new();
+        match self.region_for(members) {
+            Ok((_region, frame)) => {
+                let read = frame.health().read();
+                health = read.health;
+                flags = read.flags;
+                message = read.message.to_owned();
+            }
+            // 1953: the catch writes the null, and the body then answers success.
+            Err(_) => rows.push(("error".to_owned(), Value::Nil)),
+        }
+        rows.push(("success".to_owned(), Value::Boolean(true)));
+        rows.push(("health".to_owned(), Value::Integer(i64::from(health))));
+        rows.push(("flags".to_owned(), Value::Integer(i64::from(flags))));
+        rows.push(("message".to_owned(), Value::String(message)));
+        Ok(rows)
     }
 
     /// The checks the pin runs before the body, in its order, answering the
@@ -1128,19 +1548,9 @@ impl RemoteAdmin {
         &self,
         members: &[(String, Value)],
     ) -> Result<Vec<(String, Value)>, Throw> {
-        // 2460–2473: the fold `optional_string` carries — an absent key, a
-        // `<nil/>` member and an empty string all fail
-        // `!String.IsNullOrEmpty((string)…)`, and a member that is neither
-        // text nor nil throws the cast fault from the condition itself, before
-        // the `accepted` member exists.
-        let has_id = optional_string(members, "region_id")?.is_some();
-        let has_name = optional_string(members, "region_name")?.is_some();
-        if !has_id && !has_name {
-            return Err(Throw {
-                members: vec![("accepted".to_owned(), Value::Boolean(false))],
-                message: "no region_name or region_id given".to_owned(),
-            });
-        }
+        // 2384: `CheckRegionParams` first, whose failure is the one throw that
+        // carries a member into the reply, then `GetSceneFromRegionParams`.
+        check_region_params(members)?;
         // The frame the lookup named: `region_for` answers the miss text for
         // a region the manager does not hold, so what it returns is the
         // loaded scene itself. The identity beside it is the count body's own
@@ -1595,12 +2005,23 @@ impl RemoteAdmin {
         // 2479–2488: `region_id` first, and only when the key is present and
         // not empty after the `(string)` cast. An empty value, a `<nil/>`
         // member and an absent key all fall through to the name.
+        //
+        // `stop.live()` is the manager's dictionary. The pin's two lookups read
+        // `m_application.SceneManager`, and `SceneManager.CloseScene`
+        // (`SceneManager.cs` 482–488) removes the scene from `m_localScenes` at
+        // 485 before it calls `scene.Close()` at 487 — so a region whose stop has
+        // run to its last step is no longer in the manager and every body that
+        // resolves a region answers the not-found text for it, which is what
+        // `regions.json`'s two twice-cases record at their second call. A stop
+        // still running leaves the region in, so a crossing answers
+        // [`crate::region_stop::StopAnswer::AlreadyClosing`] from the body rather
+        // than a miss.
         if let Some(text) = optional_string(members, "region_id")? {
             let Some(id) = construct_uuid_option(&text) else {
                 return Err("Invalid UUID".to_owned());
             };
             return match &self.region {
-                Some(region) if region.id == id => region
+                Some(region) if region.id == id && region.stop.live() => region
                     .frame
                     .as_ref()
                     .map(|frame| (region, frame))
@@ -1610,7 +2031,7 @@ impl RemoteAdmin {
         }
         if let Some(text) = optional_string(members, "region_name")? {
             return match &self.region {
-                Some(region) if region.name == text => region
+                Some(region) if region.name == text && region.stop.live() => region
                     .frame
                     .as_ref()
                     .map(|frame| (region, frame))
@@ -1667,6 +2088,29 @@ impl RemoteAdmin {
 /// `reset-land.json`'s empty and whitespace faces record the skip. A repeated
 /// member name never reaches here — [`MethodCall::parse`] refuses the body the
 /// way the pin's deserializer does — so the first hit is the only hit.
+/// `CheckRegionParams` (2460–2473): at least one usable region parameter, or the
+/// one throw in this file whose failure carries a member into the reply.
+///
+/// The fold is the one [`optional_string`] carries — an absent key, a `<nil/>`
+/// member and an empty string alike fail
+/// `!String.IsNullOrEmpty((string)requestData[…])` — and a member that is neither
+/// text nor nil throws the cast fault from the condition itself, before the
+/// `accepted` member exists. That throw carries nothing; this one carries
+/// `accepted` false, set at 2470 before the throw at 2471, and the catch at
+/// 232–239 does not clear it. `regions.json` records the pair at cases 29 and 30,
+/// which answer `accepted`, `error` and `success` and no region member.
+fn check_region_params(members: &[(String, Value)]) -> Result<(), Throw> {
+    let has_id = optional_string(members, "region_id")?.is_some();
+    let has_name = optional_string(members, "region_name")?.is_some();
+    if has_id || has_name {
+        return Ok(());
+    }
+    Err(Throw {
+        members: vec![("accepted".to_owned(), Value::Boolean(false))],
+        message: "no region_name or region_id given".to_owned(),
+    })
+}
+
 fn member_value<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
     members
         .iter()
@@ -2390,12 +2834,36 @@ fn response(members: &[(String, Value)]) -> Vec<u8> {
     for (name, value) in members {
         out.push_str("<member><name>");
         rpc_escape(name, &mut out);
-        out.push_str("</name><value>");
-        write_value(&mut out, value);
-        out.push_str("</value></member>");
+        out.push_str("</name>");
+        write_element(&mut out, value);
+        out.push_str("</member>");
     }
     out.push_str("</struct></value></param></params></methodResponse>");
     out.into_bytes()
+}
+
+/// One `<value>` element, in the spelling the pin's reply serializer writes.
+///
+/// `XmlRpcResponseSerializer` writes through an `XmlTextWriter` with
+/// `Formatting.None`, and that writer self-closes an element with no content.
+/// Two spellings follow from it and `fixtures/remote-admin/regions.json` records
+/// both: a member whose value is the null a body put there
+/// (`responseData["error"] = null` at `RemoteAdminPlugin.cs` 1953, the query's
+/// caught miss) is `<value />`, and a member whose value is a type the serializer
+/// has no XML-RPC mapping for is `<value />` too — `region_id`, which 986, 1038
+/// and 1121 assign as `scene.RegionInfo.RegionID`, an OpenMetaverse `UUID` struct
+/// rather than a string. `crates/ferroan-http/src/xmlrpc.rs` 331–351 holds the
+/// same rule for the login replies and names the writer; the `<nil/>` the request
+/// fixtures carry is the deserializer's input grammar and not this writer's
+/// output.
+fn write_element(out: &mut String, value: &Value) {
+    if matches!(value, Value::Nil) {
+        out.push_str("<value />");
+        return;
+    }
+    out.push_str("<value>");
+    write_value(out, value);
+    out.push_str("</value>");
 }
 
 /// `value.ToString()` at 2222–2223, which renders whatever the deserializer
@@ -2726,6 +3194,14 @@ fn rpc_escape(text: &str, out: &mut String) {
 
 fn write_value(out: &mut String, value: &Value) {
     match value {
+        Value::String(text) if text.is_empty() => {
+            // The writer self-closes an element with no content, so the query's
+            // `message` — `String.Empty` at `RemoteAdminPlugin.cs` 1939, which
+            // 1959 assigns and `Scene.GetHealth` 6058 never reassigns — goes out
+            // as `<string />` and not as an empty pair. `regions.json` records
+            // the six of them.
+            out.push_str("<string />");
+        }
         Value::String(text) => {
             out.push_str("<string>");
             rpc_escape(text, out);
@@ -2756,13 +3232,14 @@ fn write_value(out: &mut String, value: &Value) {
             out.push_str(&base64::engine::general_purpose::STANDARD.encode(bytes));
             out.push_str("</base64>");
         }
-        Value::Nil => out.push_str("<nil/>"),
+        // Unreachable: [`write_element`] self-closes a null and returns before it
+        // gets here. The arm keeps the match exhaustive, as the same writer's arm
+        // does in `crates/ferroan-http/src/xmlrpc.rs` 386–388.
+        Value::Nil => {}
         Value::Array(items) => {
             out.push_str("<array><data>");
             for item in items {
-                out.push_str("<value>");
-                write_value(out, item);
-                out.push_str("</value>");
+                write_element(out, item);
             }
             out.push_str("</data></array>");
         }
@@ -2771,9 +3248,9 @@ fn write_value(out: &mut String, value: &Value) {
             for (name, item) in members {
                 out.push_str("<member><name>");
                 rpc_escape(name, out);
-                out.push_str("</name><value>");
-                write_value(out, item);
-                out.push_str("</value></member>");
+                out.push_str("</name>");
+                write_element(out, item);
+                out.push_str("</member>");
             }
             out.push_str("</struct>");
         }
@@ -3155,6 +3632,7 @@ mod tests {
                 id: uuid::Uuid::nil(),
                 name: String::new(),
                 frame: Some(frame),
+                stop: std::sync::Arc::new(super::StopSlot::new()),
             });
         // The seam: the door's send answers what a stopped frame's door
         // answers. The frame's own thread is untouched; the admin's drop
@@ -3256,6 +3734,7 @@ mod p575b_rules {
             id: Uuid::parse_str(REGION_ID).expect("an id"),
             name: REGION_NAME.to_owned(),
             frame,
+            stop: Arc::new(StopSlot::new()),
         }
     }
 
@@ -3882,6 +4361,7 @@ mod p576_rules {
             id: Uuid::parse_str(REGION_ID).expect("an id"),
             name: REGION_NAME.to_owned(),
             frame,
+            stop: Arc::new(StopSlot::new()),
         }
     }
 

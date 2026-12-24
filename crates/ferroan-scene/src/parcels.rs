@@ -363,6 +363,45 @@ impl ResetLand {
     }
 }
 
+/// The voice decision one `enable_voice` member carries
+/// (`RemoteAdminPlugin.cs` 1098-1117, Q690): the pin reads the member as a bool
+/// at 1100 and then, for every parcel of `LandChannel.AllParcels()` (1101),
+/// either ORs [`ALLOW_VOICE_CHAT`] and [`USE_ESTATE_VOICE_CHAN`] onto the
+/// parcel's `Flags` (1107-1108) or AND-NOTs the same two off (1112-1113), and
+/// calls `UpdateLandObject` (1115) whichever branch ran.
+///
+/// The gate around the loop — `requestData.ContainsKey("enable_voice")` at
+/// 1098 — is the parsing body's, not this type's: a request that carried no
+/// member leaves every parcel's flags where they stood and never reaches the
+/// frame, so [`ParcelVoice`] carries the decision and not its absence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParcelVoice {
+    /// `enable_voice` (1100), read by the body's own `GetBoolean` with the
+    /// pin's `true` default: `true` sets both bits, `false` clears both.
+    pub on: bool,
+}
+
+/// `ParcelFlags.AllowVoiceChat`, the first of the two bits
+/// `XmlRpcModifyRegionMethod`'s voice half writes
+/// (`RemoteAdminPlugin.cs` 1107, 1112; Q690).
+///
+/// `1 << 29`. The enum is OpenMetaverse's, not the pin's — `enum ParcelFlags`
+/// is declared nowhere under the checkout's `Source/` tree — so the number is
+/// [`edit::flags::ALLOW_VOICE_CHAT`]'s, which the tree reads out of the shipped
+/// `UtopiaSkye.OpenMetaverse 1.2.9` assembly; this alias exists so the voice
+/// door's caller names the bit beside the type that carries the decision, and
+/// one number stays the source of both.
+pub const ALLOW_VOICE_CHAT: u32 = edit::flags::ALLOW_VOICE_CHAT;
+
+/// `ParcelFlags.UseEstateVoiceChan`, the second of the two bits
+/// `XmlRpcModifyRegionMethod`'s voice half writes
+/// (`RemoteAdminPlugin.cs` 1108, 1113; Q690).
+///
+/// `1 << 30`, and [`edit::flags::USE_ESTATE_VOICE_CHAN`] for the same reason
+/// [`ALLOW_VOICE_CHAT`] is. The two together are `0x6000_0000`
+/// (1610612736), the word a parcel's `Flags` carries once voice is on.
+pub const USE_ESTATE_VOICE_CHAN: u32 = edit::flags::USE_ESTATE_VOICE_CHAN;
+
 pub struct ParcelMap {
     width: usize,
     /// Shared between a map and every copy [`Self::replaced`] hands out, which
@@ -772,6 +811,41 @@ impl ParcelMap {
             }
             if let Some(flags) = reset.flags {
                 parcel.flags = flags;
+            }
+        }
+        ParcelMap {
+            width: self.width,
+            cells: Arc::clone(&self.cells),
+            parcels,
+            ban: Arc::clone(&self.ban),
+            text_limit: self.text_limit,
+        }
+    }
+
+    /// `XmlRpcModifyRegionMethod`'s voice loop
+    /// (`RemoteAdminPlugin.cs` 1098-1117, Q690): every parcel of the region
+    /// takes both `ParcelFlags` voice bits — ORed on when [`ParcelVoice::on`]
+    /// is true, AND-NOTed off when it is false — and the answer is the map the
+    /// frame then holds, the way [`Self::reset_land`] answers and the way the
+    /// pin's `UpdateLandObject` (LandManagementModule.cs 252-275) leaves each
+    /// land object holding the written `LandData`.
+    ///
+    /// Neither branch is gated on what the parcel already holds: the pin runs
+    /// over `LandChannel.AllParcels()` (1101-1103) and writes every one, so a
+    /// parcel that already carries both bits answers the same word and one that
+    /// carries neither loses nothing to the clear. The pin's `UpdateLandObject`
+    /// swaps each `LandData` for a copy of itself here, which reads the same to
+    /// every caller but this map. The cell grid, the width, the text bound and
+    /// the shared estate row carry over as [`Self::reset_land`] carries them: a
+    /// flags write stores a field, and nothing here moves a parcel.
+    pub fn set_voice(&self, voice: &ParcelVoice) -> ParcelMap {
+        let bits = ALLOW_VOICE_CHAT | USE_ESTATE_VOICE_CHAN;
+        let mut parcels = self.parcels.clone();
+        for parcel in &mut parcels {
+            if voice.on {
+                parcel.flags |= bits;
+            } else {
+                parcel.flags &= !bits;
             }
         }
         ParcelMap {
