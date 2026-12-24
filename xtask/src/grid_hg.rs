@@ -625,8 +625,8 @@ pub(super) fn start_hg_grid(
 /// `source` is the Tranquillity tree this grid runs from — the pin's for the
 /// pair's grid a, the cross leg's for grid b when the run is the cross
 /// revision (Q37a1c). The GridServer executable and the two inventory lists
-/// the ini names all come from that tree, so the two grids of a run never
-/// share a binary or a library path.
+/// the ini names all come from that tree, so the cross run's grids share
+/// none of them; the pair's two grids run from the pin's tree and share them.
 #[cfg(target_os = "linux")]
 fn start_hg_robust(
     root: &Path,
