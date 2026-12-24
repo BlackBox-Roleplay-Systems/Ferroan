@@ -7,7 +7,9 @@
 //! template into `fixtures/hg-baseline/baselines.json`: `/helo` on GET,
 //! HEAD and POST, grid info in both forms plus the root XML-RPC call, and
 //! the root's refusal of a body that is not XML-RPC. This test replays
-//! those steps through [`status_router`] on a real listener, per grid and
+//! those steps through [`mount_root_and_status`] — the mount `ferroan-robust`
+//! makes, since `/` has one owner and `status_router` mounts no route for it —
+//! on a real listener, per grid and
 //! from that grid's own `ini` projection, and compares the status, the
 //! content type, the `Connection`, the CORS and `X-Handlers-Provided`
 //! headers and the reply bytes — the same discipline
@@ -34,7 +36,8 @@ use std::path::PathBuf;
 
 use axum::serve;
 use ferroan_config::Config;
-use ferroan_robust::status::status_router;
+use ferroan_robust::status::{grid_info_enabled, grid_info_root_table, mount_root_and_status};
+use ferroan_services::root::RootDispatch;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -142,6 +145,23 @@ async fn exchange(
     }
 }
 
+/// The mount under test: the grid-info connector's XML-RPC method on the one
+/// owner of `/`, beside `status_router`'s simple-stream routes. This is the
+/// production assembly's grid-info half, gate and all — `ferroan-robust`'s
+/// `main` registers the method only where `[GridInfoService]` is present, and
+/// folds the login and profiles arms into the same dispatch before it calls
+/// [`mount_root_and_status`] — so the recording replays through the path the
+/// process serves and not through a copy of it. `/` has one owner, so
+/// `status_router` mounts no route for it and a router built from that alone
+/// answers the fixture's root steps with a 404 the pin never sent.
+fn router_for(config: &Config) -> axum::Router {
+    let mut root = RootDispatch::new();
+    if grid_info_enabled(config) {
+        root = root.with_xml_rpc(grid_info_root_table(config));
+    }
+    mount_root_and_status(axum::Router::new(), config, root)
+}
+
 #[tokio::test]
 async fn the_helo_and_grid_info_baselines_replay() {
     let fixture = fixture();
@@ -152,11 +172,19 @@ async fn the_helo_and_grid_info_baselines_replay() {
     for grid in grids {
         let side = grid["side"].as_str().unwrap();
         let config = config_from_fixture(grid);
-        let router = status_router(&config);
+        let router = router_for(&config);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = serve(listener, router).await;
+            // The connect-info extension `main`'s `axum_serve` composes: the
+            // merged root reads the caller's address, which the pin's
+            // `request.RemoteIPEndPoint` gives it, and a router served without
+            // the extension cannot extract it and answers the 500.
+            let _ = serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
         let mut grid_routes = 0usize;
         let mut grid_calls = 0usize;
