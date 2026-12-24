@@ -75,6 +75,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut child_drive,
         mut take_drive,
         mut buy_drive,
+        mut set_home_drive,
         mut appearance_save,
         mut item_delete,
         mut terrain_save,
@@ -150,6 +151,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut child_drive,
         &mut take_drive,
         &mut buy_drive,
+        &mut set_home_drive,
         &mut appearance_save,
         &mut item_delete,
         &mut terrain_save,
@@ -195,6 +197,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut child_drive,
         &mut take_drive,
         &mut buy_drive,
+        &mut set_home_drive,
         &mut appearance_save,
         &mut item_delete,
         &mut terrain_save,
@@ -798,6 +801,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -840,6 +844,7 @@ async fn stage_workers(
     let mut child_drive = None;
     let mut take_drive = None;
     let mut buy_drive = None;
+    let mut set_home_drive = None;
     let mut appearance_save = None;
     let mut item_delete = None;
     let mut terrain_save = None;
@@ -984,6 +989,25 @@ async fn stage_workers(
             }
             None => {
                 tracing::warn!("ferroan-region: the buy queue was already taken");
+            }
+        }
+        // The set-home worker (Q658b). The frame holds the sender and the
+        // slot counter, so a missing worker closes the channel and the
+        // admitted requests drop with their own log line, as the buy worker's
+        // do. The staff gate is the region's own, cloned as the estate rows
+        // clone it: the chain reads `IsAdministrator` and `IsGod` through it
+        // and nothing else here holds one.
+        match frame.set_home_inbox() {
+            Some(inbox) => {
+                set_home_drive = Some(ferroan_region::set_home_drive::spawn(
+                    inbox,
+                    Arc::clone(frame),
+                    config,
+                    simulation.staff_gate(),
+                ));
+            }
+            None => {
+                tracing::warn!("ferroan-region: the set-home queue was already taken");
             }
         }
         // The appearance save worker (Q52). The frame's appearance timer fills
@@ -1433,6 +1457,7 @@ async fn stage_workers(
         child_drive,
         take_drive,
         buy_drive,
+        set_home_drive,
         appearance_save,
         item_delete,
         terrain_save,
@@ -1697,6 +1722,23 @@ async fn stage_estate(
                     tracing::warn!("ferroan-region: water height was not installed: {error}");
                 }
             }
+            // The telehub the set-home chain's last allow reads (Q658b). The
+            // pin's `IsNotZero` guard (2659-2660) refuses a region with no
+            // telehub, and the frame's field is nil until this runs, so a region
+            // with no stored settings row answers no group allow the same way
+            // without the call.
+            match frame.set_telehub_object(settings.telehub_object) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the telehub object was not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: the telehub object was not installed: {error}");
+                }
+            }
         }
     }
     Ok(region_write_drive)
@@ -1890,6 +1932,7 @@ async fn stage_register(
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    set_home_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
@@ -1934,6 +1977,13 @@ async fn stage_register(
             let _ = task.await;
         }
         if let Some(task) = buy_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The set-home worker goes with it (Q658b): a write in flight is
+        // abandoned the way the pin's synchronous `SetHome` call would die with
+        // the process, and the viewer it was answering is told nothing.
+        if let Some(task) = set_home_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -2130,6 +2180,7 @@ async fn stage_shutdown(
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    set_home_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2167,6 +2218,13 @@ async fn stage_shutdown(
         let _ = task.await;
     }
     if let Some(task) = buy_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The set-home worker too (Q658b), and for the same reason: a home write in
+    // flight is abandoned and the viewer whose request was in flight is told
+    // nothing, as the pin's own crash leaves it.
+    if let Some(task) = set_home_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

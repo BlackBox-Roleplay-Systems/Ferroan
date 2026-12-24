@@ -215,11 +215,12 @@ jobs:
     # commands are 1889 s of the 5499 s, a 0.344 share, a 34.6 min wall
     # estimate on the same 5587 s step and 155 s setup; the 1.5 headroom
     # makes 55. `jolt config-verify` runs before `jolt file-verify`, the
-    # pair that shares one build directory. The job carries a 28th command
-    # since that measurement, `parcel-ownership verify` (Q746), which has no
-    # measured weight of its own: the 1889 s, the 5499 s and the 0.344 share
-    # are the 53 measured commands' figures, and this job's wall is that
-    # estimate plus the new command's own time.
+    # pair that shares one build directory. The job has carried commands
+    # since that measurement with no measured weight of their own —
+    # `parcel-ownership verify` (Q746) and `set-home verify` (Q658b): the
+    # 1889 s, the 5499 s and the 0.344 share are the 53 measured commands'
+    # figures, and this job's wall is that estimate plus each new command's
+    # own time.
     timeout-minutes: 55
     steps:
       - name: Check out source
@@ -257,6 +258,7 @@ jobs:
           cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify
+          cargo xtask set-home verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
           cargo xtask parcel-ownership verify

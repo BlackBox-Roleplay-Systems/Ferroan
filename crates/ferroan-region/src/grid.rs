@@ -366,6 +366,28 @@ impl GridUserClient {
         let fields = position_fields("setposition", agent_id, region_id, position, look_at)?;
         service_result(&service_form(&self.endpoint, &fields).await?)
     }
+
+    /// `GridUserService.SetHome` (`GridUserServicesConnector.cs` 128-137):
+    /// `METHOD=sethome` over the same `Set` form `SetLastPosition` uses, so the
+    /// four fields are the same four and only the method differs. `user_id` is
+    /// the text `GetUserUUI` answered and not a parsed `Uuid` — a bare uuid for
+    /// a resident of this grid, a universal user identifier for a visitor of
+    /// another — which is the whole of the difference from
+    /// [`Self::set_last_position`]. The pin's `Set` catches every failure and
+    /// answers false, so an empty reply, a reply with no `result` and a refused
+    /// call all reach the caller as [`GridError`]; the region's worker reads
+    /// that as the write having failed, which is the alert the pin speaks.
+    pub async fn set_home(
+        &self,
+        user_id: &str,
+        region_id: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
+    ) -> Result<(), GridError> {
+        let mut fields = position_fields("sethome", Uuid::nil(), region_id, position, look_at)?;
+        fields.insert("UserID".into(), Field::Str(user_id.to_owned()));
+        service_result(&service_form(&self.endpoint, &fields).await?)
+    }
 }
 
 fn parse_vector(text: &str) -> Option<[f32; 3]> {
