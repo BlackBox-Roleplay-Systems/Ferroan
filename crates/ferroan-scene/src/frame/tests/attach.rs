@@ -280,9 +280,11 @@ fn offers_of(feed: &ViewerFeed) -> (Vec<u32>, Vec<u32>) {
     while let Some(update) = feed.take_update() {
         match update {
             ViewerUpdate::Full { part, .. } => full.push(part.local_id),
-            ViewerUpdate::PrimTerse { block, .. } => terse.push(
-                u32::from_le_bytes(block[0..4].try_into().expect("the block's leading local id")),
-            ),
+            ViewerUpdate::PrimTerse { block, .. } => terse.push(u32::from_le_bytes(
+                block[0..4]
+                    .try_into()
+                    .expect("the block's leading local id"),
+            )),
             ViewerUpdate::Probe { local_id, .. } => {
                 panic!("the viewer cache is off, but a probe was offered for {local_id}")
             }
@@ -1249,10 +1251,7 @@ fn an_attach_offers_a_full_update_for_the_root_and_every_child() {
     attach_post(&mut scene, wearer(), root, 1);
     assert!(scene.objects.is_attachment(root), "the group is worn");
 
-    for (who, audience) in [
-        ("the wearer", &feed),
-        ("the second client", &watcher_feed),
-    ] {
+    for (who, audience) in [("the wearer", &feed), ("the second client", &watcher_feed)] {
         let (full, terse) = offers_of(audience);
         assert_eq!(
             full,
@@ -1285,7 +1284,11 @@ fn a_single_prim_attach_offers_its_root_alone() {
         .objects
         .group_parts(root)
         .expect("the admitted group's parts");
-    assert_eq!(parts.len(), 1, "the group is one prim, or this proves nothing");
+    assert_eq!(
+        parts.len(),
+        1,
+        "the group is one prim, or this proves nothing"
+    );
 
     feed.begin_update_pass();
     let _ = offers_of(&feed);
