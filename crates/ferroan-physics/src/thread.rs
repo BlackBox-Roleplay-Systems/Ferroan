@@ -950,10 +950,10 @@ impl Physics {
     /// from `Simulate` at 3300). The answer comes back on its own channel and
     /// is already sent by the time the pose reply arrives, so the caller makes
     /// the one wait it makes today and posts no second request —
-    /// [`Self::add_scene_character`], [`Self::remove_scene_character`] and
-    /// [`Self::set_scene_character_movement`] are each a blocking post, and one
-    /// per avatar per frame would multiply what the frame thread waits on the
-    /// worker; [`Self::scene_character_drain`] alone would double it.
+    /// [`Self::add_scene_character`], [`Self::remove_scene_character`],
+    /// [`Self::set_scene_character_transform`] and [`Self::set_scene_character_movement`] are
+    /// each a blocking post, and one per avatar per frame would multiply what the frame thread
+    /// waits on the worker; [`Self::scene_character_drain`] alone would double it.
     ///
     /// A post that does not reach the worker returns `held` and answers nothing,
     /// as [`Self::frame_tick_held`] does.
