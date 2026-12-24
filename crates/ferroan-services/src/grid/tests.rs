@@ -671,18 +671,36 @@ async fn open_accepts_the_pins_get_boolean_spellings() {
 
 /// The other half of the ruling: `open.rs` reads
 /// `AllowHypergridMapSearch` the pin's way and keeps it, so a
-/// well-formed `true` opens and a well-formed `false` opens too. What
-/// the kept value does once it is kept is the grid service's to
-/// answer. The refusal test above names the ruling in its
-/// comment; this test is that comment's promise, asserted.
+/// well-formed `true` opens and a well-formed `false` opens too — and
+/// the value the open parsed is the value the service holds, read
+/// back through the opened service's own settings, which is what
+/// withdraws D201's "then dropped" clause
+/// (D-Q37a2a-the-map-search-turns-on-with-the-linker). The refusal
+/// test above names the ruling in its comment; this test is that
+/// comment's promise, asserted.
 #[tokio::test]
 async fn open_accepts_a_true_allow_hypergrid_map_search() {
-    for value in ["true", "TRUE", " true ", "false"] {
+    for (value, expected) in [
+        ("true", true),
+        ("TRUE", true),
+        (" true ", true),
+        ("false", false),
+    ] {
         let mut config = null_open_config();
         config.set("GridService", "AllowHypergridMapSearch", value);
+        let opened = GridHttp::open(&config).await;
         assert!(
-            GridHttp::open(&config).await.is_ok(),
+            opened.is_ok(),
             "AllowHypergridMapSearch={value:?} is the pin's boolean but refused here"
+        );
+        assert_eq!(
+            opened
+                .expect("the open above holds")
+                .service()
+                .settings()
+                .allow_hypergrid_map_search,
+            expected,
+            "AllowHypergridMapSearch={value:?} opened but did not reach GridSettings"
         );
     }
 }
