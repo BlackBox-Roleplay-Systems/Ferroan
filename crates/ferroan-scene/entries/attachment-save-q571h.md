@@ -50,17 +50,28 @@ sender field and receiver slot, the inbox door, the two public doors beside
 `object_drop`, the two inbound variants and their apply arms, and the two call
 sites.
 
-The tests are `src/frame/tests/attachment_save.rs`, one per exit: packet 113 on
-the root and on a linkset member that resolves to it, packet 397 on the item the
-packet names and on an item no worn group carries, the logout derez, the
-moved-away delete that writes nothing, the temp attachment that writes nothing,
-and the NPC whose logout derez leaves the scene and writes nothing because 1250
-excludes it. Each builds its scene the way Q571d's detach tests do — a two-prim
-box over land the wearer holds, one seated viewer, the module installed and the
-group worn at the pin's own harness point — and reads the job back off the
-queue, so what they pin is which exit posts, what it posts, and that the group
-has left the scene and the wearer's list by the time it does. The snapshot's two
-writes are pinned against a parent word and an attached position no default
-carries, so a dropped write reddens rather than cancelling out. The worker's own
-half is tested over the real HTTP path in
+The tests are `src/frame/tests/attachment_save.rs`, seven per exit and one beside
+it. The seven: packet 113 on the root and on a linkset member that resolves to
+it, packet 397 on the item the packet names and on an item no worn group carries,
+the logout derez, the moved-away delete that writes nothing, the temp attachment
+that writes nothing, and the NPC whose logout derez leaves the scene and writes
+nothing because 1250 excludes it. Each builds its scene the way Q571d's detach
+tests do — a two-prim box over land the wearer holds, one seated viewer, the
+module installed and the group worn at the pin's own harness point — and reads
+the job back off the queue, so what they pin is which exit posts, what it posts,
+and that the group has left the scene and the wearer's list by the time it does.
+The snapshot's two writes are pinned against a parent word and an attached
+position no default carries, so a dropped write reddens rather than cancelling
+out.
+
+The eighth is not about an exit, and no exit reaches it alone, because an exit
+posts one job and the cap is the queue's depth: it fills the queue through the
+scene's own sender, posts one past it, and asserts that the drop reports once
+under the id with the bound, the depth past it, the route and the agent whose
+save was lost, that the queue never grew, and that the exit completed anyway. Its
+counter is the witness rather than the line for the reason
+[`frame/tests/detach.rs`](../src/frame/tests/detach.rs)'s own drop case gives.
+The pin has no queue to fill, the helper running `UpdateKnownItem` synchronously
+(1271), so that case pins Ferroan's bound and not a behavior the pin dictates.
+The worker's own half is tested over the real HTTP path in
 [`ferroan-region`](../../ferroan-region/README.md).
