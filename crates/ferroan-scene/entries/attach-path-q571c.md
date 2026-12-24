@@ -57,9 +57,9 @@ Wear against add is `WearReplacesAll`, read from the resolved section Q571b
 installs. Without the append bit every group at the resolved point joins the
 removal set, and 697–698 stops the check at the first match when the option is
 off. 720 then lifts only a group whose `FromItemID` is not zero, so a temp
-attachment at the point stays worn and the list grows past the bound rather than
-the slot freeing; Ferroan mirrors the guard and not the outcome. What the lift
-is, though, is half of one: `DetachSingleAttachmentToInv` (916) is Q571d's second
+attachment at the point stays worn and the list grows rather than the slot
+freeing; Ferroan mirrors the guard and not the outcome. What the lift is, though,
+is half of one: `DetachSingleAttachmentToInv` (916) is Q571d's second
 part and is not landed, so a wear-replaced group leaves the wearer's list and the
 group-side registry through Q571a's door and stays in the scene, stored and
 unworn, where the pin would have rezzed it on the ground and moved its inventory
@@ -82,11 +82,11 @@ read. Where the pin's pre-lock snapshot would admit a second attach in that
 window, Ferroan refuses it, which is a Ferroan-side tightening on a path the pin
 does not bound, in the same category as `region.cross-attachments`. The same read
 also closes a hole the pin has on a path it does bound: 703 subtracts the groups
-the wear-replace set collected and 720 lifts only one carrying an item id, so a
+the wear-replace set collected and 720 lifts only those carrying an item id, so a
 temp group at the point is credited as gone and never lifted, and the wearer ends
-one past the cap. `attach-bound-temp-at-point-exceeds-38` in the fixture records
-the pin at 39, `a_temp_group_at_the_point_is_not_lifted` records 720's guard here,
-and `docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md`
+one past the cap when the whole set is temp. `attach-bound-temp-at-point-exceeds-38`
+in the fixture records the pin at 39, `a_temp_group_at_the_point_is_not_lifted`
+records 720's guard here, and `docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md`
 names the bug; Ferroan refuses where the pin admits, and lifting the temp instead
 would owe a decision of its own.
 
@@ -125,9 +125,15 @@ every open viewer but the wearer, over the inclusive `HUDCenter2` to
 `SceneObjectPart.ScheduleUpdate` (3471–3505) ORs `FullUpdate` into the word of
 every part whose group is an attachment — which 1149 had set by then — so a worn
 group's children are offered in full and not terse. The ground detach's
-902–903 is a different schedule — the root in full and the group terse — and the
-two are witnessed separately: `frame/tests/attach.rs` reads the attach's offers
-and `frame/tests/detach.rs` the detach's. 1130's
+902–903 reaches the same rule and not the other shape: `ScheduleTerseUpdate`
+(`SceneObjectPart.cs` 3442–3469) carries the same `IsAttachment` arm, and
+`DetachSingleAttachmentToGround` never clears the flag —
+`ClearPartAttachmentData` (`SceneObjectGroup.cs` 476–490) zeroes the attachment
+point and the part states and leaves `m_isAttachment` set — so the pin sends
+those children in full there too. Ferroan's `offer_detached` sends them terse
+and `frame/tests/detach.rs` witnesses that shape, which is this side's
+divergence from the pin and Q571d's to settle; `frame/tests/attach.rs` reads the
+attach's offers and vouches for nothing there. 1130's
 `DeleteFromStorage` is the scene's own storage-delete queue and 1131's parcel
 prim-count taint keeps Q649's "not fired" stance.
 

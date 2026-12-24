@@ -957,8 +957,7 @@ impl Scene {
     }
 
     /// 1175's update schedule for a group the wearer now wears: a full update
-    /// on the root **and on every child**, and not the root-full-and-children-
-    /// terse shape the ground detach's 902–903 gives. 1175 is
+    /// on the root **and on every child**. 1175 is
     /// `ScheduleGroupForUpdate(PrimUpdateFlags.FullUpdatewithAnimMatOvr)`, which
     /// `SceneObjectGroup.cs` 4096–4115 schedules on `RootPart` and then on every
     /// part that is not the root, and `SceneObjectPart.ScheduleUpdate`
@@ -967,10 +966,21 @@ impl Scene {
     /// 1175 ran. The pin's terse branch is therefore not reached on this path,
     /// and a child of a worn group is sent in full.
     ///
-    /// This side states the same rule once already: `crate::object_change`'s
-    /// `schedule` upgrades an attachment's terse offer to a full one. It is
-    /// private to that module and `offer_edit` takes its offers already decided,
-    /// so the upgrade is made here instead of being relied on.
+    /// The rule belongs to the group and not to this path, so the ground detach
+    /// does not lend it the other way either. `ScheduleTerseUpdate`
+    /// (3442–3469) carries the same `IsAttachment` arm and upgrades a terse
+    /// schedule to a full one, and `DetachSingleAttachmentToGround` never clears
+    /// the flag: `ClearPartAttachmentData` (`SceneObjectGroup.cs` 476–490)
+    /// zeroes the attachment point and the part states and leaves `m_isAttachment`
+    /// set, and `RemoveAttachment` (`ScenePresence.cs` 5991–5997) touches the
+    /// presence's list only. The pin's 902–903 therefore sends a worn group's
+    /// children in full as well, and [`Self::offer_detached`]'s terse children
+    /// are this side's divergence from the pin rather than a shape to copy.
+    /// Q571d owns that schedule.
+    ///
+    /// `crate::object_change`'s `schedule` states the same rule once already. It
+    /// is private to that module and `offer_edit` takes its offers already
+    /// decided, so the upgrade is made here instead of being relied on.
     fn offer_attached(&self, root: u32) {
         let Some((root_part, parts)) = self.objects.group_parts(root) else {
             return;
