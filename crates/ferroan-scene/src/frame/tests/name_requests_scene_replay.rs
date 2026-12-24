@@ -753,16 +753,16 @@ fn the_fallback_answers_the_seeded_accounts_principal_id() {
 /// A first-pass review read `pending_name_reply` as never reclaimed, so that one
 /// parked call whose session died would leave every later `llName2Key` answering
 /// the zero key for the rest of the region's life. The slot is taken at
-/// `scene_name_requests.rs` 545, before its `send`, so a send that fails because
+/// `scene_name_requests.rs` 578, before its `send`, so a send that fails because
 /// the waiter is gone still clears it; and the job was already on the account
-/// queue at 423 when the call parked, so the answer that lands has nothing to do
+/// queue at 440 when the call parked, so the answer that lands has nothing to do
 /// with the receiver's liveness. This test is that measurement: it drops the
 /// receiver before the worker runs, and the next `llName2Key` through the same
 /// door is answered the seeded principal id rather than `NR_ZERO`.
 ///
 /// What is **not** reclaimed is a parked call whose answer never lands at all,
 /// which leaves the slot set and later calls answering the zero key with the
-/// warning at 402. That needs the region's own worker to abandon a job it had
+/// warning at 419. That needs the region's own worker to abandon a job it had
 /// already taken off the queue, which is shutdown
 /// (`crates/ferroan-region/src/account_drive.rs` 26-31) and no route a script
 /// reaches; `docs/found/Q484b.md` discloses it and this row does not change it,
@@ -775,7 +775,7 @@ fn a_parked_call_whose_waiter_is_gone_still_leaves_the_fallback_working() {
 
     let rx = nr_call_parked(&frame, SCENE_NAME2KEY, vec![b"Ade Account".to_vec()]);
     // The session is killed while the call is parked: nobody reads the reply and
-    // the frame's parked `send` at 552 fails on it.
+    // the frame's parked `send` at 585 fails on it.
     drop(rx);
 
     let job = nr_run_worker(&frame, &reach, &mut inbox, "the call whose waiter is gone");
@@ -787,7 +787,7 @@ fn a_parked_call_whose_waiter_is_gone_still_leaves_the_fallback_working() {
 
     // The slot is free again. The same name through the same door is asked of
     // the reach a second time and answered the recording's account id; a slot
-    // that stayed set would answer `NR_ZERO` here and warn at 402 instead.
+    // that stayed set would answer `NR_ZERO` here and warn at 419 instead.
     let rx = nr_call_parked(&frame, SCENE_NAME2KEY, vec![b"Ade Account".to_vec()]);
     let job = nr_run_worker(&frame, &reach, &mut inbox, "the second call's lookup");
     assert_eq!(
@@ -910,7 +910,7 @@ fn a_root_presence_answers_the_key_and_hands_the_worker_nothing() {
 /// The two counters are read **before** the answer is posted below, and that
 /// ordering is the case's and not a tidiness. `TerrainFrame::account_resolved`
 /// posts `Request::AccountFetched` and the worker does not wait (`frame.rs`
-/// 6324-6330), so the frame thread gives the place back on its own request loop
+/// 6380-6386), so the frame thread gives the place back on its own request loop
 /// and a read taken after the post races it: 1 while the answer is still in
 /// flight, 0 once it has landed. What this case witnesses is the take, and the
 /// take is synchronous with the call — the body enqueues the job before it hands

@@ -407,7 +407,7 @@ impl Scene {
         }
         let owner_part = self.scene_owner_local(&call.owner);
         // The reply the call owes is parked exactly as Q376's synchronous
-        // notecard read parks one (`frame.rs` 26318-26325): the handler takes
+        // notecard read parks one (`frame.rs` 26484-26491): the handler takes
         // the arm's sender out of the scene reply slot, so the arm has nothing
         // to answer with and the script thread waits for the worker instead of
         // for the call. At most one is parked, as Q376's is, because the
