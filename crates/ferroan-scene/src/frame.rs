@@ -83,8 +83,8 @@ use ferroan_diag::{
     REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
     REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
     REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -335,6 +335,14 @@ mod scene_capability_light_share;
 // this file already imports are `ferroan_scripting::scene_ids`'s, which the
 // door does not use.
 mod scene_environment_door;
+// Q461: the fifteen sun, moon and day names' frame half, in its own file per
+// the row's busy-file rule, beside Q803's door — the first row to read the
+// region's installed environment module from a scene call, where Q803 exposed
+// one getter through a region-side API. `frame.rs` carries the `mod` line and
+// the fifteen dispatch arms below, and adds no import: the module's types are
+// reached from the child by full path and the three clock helpers it reads are
+// `ferroan_scripting`'s, imported there.
+mod scene_sun_moon_day;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -417,6 +425,14 @@ mod scene_agent_rot;
 // `impl Scene`, as the row above: this file carries the declaration and the one
 // dispatch arm below that reaches them, and the account queue's two requests.
 mod scene_name_requests;
+// Q485's (P4.G9.11) own module, as the rows above: the row's two requests —
+// `llRequestAgentData` and `llRequestUserKey`, ids 48500-48501 — reach the same
+// account service Q484b's three do, so their bodies live in their own
+// `impl Scene` from the start, and this file carries the declaration, the one
+// dispatch arm below that reaches them, the fan-out's `skip` parameter and the
+// diag id the per-script bound reports on. The two `scene_ids` names arrive
+// through the glob at the top of this file (Q806), as every row's do.
+mod scene_agent_data;
 // Q445: this row's own child module — not a Q795 move. It holds the service
 // source's install pair (`TerrainFrame::set_service_source` for the region and
 // `Scene::install_service_source` for the request arm below), the only scene
@@ -20319,6 +20335,31 @@ impl Scene {
             SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
             SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
             SCENE_GET_ENV => self.scene_get_env(call),
+            // The Q461 sun, moon and day: the fifteen names over the
+            // environment module's day cycle, in their own module
+            // `scene_sun_moon_day`, read through Q803's door. The two
+            // time-of-day names reach no module, and the two region day names
+            // read no host, so those four take no call; the other eleven read
+            // the installed module and the host's position. Nine of those
+            // eleven take an instant with them, `llGetDayLength` and
+            // `llGetDayOffset` do not, and the two time-of-day names take one
+            // and nothing else — so of the fifteen eleven read an instant and
+            // the four day length and day offset names read none.
+            SCENE_GET_TIME_OF_DAY => self.scene_get_time_of_day(),
+            SCENE_GET_REGION_TIME_OF_DAY => self.scene_get_region_time_of_day(),
+            SCENE_GET_SUN_DIRECTION => self.scene_get_sun_direction(call),
+            SCENE_GET_MOON_DIRECTION => self.scene_get_moon_direction(call),
+            SCENE_GET_MOON_ROTATION => self.scene_get_moon_rotation(call),
+            SCENE_GET_SUN_ROTATION => self.scene_get_sun_rotation(call),
+            SCENE_GET_REGION_SUN_DIRECTION => self.scene_get_region_sun_direction(call),
+            SCENE_GET_REGION_SUN_ROTATION => self.scene_get_region_sun_rotation(call),
+            SCENE_GET_REGION_MOON_DIRECTION => self.scene_get_region_moon_direction(call),
+            SCENE_GET_REGION_MOON_ROTATION => self.scene_get_region_moon_rotation(call),
+            SCENE_GET_REGION_LIGHT_DIR => self.scene_get_region_light_dir(call),
+            SCENE_GET_DAY_LENGTH => self.scene_get_day_length(call),
+            SCENE_GET_DAY_OFFSET => self.scene_get_day_offset(call),
+            SCENE_GET_REGION_DAY_LENGTH => self.scene_get_region_day_length(),
+            SCENE_GET_REGION_DAY_OFFSET => self.scene_get_region_day_offset(),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -20547,6 +20588,13 @@ impl Scene {
             SCENE_REQUEST_USERNAME | SCENE_REQUEST_DISPLAY_NAME | SCENE_NAME2KEY => {
                 self.scene_name_requests(call)
             }
+            // Q485's two agent-data requests — `llRequestAgentData` and
+            // `llRequestUserKey` at ids 48500-48501. One arm and one call, as
+            // the rows above: the bodies are the `impl Scene` methods in
+            // `frame/scene_agent_data.rs`, and the two ids arrive through the
+            // glob at the top of this file (Q806), so this arm adds no name
+            // list to it.
+            SCENE_REQUEST_AGENT_DATA | SCENE_REQUEST_USER_KEY => self.scene_agent_data(call),
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -25886,7 +25934,7 @@ impl Scene {
                     }
                     _ => (read.answer_text(&card, self.notecard_cfg.line_cap), None),
                 };
-                self.notecard_fanout(asker_part, asker, query.as_bytes(), &text);
+                self.notecard_fanout(asker_part, None, asker, query.as_bytes(), &text);
                 return SceneAnswer::ValueDelayed {
                     value: SceneValue::Key(query.to_string().into_bytes()),
                     sleep_ms: q376_sleep(&self.notecard_cfg, &read, q376.as_ref(), true),
@@ -25970,8 +26018,22 @@ impl Scene {
     /// trailing eight bytes — which for a canonical key is the order the
     /// whole key reads as, the u128. An item the thread does not hold drops
     /// the post where the pin's `HasOrIsLoading` skips it (2157), and a gone
-    /// part posts nothing at all (2139).
-    fn notecard_fanout(&self, asker_part: u32, asker: Uuid, query: &[u8; 16], text: &str) {
+    /// part posts nothing at all (2139). The pin's own `skip` (2137, 2157) is
+    /// the second parameter: a script that must not hear this answer. Q485's
+    /// two requests pass their asker's item when the pending set no longer
+    /// owes it the query — `PostDataserverEvent`'s `TryRemove` reading
+    /// (19538-19546), whose comment gives the stance: a reply asked for before
+    /// a reset, a state change or an unload is not posted to the asker, while
+    /// every other script of the prim gets it all the same. Every caller but
+    /// Q485's two answer arms passes `None`, which skips nobody.
+    fn notecard_fanout(
+        &self,
+        asker_part: u32,
+        skip: Option<Uuid>,
+        asker: Uuid,
+        query: &[u8; 16],
+        text: &str,
+    ) {
         let Some(thread) = self.script_clock.thread.as_ref() else {
             return;
         };
@@ -26021,6 +26083,11 @@ impl Scene {
             return;
         }
         for item in scripts {
+            // The pin's skip (2157): the answer's asker, when it is no longer
+            // owed the reply. The prim's other scripts still hear it marked.
+            if Some(item.item_id) == skip {
+                continue;
+            }
             let post = DataserverPost {
                 other_script: item.item_id != asker,
                 key: *query,
@@ -26061,7 +26128,7 @@ impl Scene {
                 .cache(job.asset, Arc::clone(&card), now_ms);
         }
         let text = job.read.answer_text(&card, self.notecard_cfg.line_cap);
-        self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+        self.notecard_fanout(job.asker_part, None, job.asker, &job.query, &text);
     }
 
     // ── The Q376 synchronous and `os` notecard readers ───────────────────────
@@ -26575,7 +26642,7 @@ impl Scene {
                     "ferroan-scene: the count's pattern-timeout shout did not reach the script thread: {error}"
                 );
             }
-            self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+            self.notecard_fanout(job.asker_part, None, job.asker, &job.query, &text);
             return;
         }
         let Some((part, asker, reply)) = self.pending_sync_reply.take() else {
@@ -34475,6 +34542,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_data_scene_replay;
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
@@ -34582,6 +34650,7 @@ mod tests {
     mod stand_pose_replay;
     mod status_replay;
     mod stored_arrival;
+    mod sun_moon_day_replay;
     mod teleports;
     mod teleports_replay;
     mod text_replay;
@@ -34826,6 +34895,7 @@ mod tests {
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),
             name_queue: std::collections::VecDeque::new(),
+            open_agent_requests: HashMap::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -58835,6 +58905,7 @@ mod tests {
             name_waiters: Arc::new(AtomicUsize::new(0)),
             name_entered: Arc::new(AtomicUsize::new(0)),
             name_queue: std::collections::VecDeque::new(),
+            open_agent_requests: HashMap::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
