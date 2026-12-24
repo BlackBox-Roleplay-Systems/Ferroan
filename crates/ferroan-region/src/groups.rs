@@ -1391,10 +1391,10 @@ async fn remote_group_bans(
 /// empty list joins to the empty text, which `BuildQueryString` renders as the
 /// bare key with no `=` (405-409) — the shape `HandleBan` answers
 /// `NullResult("Bad network data")` for at 564-566, and the pin's own connector
-/// posts the same shape for an empty array. The reply is read at 396: a failed
-/// call, an absent `RESULT` and a text that is not `true` in that case are one
-/// false, and `HandleBan` writes `done.ToString().ToLowerInvariant()` (575), so
-/// a refusal and a no-op are the false the local arm answers too.
+/// posts the same shape for an empty array. The reply is read at 396: a reply
+/// with no body, an absent `RESULT` and a text that is not `true` in that case
+/// are one false, and `HandleBan` writes `done.ToString().ToLowerInvariant()`
+/// (575), so a refusal and a no-op are the false the local arm answers too.
 async fn remote_change_group_bans(
     remote: &Remote,
     requesting: Uuid,
@@ -1429,9 +1429,9 @@ async fn remote_change_group_bans(
 /// leaves a text alone, and this side carries no null; the flag is
 /// `bool.ToString()`, so `"True"` or `"False"` and not Rust's lower case, and
 /// the three ids and the byte are their `ToString()`. The reply is read at
-/// 648-657: a failed call, an absent `RESULT` and a text whose lower case is not
-/// `true` are one false, and `HandleAddNotice` writes `success.ToString()`
-/// (852), which is `"True"` or `"False"`.
+/// 648-657: a reply with no body, an absent `RESULT` and a text whose lower
+/// case is not `true` are one false, and `HandleAddNotice` writes
+/// `success.ToString()` (852), which is `"True"` or `"False"`.
 #[allow(clippy::too_many_arguments)]
 async fn remote_add_group_notice(
     remote: &Remote,
@@ -1486,11 +1486,11 @@ async fn remote_add_group_notice(
 }
 
 /// `GroupsServiceRemoteConnector.GetGroupNotice` (660-678): the two-key form
-/// and `METHOD=GETNOTICES` last. A failed call, an absent `RESULT` and the text
-/// `NULL` are no notice (668-675); anything else is the cast at 677, which
-/// throws on a shape that is not a dictionary, and then the eleven unguarded indexes of
-/// `GroupsDataUtils.GroupNoticeInfo` (501-510) over its nine of
-/// `GroupNoticeData` (471-489).
+/// and `METHOD=GETNOTICES` last. A reply with no body, an absent `RESULT` and
+/// the text `NULL` are no notice (668-675); anything else is the cast at 677,
+/// which throws on a shape that is not a dictionary, and then the eleven
+/// unguarded indexes of `GroupsDataUtils.GroupNoticeInfo` (501-510) over its
+/// nine of `GroupNoticeData` (471-489).
 async fn remote_group_notice(
     remote: &Remote,
     requesting: Uuid,
@@ -1512,10 +1512,10 @@ async fn remote_group_notice(
 }
 
 /// `GroupsServiceRemoteConnector.GetGroupNotices` (680-705): the two-key form
-/// and `METHOD=GETNOTICES` last. A failed call, an absent `RESULT` and the text
-/// `NULL` are an empty list (689-696); anything else is the cast at 698 and then
-/// one cast per entry at 700, each throwing on a shape that is not a dictionary,
-/// and nine unguarded indexes per entry.
+/// and `METHOD=GETNOTICES` last. A reply with no body, an absent `RESULT` and
+/// the text `NULL` are an empty list (689-696); anything else is the cast at
+/// 698 and then one cast per entry at 700, each throwing on a shape that is not
+/// a dictionary, and nine unguarded indexes per entry.
 async fn remote_group_notices(
     remote: &Remote,
     requesting: Uuid,
