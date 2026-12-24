@@ -861,6 +861,15 @@ pub const GRID_RANGE_AREA: &str = "grid.range-area";
 /// cap does not make the region do unbounded work per viewer search.
 pub const GRID_NAME_SEARCH_ROWS: &str = "grid.name-search-rows";
 
+/// Aliases one `GatekeeperURIAlias` value may name (Q37a2a;
+/// `crates/ferroan-config/src/grid_info.rs`, behind `GridInfo::is_local_grid`).
+/// The pin splits the value on `,` and keeps every valid host with no cap
+/// (`GridInfo.cs` 411-425 at Pin10), so a long value builds one `OSHHTPHost`
+/// per comma. Ferroan keeps the first 64 and drops the rest, reporting the
+/// drop; the ini file's own byte bound (`config.ini-bytes`) is what caps the
+/// text being split, so the count is the only bound this list needs.
+pub const GRID_GATEKEEPER_ALIASES: &str = "grid.gatekeeper-aliases";
+
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
 pub const FRIENDS_ROWS: &str = "friends.rows";

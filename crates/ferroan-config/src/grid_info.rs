@@ -25,9 +25,11 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/GridInfo.cs (the GridInfo constructor's
-//     GatekeeperURI, HomeURI, GridName and GridNick resolution, and the
+//     GatekeeperURI, HomeURI, GridName and GridNick resolution, the
 //     OSHHTPHost normalization behind HomeURLNoEndSlash and
-//     GateKeeperURLNoEndSlash)
+//     GateKeeperURLNoEndSlash, and with Q37a2a the constructor's
+//     GatekeeperURIAlias read, the HasHGConfig flag and
+//     IsLocalGrid(string) with OSHHTPHost.Equals behind it)
 //   Source/OpenSim.Framework/Util.cs (GetConfigVarFromSections)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The gatekeeper and the home are not resolved through DNS: C# refuses to
@@ -62,16 +64,23 @@
 //! 11780-11785) are the frame's own section snapshot, not part of this
 //! resolution.
 //!
-//! What the constructor resolves beyond these four — the aliases, the search
-//! and destination-guide and economy URLs, the stun servers, `HasHGConfig` —
+//! What the constructor resolves beyond these four — the search,
+//! destination-guide and economy URLs, the stun servers, the home's aliases —
 //! belongs to the rows that read them (the economy URL is Q709's
 //! `RegionConfig.grid_economy_url`) and is not ported here.
+//!
+//! Q37a2a adds the three the grid's own hypergrid linker reads: `HasHGConfig`,
+//! the gatekeeper's aliases and `IsLocalGrid`, which answer whether a region
+//! URI names this grid or another one. They live here rather than beside the
+//! linker because `ferroan-services`, where the linker is, sits below
+//! `ferroan-scene` and both read the config parser.
 
 use crate::Config;
 
 /// The four grid answers `osGetGridName`, `osGetGridNick`,
 /// `osGetGridHomeURI` and `osGetGridGatekeeperURI` read (`GridInfo.cs`
-/// 467-475, 539-547 and 570-577 at Pin10). The two URIs are the
+/// 467-475, 539-547 and 570-577 at Pin10), plus the three the grid's
+/// hypergrid linker reads with Q37a2a. The two URIs are the
 /// `OSHHTPHost.URI` normalization — the lower-cased host, the explicit or
 /// defaulted port, no trailing slash — or the empty string where the
 /// constructor's input was empty or invalid.
@@ -96,6 +105,25 @@ pub struct GridInfo {
     /// `[GridService] Gatekeeper`, then the region's server URI, normalized
     /// (`GridInfo.cs` 372-399).
     pub gatekeeper_uri: String,
+    /// `m_gateKeeperURL` as the constructor leaves it, before the DNS step
+    /// (`GridInfo.cs` 397 and 401-405): [`Parsed::Empty`] where no gatekeeper
+    /// and no server URI was configured, [`Parsed::Invalid`] where the value
+    /// the ladder answered does not parse, and the host itself otherwise.
+    /// [`GridInfo::is_local_grid`] compares against this, so it keeps the
+    /// scheme-independent host and port and not the formatted text.
+    gatekeeper: Parsed,
+    /// `m_gateKeeperAlias` (`GridInfo.cs` 411-425): every valid host
+    /// `GatekeeperURIAlias` names, comma-separated, each trimmed and parsed
+    /// without DNS. The pin holds it in a `HashSet<OSHHTPHost>` keyed on
+    /// `Host.GetHashCode() + Port`; membership is what [`GridInfo::is_local_grid`]
+    /// reads, so the list keeps the parse's own duplicates rather than
+    /// collapsing them.
+    gatekeeper_aliases: Vec<HostUri>,
+    /// `m_hasHGConfig` (`GridInfo.cs` 396-400 and 534-537): true only where the
+    /// ladder found a configured gatekeeper, false where it fell through to the
+    /// region's own server URI. The pin's `HypergridLinker` constructor throws
+    /// on false (`HypergridLinker.cs` 93-95), "missing HyperGrid configuration".
+    pub has_hg_config: bool,
 }
 
 /// The three sections `GridInfo`'s constructor reads the two URIs from
@@ -105,6 +133,14 @@ const URI_SECTIONS: [&str; 3] = ["Const", "Startup", "Hypergrid"];
 /// The three sections the constructor reads the grid name and nick from
 /// (`GridInfo.cs` 467).
 const NAME_SECTIONS: [&str; 3] = ["Const", "GridInfo", "SimulatorFeatures"];
+
+/// `m_gateKeeperAlias`'s cap: the aliases one `GatekeeperURIAlias` value may
+/// name before the rest are dropped and reported under
+/// `grid.gatekeeper-aliases`. The pin splits the value and keeps every valid
+/// host with no cap (`GridInfo.cs` 411-423 at Pin10); the ini file's own byte
+/// bound is what caps the text being split, so this is the only bound the list
+/// needs.
+const GATEKEEPER_ALIAS_LIMIT: usize = 64;
 
 /// `Util.GetConfigVarFromSections` over `sections` in order: the last
 /// section that sets `key` wins, an explicitly empty value overwriting an
@@ -116,6 +152,52 @@ fn from_sections<'a>(config: &'a Config, key: &str, sections: &[&str; 3]) -> Opt
         .iter()
         .filter_map(|section| config.get(section, key))
         .next_back()
+}
+
+/// `m_gateKeeperAlias` (`GridInfo.cs` 409-423): `GatekeeperURIAlias` from the
+/// same three sections, split on `,`, each piece trimmed and parsed without
+/// DNS, and every piece whose host is valid kept. A whitespace-only or absent
+/// value keeps nothing (`IsNullOrWhiteSpace`), an unparseable piece is skipped
+/// exactly as the pin's `if (tmp.IsValidHost)` skips it, and the list keeps the
+/// pin's `HashSet` shape rather than its order — Ferroan holds a `Vec`, so
+/// duplicate aliases stay duplicates, and [`GridInfo::is_local_grid`] reads
+/// membership only, which the two agree on.
+///
+/// The pin caps nothing; Ferroan keeps the first
+/// [`GATEKEEPER_ALIAS_LIMIT`] valid hosts and reports the rest under
+/// `grid.gatekeeper-aliases`, counting every valid host it saw rather than
+/// every piece it read, so the report names the count the pin would have held.
+fn gatekeeper_aliases(config: &Config) -> Vec<HostUri> {
+    let Some(text) = from_sections(config, "GatekeeperURIAlias", &URI_SECTIONS) else {
+        return Vec::new();
+    };
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut aliases = Vec::new();
+    let mut valid = 0usize;
+    for piece in text.split(',') {
+        // The pin's `alias[i].Trim()` is .NET's full-Unicode trim, which
+        // Rust's `str::trim` matches: both read the `White_Space` property,
+        // NBSP and the Unicode spaces included.
+        let trimmed = piece.trim();
+        if let Parsed::Valid(host) = HostUri::parse(trimmed) {
+            valid += 1;
+            if aliases.len() < GATEKEEPER_ALIAS_LIMIT {
+                aliases.push(host);
+            }
+        }
+    }
+    if valid > GATEKEEPER_ALIAS_LIMIT {
+        ferroan_diag::drop_bound(
+            ferroan_diag::GRID_GATEKEEPER_ALIASES,
+            ferroan_diag::Kind::Soft,
+            GATEKEEPER_ALIAS_LIMIT as u64,
+            valid as u64,
+            "grid_info::gatekeeper_aliases",
+        );
+    }
+    aliases
 }
 
 /// `OSHHTPHost`: the host and port a grid URI normalizes to, with the scheme
@@ -144,8 +226,9 @@ struct HostUri {
 /// What `new OSHHTPHost(url)` makes of a string: `Empty` for the empty input
 /// (`URI` stays the empty string), `Invalid` for everything the constructor
 /// returns from without setting `ValidHost`, and `Valid` for the parsed host.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Parsed {
+    #[default]
     Empty,
     Invalid,
     Valid(HostUri),
@@ -286,19 +369,25 @@ impl GridInfo {
         // first non-empty reading, as the constructor's `IsNullOrEmpty`
         // ladder does, and `names.rs`'s `GridHome::from_config` reads it the
         // same way.
-        let gatekeeper = [
+        let configured = [
             from_sections(config, "GatekeeperURI", &URI_SECTIONS),
             config.get("GatekeeperService", "ExternalName"),
             config.get("GridService", "Gatekeeper"),
         ]
         .into_iter()
         .flatten()
-        .find(|text| !text.is_empty())
-        .unwrap_or(default_uri);
-        let gatekeeper_host = match HostUri::parse(gatekeeper) {
+        .find(|text| !text.is_empty());
+        // `GridInfo.cs` 396-400: the flag is set only on the branch that read a
+        // configured gatekeeper, so the fall-through to the region's own server
+        // URI leaves it false and the pin's linker constructor refuses it.
+        let has_hg_config = configured.is_some();
+        let gatekeeper_text = configured.unwrap_or(default_uri);
+        let gatekeeper = HostUri::parse(gatekeeper_text);
+        let gatekeeper_host = match &gatekeeper {
             Parsed::Valid(host) => Some(host),
             Parsed::Empty | Parsed::Invalid => None,
         };
+        let gatekeeper_aliases = gatekeeper_aliases(config);
 
         // `GridInfo.cs` 434-449: `HomeURI` from the three sections; empty,
         // the gatekeeper's own URI when a gatekeeper was configured — the
@@ -308,7 +397,7 @@ impl GridInfo {
         let home =
             match from_sections(config, "HomeURI", &URI_SECTIONS).filter(|text| !text.is_empty()) {
                 Some(home) => HostUri::parse(home),
-                None if !gatekeeper.is_empty() => match &gatekeeper_host {
+                None if !gatekeeper_text.is_empty() => match gatekeeper_host {
                     Some(host) => Parsed::Valid(host.clone()),
                     None => Parsed::Invalid,
                 },
@@ -333,18 +422,92 @@ impl GridInfo {
             .unwrap_or_default()
             .to_owned();
 
+        let home_uri = match home {
+            Parsed::Valid(host) => host.uri(),
+            Parsed::Empty | Parsed::Invalid => String::new(),
+        };
+        let gatekeeper_uri = match &gatekeeper_host {
+            Some(host) => host.uri(),
+            None => String::new(),
+        };
+
         Self {
             grid_name,
             grid_nick,
-            home_uri: match home {
-                Parsed::Valid(host) => host.uri(),
-                Parsed::Empty | Parsed::Invalid => String::new(),
-            },
-            gatekeeper_uri: match gatekeeper_host {
-                Some(host) => host.uri(),
-                None => String::new(),
-            },
+            home_uri,
+            gatekeeper_uri,
+            gatekeeper,
+            gatekeeper_aliases,
+            has_hg_config,
         }
+    }
+
+    /// `GridInfo.GateKeeperURL`: the gatekeeper's own `URI` with a trailing
+    /// slash, or the empty string where the parse failed (`GridInfo.cs` 539-542
+    /// and `URIwEndSlash` 316-319 at Pin10). `GatekeeperServer` builds the
+    /// `external_name` a refused link answers from it
+    /// (`GatekeeperService.LinkLocalRegion`, `GatekeeperService.cs` 234-240),
+    /// so this is the value the gatekeeper hands a remote grid back.
+    ///
+    /// The pin's empty-url case answers `"/"` there, since its `Flags` are
+    /// `Empty` and not `None`; that case throws in the constructor
+    /// (`GridInfo.cs` 401-405) and never reaches a reader, and Ferroan's
+    /// constructor does not throw, so it answers the empty string instead.
+    pub fn gatekeeper_url(&self) -> String {
+        match &self.gatekeeper {
+            Parsed::Valid(host) => format!("{}/", host.uri()),
+            Parsed::Empty | Parsed::Invalid => String::new(),
+        }
+    }
+
+    /// `GridInfo.IsLocalGrid(string)` (`GridInfo.cs` 603-613 at Pin10), the
+    /// question the pin's linker asks of a region URI before it links across:
+    ///
+    /// * `-1` — the argument is not a host this parse accepts,
+    /// * `1` — the argument is empty, which the pin counts as local through its
+    ///   `Empty` flag,
+    /// * `1` — the argument is this grid's own gatekeeper, or an alias of it,
+    /// * `0` — anything else.
+    ///
+    /// The gatekeeper's own equality is the pin's `OSHHTPHost.Equals`
+    /// (`GridInfo.cs` 338-345): the port, then the host text, and the scheme
+    /// never enters it — an `https` gatekeeper and an `http` argument on the
+    /// same host and port are the same grid here. A gatekeeper the parse
+    /// refused answers `0` for every valid argument, because the pin's
+    /// `Equals` needs both sides' `ValidHost` flag and the refused one has
+    /// none. The pin's second form, which resolves the argument through DNS and
+    /// can answer `-2`, is not ported: `RegionURI::ResolveDNS` belongs to the
+    /// linker row and the linker's own call reads the one-argument form
+    /// (`HypergridLinker.cs` 248).
+    pub fn is_local_grid(&self, other: &str) -> i32 {
+        let found = match HostUri::parse(other) {
+            // `Flags & Empty` is set, so the pin returns 1, not -1.
+            Parsed::Empty => return 1,
+            Parsed::Invalid => return -1,
+            Parsed::Valid(found) => found,
+        };
+        if let Parsed::Valid(gatekeeper) = &self.gatekeeper
+            && gatekeeper.port == found.port
+            && gatekeeper.host == found.host
+        {
+            return 1;
+        }
+        if self
+            .gatekeeper_aliases
+            .iter()
+            .any(|alias| alias.port == found.port && alias.host == found.host)
+        {
+            return 1;
+        }
+        0
+    }
+
+    /// [`GridInfo::is_local_grid`] read as a boolean, which is the whole
+    /// question the pin's `HypergridLinker.IsLocalGrid(string)` asks before it
+    /// refuses a link to its own grid (`HypergridLinker.cs` 248-251 at Pin10):
+    /// only `1` is local, so `-1` and `0` both let the link go on.
+    pub fn is_local_grid_host(&self, other: &str) -> bool {
+        self.is_local_grid(other) == 1
     }
 }
 
@@ -701,5 +864,140 @@ mod tests {
              [GatekeeperService]\nExternalName = 127.0.0.1:9200\n",
         );
         assert_eq!(grid.gatekeeper_uri, "http://127.0.0.1:9200");
+    }
+
+    /// `m_hasHGconfig` (`GridInfo.cs` 396-400): set only where the ladder read
+    /// a configured gatekeeper, so the fall-through to the region's own server
+    /// URI leaves it false. Every rung of the ladder sets it.
+    #[test]
+    fn the_hg_config_flag_marks_the_configured_branch_only() {
+        assert!(!info("").has_hg_config);
+        assert!(!info_with("", "").has_hg_config);
+        assert!(info("[Const]\nGatekeeperURI = 127.0.0.1:9100\n").has_hg_config);
+        assert!(info("[GatekeeperService]\nExternalName = 127.0.0.1:9200\n").has_hg_config);
+        assert!(info("[GridService]\nGatekeeper = 127.0.0.1:9300\n").has_hg_config);
+        // A gatekeeper the parse refuses is still configured: the flag is set
+        // and the pin throws on the unresolved host, Ferroan keeps going.
+        let grid = info("[Const]\nGatekeeperURI = http://:9100\n");
+        assert!(grid.has_hg_config);
+        assert_eq!(grid.gatekeeper_uri, "");
+    }
+
+    /// `GateKeeperURL` (`GridInfo.cs` 539-542 over `URIwEndSlash` 316-319): the
+    /// gatekeeper's own URI with one trailing slash, the empty string where the
+    /// parse failed. This is the `external_name` the pin's `LinkLocalRegion`
+    /// builds a refused link's answer from (`GatekeeperService.cs` 234-240).
+    #[test]
+    fn the_gatekeeper_url_carries_one_trailing_slash() {
+        let grid = info("[Const]\nGatekeeperURI = 127.0.0.1:9100\n");
+        assert_eq!(grid.gatekeeper_url(), "http://127.0.0.1:9100/");
+        let grid = info("[Const]\nGatekeeperURI = https://hg.example.org\n");
+        assert_eq!(grid.gatekeeper_url(), "https://hg.example.org:443/");
+        let grid = info("[Const]\nGatekeeperURI = http://:9100\n");
+        assert_eq!(grid.gatekeeper_url(), "");
+        // No gatekeeper anywhere: the region's own server URI, as the
+        // constructor leaves it. The pin throws here and never reads this.
+        let grid = info("");
+        assert_eq!(grid.gatekeeper_url(), "http://127.0.0.1:9000/");
+    }
+
+    /// `IsLocalGrid(string)` (`GridInfo.cs` 603-613): the four answers, with
+    /// the empty string counting as local through the pin's `Empty` flag and
+    /// an unparseable argument answering `-1`.
+    #[test]
+    fn the_local_grid_decision_answers_the_pins_four() {
+        let grid = info("[Const]\nGatekeeperURI = 127.0.0.1:9100\n");
+        assert_eq!(grid.is_local_grid("127.0.0.1:9100"), 1);
+        // The scheme is not part of `OSHHTPHost.Equals` (338-345).
+        assert_eq!(grid.is_local_grid("https://127.0.0.1:9100"), 1);
+        assert_eq!(grid.is_local_grid("127.0.0.1:9101"), 0);
+        assert_eq!(grid.is_local_grid("hg.example.org:9100"), 0);
+        // `Flags & Empty` is set, so the pin returns 1 and not -1.
+        assert_eq!(grid.is_local_grid(""), 1);
+        assert_eq!(grid.is_local_grid("not a host"), -1);
+        assert_eq!(grid.is_local_grid("http://:9100"), -1);
+        // The linker's whole question is the boolean reading of it.
+        assert!(grid.is_local_grid_host("127.0.0.1:9100"));
+        assert!(!grid.is_local_grid_host("hg.example.org:9100"));
+        assert!(!grid.is_local_grid_host("not a host"));
+    }
+
+    /// `GatekeeperURIAlias` (`GridInfo.cs` 409-423): comma-separated, each
+    /// piece trimmed and parsed without DNS, only the valid hosts kept, and
+    /// membership is what the local-grid decision reads.
+    #[test]
+    fn an_alias_makes_its_host_local_and_the_invalid_pieces_do_not() {
+        // The second piece carries white space either side, which the pin's
+        // `alias[i].Trim()` removes and the parse then accepts; the whole-value
+        // trim the ini parser already did cannot reach it, since the spaces sit
+        // inside the value.
+        let grid = info(
+            "[Const]\nGatekeeperURI = 127.0.0.1:9100\n\
+             GatekeeperURIAlias = first.example, hg.example.org:9200 , http://:9100, not a host\n",
+        );
+        assert!(grid.is_local_grid_host("first.example"));
+        assert!(grid.is_local_grid_host("hg.example.org:9200"));
+        assert!(grid.is_local_grid_host("HG.EXAMPLE.ORG:9200"));
+        assert!(!grid.is_local_grid_host("hg.example.org:9201"));
+        // The gatekeeper itself is local for its own reason, not the alias's.
+        assert!(grid.is_local_grid_host("127.0.0.1:9100"));
+        // The invalid pieces are skipped and name no host.
+        assert!(!grid.is_local_grid_host("http://:9100"));
+        assert!(!grid.is_local_grid_host(" not a host"));
+        // The alias reads its own port: none written, the scheme's default.
+        let grid = info("[Const]\nGatekeeperURIAlias = https://hg.example.org\n");
+        assert!(grid.is_local_grid_host("hg.example.org:443"));
+        assert!(!grid.is_local_grid_host("hg.example.org:80"));
+        // A whitespace-only or absent value keeps nothing.
+        let grid = info("[Const]\nGatekeeperURIAlias =   \n");
+        assert_eq!(grid.is_local_grid("hg.example.org:9200"), 0);
+        // The later of the three sections wins, as for every other read.
+        let grid = info(
+            "[Startup]\nGatekeeperURIAlias = first.example\n\
+             [Hypergrid]\nGatekeeperURIAlias = second.example\n",
+        );
+        assert!(grid.is_local_grid_host("second.example"));
+        assert!(!grid.is_local_grid_host("first.example"));
+    }
+
+    /// The count `ferroan_diag::metrics()` holds for drops under
+    /// `grid.gatekeeper-aliases`, and 0 before the first. The same delta
+    /// reading `parse.rs`'s `ini_bytes_refusals` takes: the report carries no
+    /// per-call value, so the count is the only handle a test has.
+    fn alias_drops() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"grid.gatekeeper-aliases\",action=\"drop\"} ";
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(count) = line.strip_prefix(needle) {
+                return count.trim().parse().expect("the counter is an integer");
+            }
+        }
+        0
+    }
+
+    /// The alias cap: 64 hosts kept, the rest dropped and reported under their
+    /// own id, with the reported count the number of valid hosts the pin would
+    /// have held and not the number of pieces read.
+    #[test]
+    fn the_alias_cap_keeps_the_first_64_and_reports_the_rest() {
+        let aliases: String = (0..70)
+            .map(|index| format!("alias{index}.example"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let before = alias_drops();
+        let grid = info(&format!("[Const]\nGatekeeperURIAlias = {aliases}\n"));
+        assert!(grid.is_local_grid_host("alias63.example"));
+        assert!(!grid.is_local_grid_host("alias64.example"));
+        assert_eq!(alias_drops() - before, 1);
+        // The invalid pieces do not count toward the drop: 64 valid hosts and
+        // six unparseable ones report nothing.
+        let mut padded = String::new();
+        for index in 0..64 {
+            padded.push_str(&format!("alias{index}.example,"));
+        }
+        padded.push_str("http://:1, not a host, http://:2, not a host, http://:3");
+        let before = alias_drops();
+        let grid = info(&format!("[Const]\nGatekeeperURIAlias = {padded}\n"));
+        assert!(grid.is_local_grid_host("alias63.example"));
+        assert_eq!(alias_drops(), before);
     }
 }
