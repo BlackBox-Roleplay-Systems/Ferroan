@@ -374,7 +374,10 @@ fn get_existing_tile_image(
         Err(_) => return None,
     }
     // "The tiles we saved should be 256x256 JPEG files. Reject if they are
-    // not." A rejection is silent at the pin, and so here.
+    // not." A rejection is silent at the pin. The walk this runs leaves one
+    // readout of its own, when it passes its iteration cap
+    // (`mapimage.marker-segments`), and the answer is the same `None` either
+    // way.
     if !is_jpeg_maptile(&file) {
         return None;
     }

@@ -60,7 +60,10 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageDecoder, RgbaImage};
 use uuid::Uuid;
 
-use ferroan_diag::{Kind, MAPIMAGE_GET_FILE_NAME, MAPIMAGE_IMAGE_SIZE, MAPIMAGE_TILE_FILE_BYTES};
+use ferroan_diag::{
+    Kind, MAPIMAGE_GET_FILE_NAME, MAPIMAGE_IMAGE_SIZE, MAPIMAGE_MARKER_SEGMENTS,
+    MAPIMAGE_TILE_FILE_BYTES,
+};
 
 use super::zoom::{ZoomQueue, ZoomState};
 
@@ -389,8 +392,10 @@ pub(crate) fn encode_q80(img: &RgbaImage) -> image::ImageResult<Vec<u8>> {
     Ok(out)
 }
 
-/// The marker walk's iteration cap: every marker costs at least one, so a
-/// malformed file cannot spin the walk.
+/// The marker walk's iteration cap, `mapimage.marker-segments`: every marker
+/// costs at least one byte of the file, so a malformed file cannot spin the
+/// walk, and the walk that reaches the cap reports through that id rather
+/// than answering silently.
 const MAX_MARKER_SEGMENTS: u32 = 4096;
 
 /// The pin's `IsJpegMaptile` (MapImageService.cs 273–292): the first three
@@ -400,7 +405,12 @@ const MAX_MARKER_SEGMENTS: u32 = 4096;
 /// `DecodeBounds`, it reads the header only and does not guarantee a
 /// well-formed JPEG; a file that reaches the end of the walk, a standalone
 /// end-of-image marker or a malformed length answers false, as the pin's
-/// decode answering no bounds does.
+/// decode answering no bounds does. A file whose walk passes
+/// [`MAX_MARKER_SEGMENTS`] answers the same false and carries the
+/// `mapimage.marker-segments` readout, so the diagnostics tell that fallback
+/// apart from a file that simply is not a maptile. The pin sets no iteration
+/// bound of its own here — the scan is Skia's `DecodeBounds` — so the cap is
+/// this side's cost bound and the readout is the only thing that reports it.
 pub(crate) fn is_jpeg_maptile(path: &Path) -> bool {
     let Ok(mut file) = fs::File::open(path) else {
         return false;
@@ -449,6 +459,19 @@ pub(crate) fn is_jpeg_maptile(path: &Path) -> bool {
             return false;
         }
     }
+    // Only the cap ends the walk here: every other exit above returns. The
+    // answer stays the pin's — a header the port will not read answers the
+    // water or missing-tile fallback — and the readout is what tells that
+    // fallback apart from a header that carries no frame at all. The observed
+    // value is the cap plus one, because the walk stops here and the file's
+    // true marker count is unknown past it.
+    ferroan_diag::refuse(
+        MAPIMAGE_MARKER_SEGMENTS,
+        Kind::Hard,
+        u64::from(MAX_MARKER_SEGMENTS),
+        u64::from(MAX_MARKER_SEGMENTS) + 1,
+        "mapimage",
+    );
     false
 }
 

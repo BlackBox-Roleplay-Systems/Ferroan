@@ -522,6 +522,92 @@ async fn a_served_file_past_the_size_cap_answers_the_water() {
     );
 }
 
+/// The refusals one limit id has reported, read from the metric the
+/// diagnostics helper exports. A count rather than a presence check, so a
+/// test can hold one case to leaving no readout and the next to leaving one.
+fn limit_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The `FF D8 FF` signature followed by `markers` standalone `0x01` segments.
+/// Every standalone marker costs the walk one iteration and one byte of the
+/// file, so this is the smallest shape that reaches an iteration cap.
+fn marker_file(markers: usize) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF];
+    out.extend(vec![0x01; markers]);
+    out
+}
+
+/// `mapimage.marker-segments`: the header walk carries an iteration cap the
+/// pin does not — the pin hands the stream to Skia's `DecodeBounds` — and the
+/// walk that reaches it reports. Both sides of the cap answer the recorded
+/// water document as `image/jpeg` over the served path, the answer an
+/// unreadable file gets at the pin, so the readout is the only thing that
+/// tells a capped walk apart from a header carrying no frame at all. The cap
+/// is written here rather than read from the code, which keeps the value
+/// `docs/limits/mapimage.marker-segments.md` states under test: raising it
+/// reddens the second half, lowering it the first.
+#[tokio::test]
+async fn a_walk_past_the_marker_cap_answers_the_water_with_the_readout() {
+    /// The cap the limits row states for `mapimage.marker-segments`.
+    const MARKER_CAP: usize = 4096;
+
+    let dir = TempDir::new("ferroan-q30-marker-segments");
+    let tiles = dir.path().join("maptiles");
+    let app = http_on(tiles.clone());
+    let scope_folder = tiles.join(ZERO);
+    std::fs::create_dir_all(&scope_folder).expect("the folder builds");
+    let planted = scope_folder.join("map-1-0-0-objects.jpg");
+
+    // One marker short: the walk ends at end of file, which is the pin's own
+    // silent answer and carries no readout.
+    std::fs::write(&planted, marker_file(MARKER_CAP - 1)).expect("the file writes");
+    let before = limit_hits("mapimage.marker-segments");
+    let answer = send(
+        &app,
+        Method::GET,
+        &format!("/map/{ZERO}/map-1-0-0-objects.jpg"),
+        None,
+        false,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK.as_u16());
+    assert_eq!(answer.content_type, "image/jpeg");
+    assert_eq!(answer.body, read_fixture("water.jpg"));
+    assert_eq!(
+        limit_hits("mapimage.marker-segments"),
+        before,
+        "the walk ended at end of file, not at the cap, and left no readout"
+    );
+
+    // One past: the cap stops the walk, the answer is the same water tile,
+    // and this bound's readout arrives beside it.
+    std::fs::write(&planted, marker_file(MARKER_CAP)).expect("the file writes");
+    let answer = send(
+        &app,
+        Method::GET,
+        &format!("/map/{ZERO}/map-1-0-0-objects.jpg"),
+        None,
+        false,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK.as_u16());
+    assert_eq!(answer.content_type, "image/jpeg");
+    assert_eq!(answer.body, read_fixture("water.jpg"));
+    assert!(
+        limit_hits("mapimage.marker-segments") > before,
+        "the capped walk left its readout, got: {}",
+        ferroan_diag::metrics()
+    );
+}
+
 /// A name never becomes a path without a check, at the HTTP level too: the
 /// literal dot segments of `/map/<scope>/../../etc/passwd` reach the handler
 /// as the third segment `..`, the name check refuses it (`mapimage.get-file-name`)
