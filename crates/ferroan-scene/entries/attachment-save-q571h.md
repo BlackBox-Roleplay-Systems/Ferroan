@@ -6,7 +6,11 @@ area of the split frame beside the ground detach's `src/frame/scene_detach.rs`
 first and the third leave behind. `DeRezAttachments` (546–574) saves every worn
 group and clears the presence's list once past its loop, because 572 sits outside
 the `foreach`, and is raised by `Request::Remove` for an agent that is not a
-child, which is `Scene.RemoveClient`'s 4083. `DeleteAttachmentsFromScene`
+child, which is `Scene.RemoveClient`'s 4083. A clean logout and a dropped
+circuit are the same door here, as they are in the pin: `TerrainFrame::remove`
+and `remove_owned` both run `remove_if`, whose callers are the circuit's
+disconnect dispatch and `ForgetPresence`, the viewer session's own end.
+`DeleteAttachmentsFromScene`
 (576–592) deletes every worn group and writes **nothing**, and is raised by both
 arms of the scene's `moved_away`, which is `ScenePresence.HasMovedAway`'s 7590
 before the parcel-hide return and 7626 past the kill loops.
