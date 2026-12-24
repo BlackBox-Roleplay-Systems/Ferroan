@@ -65,7 +65,11 @@ impl AvatarHttp {
         self.service.closer()
     }
 
-    pub(crate) fn service(&self) -> Arc<AvatarService> {
+    /// The service the router dispatches to, as the same `Arc` the router holds.
+    /// `ferroan-robust` hands it to [`crate::account::AccountHttp::open_with`] so
+    /// the account service loads the plugin over the store this process already
+    /// opened rather than opening a second pool on it (Q813b).
+    pub fn service(&self) -> Arc<AvatarService> {
         Arc::clone(&self.service)
     }
     pub fn into_router(self) -> Router {

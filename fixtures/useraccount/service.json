@@ -33,7 +33,15 @@
     "813a0009-0000-4000-8000-000000000009",
     "813a000a-0000-4000-8000-00000000000a",
     "813a000b-0000-4000-8000-00000000000b",
-    "813a000c-0000-4000-8000-00000000000c"
+    "813a000c-0000-4000-8000-00000000000c",
+    "813a000d-0000-4000-8000-00000000000d",
+    "813a000e-0000-4000-8000-00000000000e",
+    "813a000f-0000-4000-8000-00000000000f",
+    "813a0010-0000-4000-8000-000000000010",
+    "813a0011-0000-4000-8000-000000000011",
+    "813a0013-0000-4000-8000-000000000013",
+    "813a0014-0000-4000-8000-000000000014",
+    "813a0012-0000-4000-8000-000000000012"
   ],
   "services_god": {
     "principal": "6571e388-6218-4574-87db-f9379718315e",
@@ -178,175 +186,175 @@
           "version": "1",
           "folderID": "generated-00",
           "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-56"
+          "parentFolderID": "generated-63"
         },
         {
           "folderName": "Animations",
           "type": "20",
           "version": "1",
-          "folderID": "generated-08",
+          "folderID": "generated-09",
           "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "My Outfits",
-          "type": "48",
-          "version": "1",
-          "folderID": "generated-104",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Notecards",
-          "type": "7",
-          "version": "1",
-          "folderID": "generated-112",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Objects",
-          "type": "6",
-          "version": "1",
-          "folderID": "generated-120",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Photo Album",
-          "type": "15",
-          "version": "1",
-          "folderID": "generated-128",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Scripts",
-          "type": "10",
-          "version": "1",
-          "folderID": "generated-136",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Settings",
-          "type": "56",
-          "version": "1",
-          "folderID": "generated-144",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Sounds",
-          "type": "1",
-          "version": "1",
-          "folderID": "generated-152",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Body Parts",
-          "type": "13",
-          "version": "5",
-          "folderID": "generated-16",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Textures",
-          "type": "0",
-          "version": "1",
-          "folderID": "generated-160",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Trash",
-          "type": "14",
-          "version": "1",
-          "folderID": "generated-168",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Calling Cards",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-24",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Clothing",
-          "type": "5",
-          "version": "3",
-          "folderID": "generated-32",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Current Outfit",
-          "type": "46",
-          "version": "7",
-          "folderID": "generated-40",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Favorites",
-          "type": "23",
-          "version": "1",
-          "folderID": "generated-48",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Friends",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-56",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-24"
-        },
-        {
-          "folderName": "Gestures",
-          "type": "21",
-          "version": "1",
-          "folderID": "generated-64",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Landmarks",
-          "type": "3",
-          "version": "1",
-          "folderID": "generated-72",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Lost And Found",
-          "type": "16",
-          "version": "1",
-          "folderID": "generated-80",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
-        },
-        {
-          "folderName": "Materials",
-          "type": "57",
-          "version": "1",
-          "folderID": "generated-88",
-          "agentID": "813a0001-0000-4000-8000-000000000001",
-          "parentFolderID": "generated-96"
+          "parentFolderID": "generated-108"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-96",
+          "folderID": "generated-108",
           "agentID": "813a0001-0000-4000-8000-000000000001",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-117",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-126",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-135",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-144",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-153",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-162",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-171",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-18",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-180",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-189",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-27",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-36",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-45",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-54",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-63",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-27"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-72",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-81",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-90",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-99",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-108"
         }
       ],
       "items": [
@@ -372,7 +380,7 @@
           "groupOwned": "0",
           "flags": "3",
           "inventoryID": "item-00",
-          "parentFolderID": "generated-16",
+          "parentFolderID": "generated-18",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -398,8 +406,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "3",
-          "inventoryID": "item-06",
-          "parentFolderID": "generated-40",
+          "inventoryID": "item-07",
+          "parentFolderID": "generated-45",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -425,14 +433,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-12",
-          "parentFolderID": "generated-16",
+          "inventoryID": "item-14",
+          "parentFolderID": "generated-18",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-12",
+          "assetID": "item-14",
           "assetType": "24",
           "inventoryName": "Default Hair",
           "inventoryDescription": "",
@@ -452,14 +460,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-18",
-          "parentFolderID": "generated-40",
+          "inventoryID": "item-21",
+          "parentFolderID": "generated-45",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-30",
+          "assetID": "item-35",
           "assetType": "24",
           "inventoryName": "Default Pants",
           "inventoryDescription": "",
@@ -479,8 +487,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-24",
-          "parentFolderID": "generated-40",
+          "inventoryID": "item-28",
+          "parentFolderID": "generated-45",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -506,8 +514,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-30",
-          "parentFolderID": "generated-32",
+          "inventoryID": "item-35",
+          "parentFolderID": "generated-36",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -533,14 +541,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-36",
-          "parentFolderID": "generated-16",
+          "inventoryID": "item-42",
+          "parentFolderID": "generated-18",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-36",
+          "assetID": "item-42",
           "assetType": "24",
           "inventoryName": "Default Shape",
           "inventoryDescription": "",
@@ -560,14 +568,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-42",
-          "parentFolderID": "generated-40",
+          "inventoryID": "item-49",
+          "parentFolderID": "generated-45",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-54",
+          "assetID": "item-63",
           "assetType": "24",
           "inventoryName": "Default Shirt",
           "inventoryDescription": "",
@@ -587,8 +595,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-48",
-          "parentFolderID": "generated-40",
+          "inventoryID": "item-56",
+          "parentFolderID": "generated-45",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -614,8 +622,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-54",
-          "parentFolderID": "generated-32",
+          "inventoryID": "item-63",
+          "parentFolderID": "generated-36",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -641,14 +649,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-60",
-          "parentFolderID": "generated-16",
+          "inventoryID": "item-70",
+          "parentFolderID": "generated-18",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-60",
+          "assetID": "item-70",
           "assetType": "24",
           "inventoryName": "Default Skin",
           "inventoryDescription": "",
@@ -668,8 +676,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-66",
-          "parentFolderID": "generated-40",
+          "inventoryID": "item-77",
+          "parentFolderID": "generated-45",
           "avatarID": "813a0001-0000-4000-8000-000000000001",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -699,17 +707,17 @@
         {
           "PrincipalID": "813a0001-0000-4000-8000-000000000001",
           "Name": "Wearable 0:0",
-          "Value": "item-36:66c41e39-38f9-f75a-024e-585989bfab73"
+          "Value": "item-42:66c41e39-38f9-f75a-024e-585989bfab73"
         },
         {
           "PrincipalID": "813a0001-0000-4000-8000-000000000001",
           "Name": "Wearable 1:0",
-          "Value": "item-60:77c41e39-38f9-f75a-024e-585989bbabbb"
+          "Value": "item-70:77c41e39-38f9-f75a-024e-585989bbabbb"
         },
         {
           "PrincipalID": "813a0001-0000-4000-8000-000000000001",
           "Name": "Wearable 2:0",
-          "Value": "item-12:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          "Value": "item-14:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
         },
         {
           "PrincipalID": "813a0001-0000-4000-8000-000000000001",
@@ -719,12 +727,12 @@
         {
           "PrincipalID": "813a0001-0000-4000-8000-000000000001",
           "Name": "Wearable 4:0",
-          "Value": "item-54:00000000-38f9-1111-024e-222222111110"
+          "Value": "item-63:00000000-38f9-1111-024e-222222111110"
         },
         {
           "PrincipalID": "813a0001-0000-4000-8000-000000000001",
           "Name": "Wearable 5:0",
-          "Value": "item-30:00000000-38f9-1111-024e-222222111120"
+          "Value": "item-35:00000000-38f9-1111-024e-222222111120"
         }
       ],
       "counts": {
@@ -822,175 +830,175 @@
           "version": "1",
           "folderID": "generated-01",
           "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-57"
+          "parentFolderID": "generated-64"
         },
         {
           "folderName": "Animations",
           "type": "20",
           "version": "1",
-          "folderID": "generated-09",
+          "folderID": "generated-10",
           "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "My Outfits",
-          "type": "48",
-          "version": "1",
-          "folderID": "generated-105",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Notecards",
-          "type": "7",
-          "version": "1",
-          "folderID": "generated-113",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Objects",
-          "type": "6",
-          "version": "1",
-          "folderID": "generated-121",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Photo Album",
-          "type": "15",
-          "version": "1",
-          "folderID": "generated-129",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Scripts",
-          "type": "10",
-          "version": "1",
-          "folderID": "generated-137",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Settings",
-          "type": "56",
-          "version": "1",
-          "folderID": "generated-145",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Sounds",
-          "type": "1",
-          "version": "1",
-          "folderID": "generated-153",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Textures",
-          "type": "0",
-          "version": "1",
-          "folderID": "generated-161",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Trash",
-          "type": "14",
-          "version": "1",
-          "folderID": "generated-169",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Body Parts",
-          "type": "13",
-          "version": "1",
-          "folderID": "generated-17",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Calling Cards",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-25",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Clothing",
-          "type": "5",
-          "version": "1",
-          "folderID": "generated-33",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Current Outfit",
-          "type": "46",
-          "version": "1",
-          "folderID": "generated-41",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Favorites",
-          "type": "23",
-          "version": "1",
-          "folderID": "generated-49",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Friends",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-57",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-25"
-        },
-        {
-          "folderName": "Gestures",
-          "type": "21",
-          "version": "1",
-          "folderID": "generated-65",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Landmarks",
-          "type": "3",
-          "version": "1",
-          "folderID": "generated-73",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
-        },
-        {
-          "folderName": "Lost And Found",
-          "type": "16",
-          "version": "1",
-          "folderID": "generated-81",
-          "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
+          "parentFolderID": "generated-109"
         },
         {
           "folderName": "Materials",
           "type": "57",
           "version": "1",
-          "folderID": "generated-89",
+          "folderID": "generated-100",
           "agentID": "813a0002-0000-4000-8000-000000000002",
-          "parentFolderID": "generated-97"
+          "parentFolderID": "generated-109"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-97",
+          "folderID": "generated-109",
           "agentID": "813a0002-0000-4000-8000-000000000002",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-118",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-127",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-136",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-145",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-154",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-163",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-172",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-181",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "1",
+          "folderID": "generated-19",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-190",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-28",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "1",
+          "folderID": "generated-37",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "1",
+          "folderID": "generated-46",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-55",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-64",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-28"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-73",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-82",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-91",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-109"
         }
       ],
       "items": [],
@@ -1122,175 +1130,175 @@
           "version": "1",
           "folderID": "generated-02",
           "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-58"
-        },
-        {
-          "folderName": "Animations",
-          "type": "20",
-          "version": "1",
-          "folderID": "generated-10",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "My Outfits",
-          "type": "48",
-          "version": "1",
-          "folderID": "generated-106",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Notecards",
-          "type": "7",
-          "version": "1",
-          "folderID": "generated-114",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Objects",
-          "type": "6",
-          "version": "1",
-          "folderID": "generated-122",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Photo Album",
-          "type": "15",
-          "version": "1",
-          "folderID": "generated-130",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Scripts",
-          "type": "10",
-          "version": "1",
-          "folderID": "generated-138",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Settings",
-          "type": "56",
-          "version": "1",
-          "folderID": "generated-146",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Sounds",
-          "type": "1",
-          "version": "1",
-          "folderID": "generated-154",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Textures",
-          "type": "0",
-          "version": "1",
-          "folderID": "generated-162",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Trash",
-          "type": "14",
-          "version": "1",
-          "folderID": "generated-170",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Body Parts",
-          "type": "13",
-          "version": "5",
-          "folderID": "generated-18",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Calling Cards",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-26",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Clothing",
-          "type": "5",
-          "version": "3",
-          "folderID": "generated-34",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Current Outfit",
-          "type": "46",
-          "version": "7",
-          "folderID": "generated-42",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Favorites",
-          "type": "23",
-          "version": "1",
-          "folderID": "generated-50",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Friends",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-58",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-26"
-        },
-        {
-          "folderName": "Gestures",
-          "type": "21",
-          "version": "1",
-          "folderID": "generated-66",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Landmarks",
-          "type": "3",
-          "version": "1",
-          "folderID": "generated-74",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
-        },
-        {
-          "folderName": "Lost And Found",
-          "type": "16",
-          "version": "1",
-          "folderID": "generated-82",
-          "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
+          "parentFolderID": "generated-65"
         },
         {
           "folderName": "Materials",
           "type": "57",
           "version": "1",
-          "folderID": "generated-90",
+          "folderID": "generated-101",
           "agentID": "813a0003-0000-4000-8000-000000000003",
-          "parentFolderID": "generated-98"
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-11",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-98",
+          "folderID": "generated-110",
           "agentID": "813a0003-0000-4000-8000-000000000003",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-119",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-128",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-137",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-146",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-155",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-164",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-173",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-182",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-191",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-20",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-29",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-38",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-47",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-56",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-65",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-29"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-74",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-83",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-92",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-110"
         }
       ],
       "items": [
@@ -1316,7 +1324,7 @@
           "groupOwned": "0",
           "flags": "3",
           "inventoryID": "item-01",
-          "parentFolderID": "generated-18",
+          "parentFolderID": "generated-20",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -1342,8 +1350,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "3",
-          "inventoryID": "item-07",
-          "parentFolderID": "generated-42",
+          "inventoryID": "item-08",
+          "parentFolderID": "generated-47",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -1369,14 +1377,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-13",
-          "parentFolderID": "generated-18",
+          "inventoryID": "item-15",
+          "parentFolderID": "generated-20",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-13",
+          "assetID": "item-15",
           "assetType": "24",
           "inventoryName": "Default Hair",
           "inventoryDescription": "",
@@ -1396,14 +1404,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-19",
-          "parentFolderID": "generated-42",
+          "inventoryID": "item-22",
+          "parentFolderID": "generated-47",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-31",
+          "assetID": "item-36",
           "assetType": "24",
           "inventoryName": "Default Pants",
           "inventoryDescription": "",
@@ -1423,8 +1431,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-25",
-          "parentFolderID": "generated-42",
+          "inventoryID": "item-29",
+          "parentFolderID": "generated-47",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -1450,8 +1458,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-31",
-          "parentFolderID": "generated-34",
+          "inventoryID": "item-36",
+          "parentFolderID": "generated-38",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -1477,14 +1485,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-37",
-          "parentFolderID": "generated-18",
+          "inventoryID": "item-43",
+          "parentFolderID": "generated-20",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-37",
+          "assetID": "item-43",
           "assetType": "24",
           "inventoryName": "Default Shape",
           "inventoryDescription": "",
@@ -1504,14 +1512,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-43",
-          "parentFolderID": "generated-42",
+          "inventoryID": "item-50",
+          "parentFolderID": "generated-47",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-55",
+          "assetID": "item-64",
           "assetType": "24",
           "inventoryName": "Default Shirt",
           "inventoryDescription": "",
@@ -1531,8 +1539,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-49",
-          "parentFolderID": "generated-42",
+          "inventoryID": "item-57",
+          "parentFolderID": "generated-47",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -1558,8 +1566,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-55",
-          "parentFolderID": "generated-34",
+          "inventoryID": "item-64",
+          "parentFolderID": "generated-38",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -1585,14 +1593,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-61",
-          "parentFolderID": "generated-18",
+          "inventoryID": "item-71",
+          "parentFolderID": "generated-20",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-61",
+          "assetID": "item-71",
           "assetType": "24",
           "inventoryName": "Default Skin",
           "inventoryDescription": "",
@@ -1612,8 +1620,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-67",
-          "parentFolderID": "generated-42",
+          "inventoryID": "item-78",
+          "parentFolderID": "generated-47",
           "avatarID": "813a0003-0000-4000-8000-000000000003",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -1643,17 +1651,17 @@
         {
           "PrincipalID": "813a0003-0000-4000-8000-000000000003",
           "Name": "Wearable 0:0",
-          "Value": "item-37:66c41e39-38f9-f75a-024e-585989bfab73"
+          "Value": "item-43:66c41e39-38f9-f75a-024e-585989bfab73"
         },
         {
           "PrincipalID": "813a0003-0000-4000-8000-000000000003",
           "Name": "Wearable 1:0",
-          "Value": "item-61:77c41e39-38f9-f75a-024e-585989bbabbb"
+          "Value": "item-71:77c41e39-38f9-f75a-024e-585989bbabbb"
         },
         {
           "PrincipalID": "813a0003-0000-4000-8000-000000000003",
           "Name": "Wearable 2:0",
-          "Value": "item-13:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          "Value": "item-15:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
         },
         {
           "PrincipalID": "813a0003-0000-4000-8000-000000000003",
@@ -1663,12 +1671,12 @@
         {
           "PrincipalID": "813a0003-0000-4000-8000-000000000003",
           "Name": "Wearable 4:0",
-          "Value": "item-55:00000000-38f9-1111-024e-222222111110"
+          "Value": "item-64:00000000-38f9-1111-024e-222222111110"
         },
         {
           "PrincipalID": "813a0003-0000-4000-8000-000000000003",
           "Name": "Wearable 5:0",
-          "Value": "item-31:00000000-38f9-1111-024e-222222111120"
+          "Value": "item-36:00000000-38f9-1111-024e-222222111120"
         }
       ],
       "counts": {
@@ -2029,175 +2037,175 @@
           "version": "1",
           "folderID": "generated-03",
           "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-59"
-        },
-        {
-          "folderName": "My Outfits",
-          "type": "48",
-          "version": "1",
-          "folderID": "generated-107",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Animations",
-          "type": "20",
-          "version": "1",
-          "folderID": "generated-11",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Notecards",
-          "type": "7",
-          "version": "1",
-          "folderID": "generated-115",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Objects",
-          "type": "6",
-          "version": "1",
-          "folderID": "generated-123",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Photo Album",
-          "type": "15",
-          "version": "1",
-          "folderID": "generated-131",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Scripts",
-          "type": "10",
-          "version": "1",
-          "folderID": "generated-139",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Settings",
-          "type": "56",
-          "version": "1",
-          "folderID": "generated-147",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Sounds",
-          "type": "1",
-          "version": "1",
-          "folderID": "generated-155",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Textures",
-          "type": "0",
-          "version": "1",
-          "folderID": "generated-163",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Trash",
-          "type": "14",
-          "version": "1",
-          "folderID": "generated-171",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Body Parts",
-          "type": "13",
-          "version": "5",
-          "folderID": "generated-19",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Calling Cards",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-27",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Clothing",
-          "type": "5",
-          "version": "3",
-          "folderID": "generated-35",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Current Outfit",
-          "type": "46",
-          "version": "7",
-          "folderID": "generated-43",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Favorites",
-          "type": "23",
-          "version": "1",
-          "folderID": "generated-51",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Friends",
-          "type": "2",
-          "version": "2",
-          "folderID": "generated-59",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-27"
-        },
-        {
-          "folderName": "Gestures",
-          "type": "21",
-          "version": "1",
-          "folderID": "generated-67",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Landmarks",
-          "type": "3",
-          "version": "1",
-          "folderID": "generated-75",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
-        },
-        {
-          "folderName": "Lost And Found",
-          "type": "16",
-          "version": "1",
-          "folderID": "generated-83",
-          "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
+          "parentFolderID": "generated-66"
         },
         {
           "folderName": "Materials",
           "type": "57",
           "version": "1",
-          "folderID": "generated-91",
+          "folderID": "generated-102",
           "agentID": "813a0008-0000-4000-8000-000000000008",
-          "parentFolderID": "generated-99"
+          "parentFolderID": "generated-111"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-99",
+          "folderID": "generated-111",
           "agentID": "813a0008-0000-4000-8000-000000000008",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-12",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-120",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-129",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-138",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-147",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-156",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-165",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-174",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-183",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-192",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-21",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-30",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-39",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-48",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-57",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-66",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-30"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-75",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-84",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-93",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-111"
         }
       ],
       "items": [
@@ -2223,7 +2231,7 @@
           "groupOwned": "0",
           "flags": "3",
           "inventoryID": "item-02",
-          "parentFolderID": "generated-19",
+          "parentFolderID": "generated-21",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2249,8 +2257,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "3",
-          "inventoryID": "item-08",
-          "parentFolderID": "generated-43",
+          "inventoryID": "item-09",
+          "parentFolderID": "generated-48",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2276,14 +2284,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-14",
-          "parentFolderID": "generated-19",
+          "inventoryID": "item-16",
+          "parentFolderID": "generated-21",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-14",
+          "assetID": "item-16",
           "assetType": "24",
           "inventoryName": "Default Hair",
           "inventoryDescription": "",
@@ -2303,14 +2311,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-20",
-          "parentFolderID": "generated-43",
+          "inventoryID": "item-23",
+          "parentFolderID": "generated-48",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-32",
+          "assetID": "item-37",
           "assetType": "24",
           "inventoryName": "Default Pants",
           "inventoryDescription": "",
@@ -2330,8 +2338,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-26",
-          "parentFolderID": "generated-43",
+          "inventoryID": "item-30",
+          "parentFolderID": "generated-48",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2357,8 +2365,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-32",
-          "parentFolderID": "generated-35",
+          "inventoryID": "item-37",
+          "parentFolderID": "generated-39",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2384,14 +2392,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-38",
-          "parentFolderID": "generated-19",
+          "inventoryID": "item-44",
+          "parentFolderID": "generated-21",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-38",
+          "assetID": "item-44",
           "assetType": "24",
           "inventoryName": "Default Shape",
           "inventoryDescription": "",
@@ -2411,14 +2419,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-44",
-          "parentFolderID": "generated-43",
+          "inventoryID": "item-51",
+          "parentFolderID": "generated-48",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-56",
+          "assetID": "item-65",
           "assetType": "24",
           "inventoryName": "Default Shirt",
           "inventoryDescription": "",
@@ -2438,8 +2446,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-50",
-          "parentFolderID": "generated-43",
+          "inventoryID": "item-58",
+          "parentFolderID": "generated-48",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2465,8 +2473,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-56",
-          "parentFolderID": "generated-35",
+          "inventoryID": "item-65",
+          "parentFolderID": "generated-39",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2492,14 +2500,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-62",
-          "parentFolderID": "generated-19",
+          "inventoryID": "item-72",
+          "parentFolderID": "generated-21",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-62",
+          "assetID": "item-72",
           "assetType": "24",
           "inventoryName": "Default Skin",
           "inventoryDescription": "",
@@ -2519,8 +2527,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-68",
-          "parentFolderID": "generated-43",
+          "inventoryID": "item-79",
+          "parentFolderID": "generated-48",
           "avatarID": "813a0008-0000-4000-8000-000000000008",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2642,13 +2650,21 @@
           "version": "1",
           "folderID": "generated-04",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-60"
+          "parentFolderID": "generated-67"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-103",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-100",
+          "folderID": "generated-112",
           "agentID": "813a0009-0000-4000-8000-000000000009",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
         },
@@ -2656,161 +2672,153 @@
           "folderName": "My Outfits",
           "type": "48",
           "version": "1",
-          "folderID": "generated-108",
+          "folderID": "generated-121",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
-        },
-        {
-          "folderName": "Notecards",
-          "type": "7",
-          "version": "1",
-          "folderID": "generated-116",
-          "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Animations",
           "type": "20",
           "version": "1",
-          "folderID": "generated-12",
+          "folderID": "generated-13",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-130",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Objects",
           "type": "6",
           "version": "1",
-          "folderID": "generated-124",
+          "folderID": "generated-139",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Photo Album",
           "type": "15",
           "version": "1",
-          "folderID": "generated-132",
+          "folderID": "generated-148",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Scripts",
           "type": "10",
           "version": "1",
-          "folderID": "generated-140",
+          "folderID": "generated-157",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Settings",
           "type": "56",
           "version": "1",
-          "folderID": "generated-148",
+          "folderID": "generated-166",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Sounds",
           "type": "1",
           "version": "1",
-          "folderID": "generated-156",
+          "folderID": "generated-175",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Textures",
           "type": "0",
           "version": "1",
-          "folderID": "generated-164",
+          "folderID": "generated-184",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Trash",
           "type": "14",
           "version": "1",
-          "folderID": "generated-172",
+          "folderID": "generated-193",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Body Parts",
           "type": "13",
           "version": "5",
-          "folderID": "generated-20",
+          "folderID": "generated-22",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Calling Cards",
           "type": "2",
           "version": "2",
-          "folderID": "generated-28",
+          "folderID": "generated-31",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Clothing",
           "type": "5",
           "version": "3",
-          "folderID": "generated-36",
+          "folderID": "generated-40",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Current Outfit",
           "type": "46",
           "version": "7",
-          "folderID": "generated-44",
+          "folderID": "generated-49",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Favorites",
           "type": "23",
           "version": "1",
-          "folderID": "generated-52",
+          "folderID": "generated-58",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Friends",
           "type": "2",
           "version": "2",
-          "folderID": "generated-60",
+          "folderID": "generated-67",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-28"
+          "parentFolderID": "generated-31"
         },
         {
           "folderName": "Gestures",
           "type": "21",
           "version": "1",
-          "folderID": "generated-68",
+          "folderID": "generated-76",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Landmarks",
           "type": "3",
           "version": "1",
-          "folderID": "generated-76",
+          "folderID": "generated-85",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         },
         {
           "folderName": "Lost And Found",
           "type": "16",
           "version": "1",
-          "folderID": "generated-84",
+          "folderID": "generated-94",
           "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
-        },
-        {
-          "folderName": "Materials",
-          "type": "57",
-          "version": "1",
-          "folderID": "generated-92",
-          "agentID": "813a0009-0000-4000-8000-000000000009",
-          "parentFolderID": "generated-100"
+          "parentFolderID": "generated-112"
         }
       ],
       "items": [
@@ -2836,7 +2844,7 @@
           "groupOwned": "0",
           "flags": "3",
           "inventoryID": "item-03",
-          "parentFolderID": "generated-20",
+          "parentFolderID": "generated-22",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2862,8 +2870,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "3",
-          "inventoryID": "item-09",
-          "parentFolderID": "generated-44",
+          "inventoryID": "item-10",
+          "parentFolderID": "generated-49",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2889,14 +2897,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-15",
-          "parentFolderID": "generated-20",
+          "inventoryID": "item-17",
+          "parentFolderID": "generated-22",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-15",
+          "assetID": "item-17",
           "assetType": "24",
           "inventoryName": "Default Hair",
           "inventoryDescription": "",
@@ -2916,14 +2924,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-21",
-          "parentFolderID": "generated-44",
+          "inventoryID": "item-24",
+          "parentFolderID": "generated-49",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-33",
+          "assetID": "item-38",
           "assetType": "24",
           "inventoryName": "Default Pants",
           "inventoryDescription": "",
@@ -2943,8 +2951,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-27",
-          "parentFolderID": "generated-44",
+          "inventoryID": "item-31",
+          "parentFolderID": "generated-49",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2970,8 +2978,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-33",
-          "parentFolderID": "generated-36",
+          "inventoryID": "item-38",
+          "parentFolderID": "generated-40",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -2997,14 +3005,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-39",
-          "parentFolderID": "generated-20",
+          "inventoryID": "item-45",
+          "parentFolderID": "generated-22",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-39",
+          "assetID": "item-45",
           "assetType": "24",
           "inventoryName": "Default Shape",
           "inventoryDescription": "",
@@ -3024,14 +3032,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-45",
-          "parentFolderID": "generated-44",
+          "inventoryID": "item-52",
+          "parentFolderID": "generated-49",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-57",
+          "assetID": "item-66",
           "assetType": "24",
           "inventoryName": "Default Shirt",
           "inventoryDescription": "",
@@ -3051,8 +3059,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-51",
-          "parentFolderID": "generated-44",
+          "inventoryID": "item-59",
+          "parentFolderID": "generated-49",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3078,8 +3086,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-57",
-          "parentFolderID": "generated-36",
+          "inventoryID": "item-66",
+          "parentFolderID": "generated-40",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3105,14 +3113,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-63",
-          "parentFolderID": "generated-20",
+          "inventoryID": "item-73",
+          "parentFolderID": "generated-22",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-63",
+          "assetID": "item-73",
           "assetType": "24",
           "inventoryName": "Default Skin",
           "inventoryDescription": "",
@@ -3132,8 +3140,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-69",
-          "parentFolderID": "generated-44",
+          "inventoryID": "item-80",
+          "parentFolderID": "generated-49",
           "avatarID": "813a0009-0000-4000-8000-000000000009",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3163,17 +3171,17 @@
         {
           "PrincipalID": "813a0009-0000-4000-8000-000000000009",
           "Name": "Wearable 0:0",
-          "Value": "item-39:66c41e39-38f9-f75a-024e-585989bfab73"
+          "Value": "item-45:66c41e39-38f9-f75a-024e-585989bfab73"
         },
         {
           "PrincipalID": "813a0009-0000-4000-8000-000000000009",
           "Name": "Wearable 1:0",
-          "Value": "item-63:77c41e39-38f9-f75a-024e-585989bbabbb"
+          "Value": "item-73:77c41e39-38f9-f75a-024e-585989bbabbb"
         },
         {
           "PrincipalID": "813a0009-0000-4000-8000-000000000009",
           "Name": "Wearable 2:0",
-          "Value": "item-15:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          "Value": "item-17:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
         },
         {
           "PrincipalID": "813a0009-0000-4000-8000-000000000009",
@@ -3183,12 +3191,12 @@
         {
           "PrincipalID": "813a0009-0000-4000-8000-000000000009",
           "Name": "Wearable 4:0",
-          "Value": "item-57:00000000-38f9-1111-024e-222222111110"
+          "Value": "item-66:00000000-38f9-1111-024e-222222111110"
         },
         {
           "PrincipalID": "813a0009-0000-4000-8000-000000000009",
           "Name": "Wearable 5:0",
-          "Value": "item-33:00000000-38f9-1111-024e-222222111120"
+          "Value": "item-38:00000000-38f9-1111-024e-222222111120"
         }
       ],
       "counts": {
@@ -3306,13 +3314,21 @@
           "version": "1",
           "folderID": "generated-05",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-61"
+          "parentFolderID": "generated-68"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-104",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-101",
+          "folderID": "generated-113",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
         },
@@ -3320,161 +3336,153 @@
           "folderName": "My Outfits",
           "type": "48",
           "version": "1",
-          "folderID": "generated-109",
+          "folderID": "generated-122",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Notecards",
           "type": "7",
           "version": "1",
-          "folderID": "generated-117",
+          "folderID": "generated-131",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
-        },
-        {
-          "folderName": "Objects",
-          "type": "6",
-          "version": "1",
-          "folderID": "generated-125",
-          "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Animations",
           "type": "20",
           "version": "1",
-          "folderID": "generated-13",
+          "folderID": "generated-14",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-140",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Photo Album",
           "type": "15",
           "version": "1",
-          "folderID": "generated-133",
+          "folderID": "generated-149",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Scripts",
           "type": "10",
           "version": "1",
-          "folderID": "generated-141",
+          "folderID": "generated-158",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Settings",
           "type": "56",
           "version": "1",
-          "folderID": "generated-149",
+          "folderID": "generated-167",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Sounds",
           "type": "1",
           "version": "1",
-          "folderID": "generated-157",
+          "folderID": "generated-176",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Textures",
           "type": "0",
           "version": "1",
-          "folderID": "generated-165",
+          "folderID": "generated-185",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Trash",
           "type": "14",
           "version": "1",
-          "folderID": "generated-173",
+          "folderID": "generated-194",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Body Parts",
           "type": "13",
           "version": "5",
-          "folderID": "generated-21",
+          "folderID": "generated-23",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Calling Cards",
           "type": "2",
           "version": "2",
-          "folderID": "generated-29",
+          "folderID": "generated-32",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Clothing",
           "type": "5",
           "version": "3",
-          "folderID": "generated-37",
+          "folderID": "generated-41",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Current Outfit",
           "type": "46",
           "version": "7",
-          "folderID": "generated-45",
+          "folderID": "generated-50",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Favorites",
           "type": "23",
           "version": "1",
-          "folderID": "generated-53",
+          "folderID": "generated-59",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Friends",
           "type": "2",
           "version": "2",
-          "folderID": "generated-61",
+          "folderID": "generated-68",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-29"
+          "parentFolderID": "generated-32"
         },
         {
           "folderName": "Gestures",
           "type": "21",
           "version": "1",
-          "folderID": "generated-69",
+          "folderID": "generated-77",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Landmarks",
           "type": "3",
           "version": "1",
-          "folderID": "generated-77",
+          "folderID": "generated-86",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         },
         {
           "folderName": "Lost And Found",
           "type": "16",
           "version": "1",
-          "folderID": "generated-85",
+          "folderID": "generated-95",
           "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
-        },
-        {
-          "folderName": "Materials",
-          "type": "57",
-          "version": "1",
-          "folderID": "generated-93",
-          "agentID": "813a000a-0000-4000-8000-00000000000a",
-          "parentFolderID": "generated-101"
+          "parentFolderID": "generated-113"
         }
       ],
       "items": [
@@ -3500,7 +3508,7 @@
           "groupOwned": "0",
           "flags": "3",
           "inventoryID": "item-04",
-          "parentFolderID": "generated-21",
+          "parentFolderID": "generated-23",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3526,8 +3534,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "3",
-          "inventoryID": "item-10",
-          "parentFolderID": "generated-45",
+          "inventoryID": "item-11",
+          "parentFolderID": "generated-50",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3553,14 +3561,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-16",
-          "parentFolderID": "generated-21",
+          "inventoryID": "item-18",
+          "parentFolderID": "generated-23",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-16",
+          "assetID": "item-18",
           "assetType": "24",
           "inventoryName": "Default Hair",
           "inventoryDescription": "",
@@ -3580,14 +3588,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-22",
-          "parentFolderID": "generated-45",
+          "inventoryID": "item-25",
+          "parentFolderID": "generated-50",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-34",
+          "assetID": "item-39",
           "assetType": "24",
           "inventoryName": "Default Pants",
           "inventoryDescription": "",
@@ -3607,8 +3615,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-28",
-          "parentFolderID": "generated-45",
+          "inventoryID": "item-32",
+          "parentFolderID": "generated-50",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3634,8 +3642,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-34",
-          "parentFolderID": "generated-37",
+          "inventoryID": "item-39",
+          "parentFolderID": "generated-41",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3661,14 +3669,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-40",
-          "parentFolderID": "generated-21",
+          "inventoryID": "item-46",
+          "parentFolderID": "generated-23",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-40",
+          "assetID": "item-46",
           "assetType": "24",
           "inventoryName": "Default Shape",
           "inventoryDescription": "",
@@ -3688,14 +3696,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-46",
-          "parentFolderID": "generated-45",
+          "inventoryID": "item-53",
+          "parentFolderID": "generated-50",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-58",
+          "assetID": "item-67",
           "assetType": "24",
           "inventoryName": "Default Shirt",
           "inventoryDescription": "",
@@ -3715,8 +3723,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-52",
-          "parentFolderID": "generated-45",
+          "inventoryID": "item-60",
+          "parentFolderID": "generated-50",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3742,8 +3750,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-58",
-          "parentFolderID": "generated-37",
+          "inventoryID": "item-67",
+          "parentFolderID": "generated-41",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3769,14 +3777,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-64",
-          "parentFolderID": "generated-21",
+          "inventoryID": "item-74",
+          "parentFolderID": "generated-23",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-64",
+          "assetID": "item-74",
           "assetType": "24",
           "inventoryName": "Default Skin",
           "inventoryDescription": "",
@@ -3796,8 +3804,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-70",
-          "parentFolderID": "generated-45",
+          "inventoryID": "item-81",
+          "parentFolderID": "generated-50",
           "avatarID": "813a000a-0000-4000-8000-00000000000a",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -3827,17 +3835,17 @@
         {
           "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
           "Name": "Wearable 0:0",
-          "Value": "item-40:66c41e39-38f9-f75a-024e-585989bfab73"
+          "Value": "item-46:66c41e39-38f9-f75a-024e-585989bfab73"
         },
         {
           "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
           "Name": "Wearable 1:0",
-          "Value": "item-64:77c41e39-38f9-f75a-024e-585989bbabbb"
+          "Value": "item-74:77c41e39-38f9-f75a-024e-585989bbabbb"
         },
         {
           "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
           "Name": "Wearable 2:0",
-          "Value": "item-16:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          "Value": "item-18:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
         },
         {
           "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
@@ -3847,12 +3855,12 @@
         {
           "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
           "Name": "Wearable 4:0",
-          "Value": "item-58:00000000-38f9-1111-024e-222222111110"
+          "Value": "item-67:00000000-38f9-1111-024e-222222111110"
         },
         {
           "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
           "Name": "Wearable 5:0",
-          "Value": "item-34:00000000-38f9-1111-024e-222222111120"
+          "Value": "item-39:00000000-38f9-1111-024e-222222111120"
         }
       ],
       "counts": {
@@ -3926,7 +3934,7 @@
             {
               "level": "Warning",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Error transferring 66c41e39-38f9-f75a-024e-585989bfaba9 to folder generated-38"
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 66c41e39-38f9-f75a-024e-585989bfaba9 to folder generated-42"
             },
             {
               "level": "Debug",
@@ -3936,7 +3944,7 @@
             {
               "level": "Warning",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-024e-585989bfabc9 to folder generated-38"
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-024e-585989bfabc9 to folder generated-42"
             },
             {
               "level": "Debug",
@@ -3946,7 +3954,7 @@
             {
               "level": "Warning",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Error transferring d342e6c1-b9d2-11dc-95ff-0800200c9a66 to folder generated-38"
+              "message": "[USER ACCOUNT SERVICE]: Error transferring d342e6c1-b9d2-11dc-95ff-0800200c9a66 to folder generated-42"
             },
             {
               "level": "Debug",
@@ -3956,7 +3964,7 @@
             {
               "level": "Warning",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Error transferring cdc31054-eed8-4021-994f-4e0c6e861b50 to folder generated-38"
+              "message": "[USER ACCOUNT SERVICE]: Error transferring cdc31054-eed8-4021-994f-4e0c6e861b50 to folder generated-42"
             },
             {
               "level": "Debug",
@@ -3966,7 +3974,7 @@
             {
               "level": "Warning",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-0000-585989bf0000 to folder generated-38"
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-0000-585989bf0000 to folder generated-42"
             },
             {
               "level": "Debug",
@@ -3976,7 +3984,7 @@
             {
               "level": "Warning",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-0000-5859892f1111 to folder generated-38"
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-0000-5859892f1111 to folder generated-42"
             },
             {
               "level": "Debug",
@@ -4020,13 +4028,21 @@
           "version": "1",
           "folderID": "generated-06",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-62"
+          "parentFolderID": "generated-69"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-105",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-102",
+          "folderID": "generated-114",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
         },
@@ -4034,161 +4050,153 @@
           "folderName": "My Outfits",
           "type": "48",
           "version": "1",
-          "folderID": "generated-110",
+          "folderID": "generated-123",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Notecards",
           "type": "7",
           "version": "1",
-          "folderID": "generated-118",
+          "folderID": "generated-132",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Objects",
           "type": "6",
           "version": "1",
-          "folderID": "generated-126",
+          "folderID": "generated-141",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
-        },
-        {
-          "folderName": "Photo Album",
-          "type": "15",
-          "version": "1",
-          "folderID": "generated-134",
-          "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Animations",
           "type": "20",
           "version": "1",
-          "folderID": "generated-14",
+          "folderID": "generated-15",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-150",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Scripts",
           "type": "10",
           "version": "1",
-          "folderID": "generated-142",
+          "folderID": "generated-159",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Settings",
           "type": "56",
           "version": "1",
-          "folderID": "generated-150",
+          "folderID": "generated-168",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Sounds",
           "type": "1",
           "version": "1",
-          "folderID": "generated-158",
+          "folderID": "generated-177",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Textures",
           "type": "0",
           "version": "1",
-          "folderID": "generated-166",
+          "folderID": "generated-186",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Trash",
           "type": "14",
           "version": "1",
-          "folderID": "generated-174",
+          "folderID": "generated-195",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Body Parts",
           "type": "13",
           "version": "1",
-          "folderID": "generated-22",
+          "folderID": "generated-24",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Calling Cards",
           "type": "2",
           "version": "2",
-          "folderID": "generated-30",
+          "folderID": "generated-33",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Clothing",
           "type": "5",
           "version": "1",
-          "folderID": "generated-38",
+          "folderID": "generated-42",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Current Outfit",
           "type": "46",
           "version": "1",
-          "folderID": "generated-46",
+          "folderID": "generated-51",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Favorites",
           "type": "23",
           "version": "1",
-          "folderID": "generated-54",
+          "folderID": "generated-60",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Friends",
           "type": "2",
           "version": "2",
-          "folderID": "generated-62",
+          "folderID": "generated-69",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-30"
+          "parentFolderID": "generated-33"
         },
         {
           "folderName": "Gestures",
           "type": "21",
           "version": "1",
-          "folderID": "generated-70",
+          "folderID": "generated-78",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Landmarks",
           "type": "3",
           "version": "1",
-          "folderID": "generated-78",
+          "folderID": "generated-87",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         },
         {
           "folderName": "Lost And Found",
           "type": "16",
           "version": "1",
-          "folderID": "generated-86",
+          "folderID": "generated-96",
           "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
-        },
-        {
-          "folderName": "Materials",
-          "type": "57",
-          "version": "1",
-          "folderID": "generated-94",
-          "agentID": "813a000b-0000-4000-8000-00000000000b",
-          "parentFolderID": "generated-102"
+          "parentFolderID": "generated-114"
         }
       ],
       "items": [],
@@ -4280,32 +4288,32 @@
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[XXX]: Getting item item-36 from avie 813a0001-0000-4000-8000-000000000001 for 0 0"
+              "message": "[XXX]: Getting item item-42 from avie 813a0001-0000-4000-8000-000000000001 for 0 0"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Added item item-41 to folder generated-39"
+              "message": "[USER ACCOUNT SERVICE]: Added item item-47 to folder generated-43"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[XXX]: Getting item item-60 from avie 813a0001-0000-4000-8000-000000000001 for 1 0"
+              "message": "[XXX]: Getting item item-70 from avie 813a0001-0000-4000-8000-000000000001 for 1 0"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Added item item-65 to folder generated-39"
+              "message": "[USER ACCOUNT SERVICE]: Added item item-75 to folder generated-43"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[XXX]: Getting item item-12 from avie 813a0001-0000-4000-8000-000000000001 for 2 0"
+              "message": "[XXX]: Getting item item-14 from avie 813a0001-0000-4000-8000-000000000001 for 2 0"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Added item item-17 to folder generated-39"
+              "message": "[USER ACCOUNT SERVICE]: Added item item-19 to folder generated-43"
             },
             {
               "level": "Debug",
@@ -4315,27 +4323,27 @@
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Added item item-05 to folder generated-39"
+              "message": "[USER ACCOUNT SERVICE]: Added item item-05 to folder generated-43"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[XXX]: Getting item item-54 from avie 813a0001-0000-4000-8000-000000000001 for 4 0"
+              "message": "[XXX]: Getting item item-63 from avie 813a0001-0000-4000-8000-000000000001 for 4 0"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Added item item-59 to folder generated-39"
+              "message": "[USER ACCOUNT SERVICE]: Added item item-68 to folder generated-43"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[XXX]: Getting item item-30 from avie 813a0001-0000-4000-8000-000000000001 for 5 0"
+              "message": "[XXX]: Getting item item-35 from avie 813a0001-0000-4000-8000-000000000001 for 5 0"
             },
             {
               "level": "Debug",
               "category": "OpenSim.Services.UserAccountService.UserAccountService",
-              "message": "[USER ACCOUNT SERVICE]: Added item item-35 to folder generated-39"
+              "message": "[USER ACCOUNT SERVICE]: Added item item-40 to folder generated-43"
             },
             {
               "level": "Debug",
@@ -4379,13 +4387,21 @@
           "version": "1",
           "folderID": "generated-07",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-63"
+          "parentFolderID": "generated-70"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-106",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "My Inventory",
           "type": "8",
           "version": "20",
-          "folderID": "generated-103",
+          "folderID": "generated-115",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
           "parentFolderID": "00000000-0000-0000-0000-000000000000"
         },
@@ -4393,161 +4409,153 @@
           "folderName": "My Outfits",
           "type": "48",
           "version": "1",
-          "folderID": "generated-111",
+          "folderID": "generated-124",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Notecards",
           "type": "7",
           "version": "1",
-          "folderID": "generated-119",
+          "folderID": "generated-133",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Objects",
           "type": "6",
           "version": "1",
-          "folderID": "generated-127",
+          "folderID": "generated-142",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Photo Album",
           "type": "15",
           "version": "1",
-          "folderID": "generated-135",
+          "folderID": "generated-151",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
-        },
-        {
-          "folderName": "Scripts",
-          "type": "10",
-          "version": "1",
-          "folderID": "generated-143",
-          "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Animations",
           "type": "20",
           "version": "1",
-          "folderID": "generated-15",
+          "folderID": "generated-16",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-160",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Settings",
           "type": "56",
           "version": "1",
-          "folderID": "generated-151",
+          "folderID": "generated-169",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Sounds",
           "type": "1",
           "version": "1",
-          "folderID": "generated-159",
+          "folderID": "generated-178",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Textures",
           "type": "0",
           "version": "1",
-          "folderID": "generated-167",
+          "folderID": "generated-187",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Trash",
           "type": "14",
           "version": "1",
-          "folderID": "generated-175",
+          "folderID": "generated-196",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Body Parts",
           "type": "13",
           "version": "1",
-          "folderID": "generated-23",
+          "folderID": "generated-25",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Calling Cards",
           "type": "2",
           "version": "2",
-          "folderID": "generated-31",
+          "folderID": "generated-34",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Clothing",
           "type": "5",
           "version": "7",
-          "folderID": "generated-39",
+          "folderID": "generated-43",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Current Outfit",
           "type": "46",
           "version": "7",
-          "folderID": "generated-47",
+          "folderID": "generated-52",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Favorites",
           "type": "23",
           "version": "1",
-          "folderID": "generated-55",
+          "folderID": "generated-61",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Friends",
           "type": "2",
           "version": "2",
-          "folderID": "generated-63",
+          "folderID": "generated-70",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-31"
+          "parentFolderID": "generated-34"
         },
         {
           "folderName": "Gestures",
           "type": "21",
           "version": "1",
-          "folderID": "generated-71",
+          "folderID": "generated-79",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Landmarks",
           "type": "3",
           "version": "1",
-          "folderID": "generated-79",
+          "folderID": "generated-88",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         },
         {
           "folderName": "Lost And Found",
           "type": "16",
           "version": "1",
-          "folderID": "generated-87",
+          "folderID": "generated-97",
           "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
-        },
-        {
-          "folderName": "Materials",
-          "type": "57",
-          "version": "1",
-          "folderID": "generated-95",
-          "agentID": "813a000c-0000-4000-8000-00000000000c",
-          "parentFolderID": "generated-103"
+          "parentFolderID": "generated-115"
         }
       ],
       "items": [
@@ -4573,7 +4581,7 @@
           "groupOwned": "0",
           "flags": "3",
           "inventoryID": "item-05",
-          "parentFolderID": "generated-39",
+          "parentFolderID": "generated-43",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -4599,8 +4607,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "3",
-          "inventoryID": "item-11",
-          "parentFolderID": "generated-47",
+          "inventoryID": "item-12",
+          "parentFolderID": "generated-52",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -4626,14 +4634,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-17",
-          "parentFolderID": "generated-39",
+          "inventoryID": "item-19",
+          "parentFolderID": "generated-43",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-17",
+          "assetID": "item-19",
           "assetType": "24",
           "inventoryName": "Default Hair",
           "inventoryDescription": "",
@@ -4653,14 +4661,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "2",
-          "inventoryID": "item-23",
-          "parentFolderID": "generated-47",
+          "inventoryID": "item-26",
+          "parentFolderID": "generated-52",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-35",
+          "assetID": "item-40",
           "assetType": "24",
           "inventoryName": "Default Pants",
           "inventoryDescription": "",
@@ -4680,8 +4688,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-29",
-          "parentFolderID": "generated-47",
+          "inventoryID": "item-33",
+          "parentFolderID": "generated-52",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -4707,8 +4715,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "5",
-          "inventoryID": "item-35",
-          "parentFolderID": "generated-39",
+          "inventoryID": "item-40",
+          "parentFolderID": "generated-43",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -4734,14 +4742,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-41",
-          "parentFolderID": "generated-39",
+          "inventoryID": "item-47",
+          "parentFolderID": "generated-43",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-41",
+          "assetID": "item-47",
           "assetType": "24",
           "inventoryName": "Default Shape",
           "inventoryDescription": "",
@@ -4761,14 +4769,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "0",
-          "inventoryID": "item-47",
-          "parentFolderID": "generated-47",
+          "inventoryID": "item-54",
+          "parentFolderID": "generated-52",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-59",
+          "assetID": "item-68",
           "assetType": "24",
           "inventoryName": "Default Shirt",
           "inventoryDescription": "",
@@ -4788,8 +4796,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-53",
-          "parentFolderID": "generated-47",
+          "inventoryID": "item-61",
+          "parentFolderID": "generated-52",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -4815,8 +4823,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "4",
-          "inventoryID": "item-59",
-          "parentFolderID": "generated-39",
+          "inventoryID": "item-68",
+          "parentFolderID": "generated-43",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -4842,14 +4850,14 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-65",
-          "parentFolderID": "generated-39",
+          "inventoryID": "item-75",
+          "parentFolderID": "generated-43",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "581632",
           "experienceID": "00000000-0000-0000-0000-000000000000"
         },
         {
-          "assetID": "item-65",
+          "assetID": "item-75",
           "assetType": "24",
           "inventoryName": "Default Skin",
           "inventoryDescription": "",
@@ -4869,8 +4877,8 @@
           "groupID": "00000000-0000-0000-0000-000000000000",
           "groupOwned": "0",
           "flags": "1",
-          "inventoryID": "item-71",
-          "parentFolderID": "generated-47",
+          "inventoryID": "item-82",
+          "parentFolderID": "generated-52",
           "avatarID": "813a000c-0000-4000-8000-00000000000c",
           "inventoryGroupPermissions": "32768",
           "experienceID": "00000000-0000-0000-0000-000000000000"
@@ -4900,17 +4908,17 @@
         {
           "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
           "Name": "Wearable 0:0",
-          "Value": "item-41:66c41e39-38f9-f75a-024e-585989bfab73"
+          "Value": "item-47:66c41e39-38f9-f75a-024e-585989bfab73"
         },
         {
           "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
           "Name": "Wearable 1:0",
-          "Value": "item-65:77c41e39-38f9-f75a-024e-585989bbabbb"
+          "Value": "item-75:77c41e39-38f9-f75a-024e-585989bbabbb"
         },
         {
           "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
           "Name": "Wearable 2:0",
-          "Value": "item-17:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          "Value": "item-19:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
         },
         {
           "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
@@ -4920,12 +4928,12 @@
         {
           "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
           "Name": "Wearable 4:0",
-          "Value": "item-59:00000000-38f9-1111-024e-222222111110"
+          "Value": "item-68:00000000-38f9-1111-024e-222222111110"
         },
         {
           "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
           "Name": "Wearable 5:0",
-          "Value": "item-35:00000000-38f9-1111-024e-222222111120"
+          "Value": "item-40:00000000-38f9-1111-024e-222222111120"
         }
       ],
       "counts": {
@@ -4934,6 +4942,905 @@
         "items": 12,
         "links": 6,
         "avatars": 10
+      }
+    },
+    {
+      "name": "model-dressed",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a000d-0000-4000-8000-00000000000d",
+          "first": "Lex",
+          "last": "Dressed",
+          "email": "lex.dressed@example.test",
+          "model": "Ada Entries",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a000d-0000-4000-8000-00000000000d",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Lex Dressed"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Lex Dressed"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Establishing new appearance for 813a000d-0000-4000-8000-00000000000d - Ada Entries"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-42 from avie 813a0001-0000-4000-8000-000000000001 for 0 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-48 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-70 from avie 813a0001-0000-4000-8000-000000000001 for 1 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-76 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-14 from avie 813a0001-0000-4000-8000-000000000001 for 2 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-20 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-00 from avie 813a0001-0000-4000-8000-000000000001 for 3 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-06 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-63 from avie 813a0001-0000-4000-8000-000000000001 for 4 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-69 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-35 from avie 813a0001-0000-4000-8000-000000000001 for 5 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-41 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item 813a000f-0000-4000-8000-00000000000f from avie 813a0001-0000-4000-8000-000000000001 for 6 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-85 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-86 to folder generated-44"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Attached item-86"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Finished establishing appearance for 813a000d-0000-4000-8000-00000000000d"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Lex Dressed 813a000d-0000-4000-8000-00000000000d created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Lex",
+          "LastName": "Dressed",
+          "Email": "lex.dressed@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-08",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-71"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-107",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-116",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-125",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-134",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-143",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-152",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-161",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-17",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-170",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-179",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-188",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-197",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "1",
+          "folderID": "generated-26",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-35",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "9",
+          "folderID": "generated-44",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "9",
+          "folderID": "generated-53",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-62",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-71",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-35"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-80",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-89",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-98",
+          "agentID": "813a000d-0000-4000-8000-00000000000d",
+          "parentFolderID": "generated-116"
+        }
+      ],
+      "items": [
+        {
+          "assetID": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+          "assetType": "13",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-06",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-06",
+          "assetType": "24",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-13",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+          "assetType": "13",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-20",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-20",
+          "assetType": "24",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-27",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-41",
+          "assetType": "24",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-34",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111120",
+          "assetType": "5",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-41",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "66c41e39-38f9-f75a-024e-585989bfab73",
+          "assetType": "13",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-48",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-48",
+          "assetType": "24",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-55",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-69",
+          "assetType": "24",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-62",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111110",
+          "assetType": "5",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-69",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "77c41e39-38f9-f75a-024e-585989bbabbb",
+          "assetType": "13",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-76",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-76",
+          "assetType": "24",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-83",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-85",
+          "assetType": "24",
+          "inventoryName": "Seeded Coat",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "6",
+          "inventoryID": "item-84",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "813a0013-0000-4000-8000-000000000013",
+          "assetType": "5",
+          "inventoryName": "Seeded Coat",
+          "inventoryDescription": "the item the worn link names",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "6",
+          "inventoryID": "item-85",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "813a0010-0000-4000-8000-000000000010",
+          "assetType": "24",
+          "inventoryName": "Seeded Torch Link",
+          "inventoryDescription": "an attachment that is a link",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "6",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "7",
+          "inventoryID": "item-86",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-86",
+          "assetType": "24",
+          "inventoryName": "Seeded Torch Link",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "6",
+          "creatorID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "7",
+          "inventoryID": "item-87",
+          "parentFolderID": "generated-53",
+          "avatarID": "813a000d-0000-4000-8000-00000000000d",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "avatars": [
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "AvatarHeight",
+          "Value": "1.9"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "AvatarType",
+          "Value": "1"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Serial",
+          "Value": "0"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "VisualParams",
+          "Value": "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Wearable 0:0",
+          "Value": "item-48:66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Wearable 1:0",
+          "Value": "item-76:77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Wearable 2:0",
+          "Value": "item-20:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Wearable 3:0",
+          "Value": "item-06:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Wearable 4:0",
+          "Value": "item-69:00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Wearable 5:0",
+          "Value": "item-41:00000000-38f9-1111-024e-222222111120"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "Wearable 6:0",
+          "Value": "item-85:813a0012-0000-4000-8000-000000000012"
+        },
+        {
+          "PrincipalID": "813a000d-0000-4000-8000-00000000000d",
+          "Name": "_ap_6",
+          "Value": "item-86"
+        }
+      ],
+      "seed": {
+        "model": "813a0001-0000-4000-8000-000000000001",
+        "permissions": 581632,
+        "items": [
+          {
+            "inventoryID": "813a000e-0000-4000-8000-00000000000e",
+            "assetID": "813a0013-0000-4000-8000-000000000013",
+            "assetType": 5,
+            "invType": 18,
+            "inventoryName": "Seeded Coat",
+            "inventoryDescription": "the item the worn link names",
+            "flags": 6
+          },
+          {
+            "inventoryID": "813a000f-0000-4000-8000-00000000000f",
+            "assetID": "813a000e-0000-4000-8000-00000000000e",
+            "assetType": 24,
+            "invType": 18,
+            "inventoryName": "Seeded Coat Link",
+            "inventoryDescription": "a wearable that is a link",
+            "flags": 6
+          },
+          {
+            "inventoryID": "813a0010-0000-4000-8000-000000000010",
+            "assetID": "813a0014-0000-4000-8000-000000000014",
+            "assetType": 6,
+            "invType": 6,
+            "inventoryName": "Seeded Torch",
+            "inventoryDescription": "the item the attached link names",
+            "flags": 7
+          },
+          {
+            "inventoryID": "813a0011-0000-4000-8000-000000000011",
+            "assetID": "813a0010-0000-4000-8000-000000000010",
+            "assetType": 24,
+            "invType": 6,
+            "inventoryName": "Seeded Torch Link",
+            "inventoryDescription": "an attachment that is a link",
+            "flags": 7
+          }
+        ],
+        "wearable_slot": 6,
+        "wearable_item": "813a000f-0000-4000-8000-00000000000f",
+        "wearable_asset": "813a0012-0000-4000-8000-000000000012",
+        "attach_point": 6,
+        "attach_item": "813a0011-0000-4000-8000-000000000011"
+      },
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 16,
+        "links": 9,
+        "avatars": 12
       }
     }
   ]
