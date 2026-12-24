@@ -422,9 +422,10 @@ mod physics_sit;
 // Q199b (P3.79b)'s own module, not a Q795 move: the stand pose's gather — the
 // seat read from whichever of the two seat records holds it and the pose
 // `crate::sit::stand_pose` answers from it — lives in this file's own
-// `impl Scene` block, and this file carries the declaration and the three call
-// sites, `stand_up_presence`, `clear_seat` and
-// `release_object_seat_after_stand`. The pose itself is in `sit.rs`, which is
+// `impl Scene` block, and this file carries the declaration, the two call
+// sites `stand_up_presence` and `clear_seat`, and the reconcile
+// `release_object_seat_after_stand`, whose pose `inbound.rs` gathers ahead of
+// `Body::apply` and hands in. The pose itself is in `sit.rs`, which is
 // where Q198a's seat maths already is.
 mod scene_stand_pose;
 
@@ -15385,13 +15386,22 @@ impl Scene {
     /// answers without reaching the stand-up branch — still matches the seat
     /// state, and nothing runs.
     ///
-    /// The pose is the one [`Self::stand_pose_for`] answers, gathered before the
-    /// seat drops as in [`Self::clear_seat`]. This is the control a viewer
-    /// sends to stand, so leaving it unposed would make the stand a viewer asks
-    /// for depend on which door it came through (Q199b). A ground sit reaches
-    /// neither: `Avatar::seat` is `None` and the early return above takes it,
-    /// which is 3338's `satOnObject` false.
-    fn release_object_seat_after_stand(&mut self, agent: Uuid) {
+    /// The pose is the one [`Self::stand_pose_for`] answers, and the caller
+    /// gathers it before `Body::apply` runs, the pin's order: `StandUp` reads
+    /// `m_bodyRot` — the sit's value — at 2831-2843, ahead of the packet's
+    /// rotation write at 2871, and `apply`'s stand-up branch is the 2871 write
+    /// for the body half, replacing both rotation stores with the packet's.
+    /// Gathering here instead would read the packet's rotation and stand from
+    /// it. This is the control a viewer sends to stand, so leaving it unposed
+    /// would make the stand a viewer asks for depend on which door it came
+    /// through (Q199b). A ground sit reaches neither: `Avatar::seat` is `None`
+    /// and the early return above takes it, which is 3338's `satOnObject`
+    /// false.
+    fn release_object_seat_after_stand(
+        &mut self,
+        agent: Uuid,
+        pose: Option<crate::sit::StandPose>,
+    ) {
         let seated_part = self
             .presences
             .get(&agent)
@@ -15407,15 +15417,11 @@ impl Scene {
         {
             return;
         }
-        // The pose before the seat goes. The body half of the stand has already
-        // run and nothing has taken the part out of the store, so `Avatar::seat`
-        // and `sit_facts` both still answer and this is the last turn the terms
-        // are readable (Q199b). A part that left the world gathers no pose and
-        // the avatar stays where the sit left it, because 3347–3362 would read a
-        // null part.
-        let pose = self.stand_pose_for(agent);
-        // Owner-checked, as [`Self::clear_seat`] and the pin's `RemoveSittingAvatar`
-        // (5892–5901) are: a stand releases only the claim this agent holds.
+        // A part that left the world gathered no pose and the avatar stays
+        // where the sit left it, because 3347–3362 would read a null part.
+        // Owner-checked, as [`Self::clear_seat`] and the pin's
+        // `RemoveSittingAvatar` (5892–5901) are: a stand releases only the
+        // claim this agent holds.
         self.remove_sitting_avatar(part, agent);
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.seat = None;

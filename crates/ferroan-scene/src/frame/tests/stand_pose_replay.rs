@@ -18,9 +18,10 @@
 //! frame's tests below compare a Ferroan constant against that same constant, so
 //! on their own they would prove the routes agree with each other and nothing
 //! else. What they add is the gather — that `stand_pose_for` reads the seat
-//! record, the store and the two heights off live state — and the route's
-//! observables, which the recording cannot carry because `TestClient` has no
-//! avatar-data hook to count a broadcast through (docs/found/Q199b.md).
+//! record, the pose's rotation store and the two heights off live state — and
+//! the route's observables, which the recording cannot carry because
+//! `TestClient` has no avatar-data hook to count a broadcast through
+//! (docs/found/Q199b.md).
 
 use super::*;
 
@@ -376,8 +377,14 @@ fn the_two_branches_lift_by_different_heights() {
 
 /// A root prim with an explicit sit target half a metre above it — the part the
 /// oracle's seated rows sit on (`SetSitTarget(true, (0, 0, 0.5), Identity)`) —
-/// and a viewer arrived on it. The sit target is what makes 3503–3507's explicit
-/// branch run at the sit.
+/// and a viewer arrived on it looking a quarter turn about Z. The arrival look
+/// is the test's: `look_rotation` maps `[1, 0, 0]` to the identity, which is
+/// also the sit target's rotation, and a viewer that arrived facing the target
+/// holds one rotation in both stores and the gather's store choice is not
+/// observable. Arrived on the quarter turn, the body's rotation store keeps the
+/// pre-sit look while the sit's `newRot` lands in the pose's store, and the two
+/// tests below watch the gather read the sit's. The sit target is what makes
+/// 3503–3507's explicit branch run at the sit.
 fn seated_scene(height: f32) -> (Scene, Arc<ViewerFeed>, Uuid) {
     let agent = Uuid::from_u128(AGENT);
     let mut part = crate::xml::blank_part();
@@ -404,7 +411,7 @@ fn seated_scene(height: f32) -> (Scene, Arc<ViewerFeed>, Uuid) {
         Request::Arrive {
             agent,
             pose: pose_at([128.0, 128.0, 25.0]),
-            look_at: [1.0, 0.0, 0.0],
+            look_at: [0.0, 1.0, 0.0],
             reply,
         },
         &mut scene,
@@ -437,9 +444,11 @@ fn seated_scene(height: f32) -> (Scene, Arc<ViewerFeed>, Uuid) {
 /// that the terms reaching it are the pin's — the seat offset the sit wrote
 /// (0.5 m target, less the 0.05 the up vector carries, plus `SIT_TARGET_ADJUSTMENT`
 /// 0.4 at 3866, which is the recording's `0 0 0.85`), the identity body rotation
-/// the explicit branch's `newRot` landed, the group's absolute position, and the
-/// sit height 3500–3501 sampled — and that a viewer's stand off a sit target
-/// lands where the pin's does.
+/// the explicit branch's `newRot` landed in the pose's store, the pin's
+/// `m_bodyRot` mirror, while the body's rotation store keeps the arrival's
+/// quarter turn, the group's absolute position, and the sit height 3500–3501
+/// sampled — and that a viewer's stand off a sit target lands where the pin's
+/// does.
 #[test]
 fn the_viewer_stand_gathers_the_pose_the_pin_lands() {
     let (scene, _feed, agent) = seated_scene(DEFAULT_HEIGHT);
@@ -453,9 +462,17 @@ fn the_viewer_stand_gathers_the_pose_the_pin_lands() {
         "the sit wrote the seat offset the recording carries"
     );
     assert_eq!(
+        avatar.pose.rotation, recorded.body_rotation,
+        "the explicit sit landed the target's rotation as 3911's did, in the \
+         pin's m_bodyRot mirror"
+    );
+    assert_eq!(
         avatar.body.view().body_rotation,
-        recorded.body_rotation,
-        "the explicit sit landed the target's rotation as the pin's did"
+        look_rotation([0.0, 1.0, 0.0]),
+        "the body's rotation store keeps the pre-sit quarter turn: the pin's \
+         one store carries the sit alone, its actor being away while the \
+         avatar sits (3519–3520), and Ferroan's physics feed is not its \
+         mirror"
     );
     assert_eq!(
         avatar.body.sit_avatar_height(),
@@ -572,6 +589,15 @@ fn the_viewer_stand_sends_one_update_to_viewers() {
 /// CONTROL_STAND_UP branch reaches and the reconcile finishes. It poses through
 /// the same gather: a viewer asking to stand must not land somewhere different
 /// according to which door the ask came through.
+///
+/// The packet carries the quarter turn the viewer arrived with while the sit
+/// landed the target's identity, and the two are what the gather's order turns
+/// on: the pin reads the sit value inside `StandUp` (2831–2843), ahead of the
+/// rotation write at 2871, so the pose steps along the identity's yaw. A
+/// reconcile that gathered after `Body::apply` — which replaces both stores
+/// with the packet's — would step along the quarter turn and land 0.65 m away
+/// on the other axis, which is the divergence the pre-gather in `inbound.rs`
+/// exists to close.
 #[test]
 fn the_stand_up_control_poses_through_the_same_gather() {
     let (mut scene, feed, agent) = seated_scene(DEFAULT_HEIGHT);
@@ -580,13 +606,11 @@ fn the_stand_up_control_poses_through_the_same_gather() {
         .expect("the seat gathers a pose before the control");
     let seated = scene.presences[&agent].pose.position;
 
-    apply(
-        Inbound::Agent {
-            agent,
-            update: walking_update(2_000, 1, crate::motion::CONTROL_STAND_UP),
-        },
-        &mut scene,
-    );
+    let update = MotionUpdate {
+        body_rotation: look_rotation([0.0, 1.0, 0.0]),
+        ..walking_update(2_000, 1, crate::motion::CONTROL_STAND_UP)
+    };
+    apply(Inbound::Agent { agent, update }, &mut scene);
 
     let avatar = scene.presences.get(&agent).unwrap();
     assert!(avatar.seat.is_none(), "the control released the seat");
@@ -854,7 +878,9 @@ fn pose_facts_of(scene: &Scene, agent: &Uuid) -> StandPoseFacts {
         root_rotation: facts.root_rotation,
         group_absolute: facts.group_absolute,
         seat_offset: seat.offset,
-        body_rotation: avatar.body.view().body_rotation,
+        // The pose's rotation store, which the gather reads: the sit's
+        // `newRot` landed there and the body's store keeps the pre-sit look.
+        body_rotation: avatar.pose.rotation,
         stand_offset: facts.stand_offset,
         part_position: facts.position,
         part_rotation: facts.world_rotation,

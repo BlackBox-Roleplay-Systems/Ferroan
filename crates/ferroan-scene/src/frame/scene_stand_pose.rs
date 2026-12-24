@@ -56,9 +56,13 @@
 //!
 //! [`Scene::release_object_seat_after_stand`] is the same viewer's stand reached
 //! by the other door, the `CONTROL_STAND_UP` control's reconcile (2831–2843),
-//! where the body half has already run. It gathers here too: a viewer asking to
-//! stand must not land somewhere different according to which door the ask came
-//! through, and the terms are all still readable at that point.
+//! where the body half has already run and the packet's rotation has replaced
+//! both of Ferroan's rotation stores. Its pose is gathered here too, but ahead
+//! of the body half: `inbound.rs` gathers before `Body::apply` and hands the
+//! pose to the reconcile, the pin's own order — `StandUp` reads `m_bodyRot`,
+//! the sit's value, at 2831–2843, ahead of the packet rotation's write at
+//! 2871. A viewer asking to stand must not land somewhere different according
+//! to which door the ask came through.
 //!
 //! The pose itself is [`crate::sit::stand_pose`], the eight terms of 3361–3414
 //! written once. What is here is the gather: the seat from whichever record holds
@@ -153,8 +157,17 @@ impl Scene {
             // 3362: `m_pos`, the seat offset the sit wrote into whichever record
             // holds it.
             seat_offset,
-            // 3364: the presence's own body rotation, the second factor.
-            body_rotation: avatar.body.view().body_rotation,
+            // 3364: the presence's own body rotation, the second factor — the
+            // pin's one store `m_bodyRot`, whose Ferroan mirror is the pose's
+            // rotation, the store the published block reads. The explicit sit
+            // answered `Rotation = newRot` (3911, guarded at 958–981) with the
+            // pose write alone (`seat_avatar`); the pin's actor is away while
+            // the avatar sits (3519–3520), so the body's rotation store never
+            // carries the sit; and `Body::apply` returns before its rotation
+            // write while the seat flag holds. The control door's caller
+            // gathers ahead of that write, the order 2831–2843 runs ahead of
+            // 2871.
+            body_rotation: avatar.pose.rotation,
             // 3368 and 3390–3392: the part's stand offset, which picks the
             // branch, and its world position and rotation, which the
             // zero-`StandOffset` branch never reads.
