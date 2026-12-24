@@ -959,12 +959,12 @@ mod tests {
         );
         assert_eq!(
             text("AssetType"),
-            (ASSET_TYPE_OBJECT as i32).to_string(),
+            ASSET_TYPE_OBJECT.to_string(),
             "1102, at the pin's own value the row already carried"
         );
         assert_eq!(
             text("InvType"),
-            (INV_TYPE_OBJECT as i32).to_string(),
+            INV_TYPE_OBJECT.to_string(),
             "1103, likewise"
         );
         assert_eq!(text("Name"), "Worn attachment", "1093");
