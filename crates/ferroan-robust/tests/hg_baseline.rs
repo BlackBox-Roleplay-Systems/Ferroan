@@ -16,7 +16,10 @@
 //! `tests/grid_info.rs` carries for the plain grid.
 //!
 //! What the fixture records and this test does not replay: the console
-//! `link-region` operations, which Q37a2b carries, and the `regions` dumps.
+//! `link-region` outputs and the `regions` dumps, which
+//! `crates/ferroan-services/src/grid/hypergrid_linker/tests.rs` drives through
+//! the linker and compares against the recording; only the command's own entry,
+//! the usage text and the XML link file, stays with Q37a2b.
 //! The gatekeeper's `link_region` probes are replayed, though not from
 //! here: `crates/ferroan-services/src/grid/gatekeeper/tests.rs` compares all
 //! six recorded replies through the port's own document builders, and
