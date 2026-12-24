@@ -610,18 +610,23 @@ impl TargetDrive {
     /// actor's stored buoyancy live and does not dedupe against an external
     /// write, so `applied` — the dedup's memory of the last factor written —
     /// resets with the change and the next slice writes the new one.
-    pub(crate) fn set_environment(
-        &mut self,
-        span: GroundSpan,
-        water: f32,
-        script_gravity: f32,
-    ) {
+    pub(crate) fn set_environment(&mut self, span: GroundSpan, water: f32, script_gravity: f32) {
         if script_gravity != self.settings.script_gravity {
             self.applied = None;
         }
         self.settings.span = span;
         self.settings.water = water;
         self.settings.script_gravity = script_gravity;
+    }
+
+    /// The configured law (`JoltPrim.Targets.cs` 187): `StepTargets` copies
+    /// `BasicForcesBehaviour` into the plan every Update, before either
+    /// prepare reads it, so a mode the region reads between calls lands on
+    /// the next walk. Q466a's region host makes that copy; the
+    /// [`TargetCommand::SecondLife`] and [`TargetCommand::InWorldz`] shapes
+    /// carry the same switch for a caller that reaches the drive directly.
+    pub(crate) fn set_inworldz(&mut self, inworldz: bool) {
+        self.inworldz = inworldz;
     }
 
     /// Flags after [`Self::prepare`].

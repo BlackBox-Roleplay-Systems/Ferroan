@@ -5778,7 +5778,9 @@ impl RegionScene {
         } else {
             TargetCommand::CancelMove
         };
-        match with_target_drive(self.step_hub, &mut self.targets, root, |drive| drive.apply(command)) {
+        match with_target_drive(self.step_hub, &mut self.targets, root, |drive| {
+            drive.apply(command)
+        }) {
             // A stop on a prim that never asked finds no host: the pin's
             // `PIDActive = false` on an actor that was never active stores
             // nothing and steps nothing.
@@ -17204,10 +17206,7 @@ impl RegionScene {
         {
             return false;
         }
-        let pending = self
-            .prims
-            .get(&local)
-            .is_some_and(|held| held.pending);
+        let pending = self.prims.get(&local).is_some_and(|held| held.pending);
         let Some(state) = self.prim_body_state(local) else {
             return false;
         };
@@ -17240,6 +17239,13 @@ impl RegionScene {
             .unwrap_or_else(|_| crate::terrain::GroundSpan::flat())
         };
         let water = self.water_height;
+        // The mode copy (`JoltPrim.Targets.cs` 187): `StepTargets` copies
+        // `BasicForcesBehaviour` into the plan before either prepare, every
+        // walk of every hosted prim, so the law a drive runs follows the
+        // scene's configured mode. The mode is configuration, not a request:
+        // it does not ride the drive's changed flag, which the pin's
+        // `_targetsChanged` sets only from a script setter.
+        let inworldz = self.settings.basic_forces == BasicForces::InWorldz;
         let Some(stored) = self.stored_actor(local) else {
             return false;
         };
@@ -17248,11 +17254,8 @@ impl RegionScene {
             step_rate: MAX_PHYSICS_STEP_RATE,
             gravity_length: self.settings.gravity_z.abs(),
         };
-        let script_gravity = crate::gravity::script_gravity_factor(
-            stored.buoyancy,
-            stored.gravity_modifier,
-            scale,
-        );
+        let script_gravity =
+            crate::gravity::script_gravity_factor(stored.buoyancy, stored.gravity_modifier, scale);
         // The prepare runs on whichever copy of the drive the host holds:
         // the hub's entry while the provider is attached, the host's box
         // while it is not. The closure takes only what it copies — every
@@ -17265,6 +17268,7 @@ impl RegionScene {
                 // nothing and `false` takes the drive back with the
                 // deregistration below.
                 with_target_provider(hub, attachment, |provider| {
+                    provider.drive.set_inworldz(inworldz);
                     provider.drive.set_environment(span, water, script_gravity);
                     let write = provider.drive.prepare(pose);
                     (write, provider.drive.targeted())
@@ -17278,6 +17282,7 @@ impl RegionScene {
                 else {
                     return false;
                 };
+                provider.drive.set_inworldz(inworldz);
                 provider.drive.set_environment(span, water, script_gravity);
                 let write = provider.drive.prepare(pose);
                 (write, provider.drive.targeted())
@@ -17381,10 +17386,7 @@ impl RegionScene {
     /// Update by [`Self::step_target`], and the hover's measure is set by
     /// the request that picked the surface.
     fn target_settings(&self, local: u32) -> crate::target_body::TargetSettings {
-        let volume_detect = self
-            .prims
-            .get(&local)
-            .is_some_and(|held| held.prim.sensor);
+        let volume_detect = self.prims.get(&local).is_some_and(|held| held.prim.sensor);
         crate::target_body::TargetSettings {
             ground: 0.0,
             span: crate::terrain::GroundSpan::flat(),
@@ -46639,6 +46641,83 @@ mod tests {
             }
             Ok(())
         });
+    }
+
+    /// A one-metre dynamic box at the region's middle, the placement the
+    /// target rows take: physical with the descriptor a toggle rebuilds
+    /// from — dynamic at the default density, gravity modifier 1 and no
+    /// buoyancy. The host tests' shared part.
+    fn target_box(scene: &mut RegionScene, local: u32) {
+        let prim = ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [128.0, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(PrimDynamics {
+                density: BODY_DEFAULT_DENSITY,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: BOX_FRICTION,
+            restitution: BOX_RESTITUTION,
+            rotation_axis_locks: 0,
+        };
+        assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
+    }
+
+    /// The walk's mode copy (`JoltPrim.Targets.cs` 187): every Update,
+    /// before either prepare, the drive takes the law the scene's
+    /// `BasicForcesBehaviour` configures. A drive is born on the InWorldz
+    /// laws; a SecondLife scene's walk runs the SecondLife ones on the
+    /// same request, and the shipped default stays InWorldz.
+    #[test]
+    fn the_walk_copies_the_configured_basic_forces_mode() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            let standing = with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                (drive.flags().inworldz, drive.flags().move_on)
+            });
+            assert_eq!(
+                standing,
+                Some((true, true)),
+                "the shipped default runs the InWorldz laws, and the plan acts the move"
+            );
+            Ok(())
+        });
+        run_scene_with(
+            SceneSettings::SHIPPED.with_basic_forces(BasicForces::SecondLife),
+            move |scene| {
+                target_box(scene, 7701);
+                assert_eq!(
+                    scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                    PrimSet::Applied
+                );
+                scene.update(heartbeat, 6).expect("step");
+                let standing =
+                    with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                        (drive.flags().inworldz, drive.flags().move_on)
+                    });
+                assert_eq!(
+                    standing,
+                    Some((false, true)),
+                    "the configured mode reached the drive, and the plan acts the move"
+                );
+                Ok(())
+            },
+        );
     }
 
     /// The review's second half: a toggle the frame supplies material to
