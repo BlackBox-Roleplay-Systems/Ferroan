@@ -26,6 +26,25 @@ pub(crate) struct PluginCross {
     ado_prefix: &'static str,
 }
 
+impl PluginCross {
+    /// The label this target prints its lines under, and the one
+    /// [`crate::groups_mysql::start`] names its container with.
+    ///
+    /// The fields are private to this module, so a runner that lives outside it —
+    /// `xtask/src/money.rs` runs `MONEY_STORE_CROSS` — reaches the two it needs
+    /// through these rather than repeating the strings, which would let a
+    /// renamed target print one label and start a container under another.
+    pub(crate) const fn label(&self) -> &'static str {
+        self.label
+    }
+
+    /// The environment variable this target hands the child its ADO connection
+    /// string in. Never an argument, and never printed.
+    pub(crate) const fn ado_env(&self) -> &'static str {
+        self.ado_prefix
+    }
+}
+
 const ASSET_CROSS: PluginCross = PluginCross {
     label: "asset",
     artifacts: ".scratch/asset-oracle/artifacts",
@@ -338,6 +357,20 @@ const GROUPS_CROSS: PluginCross = PluginCross {
     dll: "bin/GroupsOracle/release/GroupsOracle.dll",
     oracle_env: "FERROAN_GROUPS_ORACLE",
     ado_prefix: "FERROAN_GROUPS_ADO",
+};
+
+/// Q38a's money store oracle: the pin's own `MySQLMoneyManager` over a real
+/// MySQL, reading the family the Rust store wrote and writing a family of its
+/// own. The chain that drives it is `xtask/src/money.rs`, and the two variables
+/// below are the ones it sets on the child; `PluginCross`'s own two are what
+/// [`build_plugin_oracle`] reads.
+pub(crate) const MONEY_STORE_CROSS: PluginCross = PluginCross {
+    label: "money-store",
+    artifacts: ".scratch/money-store-oracle/artifacts",
+    project: "tools/money-store-oracle/MoneyStoreOracle.csproj",
+    dll: "bin/MoneyStoreOracle/release/MoneyStoreOracle.dll",
+    oracle_env: "FERROAN_MONEY_ORACLE",
+    ado_prefix: "FERROAN_MONEY_ADO",
 };
 
 /// Q28f's library oracle: no database and no HTTP, only the pinned

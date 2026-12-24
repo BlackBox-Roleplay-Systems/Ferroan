@@ -77,13 +77,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
-    PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
-    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
-    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
-    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
-    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
-    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
+    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
+    REGION_ITEM_DELETE_JOBS, REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS,
+    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
+    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -227,6 +228,7 @@ use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
+use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountInbox, AccountJob, AccountNames};
 use crate::notecard::{
     Card, NOTECARD_EOF, NOTECARD_NAK, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox,
     NotecardJob, NotecardQ376Answer, NotecardQ376Read, NotecardRead, count_miss_sleep,
@@ -343,6 +345,10 @@ mod scene_bot_identity;
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
 mod scene_estate_bans;
+// Q619: the estate allow list delta's frame half, beside the ban branch's for
+// the same rule and the same reason — the two branches are one worker's
+// 960–993 and 1067–1157 and one delta can carry both.
+mod scene_estate_access;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -406,6 +412,11 @@ mod scene_name_facts;
 // carries only the declaration, the two `scene_ids` names the dispatch below
 // matches on and the two arms themselves.
 mod scene_agent_rot;
+// Q484b's three names that reach the user-account service — `llRequestUsername`,
+// `llRequestDisplayName` and `llName2Key`, ids 48403-48405 — in their own
+// `impl Scene`, as the row above: this file carries the declaration and the one
+// dispatch arm below that reaches them, and the account queue's two requests.
+mod scene_name_requests;
 // Q445: this row's own child module — not a Q795 move. It holds the service
 // source's install pair (`TerrainFrame::set_service_source` for the region and
 // `Scene::install_service_source` for the request arm below), the only scene
@@ -426,6 +437,16 @@ mod scene_part_camera;
 // the declaration, the one call in `send_sit_response`'s engine branch, the
 // three fields `scene_state` declares and the loop's hand-off in `run.rs`.
 mod physics_sit;
+
+// Q199b (P3.79b)'s own module, not a Q795 move: the stand pose's gather — the
+// seat read from whichever of the two seat records holds it and the pose
+// `crate::sit::stand_pose` answers from it — lives in this file's own
+// `impl Scene` block, and this file carries the declaration, the two call
+// sites `stand_up_presence` and `clear_seat`, and the reconcile
+// `release_object_seat_after_stand`, whose pose `inbound.rs` gathers ahead of
+// `Body::apply` and hands in. The pose itself is in `sit.rs`, which is
+// where Q198a's seat maths already is.
+mod scene_stand_pose;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -1881,13 +1902,6 @@ const SIT_NORM_FLOOR: f32 = 0.000001;
 const SIT_RANGE_EPSILON: f32 = 1e-5;
 /// The reach of a direct sit (`ScenePresence.cs` 3513): ten metres squared.
 const DIRECT_SIT_SQUARES: f32 = 100.0;
-/// The 0.65 m a stand steps along the yaw of the new body rotation, and the
-/// 0.1 it adds to half the sit height (`ScenePresence.cs` 3386).
-const STAND_STEP_FORWARD: f32 = 0.65;
-const STAND_LIFT: f32 = 0.1;
-/// The 0.9 the world-rotation stand path lifts by when the appearance carries
-/// no height (`ScenePresence.cs` 3411).
-const STAND_NO_HEIGHT_LIFT: f32 = 0.9;
 /// The tolerance `MoveToTarget`'s synchronous update runs with
 /// (`ScenePresence.cs` 3100 and 3304): a target within half a metre in XY is arrived at.
 const MOVE_TO_TOLERANCE: f32 = 0.5;
@@ -2240,6 +2254,24 @@ pub(crate) struct InertiaObservation {
 }
 
 pub(crate) enum Request {
+    /// One account lookup's answer, posted by the region's account worker with
+    /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
+    /// asker's prim or drops it, and answers the `ByName` answer's parked call.
+    /// No answer: the worker does not wait on the delivery, as
+    /// [`Self::give_done`] does not.
+    AccountFetched {
+        job: AccountJob,
+        answer: AccountAnswer,
+    },
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: the pin's `World.UserAccountService` for `llRequestUsername`
+    /// and `llName2Key` (`LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10). `None`
+    /// answers the pin's null service, which is what a region with no
+    /// `[UserAccountService] UserAccountServerURI` gets there too.
+    AccountNames {
+        accounts: Option<Arc<dyn AccountNames>>,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -4349,6 +4381,10 @@ pub struct TerrainFrame {
     /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
     /// Handed out once by [`Self::notecard_inbox`].
     notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
+    /// Account lookups the frame has accepted and the region's account worker
+    /// has not taken yet, bounded by [`ACCOUNT_JOBS`] (Q484b). Handed out once
+    /// by [`Self::account_inbox`].
+    account_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AccountJob>>>,
     /// Notecard assets the frame has accepted and the region's asset worker
     /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
     notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
@@ -4412,6 +4448,20 @@ pub struct TerrainFrame {
     /// with the frame's [`Scene::notecard_waiting`] and handed to
     /// [`Self::notecard_inbox`].
     notecard_waiting: Arc<AtomicUsize>,
+    /// The async-cap cell Q484b's two requests keep on this side
+    /// ([`Self::name_request_stats`]): the places held for outstanding account
+    /// lookups, of at most
+    /// [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES), shared
+    /// with the frame's [`Scene::name_places`]. The frame writes it and the
+    /// production code reads none of the three; they exist so a replay can watch
+    /// the cap fill and drain, as [`Self::wall_override`] exists for the clock.
+    name_places: Arc<AtomicUsize>,
+    /// The count of name requests waiting for a place, shared with the frame's
+    /// [`Scene::name_waiters`].
+    name_waiters: Arc<AtomicUsize>,
+    /// The lookups handed to the region's account worker since the frame opened,
+    /// shared with the frame's [`Scene::name_entered`].
+    name_entered: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
     /// The wall-clock verification cell (Q510) shared with the frame's
@@ -6302,6 +6352,33 @@ impl TerrainFrame {
         outcome: inventory_transfer::ResponseOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::ResponseDone { job, outcome })
+    }
+
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: the pin's `World.UserAccountService` for the two requests'
+    /// account leg and for `llName2Key`'s fallback (`LSLSystemAPI.cs` 4916 and
+    /// 5189-5190 at Pin10). A region that installs none answers the pin's null
+    /// service on every leg that would have read it.
+    pub fn set_account_names(
+        &self,
+        accounts: Option<Arc<dyn AccountNames>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AccountNames { accounts, reply })?;
+        Ok(answer)
+    }
+
+    /// One account lookup's answer, posted by the region's account worker with
+    /// the job it took (Q484b). The frame fans a `ByKey` answer out to the
+    /// asker's prim through the dataserver fan-out or drops it where the part is
+    /// gone, and answers the `ByName` answer's parked `llName2Key` call; the
+    /// worker does not wait. A stopped frame refuses the post.
+    pub fn account_resolved(
+        &self,
+        job: AccountJob,
+        answer: AccountAnswer,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::AccountFetched { job, answer })
     }
 
     /// One fetch job's answer, posted by the region's notecard worker with the
@@ -9132,6 +9209,17 @@ fn answer(
     };
     let presences = &mut scene.presences;
     match request {
+        Request::AccountFetched { job, answer } => {
+            scene.account_resolved(job, answer);
+        }
+        Request::AccountNames { accounts, reply } => {
+            // Q484b: the region's user-account reach, installed before the
+            // region's scripts start. A region with none keeps the field `None`,
+            // which is the pin's null `World.UserAccountService` and answers
+            // "no account" on every leg that would have read it.
+            scene.account_names = accounts;
+            let _ = reply.send(());
+        }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
             // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
@@ -9625,34 +9713,57 @@ fn answer(
             let _ = reply.send(scene.environment_region_day_length());
         }
         Request::EstateAccessDelta { agent, send, reply } => {
-            // The pin's worker sends the ban branch's alerts inline (1067
-            // onward, Q618) and the owner-only gate's (1208) before it
-            // reaches the flush, and the flush answers the allow-and-ban
-            // lists (877–884) before the manager list (886–889): the same
-            // order on the viewer's feed. The ban branch runs against the
-            // live estate model in `scene_estate_bans.rs` and answers its
-            // alerts and the two lists; the mirror takes the changed manager
-            // list, so the parcel edits' `IsEstateManagerOrOwner` read sees
-            // the new manager; the pin's single live `EstateSettings` needs
-            // no mirror because every read goes through the one object.
-            let ban = send
+            // The pin's worker sends the allow branch's alert inline (967,
+            // Q619), the ban branch's (1067 onward, Q618) and the owner-only
+            // gate's (1208) before it reaches the flush, and the flush answers
+            // the allow-and-ban lists (877–884) before the manager list
+            // (886–889): the same order on the viewer's feed. The two list
+            // branches run against the live estate model in
+            // `scene_estate_access.rs` and `scene_estate_bans.rs`, in the
+            // pin's order — the allow branch at 960 before the ban branch at
+            // 1067 — and each answers its own alerts and the flag for the
+            // flush's pair. The mirror takes the changed manager list, so the
+            // parcel edits' `IsEstateManagerOrOwner` read sees the new
+            // manager; the pin's single live `EstateSettings` needs no mirror
+            // because every read goes through the one object.
+            let invoice = send.invoice();
+            let mut alerts = Vec::new();
+            let mut queued = false;
+            if let Some(access) = &send.access {
+                let sends = scene.estate_access_list_delta(access);
+                alerts.extend(sends.alerts);
+                queued |= sends.queued;
+            }
+            let bans = send
                 .bans
                 .as_ref()
                 .map(|bans| scene.estate_ban_delta(agent, bans));
-            if let Some(ban) = &ban {
-                for text in &ban.alerts {
-                    scene.send(&agent, AvatarPacket::Alert(text.clone()));
-                }
+            if let Some(bans) = &bans {
+                alerts.extend(bans.alerts.iter().cloned());
+                queued |= bans.queued;
+            }
+            for text in &alerts {
+                scene.send(&agent, AvatarPacket::Alert(text.clone()));
             }
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
             }
-            if let Some(ban) = &ban {
-                for packet in &ban.replies {
-                    scene.send(
-                        &agent,
-                        AvatarPacket::EstateAccessList(Box::new(packet.clone())),
-                    );
+            // The pair the flush sends once per client (845, 877–884), built
+            // here and not in either branch: the second branch changes the
+            // lists the pair reads, and the pin's dictionary entry holds the
+            // client and not the packets. `queued` cannot be true without a
+            // payload, and every payload carries the request's one invoice.
+            if let Some(invoice) = queued.then_some(invoice).flatten() {
+                let estate = &scene.region_info.estate;
+                let packets = crate::estate::estate_allowed_or_ban_packets(
+                    agent,
+                    invoice,
+                    estate.estate_id,
+                    &estate.allowed,
+                    &estate.bans,
+                );
+                for packet in packets {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
             if let Some(list) = send.managers {
@@ -9711,13 +9822,17 @@ fn answer(
         }
         Request::ForcedBackup { reply } => {
             scene.backup_stopped = true;
-            // Q648: the pending default-parcel write goes on the channel when
-            // there is room. A full channel keeps it, and the answer carries
-            // it: the region's blocking sends then put it on the channel ahead
-            // of the finish message — the writer exits on finish and never
-            // sees the frame's pending slot (docs/found/Q648.md).
+            // Q648: the pending writes go on the channel when there is room. A
+            // full channel keeps them, and the answer carries them: the region's
+            // blocking sends then put them on the channel ahead of the finish
+            // message — the writer exits on finish and never sees the frame's
+            // pending list (docs/found/Q648.md). The answer carries the whole
+            // list and not Q648's one slot, because a divide leaves two stores
+            // pending at once and an answer that carried one would drop the
+            // other on the path that exists to lose nothing (Q224).
             scene.flush_pending_land();
-            let land = scene.land_queue.pending.take();
+            let land = std::mem::take(&mut scene.land_queue.pending);
+            let removals = std::mem::take(&mut scene.land_queue.removals);
             scene.note_occupancy();
             let mut clock = crate::viewer_cache::utc_ticks;
             let prepared = scene.objects.collect_backup(
@@ -9734,6 +9849,7 @@ fn answer(
             let _ = reply.send(crate::persist::ForcedBackupAnswer {
                 batch: prepared.batch,
                 land,
+                removals,
             });
         }
         Request::Frames { reply } => {
@@ -11360,22 +11476,6 @@ fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// `(float)Math.Sqrt(X*X + Y*Y + Z*Z)` (Q634's follow distance, 1177).
 fn distance3(a: [f32; 3], b: [f32; 3]) -> f32 {
     distance_squared(a, b).sqrt()
-}
-
-/// `StandUp`'s yaw-only rotation with its Z and W normalised
-/// (`ScenePresence.cs` 3373–3385 and 3393–3405, the same dance on both paths):
-/// the (0, 0, Z, W) pair scaled by `1 / sqrt(W² + Z²)` while that is above zero,
-/// and (0, 0, 0, 1) when it is not — which a NaN pair answers too, `t > 0` being
-/// false for it.
-fn stand_yaw(rotation: [f32; 4]) -> [f32; 4] {
-    let (z, w) = (rotation[2], rotation[3]);
-    let t = w * w + z * z;
-    if t > 0.0 {
-        let scale = 1.0 / t.sqrt();
-        [0.0, 0.0, z * scale, w * scale]
-    } else {
-        [0.0, 0.0, 0.0, 1.0]
-    }
 }
 
 /// `TeleportAgentWithinRegion` after the circuit has kept the offset inside
@@ -14519,70 +14619,26 @@ impl Scene {
         // The part the seat names. A part that vanished leaves the seat cleared
         // without a pose or a block — 3347–3362 would read a null part — and
         // docs/found/Q629.md records it.
-        let Some(facts) = self.objects.sit_facts(seat.part) else {
+        //
+        // The pose is [`Self::stand_pose_for`]'s, the one computation both of
+        // Ferroan's stand routes run (Q199b), and its `None` is that vanished
+        // part: 3347–3362 would read a null part, so the seat clears and nothing
+        // else runs. 3358–3359's `ParentID = 0; ParentPart = null` is
+        // [`Body::stand_up`]'s, which also clears `SitGround` (3344) and plays
+        // `STAND` (3433).
+        let Some(pose) = self.stand_pose_for(agent) else {
             self.remove_sitting_avatar(seat.part, agent);
             if let Some(avatar) = self.presences.get_mut(&agent) {
                 avatar.body.stand_up();
             }
             return;
         };
-        // 3358–3359: `ParentID = 0; ParentPart = null;` — the stand's body half
-        // below, which also clears `SitGround` (3344) and plays `STAND` (3433).
-        // 3361–3365: the stand rotation is the seat group's root rotation, the
-        // world position the pose stands from is the group's absolute position
-        // plus the local offset turned by it, and the body rotation turns by the
-        // stand rotation.
-        let turned = rotate_vec(seat.offset, facts.root_rotation);
-        let sit_world = [
-            facts.group_absolute[0] + turned[0],
-            facts.group_absolute[1] + turned[1],
-            facts.group_absolute[2] + turned[2],
-        ];
-        let body_rotation = self
-            .presences
-            .get(&agent)
-            .map(|avatar| avatar.body.view().body_rotation)
-            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        let stand_rotation = quat_mul(facts.root_rotation, body_rotation);
-        // 3367–3412: the adjustment, on the two paths the part's `StandOffset`
-        // picks. A zero offset steps 0.65 m along the yaw of the new body
-        // rotation and lifts by half the sit height plus 0.1; otherwise the
-        // stand uses the part's world position and rotation, turns the part's
-        // own offset, and lifts by half the appearance height plus 0.1 — or 0.9
-        // when the appearance carries no height.
-        let height = self
-            .presences
-            .get(&agent)
-            .and_then(|avatar| avatar.npc.as_ref())
-            .map(|seat| seat.look.height);
-        let (mut position, adjustment) = if facts.stand_offset == [0.0, 0.0, 0.0] {
-            let sit_height = self
-                .presences
-                .get(&agent)
-                .map(|avatar| avatar.body.sit_avatar_height())
-                .unwrap_or_default();
-            let adjustment = rotate_vec(
-                [STAND_STEP_FORWARD, 0.0, sit_height * 0.5 + STAND_LIFT],
-                stand_yaw(stand_rotation),
-            );
-            (sit_world, adjustment)
-        } else {
-            let mut adjustment = rotate_vec(facts.stand_offset, stand_yaw(facts.world_rotation));
-            adjustment[2] += match height {
-                Some(height) if height > 0.0 => 0.5 * height + STAND_LIFT,
-                _ => STAND_NO_HEIGHT_LIFT,
-            };
-            // 3390: the stand uses the part's world position, not the group's.
-            (facts.position, adjustment)
-        };
-        // 3414: `m_pos = sitWorldPosition + adjustmentForSitPose;` — a world
-        // position, since the seat clears and the getter reads `m_pos` directly.
-        position[0] += adjustment[0];
-        position[1] += adjustment[1];
-        position[2] += adjustment[2];
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.body.stand_up();
-            avatar.pose.position = position;
+            // 3414: `m_pos = sitWorldPosition + adjustmentForSitPose;` — a world
+            // position, since the seat clears and the getter reads `m_pos`
+            // directly.
+            avatar.pose.position = pose.position;
             // 3364–3365: `standRotation *= m_bodyRot; m_bodyRot = standRotation;`
             // — the body rotation turns by the stand rotation, and the pin
             // writes the private field here rather than the `Rotation` property,
@@ -14590,16 +14646,16 @@ impl Scene {
             // sync at 970–980 do not run. [`Body::turn_to`] is the same two
             // fields with no guard, and Ferroan's stand-in holds no actor, so it
             // is the whole of the write. The value is the one the adjustment
-            // above pulls its yaw from, and it is what the standing block carries:
+            // pulls its yaw from, and it is what the standing block carries:
             // `CreateAvatarUpdateBlock` reads `data.Rotation`, which is
             // `m_bodyRot` (`ScenePresence.cs` 951–955, 7509), with X and Y zeroed
             // for an avatar that neither flies nor sits (7511–7515).
-            avatar.body.turn_to(stand_rotation, &mut avatar.pose);
+            avatar.body.turn_to(pose.rotation, &mut avatar.pose);
         }
         // 3420–3428: the occupancy goes, and the standing block goes to every
         // presence. `m_requestedSitTargetID = 0` (3422) is already so: the sit
         // response passed the part it looked up and stores no id.
-        self.remove_sitting_avatar(facts.uuid, agent);
+        self.remove_sitting_avatar(seat.part, agent);
         self.send_avatar_data_to_all_agents(agent);
         // 3430–3433: the sit animation resets and `STAND` plays —
         // [`Body::stand_up`]'s animator call, whose pack the frame sends after
@@ -15278,8 +15334,9 @@ impl Scene {
             return;
         }
         // Already seated (3585-3600): the same part is a no-op, another part
-        // stands first and a ground sitter stands. The stand pose is Q199;
-        // `clear_seat` releases the seat so the response seats afresh.
+        // stands first and a ground sitter stands. The stand `clear_seat` runs
+        // poses where the pin's does (Q199b), and it releases the seat so the
+        // response seats afresh.
         let seated_part = self.presences[&agent].seat.as_ref().map(|seat| seat.part);
         if let Some(part) = seated_part {
             if part == target {
@@ -15365,6 +15422,29 @@ impl Scene {
         if range > 1e-5 && Self::dist_sq(sitter, seat_world) > range * range {
             return;
         }
+        // 3500-3501: `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5`, the avatar
+        // box the factory gave the actor, sampled before the sit-target test so
+        // it survives either branch. The stand-in carries no physics actor, so
+        // `sit_seat_height` computes that box from the stored appearance height
+        // the pin reads (the look's height is `AvatarAppearance.AvatarHeight`); a
+        // viewer without a look takes the pin's 1.9 default, and the default
+        // avatar sits 1.05 up.
+        //
+        // Keeping the field is Q199b's half of the sample: `StandUp` reads it for
+        // its zero-`StandOffset` lift (3386), 3519-3520 takes the actor away and
+        // nothing samples again between the sit and the stand, so a viewer route
+        // that did not write it would leave the field at its initial 2.0
+        // (`ScenePresence.cs` 370) and lift the stand by 1.1 where the pin lifts
+        // 0.625.
+        let look_height = self
+            .viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.look.height)
+            .unwrap_or(0.0);
+        let sit_height = crate::sit::sit_seat_height(look_height);
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.body.sample_sit_avatar_height_from(sit_height);
+        }
         // The explicit branch (3503-3507) takes the part's sit target when it is
         // set and free. Otherwise the engine branch (3508-3517) asks the physics
         // host first. `PhysicsSit` (3673-3701) refuses a part with no actor
@@ -15385,22 +15465,10 @@ impl Scene {
             if Self::dist_sq(sitter, seat_world) > 100.0 {
                 return;
             }
-            // 3500-3501: `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5`, the
-            // avatar box the factory gave the actor. The stand-in carries no
-            // physics actor, so `sit_seat_height` computes that box from the
-            // stored appearance height the pin reads (the look's height is
-            // `AvatarAppearance.AvatarHeight`); a viewer without a look takes
-            // the pin's 1.9 default, and the default avatar sits 1.05 up.
-            let look_height = self
-                .viewers
-                .get(&agent)
-                .map(|viewer| viewer.link.look.height)
-                .unwrap_or(0.0);
-            Some([
-                seat_world[0],
-                seat_world[1],
-                seat_world[2] + crate::sit::sit_seat_height(look_height),
-            ])
+            // 3516: `AbsolutePosition = pos + (0, 0, m_sitAvatarHeight)` — the
+            // figure sampled above, which is why the sample precedes the branch
+            // rather than following the 10 m check.
+            Some([seat_world[0], seat_world[1], seat_world[2] + sit_height])
         };
         // The response (3530-3558): the camera offsets and the child/root
         // composition, then the packet. `SendSitResponse` names the linkset root
@@ -15551,9 +15619,16 @@ impl Scene {
     }
 
     /// Releases an object seat or a ground sit so a re-sit, a teleport or a
-    /// stand-up control starts fresh. The stand pose (`StandUp` 3334-3430) is
-    /// Q199; this drops the claim, the parent and the body's sit flags and
-    /// leaves the avatar at its current world position.
+    /// stand-up control starts fresh, and leaves the avatar where the pin's
+    /// stand would put it.
+    ///
+    /// This is the viewer's stand route, and the pose is the one
+    /// [`Self::stand_pose_for`] answers — the same computation
+    /// [`Self::stand_up_presence`] runs, gathered off the [`Avatar::seat`]
+    /// record before it is dropped (Q199b). The pin's `StandUp` (3334-3436) is
+    /// one method and the pose is 3358-3414; what this route was missing is that
+    /// half, not the release. A part that has left the world gathers no pose and
+    /// the avatar stays where it is, because 3347-3362 would read a null part.
     ///
     /// An object sitter's stand-up ends with the pin's
     /// `SendAvatarDataToAllAgents()` (`StandUp` 3426): the corrected block —
@@ -15568,6 +15643,12 @@ impl Scene {
     /// stand-up sends nothing (3426 sits inside the sat-on-object branch), so
     /// the broadcast follows the object seat.
     fn clear_seat(&mut self, agent: Uuid) {
+        // The pose before the seat goes. 3358–3362 reads `ParentPart` and `m_pos`
+        // off the presence and both live in the record the drop below clears, so
+        // this is the last turn the stand can gather the terms it stands from
+        // (Q199b). A ground sit and a presence with no seat gather nothing, which
+        // is 3338's `satOnObject` false: the pin recomputes nothing there either.
+        let pose = self.stand_pose_for(agent);
         let seated_part = self
             .presences
             .get(&agent)
@@ -15585,6 +15666,13 @@ impl Scene {
             avatar.seat = None;
             avatar.body.stand_up();
             avatar.pose.velocity = [0.0, 0.0, 0.0];
+            // 3414 and 3364–3365, the same two writes the NPC route makes. A part
+            // that left the world gathers no pose and the avatar stays where the
+            // sit left it, because 3347–3362 would read a null part.
+            if let Some(pose) = pose {
+                avatar.pose.position = pose.position;
+                avatar.body.turn_to(pose.rotation, &mut avatar.pose);
+            }
         }
         if seated_part.is_some() {
             self.send_avatar_data_to_all(agent);
@@ -15597,11 +15685,27 @@ impl Scene {
     /// `RemoveSittingAvatar` (3420-3423) releases the part and
     /// `SendAvatarDataToAllAgents()` (3426) sends the corrected block. The
     /// body's flags are already clear when this runs, so this only drops the
-    /// seat and the claim and sends the block; a body that never stood — a
-    /// dropped or movement-quiet update, which `Body::apply` answers without
-    /// reaching the stand-up branch — still matches the seat state, and
-    /// nothing runs.
-    fn release_object_seat_after_stand(&mut self, agent: Uuid) {
+    /// seat and the claim, writes the pose and sends the block; a body that
+    /// never stood — a dropped or movement-quiet update, which `Body::apply`
+    /// answers without reaching the stand-up branch — still matches the seat
+    /// state, and nothing runs.
+    ///
+    /// The pose is the one [`Self::stand_pose_for`] answers, and the caller
+    /// gathers it before `Body::apply` runs, the pin's order: `StandUp` reads
+    /// `m_bodyRot` — the sit's value — at 2831-2843, ahead of the packet's
+    /// rotation write at 2871, and `apply`'s stand-up branch is the 2871 write
+    /// for the body half, replacing both rotation stores with the packet's.
+    /// Gathering here instead would read the packet's rotation and stand from
+    /// it. This is the control a viewer sends to stand, so leaving it unposed
+    /// would make the stand a viewer asks for depend on which door it came
+    /// through (Q199b). A ground sit reaches neither: `Avatar::seat` is `None`
+    /// and the early return above takes it, which is 3338's `satOnObject`
+    /// false.
+    fn release_object_seat_after_stand(
+        &mut self,
+        agent: Uuid,
+        pose: Option<crate::sit::StandPose>,
+    ) {
         let seated_part = self
             .presences
             .get(&agent)
@@ -15617,11 +15721,19 @@ impl Scene {
         {
             return;
         }
-        // Owner-checked, as [`Self::clear_seat`] and the pin's `RemoveSittingAvatar`
-        // (5892–5901) are: a stand releases only the claim this agent holds.
+        // A part that left the world gathered no pose and the avatar stays
+        // where the sit left it, because 3347–3362 would read a null part.
+        // Owner-checked, as [`Self::clear_seat`] and the pin's
+        // `RemoveSittingAvatar` (5892–5901) are: a stand releases only the
+        // claim this agent holds.
         self.remove_sitting_avatar(part, agent);
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.seat = None;
+            // 3414 and 3364–3365, the same two writes the other two routes make.
+            if let Some(pose) = pose {
+                avatar.pose.position = pose.position;
+                avatar.body.turn_to(pose.rotation, &mut avatar.pose);
+            }
         }
         self.send_avatar_data_to_all(agent);
     }
@@ -16836,7 +16948,7 @@ impl Scene {
         // Q648: the stored edit reaches the store the way the pin's
         // `UpdateLandObject` does — through the event chain to
         // `StoreLandObject` — for the default parcel, D39's ordinary path.
-        let queued = Self::default_parcel_store_write(&next, local_id);
+        let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
         if let Some(land) = queued {
             self.queue_land_write(land);
@@ -17172,7 +17284,7 @@ impl Scene {
             // Q648: `SetParcelOtherCleanTime` stores the one field and then
             // calls `UpdateLandObject` (LandManagementModule.cs 2387-2389),
             // which reaches the store the same way the properties edit does.
-            let queued = Self::default_parcel_store_write(&next, local_id);
+            let queued = Self::stored_land_write(&next, local_id);
             self.parcels = Some(Arc::new(next));
             if let Some(land) = queued {
                 self.queue_land_write(land);
@@ -17297,7 +17409,27 @@ impl Scene {
         };
         let created = outcome.created.local_id;
         let parent = outcome.parent.local_id;
-        self.parcels = Some(Arc::new(outcome.map));
+        let next = Arc::new(outcome.map);
+        self.parcels = Some(Arc::clone(&next));
+        // Q224: `Subdivide` stores two parcels and in one order. `UpdateLandObject`
+        // for the parent whose area shrank runs at 1313, then `AddLandObject` for
+        // the cut at 1316, and each fires an event `Scene.cs` 953 wires to
+        // `StoreLandObject` — `UpdateLandObject` reaching
+        // `TriggerLandObjectAdded` (`EventManager.cs` 2015) exactly as the join's
+        // master does. Both stores go here, parent first, and the order is the
+        // point: [`Self::queue_land_write`] appends to the pending list and
+        // [`Self::flush_pending_land`] drains it front first, so the two leave as
+        // two messages in the pin's order whether or not the writer's channel has
+        // room. Q648's single slot could not say that — behind a full channel the
+        // second store replaced the first, so the parent's whole-region row went
+        // on overlapping the cut's until a reload dropped one — which is what the
+        // list and [`crate::persist::MAX_PENDING_LAND_STORES`] are for
+        // (D-Q224).
+        for local_id in [parent, created] {
+            if let Some(land) = Self::stored_land_write(&next, local_id) {
+                self.queue_land_write(land);
+            }
+        }
         self.send_land_update_over(created);
         self.send_land_update_over(parent);
         for (agent, _local) in self.viewer_order() {
@@ -20405,6 +20537,15 @@ impl Scene {
             // list to it.
             SCENE_KEY2NAME | SCENE_GET_USERNAME | SCENE_GET_DISPLAY_NAME => {
                 self.scene_name_facts(call)
+            }
+            // Q484b's two requests and the name→key lookup — `llRequestUsername`,
+            // `llRequestDisplayName` and `llName2Key` at ids 48403-48405. One arm
+            // and one call, as the row above: the bodies are the `impl Scene`
+            // methods in `frame/scene_name_requests.rs`, and the three ids arrive
+            // through the glob at the top of this file (Q806), so this arm adds no
+            // name list to it.
+            SCENE_REQUEST_USERNAME | SCENE_REQUEST_DISPLAY_NAME | SCENE_NAME2KEY => {
+                self.scene_name_requests(call)
             }
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
@@ -32401,6 +32542,7 @@ impl Scene {
         match self.backup_tx.try_send(crate::persist::QueuedBackup {
             batch: prepared.batch,
             land: None,
+            removals: Vec::new(),
             done: None,
             finish: false,
         }) {
@@ -32412,72 +32554,194 @@ impl Scene {
         }
     }
 
-    /// Queue one stored edit of the default parcel for the store (Q648): the
-    /// pin's `UpdateLandObject` reaches `StoreLandObject` through
+    /// Queue one stored parcel's `StoreLandObject` (Q648, opened to every
+    /// parcel by Q224): the pin's `UpdateLandObject` reaches it through
     /// `TriggerLandObjectUpdated` (LandObject.cs 719, LandManagementModule.cs
-    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring). D39's
-    /// ordinary path writes the default parcel only — the rule
-    /// [`crate::parcels::ParcelMap::default_local_id`] states — so a stored
-    /// edit of another parcel queues nothing and waits on P2.0e4.w1. The frame
-    /// posts; the region task writes (D6, Q74).
+    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring), and
+    /// `AddLandObject`'s `TriggerLandObjectAdded` (825, 1977) reaches the same
+    /// handler through `Scene.cs` 953. The frame posts; the region task writes
+    /// (D6, Q74).
+    ///
+    /// The store **appends** to the pending list rather than replacing it
+    /// (Q224). Q648's one slot was right for two edits of a single parcel, where
+    /// the newer row already carries the older edit's fields and the upsert is
+    /// idempotent, and wrong for the two parcels one mutation stores: a divide
+    /// queues the parent's shrunken row and then the cut's, and behind a full
+    /// channel the slot kept the cut's and dropped the parent's, so the parent's
+    /// whole-region row went on overlapping the cut's until the next load's
+    /// `ParcelMap::insert` dropped one of the two.
+    /// [`crate::persist::MAX_PENDING_LAND_STORES`] bounds the list and
+    /// [`crate::persist::land_stores_accepted`] refuses the excess through
+    /// `region.land-stores`; [`Self::flush_pending_land`] drains it a store at a
+    /// time, so the two still leave as the pin's two events. The drain comes
+    /// first: a store the writer can take now is not refused by the bound, and
+    /// the list is only ever full behind a channel that has not moved.
     fn queue_land_write(&mut self, land: crate::persist::StoredLand) {
-        self.land_queue.pending = Some(land);
+        self.flush_pending_land();
+        if crate::persist::land_stores_accepted(self.land_queue.pending.len(), 1) > 0 {
+            self.land_queue.pending.push(land);
+            self.flush_pending_land();
+        }
+    }
+
+    /// Queue the `RemoveLandObject` calls for parcels that left the region's map
+    /// (Q224): `Scene.cs` 954 wires `OnLandObjectRemoved` to
+    /// `simDataService.RemoveLandObject`, and `LandManagementModule` fires that
+    /// event from `removeLandObject` (866) and from `Clear` for every old parcel
+    /// (894). A join removes its slaves this way (`parcels/join.rs`'s `Join::removed`,
+    /// the local ids `removeLandObject` 916 dropped).
+    ///
+    /// The ids come from the mutation's own record of what it dropped, not from a
+    /// difference of the two maps: Ferroan's `ParcelMap` is immutable and replaced
+    /// wholesale, so the pin's per-parcel events have no site to hang on, and a
+    /// removed parcel keeps its slot in the new map's vector with its local id
+    /// zeroed. `Join::removed` is that record, in the order `performFinalLandJoin`
+    /// ran it.
+    ///
+    /// The list is bounded by [`crate::persist::MAX_LAND_REMOVALS`] and the
+    /// excess is refused through `region.land-removals`: a removal the writer
+    /// never runs leaves a `land` row the next load reads back as a parcel the
+    /// region no longer holds. The pin's own list is unbounded
+    /// (`LandManagementModule.cs` 876-895), so this is Ferroan's bound and not a
+    /// reproduction of one.
+    fn queue_land_removals(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        let incoming: Vec<Uuid> = ids.into_iter().collect();
+        // A store already pending for a parcel this mutation removes was queued
+        // **before** the removal, and `flush_pending_land` drains one store per
+        // message while gluing the whole removal list to the first, so the list's
+        // later siblings would reach the writer *after* the message that deletes
+        // them: a divide behind a full channel leaves `[parent, cut]`, a join of
+        // the cut then queues `removals = [cut]`, and the second message would
+        // write the cut's `land` row back after the first removed it (Q224).
+        //
+        // Dropping the superseded store leaves the same net state the pin's own
+        // sequence does — `Subdivide` stores the cut at 1316 and
+        // `performFinalLandJoin` removes it at 916. The pairing is across
+        // messages and not the order inside one: `write_land` runs a message's
+        // removals before its store, which no later message reaches back into.
+        // A parcel would have to be stored *after* its own removal to need the
+        // store kept, and neither mutation re-adds a parcel it removed.
+        self.land_queue
+            .pending
+            .retain(|land| !incoming.contains(&land.parcel.id));
+        self.requeue_removals(incoming);
         self.flush_pending_land();
     }
 
-    /// Try the pending default-parcel write. A full channel keeps it for the
-    /// next flush — the heartbeat and `ForcedBackup` both flush, the latest
-    /// edit has already replaced anything older, the row upsert being
-    /// idempotent, and `ForcedBackup` hands back whatever is still pending in
-    /// its answer (Q648) so the region's blocking sends deliver it before the
-    /// finish message. A closed channel drops it once with a warning: no writer
-    /// is left to take it, and C#'s synchronous store has no window like this
-    /// one (docs/found/Q648.md records the difference).
-    fn flush_pending_land(&mut self) {
-        let Some(land) = self.land_queue.pending.take() else {
+    /// Append removals to the pending list, keeping as many as
+    /// [`crate::persist::MAX_LAND_REMOVALS`] admits and letting
+    /// [`crate::persist::land_removals_accepted`] report the excess. The
+    /// writer's full channel hands its own list back here, so both doors share
+    /// the one bound.
+    fn requeue_removals(&mut self, incoming: Vec<Uuid>) {
+        if incoming.is_empty() {
             return;
-        };
-        match self.backup_tx.try_send(crate::persist::QueuedBackup {
-            batch: crate::persist::BackupBatch::default(),
-            land: Some(land),
-            done: None,
-            finish: false,
-        }) {
-            Ok(()) => {}
-            Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
-                self.land_queue.pending = queued.land;
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
-                if !self.land_queue.dropped_warned {
-                    self.land_queue.dropped_warned = true;
-                    log::warn!(
-                        "ferroan-scene: dropped the pending land write for parcel {}: the backup writer is gone",
-                        queued
-                            .land
-                            .as_ref()
-                            .map_or(Uuid::nil(), |land| land.parcel.id)
-                    );
+        }
+        let accepted =
+            crate::persist::land_removals_accepted(self.land_queue.removals.len(), incoming.len());
+        self.land_queue
+            .removals
+            .extend(incoming.into_iter().take(accepted));
+    }
+
+    /// Try the pending land writes. A full channel keeps them for the next
+    /// flush — the heartbeat and `ForcedBackup` both flush, and `ForcedBackup`
+    /// hands back whatever is still pending in its answer (Q648, removals
+    /// included, and the whole store list since Q224) so the region's blocking
+    /// sends deliver them before the finish message. A closed channel drops them
+    /// once with a warning: no writer is left to take them, and C#'s synchronous
+    /// store and removal have no window like this one (docs/found/Q648.md
+    /// records the difference).
+    ///
+    /// **One message per store, front first** (Q224). Q648's one slot could hold
+    /// a single store, so behind a full channel the second of a divide's two
+    /// replaced the first and the parent's row never reached the database. A list
+    /// drained a store at a time keeps both, in the order the pin fires them
+    /// (1313 then 1316), and the removals ride the first message as they always
+    /// have — the frame queues a mutation's removals and its stores through
+    /// separate flushes, so the pairing `write_land`'s doc rules out cannot
+    /// arise. The loop is bounded by the list, which never grows while it runs,
+    /// and a store the channel refuses goes back to the **front**, not the back:
+    /// the order the pin gives is the order the writer must run them in.
+    fn flush_pending_land(&mut self) {
+        if self.land_queue.pending.is_empty() && self.land_queue.removals.is_empty() {
+            return;
+        }
+        loop {
+            let land = if self.land_queue.pending.is_empty() {
+                None
+            } else {
+                Some(self.land_queue.pending.remove(0))
+            };
+            let removals = std::mem::take(&mut self.land_queue.removals);
+            match self.backup_tx.try_send(crate::persist::QueuedBackup {
+                batch: crate::persist::BackupBatch::default(),
+                land,
+                removals,
+                done: None,
+                finish: false,
+            }) {
+                Ok(()) => {
+                    if self.land_queue.pending.is_empty() && self.land_queue.removals.is_empty() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
+                    let crate::persist::QueuedBackup { land, removals, .. } = queued;
+                    if let Some(land) = land {
+                        self.land_queue.pending.insert(0, land);
+                    }
+                    self.requeue_removals(removals);
+                    return;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
+                    let crate::persist::QueuedBackup { land, removals, .. } = queued;
+                    let stores = self.land_queue.pending.len() + usize::from(land.is_some());
+                    let removals = removals.len();
+                    if !self.land_queue.dropped_warned {
+                        self.land_queue.dropped_warned = true;
+                        log::warn!(
+                            "ferroan-scene: dropped {stores} pending land write(s) and {removals} removal(s): the backup writer is gone"
+                        );
+                    }
+                    // The writer is gone, so nothing left on the list can ever
+                    // reach it: clear the list rather than hand it to a
+                    // `ForcedBackup` answer that would only fail to send it.
+                    self.land_queue.pending.clear();
+                    return;
                 }
             }
         }
     }
 
-    /// The default parcel's store write for one stored edit, when the edit
-    /// landed on the parcel D39's ordinary path covers. The payload is the
-    /// stored parcel as the map now holds it plus the `Bitmap` bytes its land
-    /// row arrived with (Q648); `None` for another parcel, which waits on
-    /// P2.0e4.w1.
-    fn default_parcel_store_write(
+    /// One parcel's store write for a stored edit (Q648, opened to every parcel
+    /// by Q224). The payload is the stored parcel as the map now holds it plus
+    /// its `Bitmap` bytes: the ones its land row arrived with, or for a parcel
+    /// `fill_unclaimed` generated the encoding of the cells it owns. `None` when
+    /// the map holds no parcel at that local id.
+    ///
+    /// Q648 gated this on D39's ordinary path, which writes the default
+    /// whole-region parcel only. The pin has no such gate: `Scene.cs` 953 wires
+    /// `OnLandObjectAdded` to `simDataService.StoreLandObject` for every parcel
+    /// the land module adds or updates, and `StoreLandObject`
+    /// (`SQLiteSimulationData.cs` 1073-1125) finds its row by `GlobalID` and
+    /// upserts it whatever the parcel is. P2.0e4.w1 removes the gate.
+    fn stored_land_write(
         map: &crate::parcels::ParcelMap,
         local_id: i32,
     ) -> Option<crate::persist::StoredLand> {
-        if map.default_local_id() != Some(local_id) {
-            return None;
-        }
         let parcel = map.by_local_id(local_id)?.clone();
+        // The row's bytes when a row arrived, and the encoding of the parcel's
+        // own cells when none did — the generated remainder has no row, and a
+        // `None` payload would go out as the writer's 512-byte whole-region
+        // `0xFF` claim over cells its neighbours own, which the next load's
+        // `ParcelMap::insert` answers by dropping one of the two rows.
+        let bitmap = map
+            .stored_bitmap(local_id)
+            .map_or_else(|| map.cells_bitmap(local_id), <[u8]>::to_vec);
         Some(crate::persist::StoredLand {
             parcel,
-            bitmap: map.stored_bitmap(local_id).map(<[u8]>::to_vec),
+            bitmap: Some(bitmap),
         })
     }
 
@@ -33817,16 +34081,24 @@ impl Scene {
 
     /// Stands up a presence seated on a part that is leaving the world, as
     /// the pin's `DeleteGroupFromScene` forcibly stands every avatar sitting
-    /// on the group (`SceneObjectGroup.cs` 3014-3032). The stand pose
-    /// (`StandUp` 3334-3430) is Q199, as [`Self::clear_seat`]'s doc says:
-    /// this drops the seat reference and the body's sit flags and leaves the
-    /// avatar at its current world position. The pin's `StandUp` ends its
+    /// on the group (`SceneObjectGroup.cs` 3014-3032).
+    ///
+    /// This route does not pose, and cannot: its callers stand the viewer's
+    /// sitters *after* `remove_group` took the parts out of the store, so
+    /// [`Self::stand_pose_for`] answers `None` for the part the seat names and
+    /// the avatar stays at its current world position. The pin stands from
+    /// inside its own deletion loop, with the parts still live, and so poses
+    /// there — the NPC sitters above the same call reach the pose because they
+    /// stand before the group leaves. `docs/found/Q199b.md` records the gap and
+    /// what moving the stand ahead of `remove_group` would cost.
+    ///
+    /// The pin's `StandUp` ends its
     /// sat-on-object branch with `SendAvatarDataToAllAgents()`
     /// (`ScenePresence.cs` 3426), so the corrected full block — the parent
     /// released, the world position — goes to every open viewer here too;
     /// without it the other viewers keep the seated block, whose parent
     /// names the part that just left. The `Changed.LINK` (3424) and the
-    /// parcel-count taint (3427) on that path stay Q199.
+    /// parcel-count taint (3427) on that path stay deferred.
     ///
     /// `part` is the part [`Self::sitters_of_group`] reported the presence as
     /// seated on, and the seat is released only while it still names that part,
@@ -34234,6 +34506,7 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
     mod frame_names_replay;
@@ -34270,6 +34543,8 @@ mod tests {
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
+    mod name_requests_async_cap_replay;
+    mod name_requests_scene_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod notecard_sync_oracle_replay;
@@ -34304,6 +34579,7 @@ mod tests {
     mod simulator_data_replay;
     mod simulator_replay;
     mod speed_replay;
+    mod stand_pose_replay;
     mod status_replay;
     mod stored_arrival;
     mod teleports;
@@ -34387,6 +34663,7 @@ mod tests {
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         Scene {
@@ -34541,6 +34818,14 @@ mod tests {
             notecard_cache: NotecardCache::new(),
             scene_reply_slot: None,
             pending_sync_reply: None,
+            pending_name_reply: None,
+            account_names: None,
+            account_tx,
+            _account_hold: Some(account_rx),
+            name_places: Arc::new(AtomicUsize::new(0)),
+            name_waiters: Arc::new(AtomicUsize::new(0)),
+            name_entered: Arc::new(AtomicUsize::new(0)),
+            name_queue: std::collections::VecDeque::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -42396,9 +42681,10 @@ mod tests {
     /// Q198a review round: a teleport stands an object sitter up through the
     /// helper, as the pin's `TeleportWithMomentum` does (`StandUp(false)`,
     /// `ScenePresence.cs` 1877-1878): the seat reference and the claim leave
-    /// with the stand-up, and the corrected block — parent 0, the position the
-    /// sitter stood up at — reaches every open viewer before the landing
-    /// position, as the pin's `StandUp` broadcast (3426) does. A bare
+    /// with the stand-up, and the corrected block — parent 0, the pose the
+    /// pin's `StandUp` answers for that seat (3358-3414, which Q199b gives this
+    /// route) — reaches every open viewer before the landing position, as the
+    /// pin's `StandUp` broadcast (3426) does. A bare
     /// `Body::stand_up` would clear only the body's flags and leave `full_of`
     /// the dead parent and the group-relative offset while the claim still
     /// bound the part.
@@ -42454,9 +42740,15 @@ mod tests {
         assert_eq!(packets.len(), 2, "the sit answers and seats");
         assert!(scene.sit_claims.contains_key(&seat_uuid));
 
-        // The teleport: the sitter stands up first, at the seat's world
-        // position, and the landing follows.
-        let stood_at = scene.presences[&agent].pose.position;
+        // The teleport: the sitter stands up first, where the pin's `StandUp`
+        // puts it for the seat it holds, and the landing follows. Q199b: the
+        // pose is gathered before the stand drops the seat record, which is
+        // the order the pose needs, so a figure read after the stand is the
+        // sit's and not the stand's.
+        let stood_at = scene
+            .stand_pose_for(agent)
+            .expect("the seat gathers a pose before the teleport stands")
+            .position;
         let (reply, stored) = pending();
         assert!(answer(
             Request::Teleport {
@@ -42937,8 +43229,8 @@ mod tests {
     /// (`ScenePresence.cs` 3601-3602, `else if (SitGround) StandUp()`): the
     /// `CONTROL_SIT_ON_GROUND`
     /// state (`motion.rs` 675-682) is released by `clear_seat` and the object
-    /// seat takes over. The stand pose itself is Q199; this pins that the
-    /// ground state does not survive the request.
+    /// seat takes over. The stand `clear_seat` runs poses where the pin's does
+    /// (Q199b); this pins that the ground state does not survive the request.
     #[test]
     fn a_ground_sitter_requesting_an_object_seat_stands_first() {
         let seat_uuid = Uuid::from_u128(0x7198_000a);
@@ -54287,13 +54579,22 @@ mod tests {
         );
     }
 
-    /// `StandUp`'s other lift arm (3410–3411): an appearance with no height
-    /// adds the fixed 0.9 instead of half a height plus 0.1, and the part's
-    /// world rotation is the identity here, so `stand_yaw` leaves it alone and
-    /// the offset is used as written. The two arms differ by 0.125 on this
-    /// seat — 0.9 against 1.025 for the 1.85 the other test's NPC carries —
+    /// `StandUp`'s other lift arm (3410–3411): an appearance height 3408's
+    /// `> 0` refuses adds the fixed 0.9 instead of half a height plus 0.1, and
+    /// the part's world rotation is the identity here, so `stand_yaw` leaves it
+    /// alone and the offset is used as written. The two arms differ by 0.125 on
+    /// this seat — 0.9 against 1.025 for the 1.85 the other test's NPC carries —
     /// which is four orders of magnitude past `close3`'s 1e-5, so the arm is
     /// told apart and not merely taken.
+    ///
+    /// The height is NaN and not zero, and Q199b moved it: 5540–5542 substitutes
+    /// 1.9 for a zero stored `Appearance.AvatarHeight` in `AddToPhysicalScene`,
+    /// which the arrival runs unconditionally (1620–1633), so a zero no longer
+    /// reaches 3408 as one and the gather takes that substitution through
+    /// `sit::arrival_avatar_height`. What the pin's own chain can carry into
+    /// 3411 is a height the comparison refuses and no substitution touches —
+    /// NaN, whose `> 0` is false as a negative's is — and that is what this test
+    /// feeds. The zero's own figure is the test below.
     #[test]
     fn a_stand_on_a_seat_with_no_appearance_height_lifts_by_the_fixed_amount() {
         let mut scene = bare_scene();
@@ -54303,7 +54604,7 @@ mod tests {
             "Npc",
             [100.5, 100.0, 21.0],
         );
-        input.appearance.height = 0.0;
+        input.appearance.height = f32::NAN;
         let part = sit_part(
             &mut scene,
             0x6290_00B8,
@@ -54325,6 +54626,59 @@ mod tests {
             "the standing pose",
             avatar.pose.position,
             [100.3, 99.8, 20.95],
+        );
+    }
+
+    /// Q199b's half of 5540–5542, on the arm that reads it: the pin substitutes
+    /// 1.9 for a zero stored `Appearance.AvatarHeight` in `AddToPhysicalScene`
+    /// before the actor is made, and the arrival runs that unconditionally
+    /// (1620–1633), so a zero never reaches 3408 as one. Ferroan's stand-in
+    /// carries no actor to take the substitution for it, so the gather takes it
+    /// through `sit::arrival_avatar_height` — the rule the sit's box reads
+    /// through `seated_avatar_height`, and D210's words are that the guard covers
+    /// the consumers of that height and not one of them. The stand's
+    /// appearance-height arm was the consumer left off, and it read one avatar's
+    /// height two ways against the sit: 1.05 at the sit and 0.9 at the stand.
+    ///
+    /// This seat carries a stand offset, so 3409's arm is the one that reads the
+    /// height: half of the substituted 1.9 plus 0.1 is 1.05, and the pose is
+    /// `<100.3, 99.8, 21.1>` against the `<100.3, 99.8, 20.95>` a raw zero
+    /// answers — 0.15 m, four orders past `close3`'s 1e-5. The zero is reachable
+    /// from outside: `appearance_from_json` decodes a CreateAgent or AgentData
+    /// body's `height` through `json_f32` (`crates/ferroan-region/src/
+    /// simulation_client.rs`), which answers 0.0 for a body that omits the key,
+    /// and D208's `empty_appearance()` answers it for the bot create's fallback.
+    #[test]
+    fn a_stand_on_a_seat_with_a_zero_appearance_height_lifts_by_the_substituted_default() {
+        let mut scene = bare_scene();
+        let mut input = npc_input(
+            Some(Uuid::from_u128(62928)),
+            "Sitter",
+            "Npc",
+            [100.5, 100.0, 21.0],
+        );
+        input.appearance.height = 0.0;
+        let part = sit_part(
+            &mut scene,
+            0x6290_00B9,
+            119,
+            [100.0, 100.0, 20.0],
+            &Seat {
+                stand_offset: [0.3, -0.2, 0.05],
+                ..Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0)
+            },
+        );
+        let npc = create_npc(&mut scene, input).expect("the npc");
+        assert!(npc_sit(&mut scene, npc, part));
+
+        assert!(npc_stand(&mut scene, npc));
+
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [100.3, 99.8, 21.1],
         );
     }
 
@@ -57200,6 +57554,7 @@ mod tests {
         let added = Uuid::from_u128(10);
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Estate Managers list is full".to_owned()),
+            access: None,
             managers: Some(crate::estate::EstateManagersReply {
                 invoice,
                 managers: vec![manager, added],
@@ -57270,6 +57625,7 @@ mod tests {
         // answer is read by variant, the way `packet_kinds` reads it.
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
+            access: None,
             managers: None,
             bans: None,
         };
@@ -58309,6 +58665,7 @@ mod tests {
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         Scene {
@@ -58470,6 +58827,14 @@ mod tests {
             notecard_cache: NotecardCache::new(),
             scene_reply_slot: None,
             pending_sync_reply: None,
+            pending_name_reply: None,
+            account_names: None,
+            account_tx,
+            _account_hold: Some(account_rx),
+            name_places: Arc::new(AtomicUsize::new(0)),
+            name_waiters: Arc::new(AtomicUsize::new(0)),
+            name_entered: Arc::new(AtomicUsize::new(0)),
+            name_queue: std::collections::VecDeque::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -61059,6 +61424,31 @@ mod tests {
         }
     }
 
+    /// The west half of a 256 m region as the store holds it: 64 cells a side,
+    /// eight bytes a row, Y outer and X inner with the low bit of each byte
+    /// first — the layout `ConvertLandBitmapToBytes` (LandObject.cs 1621)
+    /// writes — so bytes 0-3 of every row are the west half's and bytes 4-7 the
+    /// east half's.
+    fn west_half() -> Vec<u8> {
+        (0..512)
+            .map(|i| if i % 8 < 4 { 0xff } else { 0x00 })
+            .collect()
+    }
+
+    /// The east half, the west half's complement.
+    fn east_half() -> Vec<u8> {
+        (0..512)
+            .map(|i| if i % 8 < 4 { 0x00 } else { 0xff })
+            .collect()
+    }
+
+    /// Every cell claimed. This is also what `store_land_object` writes when a
+    /// payload carries no bytes, which is why a test that means to tell the two
+    /// apart seeds the parcel it starts from.
+    fn whole_region() -> Vec<u8> {
+        vec![0xff; 512]
+    }
+
     /// One parcel covering the 256 m region, owned by `owner`, whose estate is
     /// that same agent. Q649's frame tests start from it.
     fn divide_cover(owner: Uuid) -> Arc<crate::parcels::ParcelMap> {
@@ -61215,6 +61605,426 @@ mod tests {
         // A cell inside the cut did not: its west neighbour is the same parcel.
         let inside = 16 * 64 + 16;
         assert_eq!(after[inside / 1024].1[inside % 1024], 3);
+    }
+
+    /// Q224: the divide stores both parcels it changes, in the pin's order.
+    /// `Subdivide` runs `UpdateLandObject` for the parent whose area shrank
+    /// (LandManagementModule.cs 1313) and then `AddLandObject(newLand)` for the
+    /// cut (1316), and each fires an event `Scene.cs` 953 wires to
+    /// `StoreLandObject` — `UpdateLandObject` reaching `TriggerLandObjectAdded`
+    /// (`EventManager.cs` 2015) as the join's master does. The two stores leave
+    /// as two messages, parent first, which is what the pin's own order is; a
+    /// single message could not carry them, because `write_land` takes one
+    /// store and a list of removals, so two stores never share a message.
+    ///
+    /// Each payload carries that parcel's own cells. `SetLandBitmap` at 1284
+    /// builds the cut's array over the selection and at 1295 takes the selection
+    /// out of the parent's, and each ends in `ForceUpdateLandInfo`, which writes
+    /// `ConvertLandBitmapToBytes` into `LandData.Bitmap` — so 1313 and 1316
+    /// store the two halves, not the bytes the parent arrived with and not the
+    /// writer's whole-region fallback for a parcel that has no row.
+    #[tokio::test]
+    async fn a_parcel_divide_stores_the_parent_then_the_cut() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the refusal test below does.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        // Q224: the cover arrives claiming the whole region. Seeding the bytes
+        // it arrived with is what makes the two assertions below mean anything:
+        // a payload that carried the load's bytes, or none at all and so the
+        // writer's whole-region fallback, would read as `0xff` throughout.
+        let cover = divide_cover(owner);
+        let mut arrived = cover.by_local_id(1).expect("the cover").clone();
+        arrived.stored_bitmap = Some(Arc::from(whole_region()));
+        let parcels = Arc::new(cover.replaced(1, arrived).expect("the seeded cover"));
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        // Two halves of one 256 m region: the parent's stored area is the
+        // shrunken one, not the whole region it arrived as.
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            ((parent.id, parent.area), (created.id, created.area))
+        };
+        assert_ne!(parent.0, created.0, "UUID.Random (1275)");
+
+        // 1313 first: the parent's shrunken row, before the cut's.
+        let first = take_queued(&mut scene).expect("the divide stores the parent");
+        assert!(first.removals.is_empty(), "a divide removes no parcel");
+        let land = first.land.expect("the parent is stored");
+        assert_eq!(land.parcel.id, parent.0, "the first store names the parent");
+        assert_eq!(
+            land.parcel.area, parent.1,
+            "and the area the map now holds, not the whole region"
+        );
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some(east_half().as_slice()),
+            "Q224: 1295 takes the selection out of the parent's bitmap and \
+             ForceUpdateLandInfo re-encodes it into LandData.Bitmap before \
+             1313 stores the row"
+        );
+
+        // 1316 second: the cut.
+        let second = take_queued(&mut scene).expect("the divide stores the cut");
+        assert!(second.removals.is_empty());
+        let land = second.land.expect("the cut is an add event and is stored");
+        assert_eq!(land.parcel.id, created.0, "the second store names the cut");
+        assert_eq!(land.parcel.area, created.1);
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some(west_half().as_slice()),
+            "Q224: 1284 builds the cut's bitmap over the selection alone, so \
+             the row carries the cut's cells and not the whole region"
+        );
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "two parcels stored by Subdivide, two messages, and nothing else"
+        );
+    }
+
+    /// Q224, the same divide under a **full** writer channel. Both stores are
+    /// handed back, and the frame's pending list holds **both** of them in the
+    /// order the pin fires them, so the next flush delivers the parent's shrunken
+    /// row and then the cut's — two messages, 1313 before 1316 — and neither is
+    /// dropped.
+    ///
+    /// This is the window Q648's one slot could not carry, and the reason the
+    /// list exists (D-Q224). The slot kept the latest store and dropped the
+    /// first, so the parent's `land` row went on holding the whole-region claim
+    /// it arrived with while the cut's row was written with the selection's
+    /// cells: the two overlap, and the next load's `ParcelMap::insert` keeps the
+    /// first and drops the second with `ignoring overlapping parcel`, so the
+    /// region comes back either undivided or as the cut alone. The coalescing
+    /// that rule was right about holds for two edits of **one** parcel, where the
+    /// newer row already carries the older edit's fields; a divide's two parcels
+    /// are not one parcel, and `queue_land_write` appending and
+    /// `flush_pending_land` draining front first is what carries both.
+    ///
+    /// What the test pins is the mechanism, so a divide that ever queues a third
+    /// parcel, one that reverses the order, a flush that drops a store behind a
+    /// full channel rather than keeping it, or a return to one slot reddens here.
+    #[tokio::test]
+    async fn a_full_channel_keeps_a_divide_s_both_stores_in_the_pin_s_order() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the test above does.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        // The four-slot channel is full before the divide runs, so both of its
+        // stores are handed back rather than delivered.
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            (parent.id, created.id)
+        };
+        // Nothing reached the channel: the divide queued two stores and both
+        // were refused by a full one. The receiver is reached through the scene
+        // at each use rather than held in a binding, so the flush below can take
+        // `&mut scene`. Draining the four here is what makes the next assertion
+        // read: each is a filler and not a store, and the fifth receive finds an
+        // empty channel, so neither of the divide's got in.
+        for _ in 0..4 {
+            let held = scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .expect("the fillers are still there");
+            assert!(held.land.is_none(), "no store sneaked past a full channel");
+        }
+        assert!(
+            scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .is_err(),
+            "the channel held its four fillers and nothing else"
+        );
+        assert!(
+            scene.land_queue.removals.is_empty(),
+            "a divide removes no parcel, full channel or not"
+        );
+
+        // The list holds both stores, the parent's first, each carrying its own
+        // re-encoded cells. A return to one slot reddens the length.
+        let held = scene.land_queue.pending.clone();
+        assert_eq!(
+            held.len(),
+            2,
+            "the full channel kept both of the divide's stores, not the latest alone"
+        );
+        assert_eq!(held[0].parcel.id, parent, "1313 before 1316");
+        assert_eq!(held[1].parcel.id, created, "and the cut second");
+        assert_eq!(
+            held[0].bitmap.as_deref(),
+            Some(east_half().as_slice()),
+            "the parent's own cells, re-encoded at 1295 — the shrunken row the \
+             one slot used to drop"
+        );
+        assert_eq!(
+            held[1].bitmap.as_deref(),
+            Some(west_half().as_slice()),
+            "Q224: and the cut's own cells, re-encoded at 1284 rather than the \
+             whole-region fallback a `None` payload would have taken"
+        );
+
+        // The channel is drained, so the flush delivers both, parent first.
+        scene.flush_pending_land();
+        let first = take_queued(&mut scene).expect("the flush delivers the parent");
+        assert!(first.removals.is_empty(), "a divide removes no parcel");
+        assert_eq!(first.land.expect("the parent is stored").parcel.id, parent);
+        let second = take_queued(&mut scene).expect("and then the cut");
+        assert!(second.removals.is_empty());
+        assert_eq!(second.land.expect("the cut is stored").parcel.id, created);
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "two stores, two messages, and nothing else"
+        );
+        assert!(scene.land_queue.pending.is_empty());
+    }
+
+    /// Q224: a removal a later mutation queues must not be written over by a
+    /// store an earlier mutation left pending. `flush_pending_land` drains one
+    /// store per message and glues the whole removal list to the first, so a
+    /// divide behind a full channel leaves both of its stores on the list and a
+    /// join of the two halves then queues the removal of whichever the map kept
+    /// as the slave: the first message runs the surviving store and the removal,
+    /// and the second — the store of the parcel that was removed — would write
+    /// its `land` row back after the message that deleted it. That is the stale
+    /// row `region.land-removals`'s own file and `write_land`'s doc both say the
+    /// queue cannot produce, and the next load's `ParcelMap::insert` answers two
+    /// overlapping rows by keeping the first and dropping the second.
+    ///
+    /// The witness is the drained sequence rather than any one message, because
+    /// the property is an order: every id the join removes reaches a message's
+    /// removals and appears in no message's store.
+    #[tokio::test]
+    async fn a_full_channel_does_not_rewrite_a_parcel_a_later_join_removed() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the tests above do.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        // The four-slot channel is full before the divide runs, so nothing below
+        // reaches the writer until the fillers are drained.
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        // The join takes both halves back into one parcel. Which of the two is
+        // the master 917 stores and which the slave 916 removes is the map's own
+        // answer — a tie on area keeps the first sample, and after a divide that
+        // is the cut — so the test reads the removal off the queue rather than
+        // assuming it, and the divide's two stores are both on the list behind a
+        // full channel either way.
+        apply(
+            Inbound::ParcelJoin {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 256,
+                north: 256,
+            },
+            &mut scene,
+        );
+        let removed: Vec<Uuid> = scene.land_queue.removals.clone();
+        assert!(
+            !removed.is_empty(),
+            "the join removes the slave it does not keep, so the sequence is the              one under test"
+        );
+        assert!(
+            !scene
+                .land_queue
+                .pending
+                .iter()
+                .any(|land| removed.contains(&land.parcel.id)),
+            "and no store for a removed parcel is left pending behind the removal \
+             it supersedes"
+        );
+        for _ in 0..4 {
+            let filler = scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .expect("the fillers are still there");
+            assert!(filler.land.is_none() && filler.removals.is_empty());
+        }
+        scene.flush_pending_land();
+
+        let mut held: Vec<(Option<Uuid>, Vec<Uuid>)> = Vec::new();
+        while let Ok(message) = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver")
+            .try_recv()
+        {
+            held.push((
+                message.land.map(|land| land.parcel.id),
+                message.removals.clone(),
+            ));
+        }
+
+        let drained: Vec<Uuid> = held
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        for id in &removed {
+            assert!(
+                drained.contains(id),
+                "the removal {} reached the writer across {} drained message(s)",
+                id,
+                held.len()
+            );
+            assert!(
+                !held.iter().any(|(land, _)| *land == Some(*id)),
+                "and no message writes parcel {}'s row after the one that removed \
+                 it, across {} drained message(s)",
+                id,
+                held.len()
+            );
+        }
+    }
+
+    /// Q224's store bound at the door the frame actually uses. A full writer
+    /// channel keeps every store the bound admits and refuses the next through
+    /// `region.land-stores` rather than growing the list: the pin holds no queue
+    /// here at all — its `StoreLandObject` is a synchronous call on the edit's
+    /// own thread (`Scene.cs` 953) — so the bound is Ferroan's, and
+    /// `the_store_queue_keeps_what_fits_and_refuses_the_rest` holds the
+    /// arithmetic this drives.
+    ///
+    /// The readout is held as well as the count, because a refusal that kept the
+    /// store and a refusal that kept no count are the two ways this bound can be
+    /// wrong while still looking bounded, and the log ring has no reader.
+    #[tokio::test]
+    async fn the_store_list_refuses_past_its_bound_and_keeps_what_fits() {
+        let parcels = loaded_region_parcels().await;
+        // After the await, not before: a `MutexGuard` held across an await point
+        // is `clippy::await_holding_lock`, and the lock's work is to serialise
+        // the counter delta below against the other readout tests.
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        let seed = crate::persist::StoredLand {
+            parcel: scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(1)
+                .expect("the cover's default parcel")
+                .clone(),
+            bitmap: None,
+        };
+        let before = crate::parcels::limit_hits("region.land-stores", "refuse");
+
+        for _ in 0..crate::persist::MAX_PENDING_LAND_STORES {
+            scene.queue_land_write(seed.clone());
+        }
+        assert_eq!(
+            scene.land_queue.pending.len(),
+            crate::persist::MAX_PENDING_LAND_STORES as usize,
+            "the full channel kept every store the bound admits"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.land-stores", "refuse"),
+            before,
+            "an admitted store reports nothing"
+        );
+
+        scene.queue_land_write(seed);
+        assert_eq!(
+            scene.land_queue.pending.len(),
+            crate::persist::MAX_PENDING_LAND_STORES as usize,
+            "the store past the bound is refused, not kept"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.land-stores", "refuse"),
+            before + 1,
+            "and the refusal is reported once; the depth it reported is not readable from here"
+        );
     }
 
     /// Q649: a selection the pin refuses stores nothing and sends nothing, and
@@ -63142,6 +63952,32 @@ mod tests {
             .ok()
     }
 
+    /// How many bits a `Bitmap` column's bytes set. Popcount does not depend on
+    /// the byte order, so a test that counts against it witnesses *how many*
+    /// cells a payload claims without restating the encoder that laid them out.
+    fn set_bits(bitmap: &[u8]) -> usize {
+        bitmap.iter().map(|byte| byte.count_ones() as usize).sum()
+    }
+
+    /// A store write for a parcel `fill_unclaimed` generated claims exactly the
+    /// cells the map gives it and not the writer's whole-region fallback: the
+    /// payload's set bits equal `area / 16`, and `fill_unclaimed` derives that
+    /// area from the same count of unclaimed cells it then hands this local id.
+    /// Under the fallback the payload would be `None`, and under an encoding of
+    /// another parcel's cells the two counts would differ.
+    fn a_generated_parcel_stores_only_its_own_cells(land: &crate::persist::StoredLand) {
+        let bitmap = land
+            .bitmap
+            .as_deref()
+            .expect("the generated parcel's own cells encode, not the writer's fallback");
+        assert_eq!(
+            set_bits(bitmap),
+            (land.parcel.area / 16) as usize,
+            "parcel {} claims its own cells and no neighbour's",
+            land.parcel.id
+        );
+    }
+
     /// Q648: a stored edit of the default parcel queues the store write the
     /// pin's `UpdateLandObject` reaches through `TriggerLandObjectUpdated`
     /// (LandObject.cs 719, LandManagementModule.cs 274, EventManager.cs
@@ -63240,11 +64076,16 @@ mod tests {
         assert!(take_queued(&mut scene).is_none());
     }
 
-    /// D39's ordinary path writes the default parcel only, so an edit that
-    /// landed on another parcel — here the generated remainder at local id 3,
-    /// which P2.0e4.w1 owns — stores in memory and queues nothing.
+    /// Q224 removed D39's gate: the pin wires `OnLandObjectAdded` to
+    /// `StoreLandObject` for every parcel (`Scene.cs` 953) and
+    /// `SQLiteSimulationData.StoreLandObject` (1073-1125) upserts the row its
+    /// `GlobalID` names whatever the parcel is, so an edit that landed on another
+    /// parcel — here the generated remainder at local id 3 — stores in memory
+    /// *and* queues the write. Q648 asserted the opposite and named this row.
+    /// The payload is the encoding of the remainder's own cells rather than
+    /// `None`, which the clean-time test below holds against the parcel's area.
     #[tokio::test]
-    async fn an_edit_of_a_non_default_parcel_queues_nothing() {
+    async fn an_edit_of_a_non_default_parcel_is_stored_too() {
         let parcels = loaded_region_parcels().await;
         let mut scene = scene_with(&parcels);
         let owner = default_parcel_owner();
@@ -63282,6 +64123,74 @@ mod tests {
         assert_eq!(
             stored.name, "Generated edit",
             "the in-memory edit stores as Q647 does"
+        );
+        let queued = take_queued(&mut scene).expect("the non-default edit queues its write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, stored.id, "the parcel the edit landed on");
+        assert_eq!(land.parcel.local_id, generated);
+        assert_eq!(land.parcel.name, "Generated edit");
+        a_generated_parcel_stores_only_its_own_cells(&land);
+        assert!(
+            queued.removals.is_empty(),
+            "an edit removes no parcel: one store, no removal"
+        );
+    }
+
+    /// The same gate on the other door. Q648 gated both edit paths on D39 and
+    /// Q224 opened both, but only the properties path had a non-default case
+    /// above: `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390)
+    /// reaches `StoreLandObject` through the same `UpdateLandObject` event, so
+    /// the clean time of the generated remainder queues a write of its own.
+    ///
+    /// The queued payload carries the encoding of the cells the generated
+    /// remainder owns and not `None`. `fill_unclaimed` gave it no `land` row, and
+    /// a `None` payload goes out as the writer's 512-byte whole-region `0xFF`
+    /// claim — the bytes Q74's initial write uses for the default parcel, which
+    /// owns the whole region — over the cells West and East own here, and the
+    /// next load's `ParcelMap::insert` answers two overlapping rows by keeping
+    /// the first and dropping the second. The assertion counts the payload's set
+    /// bits against the parcel's own area: `fill_unclaimed` sets
+    /// `area = 16 * unclaimed` and then gives every unclaimed cell that id, so
+    /// the two agree only when the bytes claim exactly its cells, and popcount
+    /// is order-independent, so the check does not restate the encoder.
+    #[tokio::test]
+    async fn a_clean_time_edit_of_a_non_default_parcel_is_stored_too() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let generated = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        assert_ne!(generated, 1, "the fixture's default is West");
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: owner,
+                local_id: generated,
+                seconds: 7331,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(generated)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.other_clean_time, 7331,
+            "the in-memory edit stores as Q647 does"
+        );
+        let queued = take_queued(&mut scene).expect("the non-default clean time queues its write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, stored.id, "the parcel the edit landed on");
+        assert_eq!(land.parcel.local_id, generated);
+        assert_eq!(land.parcel.other_clean_time, 7331);
+        assert_eq!(land.parcel.name, stored.name, "the rest of the row");
+        a_generated_parcel_stores_only_its_own_cells(&land);
+        assert!(
+            queued.removals.is_empty(),
+            "a clean time removes no parcel: one store, no removal"
         );
         assert!(take_queued(&mut scene).is_none());
     }
@@ -63331,6 +64240,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -63346,7 +64256,7 @@ mod tests {
             &mut scene,
         );
         assert!(
-            scene.land_queue.pending.is_some(),
+            !scene.land_queue.pending.is_empty(),
             "the full channel kept the write pending"
         );
         let rx = scene
@@ -63364,14 +64274,16 @@ mod tests {
             queued.land.expect("the land write").parcel.other_clean_time,
             77
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(take_queued(&mut scene).is_none());
     }
 
     /// The shutdown answer carries a write the full channel kept pending
     /// (Q648): the region's blocking sends then put it on the channel before
     /// the finish message — the writer exits on finish and never sees the
-    /// frame's pending slot.
+    /// frame's pending list. The answer carries the whole list rather than Q648's
+    /// one write, so a divide's two stores both reach the store on this path
+    /// (Q224, D-Q224); the one store this test queues is what the list holds.
     #[tokio::test]
     async fn the_shutdown_answer_carries_a_pending_land_write() {
         let parcels = loaded_region_parcels().await;
@@ -63382,6 +64294,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -63397,7 +64310,7 @@ mod tests {
             &mut scene,
         );
         assert!(
-            scene.land_queue.pending.is_some(),
+            !scene.land_queue.pending.is_empty(),
             "the full channel kept the write pending"
         );
 
@@ -63418,13 +64331,14 @@ mod tests {
         assert_eq!(
             answer
                 .land
+                .first()
                 .expect("the answer carries the pending write")
                 .parcel
                 .other_clean_time,
             66
         );
         assert!(
-            scene.land_queue.pending.is_none(),
+            scene.land_queue.pending.is_empty(),
             "the answer took the pending write"
         );
         assert!(
@@ -63441,6 +64355,90 @@ mod tests {
             rx.try_recv().expect("the four fillers leave");
         }
         assert!(rx.try_recv().is_err(), "the land write did not sneak in");
+    }
+
+    /// The conjunction the finding is about: a divide under a full writer
+    /// channel, and then the shutdown. `ForcedBackupAnswer.land` carries
+    /// **both** stores in the order the pin fires them, so
+    /// `send_shutdown_backup`'s blocking sends put both on the channel ahead of
+    /// the finish message and the writer stores the parent's shrunken row as
+    /// well as the cut's. Q648's one slot could not: the answer carried one
+    /// write and the other was already gone, which is the loss that path exists
+    /// to prevent.
+    #[tokio::test]
+    async fn the_shutdown_answer_carries_a_divide_s_both_stores() {
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        // Scoped, because this test awaits below and a `MutexGuard` held across
+        // an await point is `clippy::await_holding_lock`; the walk is the only
+        // part that needs serialising against the readout tests, and this
+        // divide is admissible, so it refuses nothing.
+        {
+            let _limits = crate::parcels::limits_lock();
+            apply(
+                Inbound::ParcelDivide {
+                    agent: owner,
+                    west: 0,
+                    south: 0,
+                    east: 128,
+                    north: 256,
+                },
+                &mut scene,
+            );
+        }
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            (parent.id, created.id)
+        };
+
+        let (reply, answer_rx) = pending();
+        assert!(answer(
+            Request::ForcedBackup { reply },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let answer = answer_rx
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        let held: Vec<Uuid> = answer.land.iter().map(|land| land.parcel.id).collect();
+        assert_eq!(
+            held,
+            vec![parent, created],
+            "the answer carries both stores, 1313 before 1316"
+        );
+        assert!(
+            scene.land_queue.pending.is_empty(),
+            "the answer took the whole list, leaving nothing behind"
+        );
+        assert!(
+            answer.batch.save.is_empty() && answer.batch.delete.is_empty(),
+            "a divide dirties no group"
+        );
     }
 
     /// A closed channel — the writer is gone, as on a store the backup does
@@ -63460,7 +64458,7 @@ mod tests {
             },
             &mut scene,
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(scene.land_queue.dropped_warned);
 
         apply(
@@ -63471,16 +64469,21 @@ mod tests {
             },
             &mut scene,
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(scene.land_queue.dropped_warned);
     }
 
     /// The generated default parcel of a fresh region — the map Q74's initial
-    /// write covers before any row exists — queues a write with no bitmap
-    /// bytes, and the writer supplies the 256 m whole-region bitmap that
-    /// initial write uses (persist.rs `StoredLand`).
+    /// write covers before any row exists — queues a write carrying the encoding
+    /// of the cells it owns, and for a parcel that owns the whole region those
+    /// bytes are byte for byte what the writer's fallback supplies
+    /// (persist.rs `StoredLand`, `DEFAULT_BITMAP_LEN`). Q224's second self-review
+    /// drawing found the door answering `None` here and at the two remainder
+    /// doors, where the fallback claims cells the rows beside it own. This is the
+    /// case where the two agree, and holding it is what shows the fix changes no
+    /// row Q74's initial write writes.
     #[tokio::test]
-    async fn the_generated_default_parcel_queues_a_write_without_bitmap_bytes() {
+    async fn the_generated_default_parcel_queues_a_write_of_the_whole_region_bitmap() {
         let owner = Uuid::from_u128(77);
         let map = crate::parcels::test_parcel_cover(owner, 0);
         let mut scene = scene_with(&Arc::new(map));
@@ -63509,9 +64512,19 @@ mod tests {
         let queued = take_queued(&mut scene).expect("the edit queued a land write");
         let land = queued.land.expect("a land write");
         assert_eq!(land.parcel.name, "Fresh region");
+        a_generated_parcel_stores_only_its_own_cells(&land);
+        let bitmap = land
+            .bitmap
+            .as_deref()
+            .expect("the parcel's own cells encode, not the writer's fallback");
         assert_eq!(
-            land.bitmap, None,
-            "a generated parcel has no stored row bytes"
+            bitmap.len(),
+            crate::persist::DEFAULT_BITMAP_LEN,
+            "the region's whole grid, which is the length that fallback is"
+        );
+        assert!(
+            bitmap.iter().all(|byte| *byte == 0xff),
+            "and a parcel that owns the whole region encodes to exactly the bytes it supplies, so Q74's initial write is unchanged"
         );
     }
 
@@ -63544,6 +64557,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })

@@ -415,6 +415,19 @@
 //! `os_groups_Store` tables the step left — and the three `GETMEMBERSHIP`
 //! bodies `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
+//! `money cross` is the money store's cross-read (Q38a). It builds
+//! `tools/money-store-oracle`, which compiles the pin's own
+//! `MySQLMoneyManager` as single files and drives it over a throwaway MySQL
+//! container of its own — no schema is loaded into that container, because
+//! `fixtures/db/mysql/schema.sql` carries none of the four money tables and the
+//! store creates them itself. Then three legs run in order: the store writes its
+//! family of rows and records it in `fixtures/money-store/ferroan-rows.txt`, the
+//! oracle reads that family through the pin's methods and records its own in
+//! `fixtures/money-store/oracle-rows.txt`, and the store reads the pin's family
+//! back and compares it with that recording. `--write` regenerates both. The
+//! container is removed whether the chain passed or failed, and the connection
+//! string stays in the child environment on every leg that is handed it.
+//!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
 //! `DefaultPermissionsModule`. The Linux live workflow runs `verify`. It does
@@ -494,6 +507,7 @@ mod live_args;
 mod live_proxy;
 mod login_gate;
 mod memory;
+mod money;
 mod nodelay;
 mod oar;
 mod offlineim_oracle;
@@ -656,6 +670,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask groups cross postgres
        cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
+       cargo xtask money cross              (the Q38a money store cross-read; --write regenerates the fixtures)
+       cargo xtask money cross --write
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -664,6 +680,11 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore environment-cell-verify
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
+       cargo xtask regionstore parcels-sqlite
+       cargo xtask regionstore parcels-sqlite-verify
+       cargo xtask regionstore parcels-mysql
+       cargo xtask regionstore parcels-postgres
+       cargo xtask regionstore parcels-verify
        cargo xtask regionstore serialize
        cargo xtask regionstore read
        cargo xtask regionstore verify
@@ -752,6 +773,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
        cargo xtask physics-sit generate|verify
+       cargo xtask stand-pose generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -1068,6 +1090,12 @@ fn main() -> ExitCode {
         // pin's own `PhysicsSit` and `PhysicsSitResponse` at Pin10.
         ["physics-sit", "generate"] => access_oracle::run("physics-sit", "PhysicsSitOracle", true),
         ["physics-sit", "verify"] => access_oracle::run("physics-sit", "PhysicsSitOracle", false),
+        // Q199b (P3.79b): the stand pose's evidence, the same shape again — a
+        // TestScene presence seated through the pin's own
+        // `HandleAgentRequestSit` and stood through its `StandUp` at Pin10, with
+        // every figure the pose is computed from read back beside it.
+        ["stand-pose", "generate"] => access_oracle::run("stand-pose", "StandPoseOracle", true),
+        ["stand-pose", "verify"] => access_oracle::run("stand-pose", "StandPoseOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -1410,9 +1438,16 @@ fn main() -> ExitCode {
         ["groups", "service-verify"] => asset_oracle::groups_service(false),
         ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
         ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
+        ["money", "cross"] => money::cross(false),
+        ["money", "cross", "--write"] => money::cross(true),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
+        ["regionstore", "parcels-sqlite"] => regionstore::parcels_sqlite(),
+        ["regionstore", "parcels-sqlite-verify"] => regionstore::parcels_sqlite_verify(),
+        ["regionstore", "parcels-mysql"] => regionstore::parcels_mysql(),
+        ["regionstore", "parcels-postgres"] => regionstore::parcels_postgres(),
+        ["regionstore", "parcels-verify"] => regionstore::parcels_verify(),
         ["regionstore", "settings"] => regionstore::settings(),
         ["regionstore", "environment"] => regionstore::environment_apply(),
         ["regionstore", "environment-cell"] => regionstore::environment_cell(true),
