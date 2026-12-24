@@ -843,10 +843,15 @@ pub async fn cut_and_upload(
     let counted = u64::try_from(sides).unwrap_or_default() / (u64::from(CELL) * u64::from(CELL));
     tracing::debug!("ferroan-region: upload {counted} maptiles for {region_name}");
     let mut report = UploadReport::default();
-    let mut yy = 0;
-    while yy < height {
-        let mut xx = 0;
-        while xx < width {
+    // 248-250: the pin walks `xx` on the outside over the width and `yy` on the
+    // inside over the height, so the cells post `(L, M)`, `(L, M+1)`,
+    // `(L+1, M)`, `(L+1, M+1)` and a refusal aborts that prefix. The swapped
+    // nest posts the same four cells but aborts a different set, which
+    // `a_refusal_aborts_the_rest_of_the_cells` witnesses.
+    let mut xx = 0;
+    while xx < width {
+        let mut yy = 0;
+        while yy < height {
             // 252-254: images from the upper left, regions from the lower left.
             let left = xx;
             let top = height - yy - cell;
@@ -875,9 +880,9 @@ pub async fn cut_and_upload(
                     report.uploaded += 1;
                 }
             }
-            xx += cell;
+            yy += cell;
         }
-        yy += cell;
+        xx += cell;
     }
     report
 }
@@ -1453,6 +1458,56 @@ mod tests {
         format!("<?xml version =\"1.0\"?><ServerResponse>{body}</ServerResponse>")
     }
 
+    /// A loopback map service that records the `X` and `Y` of every cell it is
+    /// asked for, in the order the cut walks them, and refuses one chosen cell
+    /// with the pin's `Region not found at given coordinates` failure. `None`
+    /// refuses nothing. The recorded sequence is the pin's observable:
+    /// `UploadMapTile` (248–250) walks `xx` on the outside over the width and
+    /// `yy` on the inside over the height, so which prefix a refusal aborts
+    /// depends on the nest, and a count alone cannot see the difference.
+    async fn cut_recorder(
+        refuse: Option<(i32, i32)>,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<(i32, i32)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, routing::post};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = std::sync::Arc::clone(&seen);
+        let app = Router::new().route(
+            "/map",
+            post(move |body: String| {
+                let recorder = std::sync::Arc::clone(&recorder);
+                async move {
+                    let term = |key: &str| {
+                        body.split('&')
+                            .find(|term| term.starts_with(key))
+                            .map(|term| term[key.len()..].to_owned())
+                            .unwrap_or_default()
+                    };
+                    let xy = (
+                        term("X=").parse::<i32>().unwrap_or(i32::MIN),
+                        term("Y=").parse::<i32>().unwrap_or(i32::MIN),
+                    );
+                    recorder.lock().unwrap().push(xy);
+                    if Some(xy) == refuse {
+                        (
+                            axum::http::StatusCode::OK,
+                            failure("Region not found at given coordinates"),
+                        )
+                    } else {
+                        (axum::http::StatusCode::OK, success())
+                    }
+                }
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (port, seen, task)
+    }
+
     /// Every answer the C# map service writes, the shapes a half-written service
     /// can send, and the two shapes `ServerUtils.ParseXmlResponse` reads as
     /// nothing at all. `fixtures/map-upload/` records the pin's own connector
@@ -1558,9 +1613,13 @@ mod tests {
 
     /// A larger region is cut into cells (248–277): two by two here, and the
     /// `X` and `Y` of each cell step by one cell from the region's own location.
+    /// The pin walks `xx` on the outside over the width and `yy` on the inside
+    /// over the height (248–250), so the four cells post in the order
+    /// `(L, M)`, `(L, M+1)`, `(L+1, M)`, `(L+1, M+1)`. This records that
+    /// sequence and not only the count, which a swapped nest also answers.
     #[tokio::test]
     async fn a_larger_region_is_cut_into_cells() {
-        let (port, task) = stub().await;
+        let (port, seen, task) = cut_recorder(None).await;
         let client = MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
         let tile = Bitmap::new(512, 512).unwrap();
         let report =
@@ -1573,6 +1632,11 @@ mod tests {
                 subtiles: 0,
                 aborted: false
             }
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(1024, 2048), (1024, 2049), (1025, 2048), (1025, 2049)],
+            "the pin's xx-outer cell order, not the yy-outer one"
         );
         task.abort();
     }
@@ -1600,33 +1664,32 @@ mod tests {
     }
 
     /// 268–274: a cell the service refuses aborts the rest, so the report
-    /// carries the one cell it reached and `aborted`.
+    /// carries the cells it reached and `aborted`. This refuses the pin's third
+    /// cell, `(L+1, M)` = `(1, 0)` for a region at the origin, which the
+    /// xx-outer nest reaches only after `(0, 0)` and `(0, 1)`: the pin stores
+    /// those two and stops, while a yy-outer nest would refuse `(1, 0)` second
+    /// and stop after one. Refusing every cell instead would abort on the first
+    /// of either order and witness nothing, so the refused cell is one specific
+    /// cell and the recorded sequence is the witness.
     #[tokio::test]
     async fn a_refusal_aborts_the_rest_of_the_cells() {
-        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = socket.local_addr().unwrap().port();
-        use axum::{Router, routing::post};
-        let app = Router::new().route(
-            "/map",
-            post(|| async move {
-                (
-                    axum::http::StatusCode::OK,
-                    "<?xml version =\"1.0\"?><ServerResponse><Result>Failure</Result><Message>Region not found at given coordinates</Message></ServerResponse>".to_owned(),
-                )
-            }),
-        );
-        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let (port, seen, task) = cut_recorder(Some((1, 0))).await;
         let client = MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
         let tile = Bitmap::new(512, 512).unwrap();
         let report = cut_and_upload(&client, Uuid::from_u128(3), "Test", &[0, 0], &tile).await;
         assert_eq!(
             report,
             UploadReport {
-                cells: 1,
-                uploaded: 0,
+                cells: 3,
+                uploaded: 2,
                 subtiles: 0,
                 aborted: true
             }
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(0, 0), (0, 1), (1, 0)],
+            "the pin stops at the refused cell and never asks for (1, 1)"
         );
         task.abort();
     }
