@@ -452,3 +452,139 @@ fn an_npc_logout_derez_leaves_the_scene_and_writes_nothing() {
     assert_eq!(scene.attachments_count(agent), 0, "572's clear");
     assert!(scene.objects.view(1).is_none(), "1257's delete");
 }
+
+/// The save queue's own bound, which no case above reaches: the job past
+/// `ATTACHMENT_SAVE_JOBS` is dropped and reported under
+/// `region.attachment-save-jobs`, and the exit still completes. The pin has no
+/// queue to fill — `UpdateDetachedObject` runs `UpdateKnownItem` synchronously
+/// (1271) — so what this pins is Ferroan's bound over a depth that is outside
+/// input: one logout posts one job per worn attachment, up to
+/// `crate::attachments::MAX_AGENT_ATTACHMENTS` per presence.
+///
+/// The queue is filled through the scene's own sender and not through
+/// `post_attachment_save`, which stays private to the module that calls it;
+/// widening it for a test would put the bound's own write on the crate's
+/// surface. That is `the_inventory_delete_reports_every_way_it_can_be_dropped`'s
+/// shape in `tests/detach.rs`, and the counter is the witness there for the same
+/// reason it is here: the 60-second rate limit suppresses a second line for one
+/// id, so the counter does not depend on this test being the first to report
+/// this id in the process.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 1271, the synchronous call this queue replaces — and
+/// `docs/limits/region.attachment-save-jobs.md`, which names the two exits that
+/// fill the queue and the one that does not.
+#[test]
+fn a_job_past_the_save_queue_bound_is_dropped_and_reported() {
+    let (mut scene, agent, _feed, save_rx) = save_scene(fixture_group());
+    // Nothing reads the queue back, so the bound's worth of slots stays full.
+    let sender = scene
+        .attachment_save_tx
+        .clone()
+        .expect("the save channel");
+    for _ in 0..crate::attachment_save::ATTACHMENT_SAVE_JOBS {
+        sender
+            .try_send(crate::attachment_save::AttachmentSave {
+                agent,
+                item: worn_item(),
+                group: fixture_group(),
+            })
+            .expect("the queue has room at the bound");
+    }
+
+    let before = attachment_save_drop_hits();
+    let lines = capture_save_logs(|| detach_post(&mut scene, agent, 1));
+    assert_eq!(
+        attachment_save_drop_hits(),
+        before + 1,
+        "the bound's own drop reports exactly once through ferroan-diag: {lines}"
+    );
+    assert!(
+        lines.contains(&format!(
+            "limit region.attachment-save-jobs hard drop configured={} observed={}",
+            crate::attachment_save::ATTACHMENT_SAVE_JOBS,
+            crate::attachment_save::ATTACHMENT_SAVE_JOBS + 1
+        )),
+        "the readout names the id, the kind, the action, the bound and the job \
+         past it: {lines}"
+    );
+    assert!(
+        lines.contains("route=attachment-save-jobs"),
+        "the readout names its route: {lines}"
+    );
+    assert!(
+        lines.contains(&agent.to_string()),
+        "the readout names the agent whose save was lost: {lines}"
+    );
+    assert_eq!(
+        save_rx.len(),
+        crate::attachment_save::ATTACHMENT_SAVE_JOBS,
+        "the bound holds: the job past it was dropped, not queued"
+    );
+    // The exit completed anyway: the group left the scene, the registry, the
+    // wearer's list and the appearance record, so what the dropped job leaves
+    // behind is the item's asset, permissions and name as they were before the
+    // attachment was last worn, and not a lost object or a doubled one.
+    assert_gone(&scene, agent);
+}
+
+/// This limit's drop counter out of `ferroan_diag::metrics()`. The counter
+/// increments on every hit, including the ones the 60-second rate limit
+/// suppresses the line for, so it is the witness that does not depend on this
+/// test being the first to report the id in the process.
+fn attachment_save_drop_hits() -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(
+                "ferroan_limit_hits_total{limit=\"region.attachment-save-jobs\",action=\"drop\"} ",
+            )
+            .and_then(|count| count.trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// Runs `body` under a subscriber collecting every line, the capture
+/// `tests/detach.rs` carries for the ground detach's own queue.
+fn capture_save_logs(body: impl FnOnce()) -> String {
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    #[derive(Clone)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Lines {
+        type Writer = Lines;
+
+        fn make_writer(&'a self) -> Lines {
+            self.clone()
+        }
+    }
+
+    let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Lines(Arc::clone(&lines)))
+        .finish();
+    ferroan_testkit::log_capture::with_default(subscriber, body);
+    String::from_utf8(
+        lines
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone(),
+    )
+    .expect("the captured lines are utf-8")
+}
