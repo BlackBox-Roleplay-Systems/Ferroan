@@ -576,13 +576,19 @@ mod tests {
     /// 12:00:00 is 43200 and wraps to 0, 12:34:56 is 45296 less 43200, and
     /// 23:59:59 is 86399 less 72000.
     ///
-    /// The pin's witness for this function is the row's own recording, which
-    /// [docs/found/Q461.md](../../../docs/found/Q461.md) records as pending:
-    /// the clock has no seam, so the recording carries the instants and the
-    /// replay recomputes them. What is pinned here is the structure the
-    /// transcription has to keep — the cycle's length, the wrap, and that
-    /// `llGetRegionTimeOfDay` answers the same number — and the cast's place
-    /// after the modulo, which the doc above shows is observable at a fraction.
+    /// The pin's witness for this function is not a recording and cannot be:
+    /// the row's committed recording, `fixtures/script-oracle/sun-moon-day.txt`,
+    /// covers only the environment module's seam and carries no
+    /// `llGetTimeOfDay` instant, and the wall clock has no seam on either side —
+    /// the pin reads `DateTime.UtcNow.TimeOfDay` inside the body with nothing
+    /// to inject, and an instant derived from the run's clock would move the
+    /// fixture on every run. The four-hour cycle and the wrap are pinned here
+    /// by hand from the pin's `LSLSystemAPI.cs` expression at 1915-1919, with
+    /// the structure the transcription has to keep — the cycle's length, the
+    /// wrap, and that `llGetRegionTimeOfDay` answers the same number — and the
+    /// cast's place after the modulo, which the doc above shows is observable
+    /// at a fraction; [docs/found/Q461.md](../../../docs/found/Q461.md)
+    /// records the measurement behind that place.
     #[test]
     fn the_time_of_day_cycles_on_four_hours() {
         let cases: [(u32, u32, u32, f32); 7] = [
