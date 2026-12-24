@@ -3,11 +3,13 @@
 
 //! The region's worn-attachment inventory save worker (Q571h, P2.13f1).
 //!
-//! One task drains the queue the frame's three exits fill
+//! One task drains the queue the frame's exits fill
 //! (`crates/ferroan-scene/src/frame/scene_attachment_save.rs`), the shape
 //! [`crate::item_delete`] (Q571d), [`crate::take_drive`] (Q212) and
 //! [`crate::buy_drive`] (Q711) carry. Each job is one worn attachment leaving
-//! an avatar, and the worker runs
+//! an avatar: the logout derez (546) and the inventory detach (916) post one
+//! each, and the moved-away delete (576) posts none because it deletes and
+//! clears without writing. The worker runs
 //! `AttachmentsModule.UpdateKnownItem`
 //! (`Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs`
 //! 1028–1108 at Pin10 `7dbaf74dd6`) over the frame's snapshot: read the item

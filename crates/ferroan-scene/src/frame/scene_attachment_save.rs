@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The inventory detach's own module (Q571h, P2.13f1): the three ways a worn
-//! attachment leaves an avatar, and the save job the frame hands the region's
-//! worker.
+//! attachment leaves an avatar, of which two leave the save job the frame hands
+//! the region's worker and the third — the moved-away delete — writes nothing.
 //!
 //! This file exists while `frame.rs` is being split (Q795), the way
 //! [`super::scene_detach`] (Q571d) and [`super::scene_attachments`] (Q571b) do:

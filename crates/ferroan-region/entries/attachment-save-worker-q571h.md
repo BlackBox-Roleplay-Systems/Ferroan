@@ -1,8 +1,10 @@
 ### Worn attachment save worker
 
 The attachment save worker (`attachment_save.rs`, Q571h) drains the channel the
-frame's three exits fill: one job is one worn attachment leaving an avatar, and
-the worker runs `AttachmentsModule.UpdateKnownItem`
+frame's exits fill: one job is one worn attachment leaving an avatar, posted by
+the logout derez (546) and by the inventory detach (916) and **not** by the
+moved-away delete (576), which deletes and clears without writing, and the
+worker runs `AttachmentsModule.UpdateKnownItem`
 (`AttachmentsModule.cs` 1028–1108 at Pin10 `7dbaf74dd6`) over the snapshot the
 frame hands it. The pin's call is synchronous into the inventory connector on the
 module's own thread; Ferroan's frame thread does not block on HTTP (D6), so the

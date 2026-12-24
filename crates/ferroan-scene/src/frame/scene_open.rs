@@ -713,9 +713,10 @@ impl TerrainFrame {
     }
 
     /// The region's save worker takes this once and drains the inventory saves
-    /// of worn attachments the three exits posted (`UpdateKnownItem`,
-    /// `AttachmentsModule.cs` 1028 at Pin10, reached from 546, 576 and 916,
-    /// Q571h). `None` when it was already taken.
+    /// of worn attachments the logout derez and the inventory detach posted
+    /// (`UpdateKnownItem`, `AttachmentsModule.cs` 1028 at Pin10, reached from
+    /// 546 and 916; the moved-away delete at 576 writes nothing, Q571h).
+    /// `None` when it was already taken.
     pub fn attachment_save_inbox(
         &self,
     ) -> Option<tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>> {

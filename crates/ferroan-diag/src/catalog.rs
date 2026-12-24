@@ -814,12 +814,14 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
-/// job is one worn attachment leaving the scene, and `AttachmentsModule`
-/// posts one from each of the three exits an avatar leaves by:
-/// `DeRezAttachments` (546 at Pin10 `7dbaf74dd6`, raised by `Scene.RemoveClient`
-/// 4083 on a logout), `DeleteAttachmentsFromScene` (576, raised by
-/// `ScenePresence.HasMovedAway` 7590 and 7626 on a teleport away) and
-/// `DetachSingleAttachmentToInv` (916, raised by packets 113 and 397). The pin
+/// job is one worn attachment leaving the scene. Three ways an avatar leaves
+/// wear one and **two** of them post: `DeRezAttachments` (546 at Pin10
+/// `7dbaf74dd6`, raised by `Scene.RemoveClient` 4083 on a logout or a dropped
+/// circuit) and `DetachSingleAttachmentToInv` (916, raised by packets 113 and
+/// 397) each post one per worn group, and `DeleteAttachmentsFromScene` (576,
+/// raised by `ScenePresence.HasMovedAway` 7590 and 7626 on a teleport away)
+/// deletes and clears without writing, exactly as the pin's own 586–591 loop
+/// does — it reaches no `UpdateDetachedObject` between them. The pin
 /// runs `UpdateKnownItem` (1028) synchronously on the module's own thread and
 /// Ferroan's frame thread does not block on HTTP (D6), so the hand-off is this
 /// queue and its depth is the bound. A logout fills it — one job per attachment
@@ -850,9 +852,9 @@ pub const REGION_ATTACHMENT_SAVE_JOBS: &str = "region.attachment-save-jobs";
 /// never derezes attachments, so no save is ever in flight at a shutdown, and
 /// `UpdateKnownItem` runs synchronously on the module's own thread inside
 /// `DeRezAttachments` (`AttachmentsModule.cs` 546–574 at Pin10 `7dbaf74dd6`).
-/// Ferroan's frame thread does not block on HTTP (D6), so a save the three exits
-/// hand over can still be queued when the region stops, and this is the bound on
-/// waiting for it.
+/// Ferroan's frame thread does not block on HTTP (D6), so a save the logout
+/// derez or a viewer's detach has handed over can still be queued when the
+/// region stops, and this is the bound on waiting for it.
 ///
 /// A crossing is reported with the bound as both the configured and the observed
 /// value in milliseconds, under the step `attachment-save-drain`, and the worker

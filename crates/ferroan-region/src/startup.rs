@@ -1069,9 +1069,11 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the item delete queue was already taken");
             }
         }
-        // The worn attachment's inventory save worker (Q571h). The frame's
-        // three exits — a logout, a teleport away and an inventory detach —
-        // post one job per worn attachment, and the worker runs
+        // The worn attachment's inventory save worker (Q571h). Two of the
+        // frame's three exits post — a logout or a dropped circuit, and an
+        // inventory detach — one job per worn attachment; a teleport away posts
+        // none, because `DeleteAttachmentsFromScene` (576) deletes and clears
+        // without reaching `UpdateDetachedObject`. The worker runs
         // `AttachmentsModule.UpdateKnownItem` (1028) over the snapshot: read
         // the item back, fold the permissions, store a new asset for the group
         // and repoint the item at it. Like the item delete worker it needs both
