@@ -107,3 +107,4 @@ mouselook-hold
 mouselook-hold-out
 mouselook-bank
 motorcycle
+sled

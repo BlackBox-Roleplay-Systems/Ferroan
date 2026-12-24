@@ -19,8 +19,8 @@ use crate::asset_oracle::{
 use crate::oracle_reference::prepare;
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
-    DefaultParcel, ObjectStoreKind, open_objects, remove_group, save_groups,
-    store_default_parcel_if_absent,
+    DefaultParcel, ObjectStoreKind, StoredLand, open_objects, remove_group, remove_land_object,
+    save_groups, store_default_parcel_if_absent, store_land_object,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -934,9 +934,22 @@ fn start_postgres(ports: &RegionstoreRun) -> Result<PostgresContainer, String> {
         return Err(format!("docker run exited with {status}"));
     }
     let container = PostgresContainer { name: name.clone() };
+    // Over TCP, for the reason `start_mysql`'s ping gives: the image's
+    // first-start server answers on its socket only and is then replaced, so a
+    // socket ping can pass while the postmaster the published port and the
+    // oracle's connection strings point at is not up yet. Measured on this
+    // host: `pg_isready` on the socket returned 0 two seconds into the run and
+    // the `psql` that followed reported the server had closed the connection.
     for _ in 0..60 {
         let ready = Command::new("docker")
-            .args(["exec", name, "pg_isready", "-U", "ferroan", "-d", "ferroan"])
+            .args([
+                "exec",
+                name,
+                "pg_isready",
+                "--host=127.0.0.1",
+                "--username=ferroan",
+                "--dbname=ferroan",
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -998,6 +1011,18 @@ fn postgres_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) ->
         &rust_url_b,
         pin,
         &ports.postgres_name,
+    ) {
+        return ExitCode::FAILURE;
+    }
+    if !cross_parcels(
+        root,
+        dll,
+        pin,
+        ObjectStoreKind::Postgres,
+        &csharp,
+        &rust_url,
+        &csharp_b,
+        &rust_url_b,
     ) {
         return ExitCode::FAILURE;
     }
@@ -1445,11 +1470,71 @@ fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> Ex
     ) {
         return ExitCode::FAILURE;
     }
+    if !cross_parcels(
+        root,
+        dll,
+        pin,
+        ObjectStoreKind::Mysql,
+        &csharp,
+        &rust_url,
+        &csharp_b,
+        &rust_url_b,
+    ) {
+        return ExitCode::FAILURE;
+    }
     if mysql_tests(root, dll, &rust_url, &csharp) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// The Q224 parcel leg inside [`cross`]. This is the first time the pin's MySQL
+/// and PostgreSQL land statements run at all: `persist_mysql.rs` and
+/// `persist_pgsql.rs` each name `cargo xtask regionstore cross` as the guard for
+/// their bind-to-column pairing, and until now no `land` or `landaccesslist`
+/// statement of either arm reached it.
+#[allow(clippy::too_many_arguments)]
+fn cross_parcels(
+    root: &Path,
+    dll: &Path,
+    pin: &str,
+    kind: ObjectStoreKind,
+    ado: &str,
+    source: &str,
+    ado_b: &str,
+    rust_url_b: &str,
+) -> bool {
+    let result = match kind {
+        ObjectStoreKind::Mysql => mysql_parcel_leg(
+            root,
+            dll,
+            pin,
+            ParcelMode::Verify,
+            ado,
+            source,
+            ado_b,
+            rust_url_b,
+        ),
+        ObjectStoreKind::Postgres => postgres_parcel_leg(
+            root,
+            dll,
+            pin,
+            ParcelMode::Verify,
+            ado,
+            source,
+            ado_b,
+            rust_url_b,
+        ),
+        // SQLite needs no container, so `cross` does not run it; the leg is
+        // `parcels-verify`'s and `parcels-sqlite`'s.
+        ObjectStoreKind::Sqlite => return true,
+    };
+    if let Err(error) = result {
+        eprintln!("{LABEL}: {error}");
+        return false;
+    }
+    true
 }
 
 /// The Q75 swap (P2.9b), in the shape Q74's persist swap gave SQLite: the
@@ -1727,6 +1812,740 @@ fn block_on<T>(future: impl std::future::Future<Output = Result<T, String>>) -> 
         .build()
         .map_err(|error| error.to_string())?
         .block_on(future)
+}
+
+// ---------------------------------------------------------------------------
+// Q224 (P2.0e4.w1): the parcel leg.
+//
+// The Q75/Q75b swap's `SwapParcelLand` writes one default whole-region parcel
+// and no access rows, so this row's evidence — a non-default parcel with an
+// access list, and a parcel stored and then removed — needs legs of its own.
+// They are in `tools/regionstore-oracle/ParcelLegs.cs` and driven from here.
+//
+// The shape is the swap's. The pin writes two parcels into its region; Ferroan
+// loads those two rows through `ParcelMap` and writes the same two parcels into
+// a second region, then removes the second one there; the pin removes its own;
+// and the two raw dumps and the two loads must agree, the Ferroan side with its
+// region text normalised. Loading rather than re-stating the parcels is the
+// point: a literal on both sides would compare two copies of the same constant,
+// while a load compares Ferroan's reader with the pin's writer.
+//
+// The three backends do not do the same thing with a removal, and the fixture
+// records each one. MySQL's `RemoveLandObject` (759-777) deletes the `land` row
+// and nothing else, so the removed parcel's access rows stand as orphans there;
+// SQLite (1029-1067) and PostgreSQL (869-887) delete both. Every backend's
+// `LoadLandObjects` reads access rows only for a parcel that is there, so the
+// loads agree across the three and the dumps do not.
+// ---------------------------------------------------------------------------
+
+/// The region the pin writes, mirrored from `ParcelLegs.PinRegion`.
+const PARCEL_REGION: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0771";
+/// The region Ferroan writes, in the swap's second database.
+const PARCEL_REGION_B: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0772";
+/// The non-default parcel with the access list.
+const PARCEL_CUT: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0224";
+/// The parcel stored and then removed.
+const PARCEL_REMOVED: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0225";
+/// The parcel's owner, and the estate `open_stored_parcels` is asked for.
+const PARCEL_OWNER: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee022a";
+
+const PARCEL_SQLITE_DUMP: &str = "fixtures/regionstore/parcels-sqlite.txt";
+const PARCEL_SQLITE_LOAD: &str = "fixtures/regionstore/parcels-sqlite.json";
+const PARCEL_MYSQL_DUMP: &str = "fixtures/regionstore/parcels-mysql.txt";
+const PARCEL_MYSQL_LOAD: &str = "fixtures/regionstore/parcels-mysql.json";
+const PARCEL_POSTGRES_DUMP: &str = "fixtures/regionstore/parcels-postgres.txt";
+const PARCEL_POSTGRES_LOAD: &str = "fixtures/regionstore/parcels-postgres.json";
+
+/// Whether a leg writes its two fixture files or only compares them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParcelMode {
+    /// `cargo xtask regionstore parcels-sqlite`, `parcels-mysql`, `parcels-postgres`.
+    Write,
+    /// `parcels-verify` and `cross`: compare, and replace nothing.
+    Verify,
+}
+
+/// Writes the Q224 SQLite parcel fixture: the pin's raw cells and its own load
+/// of a store its `StoreLandObject` and `RemoveLandObject` wrote, and Ferroan's
+/// store read back by the pin. Then runs
+/// `regionstore_parcels_sqlite_store_and_removal`, which reads the pin's store
+/// through Ferroan's own loader — the other direction.
+pub fn parcels_sqlite() -> ExitCode {
+    parcel_command(ParcelMode::Write)
+}
+
+/// Checks the Q224 SQLite parcel fixture against a fresh pinned run.
+pub fn parcels_sqlite_verify() -> ExitCode {
+    parcel_command(ParcelMode::Verify)
+}
+
+fn parcel_command(mode: ParcelMode) -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = (|| -> Result<(), String> {
+        sqlite_parcel_leg(&root, &dll, &pin, mode)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("{LABEL}: {error}");
+        return ExitCode::FAILURE;
+    }
+    if mode == ParcelMode::Write
+        && !cargo_test_named(
+            "regionstore_parcels_sqlite_store_and_removal",
+            &[(
+                "FERROAN_PARCEL_SQLITE_DB",
+                root.join(".scratch/regionstore-oracle/parcels-sqlite-pin.db")
+                    .to_string_lossy()
+                    .as_ref(),
+            )],
+        )
+    {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// The Q224 MySQL parcel leg on its own container: writes
+/// [parcels-mysql.txt](../../../fixtures/regionstore/parcels-mysql.txt) and
+/// [parcels-mysql.json](../../../fixtures/regionstore/parcels-mysql.json).
+/// `cross` and `parcels-verify` re-run it and compare.
+pub fn parcels_mysql() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ports = regionstore_run();
+    let mysql = match start_mysql(&ports) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = {
+        let (ado, source) = mysql_urls(ports.mysql_port);
+        let (ado_b, rust_url_b) = mysql_urls_in(ports.mysql_port, "ferroan_b");
+        let result = (|| -> Result<(), String> {
+            create_swap_database(&ports.mysql_name)?;
+            // `Initialise` migrates the database the oracle connects to, and
+            // every oracle call the leg makes names `ado`, so the second
+            // database Ferroan writes is migrated here and nowhere else. `cross`
+            // has already run it through the object swap's own preparation.
+            if run_oracle(&dll, "mysql-schema", &["mysql-schema", &ado_b]).is_none() {
+                return Err("the parcel database did not migrate".to_owned());
+            }
+            mysql_parcel_leg(
+                &root,
+                &dll,
+                &pin,
+                ParcelMode::Write,
+                &ado,
+                &source,
+                &ado_b,
+                &rust_url_b,
+            )?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{LABEL}: {error}");
+                ExitCode::FAILURE
+            }
+        }
+    };
+    drop(mysql);
+    code
+}
+
+/// The Q224 PostgreSQL parcel leg on its own container, the sibling of
+/// [`parcels_mysql`].
+pub fn parcels_postgres() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ports = regionstore_run();
+    let postgres = match start_postgres(&ports) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = {
+        let (ado, source) = postgres_urls(ports.postgres_port);
+        let (ado_b, rust_url_b) = postgres_urls_in(ports.postgres_port, "ferroan_b");
+        let result = (|| -> Result<(), String> {
+            create_swap_database_postgres(&ports.postgres_name)?;
+            // `postgres-seed` is the only command that runs the pin's PostgreSQL
+            // migrations, and it migrates the database it is pointed at. It also
+            // seeds region `11111111…`'s rows into it, which every comparison
+            // below filters out: the dumps take the parcel leg's region and the
+            // two parcels it names.
+            if run_oracle(&dll, "postgres-seed", &["postgres-seed", &ado_b]).is_none() {
+                return Err("the parcel database did not migrate".to_owned());
+            }
+            postgres_parcel_leg(
+                &root,
+                &dll,
+                &pin,
+                ParcelMode::Write,
+                &ado,
+                &source,
+                &ado_b,
+                &rust_url_b,
+            )?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{LABEL}: {error}");
+                ExitCode::FAILURE
+            }
+        }
+    };
+    drop(postgres);
+    code
+}
+
+/// Checks all three Q224 parcel fixtures against fresh pinned runs. The two
+/// server fixtures need their containers, so this starts them; the SQLite leg
+/// needs none.
+pub fn parcels_verify() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(error) = sqlite_parcel_leg(&root, &dll, &pin, ParcelMode::Verify) {
+        eprintln!("{LABEL}: {error}");
+        return ExitCode::FAILURE;
+    }
+    let ports = regionstore_run();
+    let mysql = match start_mysql(&ports) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mysql_code = {
+        let (ado, source) = mysql_urls(ports.mysql_port);
+        let (ado_b, rust_url_b) = mysql_urls_in(ports.mysql_port, "ferroan_b");
+        let result = (|| -> Result<(), String> {
+            create_swap_database(&ports.mysql_name)?;
+            // `Initialise` migrates the database the oracle connects to, and
+            // every oracle call the leg makes names `ado`, so the second
+            // database Ferroan writes is migrated here and nowhere else. `cross`
+            // has already run it through the object swap's own preparation.
+            if run_oracle(&dll, "mysql-schema", &["mysql-schema", &ado_b]).is_none() {
+                return Err("the parcel database did not migrate".to_owned());
+            }
+            mysql_parcel_leg(
+                &root,
+                &dll,
+                &pin,
+                ParcelMode::Verify,
+                &ado,
+                &source,
+                &ado_b,
+                &rust_url_b,
+            )?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("{LABEL}: {error}");
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
+    };
+    drop(mysql);
+    if mysql_code != ExitCode::SUCCESS {
+        return mysql_code;
+    }
+    let postgres = match start_postgres(&ports) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = {
+        let (ado, source) = postgres_urls(ports.postgres_port);
+        let (ado_b, rust_url_b) = postgres_urls_in(ports.postgres_port, "ferroan_b");
+        let result = (|| -> Result<(), String> {
+            create_swap_database_postgres(&ports.postgres_name)?;
+            // `postgres-seed` is the only command that runs the pin's PostgreSQL
+            // migrations, and it migrates the database it is pointed at. It also
+            // seeds region `11111111…`'s rows into it, which every comparison
+            // below filters out: the dumps take the parcel leg's region and the
+            // two parcels it names.
+            if run_oracle(&dll, "postgres-seed", &["postgres-seed", &ado_b]).is_none() {
+                return Err("the parcel database did not migrate".to_owned());
+            }
+            postgres_parcel_leg(
+                &root,
+                &dll,
+                &pin,
+                ParcelMode::Verify,
+                &ado,
+                &source,
+                &ado_b,
+                &rust_url_b,
+            )?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{LABEL}: {error}");
+                ExitCode::FAILURE
+            }
+        }
+    };
+    drop(postgres);
+    code
+}
+
+/// Runs the Q224 leg against one SQLite file pair and finishes it with the
+/// shared comparison.
+fn sqlite_parcel_leg(root: &Path, dll: &Path, pin: &str, mode: ParcelMode) -> Result<(), String> {
+    let dir = root.join(".scratch/regionstore-oracle");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let pin_db = dir.join("parcels-sqlite-pin.db");
+    let ferro_db = dir.join("parcels-sqlite-ferroan.db");
+    for path in [&pin_db, &ferro_db] {
+        let _ = fs::remove_file(path);
+        fs::copy(root.join(FIXTURE), path)
+            .map_err(|error| format!("could not copy {FIXTURE}: {error}"))?;
+    }
+    let pin_db = pin_db.to_string_lossy().into_owned();
+    let ferro_db = ferro_db.to_string_lossy().into_owned();
+    let note = run(
+        dll,
+        "parcel-store",
+        &["parcel-store", &pin_db, PARCEL_REGION],
+    )?;
+    let source = sqlite_url(&pin_db);
+    let target = sqlite_url(&ferro_db);
+    block_on(parcel_rewrite(ObjectStoreKind::Sqlite, &source, &target))?;
+    run(
+        dll,
+        "parcel-remove",
+        &["parcel-remove", &pin_db, PARCEL_REMOVED],
+    )?;
+    let dump_a = run(
+        dll,
+        "parcel-dump",
+        &["parcel-dump", &pin_db, PARCEL_REGION, pin],
+    )?;
+    let load_a = run(
+        dll,
+        "parcel-load",
+        &["parcel-load", &pin_db, PARCEL_REGION, pin],
+    )?;
+    let dump_b = run(
+        dll,
+        "parcel-dump",
+        &["parcel-dump", &ferro_db, PARCEL_REGION_B, pin],
+    )?;
+    let load_b = run(
+        dll,
+        "parcel-load",
+        &["parcel-load", &ferro_db, PARCEL_REGION_B, pin],
+    )?;
+    if !parcel_finish(
+        root,
+        &ParcelFiles {
+            dump: PARCEL_SQLITE_DUMP,
+            load: PARCEL_SQLITE_LOAD,
+            mode,
+            label: "sqlite parcels",
+        },
+        &note,
+        &dump_a,
+        &load_a,
+        &dump_b.replace(PARCEL_REGION_B, PARCEL_REGION),
+        &load_b.replace(PARCEL_REGION_B, PARCEL_REGION),
+    ) {
+        return Err("the SQLite parcel leg did not finish".to_owned());
+    }
+    Ok(())
+}
+
+/// The same leg through `MySQLSimulationData` and `PGSQLSimulationData`.
+#[allow(clippy::too_many_arguments)]
+fn mysql_parcel_leg(
+    root: &Path,
+    dll: &Path,
+    pin: &str,
+    mode: ParcelMode,
+    ado: &str,
+    source: &str,
+    ado_b: &str,
+    rust_url_b: &str,
+) -> Result<(), String> {
+    let note = run(
+        dll,
+        "mysql-parcel-store",
+        &["mysql-parcel-store", ado, PARCEL_REGION],
+    )?;
+    block_on(parcel_rewrite(ObjectStoreKind::Mysql, source, rust_url_b))?;
+    run(
+        dll,
+        "mysql-parcel-remove",
+        &["mysql-parcel-remove", ado, PARCEL_REMOVED],
+    )?;
+    let dump_a = run(
+        dll,
+        "mysql-parcel-dump",
+        &["mysql-parcel-dump", ado, PARCEL_REGION, pin],
+    )?;
+    let load_a = run(
+        dll,
+        "mysql-parcel-load",
+        &["mysql-parcel-load", ado, PARCEL_REGION, pin],
+    )?;
+    let dump_b = run(
+        dll,
+        "mysql-parcel-dump",
+        &["mysql-parcel-dump", ado_b, PARCEL_REGION_B, pin],
+    )?;
+    let load_b = run(
+        dll,
+        "mysql-parcel-load",
+        &["mysql-parcel-load", ado_b, PARCEL_REGION_B, pin],
+    )?;
+    if !parcel_finish(
+        root,
+        &ParcelFiles {
+            dump: PARCEL_MYSQL_DUMP,
+            load: PARCEL_MYSQL_LOAD,
+            mode,
+            label: "mysql parcels",
+        },
+        &note,
+        &dump_a,
+        &load_a,
+        &dump_b.replace(PARCEL_REGION_B, PARCEL_REGION),
+        &load_b.replace(PARCEL_REGION_B, PARCEL_REGION),
+    ) {
+        return Err("the MySQL parcel leg did not finish".to_owned());
+    }
+    Ok(())
+}
+
+/// The same leg through `PGSQLSimulationData`.
+#[allow(clippy::too_many_arguments)]
+fn postgres_parcel_leg(
+    root: &Path,
+    dll: &Path,
+    pin: &str,
+    mode: ParcelMode,
+    ado: &str,
+    source: &str,
+    ado_b: &str,
+    rust_url_b: &str,
+) -> Result<(), String> {
+    let note = run(
+        dll,
+        "postgres-parcel-store",
+        &["postgres-parcel-store", ado, PARCEL_REGION],
+    )?;
+    block_on(parcel_rewrite(
+        ObjectStoreKind::Postgres,
+        source,
+        rust_url_b,
+    ))?;
+    run(
+        dll,
+        "postgres-parcel-remove",
+        &["postgres-parcel-remove", ado, PARCEL_REMOVED],
+    )?;
+    let dump_a = run(
+        dll,
+        "postgres-parcel-dump",
+        &["postgres-parcel-dump", ado, PARCEL_REGION, pin],
+    )?;
+    let load_a = run(
+        dll,
+        "postgres-parcel-load",
+        &["postgres-parcel-load", ado, PARCEL_REGION, pin],
+    )?;
+    let dump_b = run(
+        dll,
+        "postgres-parcel-dump",
+        &["postgres-parcel-dump", ado_b, PARCEL_REGION_B, pin],
+    )?;
+    let load_b = run(
+        dll,
+        "postgres-parcel-load",
+        &["postgres-parcel-load", ado_b, PARCEL_REGION_B, pin],
+    )?;
+    if !parcel_finish(
+        root,
+        &ParcelFiles {
+            dump: PARCEL_POSTGRES_DUMP,
+            load: PARCEL_POSTGRES_LOAD,
+            mode,
+            label: "postgres parcels",
+        },
+        &note,
+        &dump_a,
+        &load_a,
+        &dump_b.replace(PARCEL_REGION_B, PARCEL_REGION),
+        &load_b.replace(PARCEL_REGION_B, PARCEL_REGION),
+    ) {
+        return Err("the PostgreSQL parcel leg did not finish".to_owned());
+    }
+    Ok(())
+}
+
+/// Ferroan's half: load the pin's two parcels out of `source` and write the same
+/// two into `target`'s `PARCEL_REGION_B`, then remove the second there.
+///
+/// The load goes through [`ferroan_scene::parcels::open_stored_parcels`], the
+/// same public path the region's startup uses, so what is compared is Ferroan's
+/// reader against the pin's writer and not a literal against a literal.
+/// `ParcelMap::insert` renumbers a stored parcel to its position in the vector
+/// and recomputes its area from its bitmap, which is why the leg's two parcels
+/// carry the ids and the 512 m2 area they do: both sides write the same two
+/// values and the dump still has to agree cell for cell.
+async fn parcel_rewrite(kind: ObjectStoreKind, source: &str, target: &str) -> Result<(), String> {
+    let map = ferroan_scene::parcels::open_stored_parcels(
+        Some(source),
+        kind,
+        swap_uuid(PARCEL_REGION)?,
+        [256, 256],
+        swap_uuid(PARCEL_OWNER)?,
+    )
+    .await
+    .map_err(|error| format!("could not load the pin's parcels: {error}"))?;
+    let cut = parcel_named(&map, PARCEL_CUT)?;
+    let removed = parcel_named(&map, PARCEL_REMOVED)?;
+    let cut_bitmap = map.stored_bitmap(cut.local_id).map(<[u8]>::to_vec);
+    let removed_bitmap = map.stored_bitmap(removed.local_id).map(<[u8]>::to_vec);
+    let pool = open_parcel_pool(kind, target).await?;
+    let region = swap_uuid(PARCEL_REGION_B)?;
+    let result = async {
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel: cut,
+                bitmap: cut_bitmap,
+            },
+        )
+        .await
+        .map_err(|error| format!("the cut parcel's store failed: {error}"))?;
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel: removed.clone(),
+                bitmap: removed_bitmap,
+            },
+        )
+        .await
+        .map_err(|error| format!("the removed parcel's store failed: {error}"))?;
+        remove_land_object(&pool, removed.id)
+            .await
+            .map_err(|error| format!("the removal failed: {error}"))?;
+        Ok(())
+    }
+    .await;
+    pool.close().await;
+    result
+}
+
+fn parcel_named(
+    map: &ferroan_scene::parcels::ParcelMap,
+    id: &str,
+) -> Result<ferroan_scene::parcels::Parcel, String> {
+    let wanted = swap_uuid(id)?;
+    map.parcels()
+        .iter()
+        .find(|parcel| parcel.id == wanted)
+        .cloned()
+        .ok_or_else(|| format!("the pin's store holds no parcel {id}"))
+}
+
+async fn open_parcel_pool(kind: ObjectStoreKind, url: &str) -> Result<Pool, String> {
+    let backend = match kind {
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+    };
+    Pool::open(backend, url, &["RegionStore"])
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The two committed files one leg owns, whether it writes them or only checks
+/// them, and the name it goes by in the log. They travel together because every
+/// leg has exactly one pair and each of the three says the same four things.
+struct ParcelFiles {
+    /// `fixtures/regionstore/parcels-<backend>.txt`: the pin's raw cells.
+    dump: &'static str,
+    /// `fixtures/regionstore/parcels-<backend>.json`: the pin's own load.
+    load: &'static str,
+    /// Write the pair, or compare a fresh run against what is committed.
+    mode: ParcelMode,
+    /// The leg's name in the log and in a failure message.
+    label: &'static str,
+}
+
+/// The comparison every leg finishes with, and the write or check the mode asks
+/// for. `dump_b` and `load_b` arrive with their region already normalised.
+fn parcel_finish(
+    root: &Path,
+    files: &ParcelFiles,
+    note: &str,
+    dump_a: &str,
+    load_a: &str,
+    dump_b: &str,
+    load_b: &str,
+) -> bool {
+    let label = files.label;
+    if dump_b != dump_a {
+        eprintln!("{LABEL}: {label}: Ferroan's cells differ from the pin's");
+        keep_fresh(root, &format!("parcels-{label}-ferroan.fresh.txt"), dump_b);
+        return false;
+    }
+    println!("{LABEL}: {label}: Ferroan's writes leave the pin's cells");
+    if load_b != load_a {
+        eprintln!(
+            "{LABEL}: {label}: the pin reads what Ferroan wrote differently than what it wrote"
+        );
+        keep_fresh(
+            root,
+            &format!("parcels-{label}-ferroan-load.fresh.json"),
+            load_b,
+        );
+        return false;
+    }
+    println!("{LABEL}: {label}: the pin reads what Ferroan wrote as it reads what it wrote");
+    match files.mode {
+        ParcelMode::Write => {
+            for (path, text) in [
+                (root.join(files.dump), format!("{note}{dump_a}")),
+                (root.join(files.load), load_a.to_owned()),
+            ] {
+                if let Err(error) = fs::write(&path, text) {
+                    eprintln!("{LABEL}: could not write {}: {error}", path.display());
+                    return false;
+                }
+            }
+            println!("{LABEL}: wrote {} and {}", files.dump, files.load);
+            true
+        }
+        ParcelMode::Verify => {
+            for (path, fresh, committed) in [
+                (
+                    root.join(files.dump),
+                    format!("{note}{dump_a}"),
+                    format!("parcels-{label} cells"),
+                ),
+                (
+                    root.join(files.load),
+                    load_a.to_owned(),
+                    format!("parcels-{label} load"),
+                ),
+            ] {
+                let want = path.display().to_string();
+                let have = match fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        eprintln!("{LABEL}: could not read {want}: {error}");
+                        return false;
+                    }
+                };
+                if have != fresh {
+                    eprintln!("{LABEL}: {committed} differs from {want}");
+                    keep_fresh(root, &format!("{want}.fresh"), &fresh);
+                    return false;
+                }
+            }
+            println!("{LABEL}: {label} matches {} and {}", files.dump, files.load);
+            true
+        }
+    }
+}
+
+fn sqlite_url(path: &str) -> String {
+    format!("Data Source={path};Version=3")
+}
+
+fn run(dll: &Path, label: &str, args: &[&str]) -> Result<String, String> {
+    run_oracle(dll, label, args).ok_or_else(|| format!("{label} failed"))
+}
+
+/// Runs one `cargo test` filter with the given environment, for a leg whose
+/// evidence a Rust test reads.
+fn cargo_test_named(filter: &str, env: &[(&str, &str)]) -> bool {
+    let mut command = Command::new("cargo");
+    command.current_dir(crate::repo_root()).args([
+        "test",
+        "--locked",
+        "-p",
+        "ferroan-scene",
+        "--lib",
+        filter,
+        "--",
+        "--nocapture",
+    ]);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    println!("$ cargo test -p ferroan-scene --lib {filter}");
+    match command.status() {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            eprintln!("{LABEL}: {filter} exited with {status}");
+            false
+        }
+        Err(error) => {
+            eprintln!("{LABEL}: could not run cargo: {error}");
+            false
+        }
+    }
 }
 
 /// `ado` is the C# connection string the terrain tests hand the oracle.
