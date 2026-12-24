@@ -1,0 +1,38 @@
+# fixtures/money-store/ferroan-rows.txt
+# Written by crates/ferroan-money/src/mysql_tests.rs in
+# the_store_writes_the_family_the_oracle_reads, over the container
+# `cargo xtask money cross` started, and read back by
+# tools/money-store-oracle in its leg 1. Q38a.
+# Pin10 OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+#
+# The rows are the ones the Rust store wrote, of the two id families it owns and
+# nothing else: balances.user, userinfo.user and totalsales.user under
+# 38a00000-0000-4000-8000-, transactions.UUID under 38b00000-0000-4000-8000-.
+#
+# One line per row, cells '|' separated, the whole line sorted in ordinal order
+# so the comparison is stable. A NULL cell is the literal \N. Every cell of this
+# family is non-NULL, so no \N appears here and the pin's NULL-to-empty
+# substitutions at 1491-1496 cannot make the two readings of a row differ.
+#
+# The userinfo.pass column is omitted from every userinfo line: it holds a
+# password hash, and AGENTS.md section 4 keeps one out of every fixture, log
+# line and test expectation. The column is written to the database and to
+# nothing else.
+#
+# The totalsales.UUID cell is omitted from every totalsales line: addTotalSale
+# 1242 makes it with UUID.Random(), so neither side can predict it and recording
+# it would make this file differ on every run.
+#
+# Column order:
+#   balances|user|balance|status|type
+#   transactions|UUID|sender|receiver|amount|senderBalance|receiverBalance|objectUUID|objectName|regionHandle|regionUUID|type|time|secure|status|commonName|description
+#   totalsales|user|objectUUID|type|TotalCount|TotalAmount|time
+#   userinfo|user|simip|avatar|type|class|serverurl
+balances|38a00000-0000-4000-8000-000000000001|1950|0|0
+balances|38a00000-0000-4000-8000-000000000002|550|0|0
+balances|38a00000-0000-4000-8000-000000000003|2000|0|0
+totalsales|38a00000-0000-4000-8000-000000000002|00000000-0000-0000-0000-000000000000|0|2|550|1700000300
+transactions|38b00000-0000-4000-8000-000000000001|38a00000-0000-4000-8000-000000000001|38a00000-0000-4000-8000-000000000002|250|2250|250|00000000-0000-0000-0000-000000000000||||0|1700000000|secure-000000000001|0||
+transactions|38b00000-0000-4000-8000-000000000002|38a00000-0000-4000-8000-000000000001|38a00000-0000-4000-8000-000000000002|300|1950|550|00000000-0000-0000-0000-000000000000||||0|1700000100|secure-000000000002|0||
+transactions|38b00000-0000-4000-8000-000000000003|38a00000-0000-4000-8000-000000000001|38a00000-0000-4000-8000-000000000002|50|-1|-1|00000000-0000-0000-0000-000000000000||||0|1700000200|secure-000000000003|1||
+userinfo|38a00000-0000-4000-8000-000000000001|127.0.0.1|Avatar000000000001|0|0|
