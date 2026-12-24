@@ -34191,6 +34191,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_data_scene_replay;
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
