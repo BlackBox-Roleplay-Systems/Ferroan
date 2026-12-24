@@ -7501,6 +7501,22 @@ impl RegionScene {
         // body it belonged to is gone with the rest of this function's work.
         if fate == VehicleFate::Drop {
             self.vehicles.retain(|host| host.local != local);
+            // The target host leaves with the prim too (Q466a), on the pin's
+            // own departure route: `DestroyLocked` retires the target
+            // (`JoltPrim.cs` 1188-1195, `_module.SetTargeted(this, false)` at
+            // 1194) and `Destroy` is what `JoltScene.RemovePrim` calls
+            // (1179-1186), so `SetTargeted`'s off branch (`JoltScene.cs`
+            // 2744-2750) is the one removal the departure path makes. The call
+            // above handed the provider back, so this drops the drive with its
+            // request still standing on it, and the walk stops visiting a part
+            // that is gone: [`Self::step_target`]'s first guard keeps a prim
+            // with no live body, so a host left here would be scanned every
+            // Update for as long as the region lives. [`VehicleFate::Carry`]
+            // keeps it for the reason the vehicle host is kept — the pin's
+            // `RecreateBody` (1412) never touches `_targeted`, and the walk's
+            // guard is written for exactly the body-less state a re-place
+            // leaves (`JoltPrim.Targets.cs` 241-244).
+            self.targets.remove(&local);
         }
         // SAFETY:
         // Ownership: the entry was just taken out of `prims`, so this is the
@@ -48426,6 +48442,75 @@ mod tests {
                 }),
                 Some((([130.0, 128.0, 40.0], 1.5), true, true)),
                 "the request rode through the recreates and the plan runs it"
+            );
+            Ok(())
+        });
+    }
+
+    /// The departure and the re-place, told apart by the host's fate: a part
+    /// that leaves takes its target host with it, as the pin retires the
+    /// target in `DestroyLocked` (`JoltPrim.cs` 1188-1195, `SetTargeted(this,
+    /// false)` at 1194), while a re-place keeps the host detached for the body
+    /// the caller puts in its seat, as [`VehicleFate::Carry`] keeps a vehicle's.
+    /// A host left standing on a departure is not merely a leak: the walk's
+    /// body-less guard keeps it, so every Update would scan a part that is gone
+    /// for as long as the region lives.
+    #[test]
+    fn a_departure_retires_the_target_host_and_a_re_place_keeps_it() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            target_box(scene, 7702);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                scene.set_prim_move(7702, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets[&7701].attachment.is_some(),
+                "the walk attached both providers"
+            );
+            let mut dirty = Vec::new();
+            assert!(scene.remove_prim(7701, &mut dirty, VehicleFate::Drop));
+            assert!(
+                !scene.targets.contains_key(&7701),
+                "a part that left kept its target host"
+            );
+            assert!(
+                scene.targets.contains_key(&7702),
+                "the departure took a neighbour's host with it"
+            );
+            // The re-place route: the part leaves the scene and a new body is on
+            // its way in, so the host stays — detached, with the request still
+            // standing on the drive, as the pin's `RecreateBody` (1412) leaves
+            // `_targeted` alone.
+            assert!(scene.remove_prim(7702, &mut dirty, VehicleFate::Carry));
+            let host = &scene.targets[&7702];
+            assert_eq!(host.attachment, None, "the destroy took the attachment");
+            assert!(
+                host.detached.is_some(),
+                "the provider came back to a host the re-place keeps"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7702, |drive| {
+                    drive.stored_move()
+                }),
+                Some(([130.0, 128.0, 40.0], 1.5)),
+                "the re-place left the request standing on the drive"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets.contains_key(&7702),
+                "the walk left the re-placed prim's host registered"
+            );
+            assert!(
+                !scene.targets.contains_key(&7701),
+                "the walk brought a retired host back"
             );
             Ok(())
         });
