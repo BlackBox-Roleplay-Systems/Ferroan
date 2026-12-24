@@ -443,6 +443,14 @@ static partial class RecordOracle
         manifest.Append("mouselook-hold-out").Append('\n');
         manifest.Append("mouselook-bank").Append('\n');
         manifest.Append("motorcycle").Append('\n');
+        // Q205 (P3.85): the four crash recordings — the pin's crash-wall,
+        // crash-box, crash-headon and crash-drop scenarios at the stock InWorldz
+        // mode, each carrying the collision reduction the row's 1.05 rule is made
+        // on and both bodies' state per heartbeat.
+        manifest.Append("crash-wall").Append('\n');
+        manifest.Append("crash-box").Append('\n');
+        manifest.Append("crash-headon").Append('\n');
+        manifest.Append("crash-drop").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -765,6 +773,22 @@ static partial class RecordOracle
         string motorcycle = MotorcycleText();
         RejectMachinePaths(motorcycle, reference);
         File.WriteAllText(Path.Combine(directory, "motorcycle.txt"), motorcycle);
+        // Q205 (P3.85): the four crash channels, the recording the row's crash
+        // threshold closes on. The pin's harness has all four scenarios; no
+        // channel here recorded one until now, so the collision reduction
+        // (SummariseCollision) and both bodies' state per heartbeat are new words.
+        string crashWall = CrashWallText();
+        RejectMachinePaths(crashWall, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-wall.txt"), crashWall);
+        string crashBox = CrashBoxText();
+        RejectMachinePaths(crashBox, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-box.txt"), crashBox);
+        string crashHeadon = CrashHeadonText();
+        RejectMachinePaths(crashHeadon, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-headon.txt"), crashHeadon);
+        string crashDrop = CrashDropText();
+        RejectMachinePaths(crashDrop, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-drop.txt"), crashDrop);
     }
 
 
