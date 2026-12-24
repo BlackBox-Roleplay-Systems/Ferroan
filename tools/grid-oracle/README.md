@@ -217,8 +217,9 @@ stays out of a committed fixture (AGENTS.md section 4).
 The sixteen methods this build serves are the only ones recorded. The name
 lookups cover the two read styles the handlers differ in — `GetRegionByName`
 and `GetLocalRegionByName` type-test `NAME`, `GetRegionsByName` calls
-`ToString()` on it — and the three answers a host-bearing URI gets while
-hypergrid map search stays off (D201). The list steps cover every filter and
+`ToString()` on it — and the three answers a host-bearing URI gets, which the
+oracle's `0.0.0.0` host settles at the DNS step before the map search is
+reached (D201). The list steps cover every filter and
 sort the pin runs: the range box's snap corners, negative and inverted forms,
 the default, hypergrid-default, fallback, online and hyperlink lists with the
 rows each filter keeps and drops, the online cut at its positive, zero,
