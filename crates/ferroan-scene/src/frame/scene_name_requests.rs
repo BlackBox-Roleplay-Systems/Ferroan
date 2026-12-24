@@ -64,7 +64,7 @@
 //! The pin has a pending-query set (`m_PendingDataserver`, 843-851) and drops a
 //! reply whose query is not in it, which is how a reset or a state change stops
 //! an old answer reaching a new one. Ferroan has no such set — Q375 recorded
-//! the same gap at `frame.rs` 25308-25311 — so a late account answer posts to
+//! the same gap at `frame.rs` 25381-25384 — so a late account answer posts to
 //! whatever scripts the prim holds when it lands. `docs/found/Q484b.md`
 //! records it.
 //!
@@ -80,6 +80,7 @@
 //! The recording cannot carry it: the harness's run helper requires every script
 //! to reach `Waiting` and to say every case, and one the pin faults does neither.
 
+use super::scene_agent_data::agent_data_answer;
 use super::*;
 
 use std::sync::atomic::Ordering;
@@ -206,9 +207,9 @@ impl Scene {
         owed()
     }
 
-    /// The account leg's entry into the cap (Q484b): the request takes a place
-    /// or waits for one, and the waiting requests drain in FIFO order as places
-    /// come back.
+    /// The account leg's entry into the cap (Q484b, shared by Q485's two): the
+    /// request takes a place or waits for one, and the waiting requests drain
+    /// in FIFO order as places come back.
     ///
     /// The pin's body runs on the async lane's worker, so its cap is the worker
     /// count and the queue behind it is unbounded
@@ -220,7 +221,12 @@ impl Scene {
     /// the key its 100 ms already owes and no event. The refusal is reachable
     /// and not a formality — 64 held sessions each ask once — while the pin
     /// would queue all 64.
-    fn name_request_enqueue(&mut self, job: AccountJob) {
+    ///
+    /// Q485's two requests' jobs enter here too, and where the queue takes one
+    /// its query joins the open set (`Scene::open_agent_track`,
+    /// `frame/scene_agent_data.rs`) — a job the queue refuses is not open, and
+    /// [`Self::name_fill`] forgets one the worker could not take.
+    pub(super) fn name_request_enqueue(&mut self, job: AccountJob) {
         if self.name_waiters.load(Ordering::Acquire) >= NAME_REQUEST_WAITING {
             let cap = (NAME_REQUEST_PLACES + NAME_REQUEST_WAITING) as u64;
             refuse(
@@ -236,6 +242,11 @@ impl Scene {
             );
             return;
         }
+        // The open set joins the query the queue takes, not the one the frame
+        // drew: a refused job raises no event and no answer will land for it,
+        // so its query is not open. Only Q485's two variants join; the other
+        // two keep their recorded divergence and `open_agent_track` skips them.
+        self.open_agent_track(&job);
         self.name_queue.push_back(job);
         self.name_waiters.fetch_add(1, Ordering::AcqRel);
         self.name_fill();
@@ -252,13 +263,18 @@ impl Scene {
             };
             self.name_waiters.fetch_sub(1, Ordering::AcqRel);
             self.name_places.fetch_add(1, Ordering::AcqRel);
+            let (asker, query_id) = (job.asker, job.query_id);
             if !self.name_send(job) {
                 // The worker could not take it, so no answer will come to give
                 // the place back: return it here and let the next waiting
                 // request run in its place, the pin's own `finally` giving its
                 // slot back when a body cannot run (`DrainAsyncQueue`
-                // 3516-3522 at Pin10).
+                // 3516-3522 at Pin10). A Q485 job's open entry goes with it —
+                // no answer will land for it to take — and the other two
+                // jobs' queries never joined the set, so the take finds
+                // nothing for them.
                 self.name_places.fetch_sub(1, Ordering::AcqRel);
+                self.open_agent_take(asker, &query_id);
             }
         }
     }
@@ -301,16 +317,16 @@ impl Scene {
         }
     }
 
-    /// One job of one of the two requests to the region's account worker, and
+    /// One job of one of the four requests to the region's account worker, and
     /// whether the queue took it.
     ///
     /// A job the queue took is counted on `NameRequestStats::entered`, the
-    /// recording's `async-cap` observable, and that count is scoped to the two
-    /// requests and not to `llName2Key`: the pin routes `llName2Key` to the
-    /// service lane and not to the async lane (`Shim_llName2Key` is `Defer`,
-    /// `SyscallShim.cs` 6286-6290 at Pin10), so counting its job there would
-    /// mix two lanes in one number. The cap's own readout is
-    /// `region.name-request-places`.
+    /// recording's `async-cap` observable, and that count is scoped to the four
+    /// requests — Q484b's two and Q485's two — and not to `llName2Key`: the pin
+    /// routes `llName2Key` to the service lane and not to the async lane
+    /// (`Shim_llName2Key` is `Defer`, `SyscallShim.cs` 6286-6290 at Pin10), so
+    /// counting its job there would mix two lanes in one number. The cap's own
+    /// readout is `region.name-request-places`.
     fn name_send(&mut self, job: AccountJob) -> bool {
         if !self.name_offer("a name request", job) {
             return false;
@@ -319,11 +335,12 @@ impl Scene {
         true
     }
 
-    /// Gives back the place a `ByKey` lookup held, and runs the next request
-    /// waiting for one.
+    /// Gives back the place a `ByKey`, `Facts` or `UserKey` lookup held, and
+    /// runs the next request waiting for one.
     ///
-    /// Only the two requests' lookups hold a place: the pin routes
-    /// `llName2Key` to the service lane and not to the async lane
+    /// Only the four requests' lookups hold a place — Q484b's two and Q485's
+    /// two: the pin routes `llName2Key` to the service lane and not to the
+    /// async lane
     /// (`Shim_llName2Key` is `Defer`, `SyscallShim.cs` 6286-6290 at Pin10), so
     /// its lookup is counted against `ServiceCallThreads` there and against the
     /// bridge's one-call-in-flight rule here, which is the stricter of the two.
@@ -390,7 +407,7 @@ impl Scene {
         }
         let owner_part = self.scene_owner_local(&call.owner);
         // The reply the call owes is parked exactly as Q376's synchronous
-        // notecard read parks one (`frame.rs` 26256-26263): the handler takes
+        // notecard read parks one (`frame.rs` 26484-26491): the handler takes
         // the arm's sender out of the scene reply slot, so the arm has nothing
         // to answer with and the script thread waits for the worker instead of
         // for the call. At most one is parked, as Q376's is, because the
@@ -435,8 +452,10 @@ impl Scene {
 
     /// The presence leg's one lookup: the frame's own facts for `key`, as
     /// [`Self::name_presence_parts`] reads them and
-    /// [`crate::name_requests::NamePresence::child`] marks them.
-    fn name_presence_of(&self, key: Uuid) -> Option<NamePresence> {
+    /// [`crate::name_requests::NamePresence::child`] marks them. Q484b's two
+    /// requests answer the name from it, Q485's `DATA_ONLINE` the child mark
+    /// and Q485's `DATA_NAME` the name (16787-16796).
+    pub(super) fn name_presence_of(&self, key: Uuid) -> Option<NamePresence> {
         let avatar = self.presences.get(&key)?;
         let (first, last) = self.name_presence_parts(key, avatar);
         Some(NamePresence {
@@ -480,7 +499,12 @@ impl Scene {
     /// (Q469's collision filter runs the same pair through it), and not
     /// `eq_ignore_ascii_case`, which would refuse the non-ASCII names the
     /// recording carries.
-    fn name_find_presence(&self, first: &str, last: &str) -> Option<Uuid> {
+    ///
+    /// Q485's `llRequestUserKey` scan (21045-21051) shares this reach for its
+    /// in-region reading — the scan moves the sleep only, never what the event
+    /// tells — with the pin's `OrdinalIgnoreCase` there and the invariant fold
+    /// here recorded in `docs/found/Q485.md`.
+    pub(super) fn name_find_presence(&self, first: &str, last: &str) -> Option<Uuid> {
         let first = crate::bot::dotnet_lower_invariant(first);
         let last = crate::bot::dotnet_lower_invariant(last);
         let mut agents: Vec<Uuid> = self.presences.keys().copied().collect();
@@ -506,7 +530,7 @@ impl Scene {
     /// copy unmarked and the others' marked. This row shares it rather than
     /// writing a second, as the dispatch asks.
     fn name_fanout(&self, part: u32, asker: Uuid, query: &Uuid, name: &str) {
-        self.notecard_fanout(part, asker, query.as_bytes(), name);
+        self.notecard_fanout(part, None, asker, query.as_bytes(), name);
     }
 
     /// The account worker's answer, on `Request::AccountFetched`.
@@ -514,17 +538,25 @@ impl Scene {
     /// The `ByKey` answer is the two requests' event and rides the prim-wide
     /// fan-out, or finds the part gone and posts nothing; the `ByName` answer
     /// is `llName2Key`'s parked reply and answers the key the pin's fallback
-    /// would, the principal id or the zero key. An answer whose job the frame
-    /// can no longer place is dropped, which ends the wait with the bridge's own
-    /// refusal rather than a hang, as Q376's dropped reply does.
+    /// would, the principal id or the zero key; the `Facts` and `UserKey`
+    /// answers are Q485's two requests' events, posted on the owed-ness reading
+    /// the pin's `TryRemove` gives (19538-19546): an asker the open set still
+    /// holds the query for is owed it and hears its own copy unmarked, and one
+    /// the set no longer holds — reset or state change since — is skipped while
+    /// the prim's other scripts still hear it marked. An answer whose job the
+    /// frame can no longer place is dropped, which ends the wait with the
+    /// bridge's own refusal rather than a hang, as Q376's dropped reply does.
     pub(super) fn account_resolved(&mut self, job: AccountJob, answer: AccountAnswer) {
         // The place the lookup held comes back before the answer is delivered,
         // so a request waiting for it runs while the fan-out is posted and not
         // after it: the pin's worker gives its slot back in the `finally` that
         // carries the return whatever the body answered (`DrainAsyncQueue`
-        // 3516-3522 at Pin10). Only the two requests' lookups hold one; see
+        // 3516-3522 at Pin10). Only the four requests' lookups hold one; see
         // [`Self::name_place_freed`].
-        if matches!(job.query, AccountQuery::ByKey(_)) {
+        if matches!(
+            job.query,
+            AccountQuery::ByKey(_) | AccountQuery::Facts(..) | AccountQuery::UserKey(..)
+        ) {
             self.name_place_freed();
         }
         match (job.query, answer) {
@@ -536,6 +568,7 @@ impl Scene {
                 };
                 self.notecard_fanout(
                     job.part,
+                    None,
                     job.asker,
                     &job.query_id,
                     &format!("{first} {last}"),
@@ -553,6 +586,25 @@ impl Scene {
                     key.to_string().into_bytes(),
                 )));
             }
+            (AccountQuery::Facts(_, code), AccountAnswer::Facts(account)) => {
+                // 19538-19546: the owed-ness reading the module doc gives. An
+                // asker the open set still holds the query for is owed the
+                // answer and the fan-out posts to its copy unmarked; one that
+                // was reset or changed state since is skipped, and the prim's
+                // other scripts still hear it marked.
+                let owed = self.open_agent_take(job.asker, &job.query_id);
+                let skip = if owed { None } else { Some(job.asker) };
+                let text = agent_data_answer(code, account.as_ref());
+                self.notecard_fanout(job.part, skip, job.asker, &job.query_id, &text);
+            }
+            (AccountQuery::UserKey(..), AccountAnswer::Key(account)) => {
+                // 21032-21034: the principal id, or the zero key for the null
+                // account, on the same owed-ness reading as the arm above.
+                let owed = self.open_agent_take(job.asker, &job.query_id);
+                let skip = if owed { None } else { Some(job.asker) };
+                let key = account.unwrap_or_else(Uuid::nil).to_string();
+                self.notecard_fanout(job.part, skip, job.asker, &job.query_id, &key);
+            }
             (query, answer) => {
                 // A worker that answered the wrong query. It cannot happen over
                 // the region's own client, whose two forms are one trait method
@@ -568,7 +620,9 @@ impl Scene {
 }
 
 /// The key argument the pin's `UUID.TryParse` reads at 4902, or `None` for the
-/// text that does not parse.
+/// text that does not parse. Q485's `llRequestAgentData` reads the same parse
+/// at 16770, and its unparseable leg posts the empty answer the way 4902's
+/// does.
 ///
 /// The parse is OpenMetaverse's and not Rust's — the same helper Q484a's
 /// `name_fact_key` runs and Q495's `llGetOwnerKey` runs before it — so the two
@@ -576,7 +630,7 @@ impl Scene {
 /// `name_fact_key` does: it does not refuse the zero key, because 4902 tests
 /// the parse alone and the three bodies that test `key == UUID.Zero` beside it
 /// (4307, 4882, 4896) are not this row's.
-fn name_request_key(call: &SceneCall) -> Option<Uuid> {
+pub(super) fn name_request_key(call: &SceneCall) -> Option<Uuid> {
     let target = call.args.texts.first()?;
     let text = String::from_utf8_lossy(target);
     crate::objects::omv_uuid_parsed(&text)

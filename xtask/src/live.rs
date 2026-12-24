@@ -157,7 +157,7 @@ pub(crate) fn diag_dir() -> PathBuf {
 }
 
 pub(crate) fn publish_dir() -> PathBuf {
-    source_dir().join("Source/OpenSim.Server.RegionServer/bin/Release/net10.0/linux-x64/publish")
+    tree_region_publish(&source_dir())
 }
 
 fn region_binary() -> PathBuf {
@@ -165,11 +165,52 @@ fn region_binary() -> PathBuf {
 }
 
 fn grid_publish_dir() -> PathBuf {
-    source_dir().join("Source/OpenSim.Server.GridServer/bin/Release/net10.0/linux-x64/publish")
+    tree_grid_publish(&source_dir())
 }
 
 fn grid_binary() -> PathBuf {
     grid_publish_dir().join("OpenSim.Server.GridServer")
+}
+
+/// The cross leg's tree (Q37a1c): the NGC 1.2 revision in its own clone
+/// under `.scratch/live`, beside the pin's `src`. It is a separate directory
+/// because the two trees are published independently and because the cross
+/// leg's clone carries one file the revision does not — the `sdk` override
+/// [D-Q37a1c](../../docs/decisions/D-Q37a1c-ngc12-sdk-override.md) records.
+pub(crate) fn ngc12_source_dir() -> PathBuf {
+    live_root().join("src-ngc12")
+}
+
+/// One tree's RegionServer publish directory. Every tree the harness builds
+/// lays its output out the same way, so the path is a function of the tree
+/// root and not of which tree is the default.
+pub(crate) fn tree_region_publish(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Server.RegionServer/bin/Release/net10.0/linux-x64/publish")
+}
+
+/// One tree's GridServer publish directory.
+pub(crate) fn tree_grid_publish(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Server.GridServer/bin/Release/net10.0/linux-x64/publish")
+}
+
+/// One tree's GridServer executable.
+pub(crate) fn tree_grid_server_binary(source: &Path) -> PathBuf {
+    tree_grid_publish(source).join("OpenSim.Server.GridServer")
+}
+
+/// One tree's RegionServer executable.
+pub(crate) fn tree_region_binary(source: &Path) -> PathBuf {
+    tree_region_publish(source).join("OpenSim.Server.RegionServer")
+}
+
+/// One tree's inventory library list, which the Robust ini names.
+pub(crate) fn tree_inventory_library(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml")
+}
+
+/// One tree's asset set list, which the Robust ini names.
+pub(crate) fn tree_asset_set(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Services.InventoryService/AppData/assets/AssetSets.xml")
 }
 
 fn state_path() -> PathBuf {
@@ -577,7 +618,8 @@ fn build_linux_locked() -> Result<String, String> {
     let pin = read_pin()?;
     let reference = tranquillity_reference()?;
     require_clean_source(&reference, &pin)?;
-    let src = prepare_source(&reference, &pin)?;
+    let src = source_dir();
+    prepare_source(&reference, &src, "OpenSim-Tranquillity", &pin)?;
     let capture = repo_root().join("tools/capture/tranquillity-capture.patch");
     let stamp_text = format!(
         "pin={pin}\ncapture={}\ngrid=self-contained\n",
@@ -599,7 +641,7 @@ fn build_linux_locked() -> Result<String, String> {
         ));
     }
     println!("live: building Tranquillity {pin}");
-    reset_source(&src, &pin)?;
+    reset_source(&src, &reference, "OpenSim-Tranquillity", &pin)?;
     git_apply(&src, &capture)?;
     publish(
         &src,
@@ -624,6 +666,314 @@ fn build_linux_locked() -> Result<String, String> {
         grid.display(),
         ferrobot.display()
     ))
+}
+
+/// The bound on the `global.json` blob the cross leg's `sdk` override reads
+/// out of the pin, reported as `live.sdk-bytes` in `docs/limits/`. A tracked
+/// configuration file of a few lines; the refusal is the guard, so nothing
+/// past it is written into the clone.
+#[cfg(target_os = "linux")]
+const SDK_BYTES: u64 = 4096;
+
+/// Refuse an oversized `global.json` blob, reported as `live.sdk-bytes` the
+/// way every bound this harness carries reports: the readout names the id,
+/// the configured bound and what was observed, and the returned error names
+/// the file so the operator can see which read refused.
+#[cfg(target_os = "linux")]
+fn refuse_sdk_bytes(route: &str, observed: u64) -> String {
+    ferroan_diag::refuse(
+        ferroan_diag::LIVE_SDK_BYTES,
+        ferroan_diag::Kind::Hard,
+        SDK_BYTES,
+        observed,
+        route,
+    );
+    format!(
+        "{route} is {observed} bytes, past the {} bound",
+        ferroan_diag::LIVE_SDK_BYTES
+    )
+}
+
+/// Read a file the `live.sdk-bytes` bound covers, refusing **before** it
+/// allocates: the reader stops one byte past the bound, so an oversized file
+/// costs that one byte and nothing more. The harness's other bounded reads are
+/// shaped the same way, and the bound's own file says so — every read in the
+/// hypergrid baselines is bounded before it allocates.
+///
+/// The readout carries the file's own length rather than the truncated read's,
+/// taken from the open handle so it describes the same file the bytes came
+/// from, and never reported smaller than what was read.
+#[cfg(target_os = "linux")]
+fn read_bounded_sdk(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut file =
+        File::open(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut observed = file
+        .metadata()
+        .map(|meta| meta.len())
+        .unwrap_or(SDK_BYTES + 1);
+    let mut bytes: Vec<u8> = Vec::new();
+    // `File` implements both `Read` and `Write` and this module imports the
+    // latter, so the borrow is named by trait rather than left to resolve.
+    Read::by_ref(&mut file)
+        .take(SDK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > SDK_BYTES {
+        observed = observed.max(bytes.len() as u64);
+        return Err(refuse_sdk_bytes(&path.display().to_string(), observed));
+    }
+    Ok(bytes)
+}
+
+/// The pin's `global.json`, read out of the read-only reference checkout at
+/// the pin's own revision.
+///
+/// The cross leg's tree (Q37a1c) gets this file in place of its own, byte for
+/// byte. The NGC 1.2 revision's `global.json` names an SDK feature band the
+/// host does not hold: `rollForward` `latestFeature` at `10.0.400`, and
+/// `latestFeature` resolves to the newest installed SDK *inside* the same
+/// major.minor without rolling backwards, so a host holding 10.0.114 alone
+/// answers exit 128 with "A compatible .NET SDK was not found" before a
+/// single project compiles. The pin's stanza rolls forward across bands and
+/// resolves to what the host has.
+///
+/// The stanza says which compiler may build the tree. It is not compiled
+/// into anything and reaches no packet, schema or file format, which is why
+/// overriding it cannot change what the recorded surfaces answer.
+#[cfg(target_os = "linux")]
+fn pin_sdk_stanza(reference: &Path, pin: &str) -> Result<Vec<u8>, String> {
+    // The bound is enforced before the blob is fetched, not after it: the size
+    // is asked for first, so an oversized file costs a refusal and one number
+    // rather than an allocation of the whole file. An object's size is a
+    // property of the content-addressed object, so the same
+    // `<pin>:global.json` spec cannot answer two sizes and there is no window
+    // between the two commands in which the fetched blob could be a different
+    // object than the one sized.
+    //
+    // A spec that does not resolve — the path is absent at that revision, or
+    // the reference does not carry the object — falls through to `git show`,
+    // which carries the precise "has no global.json" error and its tail; the
+    // length check below stays as the assertion that what arrived is the object
+    // the size promised.
+    let route = format!("{}:global.json", reference.display());
+    let sized = git(
+        reference,
+        &["cat-file", "-s", &format!("{pin}:global.json")],
+    )
+    .ok()
+    .and_then(|text| text.parse::<u64>().ok());
+    if let Some(bytes) = sized
+        && bytes > SDK_BYTES
+    {
+        return Err(refuse_sdk_bytes(&route, bytes));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(reference)
+        .args(["show", &format!("{pin}:global.json")])
+        .output()
+        .map_err(|error| format!("could not run git show: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} has no global.json at {pin}\n{}",
+            reference.display(),
+            output_tail(&output)
+        ));
+    }
+    if output.stdout.len() as u64 > SDK_BYTES {
+        return Err(refuse_sdk_bytes(&route, output.stdout.len() as u64));
+    }
+    Ok(output.stdout)
+}
+
+/// The override's shape: a JSON object whose only member is `sdk`, carrying a
+/// non-empty `rollForward` and `version`.
+///
+/// The values are the pin's and are deliberately not pinned here — a pin move
+/// may change either, and what makes this the one stanza is that the file is
+/// still the stanza and nothing grew around it.
+#[cfg(target_os = "linux")]
+fn require_sdk_shape(bytes: &[u8]) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|error| format!("the pin's global.json is not JSON: {error}"))?;
+    let object = value
+        .as_object()
+        .ok_or("the pin's global.json is not a JSON object")?;
+    if object.len() != 1 {
+        return Err(format!(
+            "the pin's global.json has {} top-level members, expected the one `sdk` stanza",
+            object.len()
+        ));
+    }
+    let sdk = object
+        .get("sdk")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("the pin's global.json has no `sdk` object")?;
+    for key in ["rollForward", "version"] {
+        let member = sdk
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("the pin's global.json `sdk` has no string `{key}`"))?;
+        if member.is_empty() {
+            return Err(format!("the pin's global.json `sdk` `{key}` is empty"));
+        }
+    }
+    Ok(())
+}
+
+/// The cross leg's clone differs from `revision` by the `sdk` override and by
+/// nothing else.
+///
+/// The check asks git which paths differ rather than comparing the tree
+/// against a second copy, so a clone that drifted in any other file fails
+/// here even when its `global.json` is right; and the file it now holds must
+/// equal the pin's blob byte for byte, so the override cannot quietly become
+/// something else. `revision` is checked too, because a clone left at another
+/// revision would otherwise answer the same single-path diff.
+#[cfg(target_os = "linux")]
+fn assert_single_stanza_diff(src: &Path, revision: &str, stanza: &[u8]) -> Result<(), String> {
+    let head = git(src, &["rev-parse", "HEAD"])?;
+    if head != revision {
+        return Err(format!(
+            "{}: {}",
+            src.display(),
+            crate::oracle_reference::mismatch(
+                crate::oracle_reference::NGC12_CLONE,
+                &head,
+                revision
+            )
+        ));
+    }
+    // The paths that differ from the revision, asked for as plain path lists
+    // and not as `status --porcelain` lines. That format prefixes every line
+    // with a two-column index and worktree status, so an unstaged change — the
+    // one shape the override produces — starts with a space, and the
+    // shared `git` helper trims the whole output, so the space goes with it and
+    // the path lands a column early. The three lists cover the same ground
+    // without a prefix to misread: tracked files whose worktree differs from
+    // the revision, tracked files whose index does, and untracked ones.
+    // Ignored paths stay excluded, so a published tree's `bin`, `obj` and
+    // `publish` directories are not counted as drift.
+    let mut paths: Vec<String> = Vec::new();
+    let lists: [&[&str]; 3] = [
+        &["diff", "--name-only", "HEAD"],
+        &["diff", "--name-only", "--cached", "HEAD"],
+        &["ls-files", "--others", "--exclude-standard"],
+    ];
+    for args in lists {
+        for line in git(src, args)?.lines() {
+            if !paths.iter().any(|seen| seen == line) {
+                paths.push(line.to_string());
+            }
+        }
+    }
+    paths.sort();
+    if paths.len() != 1 {
+        return Err(format!(
+            "the cross-leg clone differs from {revision} in {} paths, expected exactly one (global.json):\n{}",
+            paths.len(),
+            paths.join("\n")
+        ));
+    }
+    if paths[0] != "global.json" {
+        return Err(format!(
+            "the cross-leg clone's only change is {}, expected global.json",
+            paths[0]
+        ));
+    }
+    let held = src.join("global.json");
+    let on_disk = read_bounded_sdk(&held)?;
+    if on_disk != stanza {
+        return Err(format!(
+            "{} is not the pin's global.json: the clone holds {} bytes and the pin's blob is {} bytes",
+            held.display(),
+            on_disk.len(),
+            stanza.len()
+        ));
+    }
+    require_sdk_shape(&on_disk)
+}
+
+/// Build the cross leg's tree (Q37a1c): the NGC 1.2 revision checked out
+/// into `.scratch/live/src-ngc12`, given the pin's `sdk` stanza and nothing
+/// else, and published. Returns the tree's source root.
+///
+/// The reference checkout is only read, and the two trees are published into
+/// their own directories under `.scratch/live`, so a run of either never
+/// touches the other's binaries.
+///
+/// The capture patch is **not** applied here. It instruments the region's UDP
+/// listener and script probe, none of which a recorded hypergrid surface
+/// reads, and applying it would put more than the one stanza between this
+/// tree and the revision — which is the difference [`assert_single_stanza_diff`]
+/// exists to keep at one file.
+#[cfg(target_os = "linux")]
+pub(crate) fn ensure_ngc12_built() -> Result<PathBuf, String> {
+    let dir = live_root();
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    // The pin's build holds `build.lock`; this is a separate tree with a
+    // separate lock, so the two builds cannot nest one on the other.
+    let lock = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("build-ngc12.lock"))
+        .map_err(|error| format!("could not open the cross-leg build lock: {error}"))?;
+    lock.lock()
+        .map_err(|error| format!("could not lock the cross-leg build: {error}"))?;
+    let pins = crate::oracle_reference::read_pins()?;
+    let revision = pins.tranquillity_ngc12;
+    let reference = tranquillity_reference()?;
+    require_clean_source(&reference, &pins.tranquillity)?;
+    let stanza = pin_sdk_stanza(&reference, &pins.tranquillity)?;
+    require_sdk_shape(&stanza)?;
+    let src = ngc12_source_dir();
+    let binary = tree_region_binary(&src);
+    let grid = tree_grid_server_binary(&src);
+    let stamp = live_root().join("stamp-ngc12");
+    let stamp_text = format!(
+        "revision={revision}\npin={}\ngrid=self-contained\n",
+        pins.tranquillity
+    );
+    let current = binary.is_file()
+        && grid.is_file()
+        && fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_text.as_str())
+        && git(&src, &["rev-parse", "HEAD"]).ok().as_deref() == Some(revision.as_str());
+    if current {
+        // The stamp says this tree was built at this revision with this
+        // stanza. The witness is re-read rather than trusted, so a clone
+        // hand-edited underneath a green stamp fails here instead of
+        // recording from it.
+        assert_single_stanza_diff(&src, &revision, &stanza)?;
+        return Ok(src);
+    }
+    println!("live: building the cross leg, Tranquillity {revision}");
+    let name = crate::oracle_reference::NGC12_CLONE;
+    prepare_source(&reference, &src, name, &revision)?;
+    reset_source(&src, &reference, name, &revision)?;
+    let held = src.join("global.json");
+    fs::write(&held, &stanza)
+        .map_err(|error| format!("could not write {}: {error}", held.display()))?;
+    assert_single_stanza_diff(&src, &revision, &stanza)?;
+    publish(
+        &src,
+        "Source/OpenSim.Server.RegionServer/OpenSim.Server.RegionServer.csproj",
+        &binary,
+        false,
+    )?;
+    publish(
+        &src,
+        "Source/OpenSim.Server.GridServer/OpenSim.Server.GridServer.csproj",
+        &grid,
+        true,
+    )?;
+    copy_examples(&tree_region_publish(&src))?;
+    fs::write(&stamp, &stamp_text)
+        .map_err(|error| format!("could not write {}: {error}", stamp.display()))?;
+    Ok(src)
 }
 
 #[cfg(target_os = "linux")]
@@ -992,7 +1342,7 @@ pub(crate) fn grid_server_binary() -> PathBuf {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn asset_set_path() -> PathBuf {
-    source_dir().join("Source/OpenSim.Services.InventoryService/AppData/assets/AssetSets.xml")
+    tree_asset_set(&source_dir())
 }
 
 /// The pin's `inventory/Libraries.xml`, the library tree a login reply's
@@ -1694,9 +2044,8 @@ fn require_clean_source(reference: &Path, pin: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_source(reference: &Path, pin: &str) -> Result<PathBuf, String> {
-    let src = source_dir();
-    require_under_scratch(&src)?;
+fn prepare_source(reference: &Path, src: &Path, name: &str, pin: &str) -> Result<(), String> {
+    require_under_scratch(src)?;
     if src.join(".git").is_dir() {
         let canonical = src.canonicalize().map_err(|error| error.to_string())?;
         let reference = reference
@@ -1705,51 +2054,50 @@ fn prepare_source(reference: &Path, pin: &str) -> Result<PathBuf, String> {
         if canonical == reference {
             return Err("refusing to modify the reference checkout".to_string());
         }
-        if git(&src, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_err() {
-            fs::remove_dir_all(&src)
+        if git(src, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_err() {
+            fs::remove_dir_all(src)
                 .map_err(|error| format!("could not replace {}: {error}", src.display()))?;
         } else {
-            return Ok(src);
+            return Ok(());
         }
     } else if src.exists() {
-        fs::remove_dir_all(&src)
+        fs::remove_dir_all(src)
             .map_err(|error| format!("could not replace {}: {error}", src.display()))?;
     }
-    println!("live: cloning Tranquillity {pin}");
+    println!("live: cloning {name} {pin}");
     let parent = src.parent().ok_or("scratch source has no parent")?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     let status = Command::new("git")
         .args(["clone", "--no-checkout"])
         .arg(reference)
-        .arg(&src)
+        .arg(src)
         .status()
         .map_err(|error| format!("could not run git clone: {error}"))?;
     if !status.success() {
-        return Err("git clone of Tranquillity failed".to_string());
+        return Err(format!("git clone of {name} failed"));
     }
-    Ok(src)
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn reset_source(src: &Path, pin: &str) -> Result<(), String> {
+fn reset_source(src: &Path, reference: &Path, name: &str, pin: &str) -> Result<(), String> {
     require_under_scratch(src)?;
     let canonical = src.canonicalize().map_err(|error| error.to_string())?;
     if canonical
-        == tranquillity_reference()?
+        == reference
             .canonicalize()
             .map_err(|error| error.to_string())?
     {
         return Err("refusing to modify the reference checkout".to_string());
     }
-    let source = tranquillity_reference()?;
-    let head = git(&source, &["rev-parse", "HEAD"])?;
-    crate::oracle_reference::fetch_pin(src, &source, "OpenSim-Tranquillity", pin, &head)?;
+    let head = git(reference, &["rev-parse", "HEAD"])?;
+    crate::oracle_reference::fetch_pin(src, reference, name, pin, &head)?;
     if let Err(error) = git(src, &["checkout", "--force", "--detach", pin]) {
         return Err(format!(
             "{}: {} ({error})",
-            source.display(),
-            crate::oracle_reference::mismatch("OpenSim-Tranquillity", &head, pin)
+            reference.display(),
+            crate::oracle_reference::mismatch(name, &head, pin)
         ));
     }
     git(src, &["reset", "--hard", pin])?;
@@ -2619,6 +2967,279 @@ mod tests {
         assert!(process_start_time(pid).is_none());
         // Repeated cleanup of a reaped handle never signals a reused PID.
         stop_child(&mut child);
+    }
+
+    /// The cross leg's witness, driven over a real repository. The override it
+    /// writes is an unstaged change to one tracked file, which is the shape
+    /// `git status --porcelain` prints with a leading space; a round of this
+    /// item ran the real clone and the witness refused it, because the shared
+    /// `git` helper trims the whole output and the path landed a column early.
+    /// So the first case below is the regression. The rest are what the witness
+    /// owes: a staged override reads as the same one change, a second changed
+    /// file and an untracked file refuse and name the count, a HEAD left at
+    /// another revision refuses naming it, and an ignored build output — which
+    /// a published tree carries and the warm path therefore witnesses — is not
+    /// drift.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_single_stanza_diff_witness_reads_the_override_it_writes() {
+        fn git_at(dir: &Path, args: &[&str]) -> String {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-stanza");
+        let src = dir.path().to_path_buf();
+        git_at(&src, &["init", "-b", "main"]);
+        git_at(&src, &["config", "user.email", "ferroan@example.invalid"]);
+        git_at(&src, &["config", "user.name", "Ferroan"]);
+        // What the revision ships and what the pin ships: both are one `sdk`
+        // stanza, so `require_sdk_shape` accepts either and the byte comparison
+        // is what tells them apart.
+        let shipped = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestFeature\",\n    \"version\": \"10.0.400\"\n  }\n}\n".to_vec();
+        let stanza = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestMajor\",\n    \"version\": \"10.0.113\"\n  }\n}\n".to_vec();
+        fs::write(src.join("global.json"), &shipped).unwrap();
+        git_at(&src, &["add", "global.json"]);
+        git_at(
+            &src,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "the revision"],
+        );
+        let revision = git_at(&src, &["rev-parse", "HEAD"]);
+        // The other revision, for the HEAD case below.
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        git_at(&src, &["add", "global.json"]);
+        git_at(
+            &src,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "another"],
+        );
+        let other = git_at(&src, &["rev-parse", "HEAD"]);
+        git_at(&src, &["checkout", "--quiet", revision.as_str()]);
+        // The harness's own order: write the override, then witness it. It is
+        // unstaged, which is the case the trimmed status line could not read.
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza),
+            Ok(()),
+            "the unstaged override must read as the one allowed change"
+        );
+        // The same override staged reads the same way: the index differs from
+        // the revision just as the worktree does.
+        git_at(&src, &["add", "global.json"]);
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza),
+            Ok(()),
+            "a staged override is the same one change"
+        );
+        // A second changed file refuses, and names the count.
+        fs::write(src.join("other.json"), "{}\n").unwrap();
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains("in 2 paths"), "{error}");
+        fs::remove_file(src.join("other.json")).unwrap();
+        // An untracked file refuses too, and an ignored path would not: the
+        // published tree's build output is ignored, so it is not drift.
+        fs::write(src.join("stray.json"), "{}\n").unwrap();
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains("in 2 paths"), "{error}");
+        fs::remove_file(src.join("stray.json")).unwrap();
+        // A HEAD left at another revision refuses before any path is read, and
+        // names the revision the clone is actually at.
+        git_at(&src, &["checkout", "--quiet", other.as_str()]);
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains(&other), "{error}");
+        // An ignored path is not drift. The warm path witnesses a tree that has
+        // already been published, and the revision's own `.gitignore` covers
+        // its `bin`, `obj` and `publish` directories, so the path lists have to
+        // exclude what git ignores rather than count it.
+        git_at(&src, &["checkout", "--quiet", revision.as_str()]);
+        fs::write(src.join(".gitignore"), "ignored.json\nbin/\n").unwrap();
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        git_at(&src, &["add", ".gitignore"]);
+        git_at(
+            &src,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "ignore one path",
+            ],
+        );
+        let head = git_at(&src, &["rev-parse", "HEAD"]);
+        fs::write(src.join("ignored.json"), "{}\n").unwrap();
+        fs::create_dir_all(src.join("bin")).unwrap();
+        fs::write(src.join("bin/out.dll"), b"x").unwrap();
+        assert_eq!(
+            assert_single_stanza_diff(&src, &head, &stanza),
+            Ok(()),
+            "an ignored build output is not drift"
+        );
+    }
+
+    /// The bound and the shape, each refusal pinned. `live.sdk-bytes` caps both
+    /// reads of the override — the one out of the pin and the one back from the
+    /// clone — and `require_sdk_shape` is what makes the one file the clone may
+    /// differ in still a `sdk` stanza; neither had a test, so the refusals are
+    /// driven here case by case and every one is compared to the whole message
+    /// rather than to a fragment of it. Each shape case carries exactly one
+    /// defect, because `require_sdk_shape` reports the first member it fails on
+    /// in `rollForward`, `version` order: a case missing both names the first
+    /// and would pin the iteration order rather than the message it is there
+    /// to pin.
+    ///
+    /// What is *not* witnessed here is the ordering: that the size is asked for
+    /// before the blob is fetched, and that the read stops one byte past the
+    /// bound, leaves no trace in a return value, and a test asserting the same
+    /// message either way would prove nothing. Those two properties are in the
+    /// source and in the bound's own file, and the tests below pin what a
+    /// reverted bound would change — the refusal itself, and that an oversized
+    /// clone file refuses on the bound rather than on the byte comparison.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sdk_bound_and_the_stanza_shape_refuse_what_they_advertise() {
+        let stanza = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestMajor\",\n    \"version\": \"10.0.113\"\n  }\n}\n"
+            .to_vec();
+        let length = SDK_BYTES + 904;
+
+        // The shape: the pin's stanza passes, and every way of not being one
+        // refuses with the message it carries.
+        assert_eq!(require_sdk_shape(&stanza), Ok(()));
+        for (bytes, expected) in [
+            (b"{ not json".to_vec(), "is not JSON"),
+            (b"[]".to_vec(), "is not a JSON object"),
+            (
+                br#"{"sdk":{"rollForward":"a","version":"b"},"extra":1}"#.to_vec(),
+                "has 2 top-level members",
+            ),
+            (br#"{"sdk":"latestMajor"}"#.to_vec(), "has no `sdk` object"),
+            (
+                br#"{"sdk":{"rollForward":7,"version":"b"}}"#.to_vec(),
+                "has no string `rollForward`",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"","version":"b"}}"#.to_vec(),
+                "`rollForward` is empty",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"a"}}"#.to_vec(),
+                "has no string `version`",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"a","version":""}}"#.to_vec(),
+                "`version` is empty",
+            ),
+        ] {
+            let error = require_sdk_shape(&bytes).unwrap_err();
+            assert!(
+                error.contains(expected),
+                "{error} does not carry {expected:?}"
+            );
+        }
+
+        // The read back from the clone: exactly at the bound is read, one byte
+        // past it refuses, and the refusal names the file's own length rather
+        // than the truncated read's.
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-bytes");
+        let exact = dir.path().join("exact.json");
+        fs::write(&exact, vec![b' '; SDK_BYTES as usize]).unwrap();
+        assert_eq!(
+            read_bounded_sdk(&exact).unwrap().len(),
+            SDK_BYTES as usize,
+            "a file exactly at the bound is read"
+        );
+        let big = dir.path().join("big.json");
+        fs::write(&big, vec![b' '; length as usize]).unwrap();
+        assert_eq!(
+            read_bounded_sdk(&big).unwrap_err(),
+            format!(
+                "{} is {length} bytes, past the live.sdk-bytes bound",
+                big.display()
+            )
+        );
+
+        // A repository to build the two clone cases over: the revision ships
+        // the stanza, and the worktree then holds an oversized file as its only
+        // difference.
+        let repo_dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-stanza");
+        let src = repo_dir.path().to_path_buf();
+        let at = |args: &[&str]| git(&src, args).unwrap();
+        at(&["init", "-b", "main"]);
+        at(&["config", "user.email", "ferroan@example.invalid"]);
+        at(&["config", "user.name", "Ferroan"]);
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        at(&["add", "global.json"]);
+        at(&["-c", "commit.gpgsign=false", "commit", "-m", "the revision"]);
+        let revision = at(&["rev-parse", "HEAD"]);
+        fs::write(src.join("global.json"), vec![b' '; length as usize]).unwrap();
+        let held = src.join("global.json");
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err(),
+            format!(
+                "{} is {length} bytes, past the live.sdk-bytes bound",
+                held.display()
+            ),
+            "an oversized clone file refuses on the bound, not on the byte comparison"
+        );
+
+        // The read out of the pin. The reference carries one commit with no
+        // `global.json`, one with the stanza and one with an oversized file, so
+        // the fall-through, the read and the refusal are all witnessed over real
+        // objects.
+        let pin_dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-pin");
+        let reference = pin_dir.path().to_path_buf();
+        let pin_at = |args: &[&str]| git(&reference, args).unwrap();
+        pin_at(&["init", "-b", "main"]);
+        pin_at(&["config", "user.email", "ferroan@example.invalid"]);
+        pin_at(&["config", "user.name", "Ferroan"]);
+        fs::write(reference.join("README.md"), "the pin\n").unwrap();
+        pin_at(&["add", "README.md"]);
+        pin_at(&[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "no global.json",
+        ]);
+        let absent = pin_at(&["rev-parse", "HEAD"]);
+        fs::write(reference.join("global.json"), &stanza).unwrap();
+        pin_at(&["add", "global.json"]);
+        pin_at(&["-c", "commit.gpgsign=false", "commit", "-m", "the stanza"]);
+        let pin = pin_at(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            pin_sdk_stanza(&reference, &pin).unwrap(),
+            stanza,
+            "a revision carrying the stanza reads it"
+        );
+        fs::write(reference.join("global.json"), vec![b' '; length as usize]).unwrap();
+        pin_at(&["add", "global.json"]);
+        pin_at(&["-c", "commit.gpgsign=false", "commit", "-m", "oversized"]);
+        let oversized = pin_at(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            pin_sdk_stanza(&reference, &oversized).unwrap_err(),
+            format!(
+                "{}:global.json is {length} bytes, past the live.sdk-bytes bound",
+                reference.display()
+            )
+        );
+        // A revision without the file still reports that, with git's own tail:
+        // the size probe failing is not the bound, and the precise error the
+        // fall-through keeps is what an operator reads.
+        let error = pin_sdk_stanza(&reference, &absent).unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{} has no global.json at {absent}",
+                reference.display()
+            )),
+            "{error}"
+        );
     }
 
     #[test]
