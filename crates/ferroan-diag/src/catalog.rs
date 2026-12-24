@@ -537,6 +537,30 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// packet and clears again.
 pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
+/// Land removals the frame's pending queue holds at once (Q224). One entry is
+/// one parcel's global id, waiting for the region task to run the pin's
+/// `RemoveLandObject`. The pin places no cap here: `LandManagementModule.Clear`
+/// (`LandManagementModule.cs` 874-897) collects every parcel's `GlobalID` into
+/// a list and fires `TriggerLandObjectRemoved` for each, so the count is the
+/// region's parcel count and the pin's own list is unbounded. Ferroan bounds it
+/// at the 65,536 `region.parcels` already puts on a region's stored parcels:
+/// one pass can remove no parcel the region does not hold. A refused excess is
+/// dropped with the warning the queue records, because a removal the writer
+/// never runs leaves a `land` row the next load reads back as a parcel the
+/// region no longer holds.
+pub const REGION_LAND_REMOVALS: &str = "region.land-removals";
+/// Parcel store writes the frame's pending list holds at once (Q224). One entry
+/// is one parcel's `StoreLandObject` write waiting for the region task, the list
+/// Q648's single slot became so that a divide's two parcels cannot drop one of
+/// each other behind a full writer channel. The pin holds no such queue: its
+/// store is a synchronous call on the edit's own thread, so the bound is
+/// Ferroan's and it is small — the list only grows while the writer's four-slot
+/// channel is full, and 64 entries are 32 divides' worth of stores behind a
+/// writer that has taken no message. A refused excess is dropped and reported
+/// here with the observed count; the parcel's `land` row then keeps the bytes it
+/// arrived with, which for a divide's cut leaves the region coming back
+/// undivided rather than as two overlapping rows.
+pub const REGION_LAND_STORES: &str = "region.land-stores";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
 /// one parcel id's snapshot of the land, its parsed x/y and the region access
 /// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.
@@ -1044,6 +1068,18 @@ pub const ESTATE_BODY_BYTES: &str = "estate.body-bytes";
 /// refused create; the sibling manager cap stays under docs/found/Q617.md's
 /// exemption, which docs/found/Q618.md records beside this id's row.
 pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
+/// The estate allow list's cap (Q619): `Constants.EstateAccessLimits.AllowedAccess`
+/// 500 at the pin, which is `Constants.MaxEstateAccessIds`, the count the
+/// worker's allow-add branch tests before it adds (`EstateManagementModule.cs`
+/// 960-970) and `EstateSettings.AddEstateUser` re-tests inside the branch the
+/// cap test let through (`EstateSettings.cs` 324-331). Ferroan refuses the add
+/// at the cap exactly where the pin does - the entry is not stored, the ban row
+/// the add takes away at 987 is not taken, and the viewer gets the pin's
+/// `Estate Allowed users list is full` alert - and reports the hit under this
+/// id, the observed value being the count the list would have reached. The hard
+/// kind marks the refused add, as `estate.max-bans` marks a refused ban; the
+/// allow-remove branch has no cap and raises nothing.
+pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
@@ -1751,3 +1787,49 @@ pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
 /// what the build writes and only what the harness reads back to report a
 /// failure; 1 MiB is several times the 146-object compile's own output.
 pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
+
+/// Characters a money-store id may hold, one `varchar(36)` cell
+/// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
+/// `sender`, `receiver`, `objectUUID`, `regionHandle`, `regionUUID` and `secure`,
+/// every `userinfo.user` and `pass`, and every `totalsales.UUID`, `user` and
+/// `objectUUID`. MySQL counts `varchar(n)` in characters and all four money
+/// tables are `CHARSET=utf8`, so this counts characters. The pin binds whatever
+/// it is given and lets `sql_mode` decide; under the default
+/// `STRICT_TRANS_TABLES` an over-length value is an error the manager does not
+/// catch, so the call faults either way.
+pub const MONEY_UUID_CHARS: &str = "money.uuid-chars";
+
+/// Characters in `transactions.commonName`, `varchar(128)`
+/// (`money.common-name-chars`, Q38a). Added at Rev.6 by
+/// `UpdateTransactionsTable5` 680–684. No pin counterpart: the pin binds the
+/// string it is given.
+pub const MONEY_COMMON_NAME_CHARS: &str = "money.common-name-chars";
+
+/// Characters in a money `varchar(255)` cell (`money.text-chars`, Q38a):
+/// `transactions.objectName`, added at Rev.8 by
+/// `UpdateTransactionsTable7` 751–755, `transactions.description`, and
+/// `userinfo.serverurl`, added at Rev.3 by `UpdateUserInfoTable2` 601–609.
+pub const MONEY_TEXT_CHARS: &str = "money.text-chars";
+
+/// Characters in `userinfo.avatar`, `varchar(50)` (`money.avatar-chars`, Q38a).
+/// `MySQLMoneyManager.cs` 338.
+pub const MONEY_AVATAR_CHARS: &str = "money.avatar-chars";
+
+/// Characters in `userinfo.simip`, `varchar(64)` (`money.simip-chars`, Q38a).
+/// `MySQLMoneyManager.cs` 337.
+pub const MONEY_SIM_IP_CHARS: &str = "money.simip-chars";
+
+/// Rows one `FetchTransaction(string, int, int, uint, uint)` page may return
+/// (`money.trans-page-rows`, Q38a). The pin loops `for (int i = 0; i < retNum;
+/// i++)` at `MySQLMoneyManager.cs` 1532 and keeps every row it reads, with no
+/// cap on `retNum`; its only caller, `MoneyDBService.cs` 443, passes 1.
+pub const MONEY_TRANS_PAGE_ROWS: &str = "money.trans-page-rows";
+
+/// Rows one money version step or one `totalsales` rebuild may read into memory
+/// (`money.migrate-rows`, Q38a). `UpdateBalancesTable1` 427,
+/// `UpdateUserInfoTable1` 537, `UpdateTransactionsTable6` 709,
+/// `UpdateTransactionsTable10` 821 and `initTotalSalesTable` 1196 each size a
+/// `string[,]` from a `SELECT COUNT(*)` and then read every cell of every row,
+/// so the database decides how much one open materialises. Ferroan streams the
+/// same rows and refuses the row that would pass this count.
+pub const MONEY_MIGRATE_ROWS: &str = "money.migrate-rows";

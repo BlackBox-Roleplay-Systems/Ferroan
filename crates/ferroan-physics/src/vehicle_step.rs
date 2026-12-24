@@ -4774,6 +4774,18 @@ mod step_oracle {
         )
     }
 
+    /// The wind cases' shows: how often the body was asked for the wind, the sample
+    /// the law kept after its last collision step, and the speed the run ended at.
+    ///
+    /// The middle word is [`VehicleController::wind_sample`], the sample
+    /// `simulate_wind` accepted, and it is what makes the
+    /// refusal of a sample that is not finite observable on this channel: the push a
+    /// refused sample gives is zero either way (Q170's mutation record), so without
+    /// this word a law that kept the `+infinity` sample would record the same case.
+    /// With it, an accepted `+Inf` records `7F800000` where the refusal records
+    /// `00000000`, and the finite sample of the other wind cases records `40A00000`.
+    /// The pin answers the same word from its own `WindSample`
+    /// (`VehicleController.cs` 2993, "For tests").
     fn wind_result(rig: &Rig) -> CaseResult {
         logging_result(
             &rig.body,
@@ -4782,6 +4794,7 @@ mod step_oracle {
                     "wind_reads".to_string(),
                     rig.body.wind_reads.get().to_string(),
                 ),
+                ("wind_sample".to_string(), fx3(rig.car.wind_sample)),
                 ("final_linear_x".to_string(), fx(rig.body.linear[0])),
             ],
         )
@@ -4801,6 +4814,41 @@ mod step_oracle {
         let mut rig = wind_rig();
         rig.body.log_on = true;
         for _ in 0..45 {
+            rig.step_update(f64::from(UPDATE), n);
+        }
+        rig.body.log_on = false;
+        wind_result(&rig)
+    }
+
+    /// Q170 (P3.23d): the unflagged counterpart of `wind_sampled`. The same injected
+    /// 5 m/s wind and the same 0.5 efficiency, but without `REACT_TO_WIND`, so
+    /// `simulate_wind`'s first gate returns before `try_get_wind`: nothing is read
+    /// (`wind_reads` stays 0) and nothing pushes.
+    fn wind_unflagged(n: i32) -> CaseResult {
+        let mut rig = wind_rig_unflagged();
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), n);
+        }
+        rig.body.log_on = false;
+        wind_result(&rig)
+    }
+
+    /// Q170 (P3.23d): the flagged rig with a sample that is not finite. The second
+    /// gate of `simulate_wind` refuses it, so the wind sample is zero and nothing
+    /// pushes, but `try_get_wind` is still called in every collision step. The sample
+    /// is +infinity: `is_finite` refuses it, and unlike NaN its canonical bits are the
+    /// same in Rust and in the pin's .NET (0x7F800000), so the access log matches.
+    ///
+    /// The refusal is witnessed by [`wind_result`]'s `wind_sample` word, zero on both
+    /// sides of the compare, where a law that kept the sample would record
+    /// `7F800000 00000000 00000000`. The push is zero either way — the row's finding —
+    /// so the push alone cannot tell the two laws apart.
+    fn wind_nonfinite(n: i32) -> CaseResult {
+        let mut rig = wind_rig();
+        rig.body.wind_at = Some(Rc::new(|_| [f32::INFINITY, 0.0, 0.0]));
+        rig.body.log_on = true;
+        for _ in 0..16 {
             rig.step_update(f64::from(UPDATE), n);
         }
         rig.body.log_on = false;
@@ -4865,13 +4913,15 @@ mod step_oracle {
     }
 
     /// The shows the saved-flag cases carry: the engine flag word the pinned cores
-    /// leave, then the wind the restored word lets act.
+    /// leave, then the wind the restored word lets act — how often it was read and
+    /// the sample the law kept, as [`wind_result`] records them.
     fn restored_flags_result(rig: &Rig) -> CaseResult {
         let mut shows = vec![("flags".to_string(), format!("{:08X}", rig.car.flags()))];
         shows.push((
             "wind_reads".to_string(),
             rig.body.wind_reads.get().to_string(),
         ));
+        shows.push(("wind_sample".to_string(), fx3(rig.car.wind_sample)));
         shows.push(("final_linear_x".to_string(), fx(rig.body.linear[0])));
         logging_result(&rig.body, shows)
     }
@@ -7490,6 +7540,14 @@ mod step_oracle {
         }
         for n in [1, 3] {
             results.push(steady_wind(n));
+        }
+        // Q170 (P3.23d): the unflagged counterpart of the sampled wind, then the
+        // flagged rig whose sample is not finite and is refused where it enters.
+        for n in [1, 3] {
+            results.push(wind_unflagged(n));
+        }
+        for n in [1, 3] {
+            results.push(wind_nonfinite(n));
         }
         for n in [1, 2, 4] {
             results.push(torque_as_av(n));

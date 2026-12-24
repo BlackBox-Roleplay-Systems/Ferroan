@@ -1839,8 +1839,8 @@ fn estate_access_delta(
         |send| {
             if send.is_drop() {
                 // The pin's drop: the outer gate, the owner drop, or no bit
-                // this region routes (Q618 added the ban bits to the routed
-                // set). No alert, no list, no change.
+                // this region routes — Q618 added the ban bits and Q619 the
+                // allow bits to the routed set. No alert, no list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
@@ -2549,8 +2549,9 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 mod tests {
     // Q648's full-channel shutdown test drives the send helper the process
     // shutdown's `finish_object_backup` calls, and Q805 moved that helper and
-    // `LiveBackup` into the library, so the test reaches it from there.
-    use ferroan_region::region_stop::send_shutdown_backup;
+    // `LiveBackup` into the library, so the test reaches it from there. Q224's
+    // shutdown tests reach the one-message `send_backup` the same way.
+    use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
     use super::*;
 
@@ -6309,6 +6310,7 @@ mod tests {
             .try_send(ferroan_scene::QueuedBackup {
                 batch: ferroan_scene::BackupBatch::default(),
                 land: None,
+                removals: Vec::new(),
                 done: Some(done_tx),
                 finish: false,
             })
@@ -6397,6 +6399,7 @@ mod tests {
                 .try_send(ferroan_scene::QueuedBackup {
                     batch: ferroan_scene::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -6420,12 +6423,13 @@ mod tests {
             .expect("the frame answers the backup");
         let pending = answer
             .land
-            .as_ref()
+            .first()
             .expect("the full channel left the write for the answer to carry");
         assert_eq!(pending.parcel.other_clean_time, 4242);
 
-        // The writer starts now: the fillers, then the batch message carrying
-        // the answer's land write, then the finish message it exits on.
+        // The writer starts now: the fillers, then the answer's land write on
+        // its own message (Q224: a list, and a divide can leave two), then the
+        // batch message, then the finish message it exits on.
         let live = LiveBackup {
             tx: frame.backup_sender(),
             task: ferroan_region::objects::spawn_backup_writer(
@@ -6472,13 +6476,444 @@ mod tests {
         assert_eq!(stored.name, current.name, "the unedited fields stay");
     }
 
+    /// The shutdown path with a full writer channel and a **divide** — the case
+    /// Q224's bounded pending list exists for, and the one a single-store test
+    /// cannot reach. The frame's own divide builds an answer carrying two
+    /// stores, the parent's shrunken row and the cut's, and
+    /// [`send_shutdown_backup`]'s per-store loop puts both on the channel; the
+    /// reopened store then holds both rows, each with the area the divide gave
+    /// it.
+    ///
+    /// The helper is the line under test rather than a sequence written out
+    /// beside it, as in the test above, and the membership assert is what gives
+    /// it teeth: reduced to the first element the cut's row is never written and
+    /// the reopened map holds no parcel with its id. That loss is invisible in
+    /// the areas on their own — a store carrying one parcel of a region leaves
+    /// the rest unclaimed, and `ParcelMap::fill_unclaimed` (D80, in
+    /// `ferroan-scene`) grows the lone parcel to the whole region, so the
+    /// survivor reads back at the region's
+    /// area whether its own row landed or not — which is why the test checks
+    /// both ids are present before it checks either area.
+    #[tokio::test]
+    async fn a_full_channel_at_shutdown_stores_a_divide_s_both_rows() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-shutdown-divide");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let cover = parcels.by_local_id(1).cloned().expect("the seeded cover");
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+
+        // Four fillers, then the divide: both of its stores stay pending, which
+        // is the state Q648's one slot could not carry. Nothing drains until the
+        // writer spawns below.
+        for _ in 0..4 {
+            frame
+                .backup_sender()
+                .try_send(ferroan_scene::QueuedBackup {
+                    batch: ferroan_scene::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        frame.parcel_divide(owner, 0, 0, 128, 256).unwrap();
+
+        let answer = frame
+            .force_backup()
+            .expect("the frame takes the backup request")
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        let held = answer.land.clone();
+        assert_eq!(
+            held.len(),
+            2,
+            "the divide left both stores pending behind the full channel"
+        );
+        assert_ne!(held[0].parcel.id, held[1].parcel.id, "two parcels");
+
+        let live = LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: cover.id,
+                    owner: cover.owner,
+                    claim_date: cover.claim_date,
+                    local_id: cover.local_id,
+                },
+            ),
+        };
+        let saved = send_shutdown_backup(&live, Some(answer), None).await;
+        assert!(saved.is_ok(), "{saved:?}");
+        drop(live.tx);
+        live.task.await.unwrap();
+        drop(frame);
+
+        // The pin stores the parent first (1313) and the cut second (1316), and
+        // the answer carries them in that order: the frame drains its pending
+        // list front to back, so the shutdown's first send is the parent's.
+        assert_eq!(held[0].parcel.id, cover.id, "the parent is stored first");
+        assert_ne!(
+            held[0].parcel.area, cover.area,
+            "and its row is the one the divide shrank it to"
+        );
+
+        // Both rows are in the reopened store. Membership comes first for every
+        // held parcel, because a store that lost one of them leaves the map with
+        // a single parcel and `ParcelMap::fill_unclaimed` (D80) then grows that
+        // parcel to the whole region and claims the remainder with it: the
+        // survivor reads back at the region's area whether its own row landed or
+        // not, so the areas below are witnesses only once both rows are in the
+        // map.
+        let map = ferroan_scene::parcels::open_stored_parcels_at(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+            1_700_000_000,
+        )
+        .await
+        .unwrap();
+        for land in &held {
+            assert!(
+                map.parcels().iter().any(|p| p.id == land.parcel.id),
+                "the shutdown stored parcel {}",
+                land.parcel.id
+            );
+        }
+        for land in &held {
+            let stored = map
+                .parcels()
+                .iter()
+                .find(|parcel| parcel.id == land.parcel.id)
+                .expect("the membership loop above found it");
+            assert_eq!(
+                stored.area, land.parcel.area,
+                "parcel {} carries the area the divide gave it",
+                land.parcel.id
+            );
+        }
+    }
+
+    /// A temp copy of the persist fixture, for the two order tests below.
+    struct LandStore {
+        _dir: ferroan_testkit::TempDir,
+        path: std::path::PathBuf,
+        connection: String,
+    }
+
+    fn land_store(tag: &str) -> LandStore {
+        let dir = ferroan_testkit::TempDir::new(tag);
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        LandStore {
+            _dir: dir,
+            connection: format!("Data Source={};Version=3", path.display()),
+            path,
+        }
+    }
+
+    /// The `land` table's rows in rowid order, lower-cased. The two tests below
+    /// read this rather than the parcel loader, because every row in them claims
+    /// the whole region and the loader's `ParcelMap::insert` drops an
+    /// overlapping parcel: an absence it reported would say nothing about the
+    /// write under test.
+    async fn land_rows(store: &LandStore) -> Vec<String> {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", store.path.display()))
+            .await
+            .expect("the temp copy opens");
+        let rows = sqlx::query_as::<_, (String,)>("SELECT UUID FROM land ORDER BY rowid")
+            .fetch_all(&pool)
+            .await
+            .expect("the land table reads");
+        ferroan_db::close_sqlx_pool(&pool).await;
+        rows.into_iter()
+            .map(|(uuid,)| uuid.to_lowercase())
+            .collect()
+    }
+
+    /// The `land` table's DELETEs and upserts in the order the writer ran them.
+    /// The writer's startup UPSERTs the default parcel before its loop, so a
+    /// test marks the log after a message of its own has been answered and reads
+    /// the entries past the mark.
+    async fn land_log(store: &LandStore) -> Vec<(i64, String, String)> {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", store.path.display()))
+            .await
+            .expect("the temp copy opens");
+        let rows = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT seq, tag, parcel FROM q224_land_order ORDER BY seq",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("the land order log reads");
+        ferroan_db::close_sqlx_pool(&pool).await;
+        rows
+    }
+
+    impl LandStore {
+        async fn exec(&self, sql: &str) {
+            let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", self.path.display()))
+                .await
+                .expect("the temp copy opens");
+            sqlx::query(sql)
+                .execute(&pool)
+                .await
+                .expect("the statement runs");
+            ferroan_db::close_sqlx_pool(&pool).await;
+        }
+    }
+
+    /// A log of the `land` table's DELETE and upsert triggers. The three are
+    /// separate because `store_land_object` upserts: a row already there takes
+    /// the `DO UPDATE` arm and fires the update trigger, a new one fires the
+    /// insert.
+    async fn install_land_order_log(store: &LandStore) {
+        for statement in [
+            "CREATE TABLE q224_land_order (seq INTEGER PRIMARY KEY, tag TEXT, parcel TEXT)",
+            "CREATE TRIGGER q224_log_remove BEFORE DELETE ON land \
+             BEGIN INSERT INTO q224_land_order(tag, parcel) VALUES ('remove', OLD.UUID); END",
+            "CREATE TRIGGER q224_log_insert AFTER INSERT ON land \
+             BEGIN INSERT INTO q224_land_order(tag, parcel) VALUES ('store', NEW.UUID); END",
+            "CREATE TRIGGER q224_log_update AFTER UPDATE ON land \
+             BEGIN INSERT INTO q224_land_order(tag, parcel) VALUES ('store', NEW.UUID); END",
+        ] {
+            store.exec(statement).await;
+        }
+    }
+
+    /// Makes every `DELETE FROM land` fail, as `objects.rs`'s own skip test does:
+    /// that is the first statement `remove_land_object` runs and the one
+    /// `store_land_object` does not run at all.
+    async fn refuse_land_deletes(store: &LandStore) {
+        store
+            .exec(
+                "CREATE TRIGGER q224_refuse_delete BEFORE DELETE ON land \
+                 BEGIN SELECT RAISE(ABORT, 'q224 test refusal'); END",
+            )
+            .await;
+    }
+
+    /// A writer over `store`, with a sender the test holds.
+    fn live_backup(
+        store: &LandStore,
+        region: Uuid,
+        cover: &ferroan_scene::parcels::Parcel,
+    ) -> LiveBackup {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        LiveBackup {
+            tx,
+            task: ferroan_region::objects::spawn_backup_writer(
+                rx,
+                ferroan_region::config::ObjectStore {
+                    connection: store.connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: cover.id,
+                    owner: cover.owner,
+                    claim_date: cover.claim_date,
+                    local_id: cover.local_id,
+                },
+            ),
+        }
+    }
+
+    /// **The shutdown removes a join's slaves before it stores the master**, the
+    /// order `performFinalLandJoin` gives (916 then 917) and the one
+    /// `write_land` runs inside a message carrying both. The answer is what a
+    /// join behind a full writer channel leaves the frame: the slaves' removals
+    /// and the master's store, both still pending. Each store leaves on a
+    /// message of its own, so the removals riding the batch message behind them
+    /// — the order this function had before the FIX — commits the master's union
+    /// bitmap over the slave's row still standing, and the next load reads the
+    /// older slave back and loses the cells only the master owned.
+    ///
+    /// The witness is the order log and not the end state: both orders end with
+    /// the slave gone and the master stored, so only the sequence of the `land`
+    /// table's DELETE and upsert tells them apart.
+    #[tokio::test]
+    async fn a_shutdown_join_removes_its_slaves_before_it_stores_the_master() {
+        let store = land_store("ferroan-region-land-shutdown-order");
+        install_land_order_log(&store).await;
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&store.connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let cover = parcels.by_local_id(1).cloned().expect("the seeded cover");
+        let master_id = Uuid::from_u128(0x2240_0001);
+        let mut master_parcel = cover.clone();
+        master_parcel.id = master_id;
+        master_parcel.local_id = 2;
+        master_parcel.name = "q224-shutdown-master".to_owned();
+        let master = ferroan_scene::StoredLand {
+            parcel: master_parcel,
+            bitmap: parcels.stored_bitmap(1).map(<[u8]>::to_vec),
+        };
+
+        let live = live_backup(&store, region, &cover);
+        // The startup UPSERT of the default parcel lands before the writer's
+        // loop, and it lands on the cover row - this test's removal target - so
+        // drain past it with a message of its own and mark the log after it.
+        send_backup(
+            &live,
+            ferroan_scene::BackupBatch::default(),
+            None,
+            Vec::new(),
+            false,
+            None,
+        )
+        .await
+        .expect("the writer answers a message of its own");
+        let mark = land_log(&store).await.len() as i64;
+
+        let saved = send_shutdown_backup(
+            &live,
+            Some(ferroan_scene::ForcedBackupAnswer {
+                batch: ferroan_scene::BackupBatch::default(),
+                land: vec![master],
+                removals: vec![cover.id],
+            }),
+            None,
+        )
+        .await;
+        assert!(saved.is_ok(), "{saved:?}");
+        drop(live.tx);
+        live.task.await.unwrap();
+
+        let after: Vec<(String, String)> = land_log(&store)
+            .await
+            .into_iter()
+            .filter(|(seq, _, _)| *seq > mark)
+            .map(|(_, tag, parcel)| (tag, parcel))
+            .collect();
+        assert_eq!(
+            after,
+            vec![
+                ("remove".to_owned(), cover.id.to_string()),
+                ("store".to_owned(), master_id.to_string()),
+            ],
+            "the slave's DELETE ran before the master's upsert; the store-first order \
+             commits the master over a row still standing"
+        );
+        let rows = land_rows(&store).await;
+        assert!(
+            rows.contains(&master_id.to_string()),
+            "the master's row is in the store: {rows:?}"
+        );
+        assert!(
+            !rows.contains(&cover.id.to_string()),
+            "the slave's row is gone: {rows:?}"
+        );
+    }
+
+    /// **A removal that failed twice takes the shutdown's land stores with it.**
+    /// The review's harm was that a slave removal failing "leaves that corrupt
+    /// state for good since the store already committed", and reordering alone
+    /// does not close it: the store would still run after the failed removal. So
+    /// the stores are skipped, as `write_land` skips its store for the same
+    /// reason. Under the store-first order the master's row is in the table
+    /// here, which is what makes this test load-bearing rather than a restatement
+    /// of the trigger.
+    #[tokio::test]
+    async fn a_shutdown_removal_that_fails_keeps_the_master_off_the_store() {
+        let store = land_store("ferroan-region-land-shutdown-skip");
+        refuse_land_deletes(&store).await;
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&store.connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let cover = parcels.by_local_id(1).cloned().expect("the seeded cover");
+        let master_id = Uuid::from_u128(0x2240_0002);
+        let mut master_parcel = cover.clone();
+        master_parcel.id = master_id;
+        master_parcel.local_id = 2;
+        master_parcel.name = "q224-must-not-land".to_owned();
+        let master = ferroan_scene::StoredLand {
+            parcel: master_parcel,
+            bitmap: parcels.stored_bitmap(1).map(<[u8]>::to_vec),
+        };
+
+        let live = live_backup(&store, region, &cover);
+        let saved = send_shutdown_backup(
+            &live,
+            Some(ferroan_scene::ForcedBackupAnswer {
+                batch: ferroan_scene::BackupBatch::default(),
+                land: vec![master],
+                removals: vec![cover.id],
+            }),
+            None,
+        )
+        .await;
+        let error = saved.expect_err("a removal that fails twice is reported");
+        assert!(
+            error.contains("a land removal failed"),
+            "the ack names the failed removal: {error}"
+        );
+        drop(live.tx);
+        live.task.await.unwrap();
+
+        let rows = land_rows(&store).await;
+        assert!(
+            !rows.contains(&master_id.to_string()),
+            "the store was skipped, so the master's row was never written: {rows:?}"
+        );
+        assert!(
+            rows.contains(&cover.id.to_string()),
+            "the slave's row is still standing, untouched: {rows:?}"
+        );
+    }
+
     /// A failed land write must not take the object batch with it (Q648
     /// review round): the pin's `StoreLandObject` and the object backup are
-    /// separate calls, and the shutdown batch message now carries both. With
-    /// the land table gone the land write fails; the batch's delete still
-    /// runs, and the reopened store holds the consequence. The ack carrying
-    /// the land error alone does not tell the two implementations apart —
-    /// the deleted group does.
+    /// separate calls, and one `QueuedBackup` can carry both, which is what
+    /// `write_land` and `write_batch` run off the same message. Since Q224 the
+    /// shutdown sequence puts each store on a message of its own ahead of the
+    /// batch, so this drives the writer's contract directly rather than through
+    /// `send_shutdown_backup`. With the land table gone the land write fails;
+    /// the batch's delete still runs, and the reopened store holds the
+    /// consequence. The ack carrying the land error alone does not tell the two
+    /// implementations apart — the deleted group does.
     #[tokio::test]
     async fn a_failed_land_write_still_lets_the_batch_run() {
         let dir = ferroan_testkit::TempDir::new("ferroan-region-land-failure");
@@ -6551,6 +6986,7 @@ mod tests {
                 delete: vec![group],
             },
             land: Some(land),
+            removals: Vec::new(),
             done: Some(done_tx),
             finish: false,
         })
