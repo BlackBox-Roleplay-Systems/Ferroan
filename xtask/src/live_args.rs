@@ -189,7 +189,7 @@ impl RunSpec {
             ferroan_region: true,
             rust_services: vec!["login".to_string()],
             db: Database::Sqlite,
-            basic_physics: false,
+            physics: Physics::Shipped,
             hg: false,
         }
     }
@@ -782,7 +782,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.db_set
                 || flags.backend.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(ParseFail::Usage);
