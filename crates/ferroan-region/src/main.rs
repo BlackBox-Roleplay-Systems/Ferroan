@@ -111,7 +111,9 @@ use circuit_dispatch::dispatch_circuits;
 use ferroan_region::region_restart;
 #[cfg(test)]
 use scene_call::scene_call;
-use startup::serve;
+use startup::start_region;
+#[cfg(test)]
+use startup::{serve, start_config};
 
 #[derive(Debug, thiserror::Error)]
 enum RunError {
@@ -180,15 +182,13 @@ fn run() -> Result<(), RunError> {
     // ends the process the way an error from the first one does, because the
     // loop returns it unchanged and `main` prints it.
     runtime.block_on(region_restart::run_starts(|| async move {
-        // Q819: the clear is the start's and not the loop's, so that a test
-        // driving the loop beside this crate's counter tests cannot wipe a
-        // count it is measuring — a grep for `ferroan_diag::metrics()` under
-        // `crates/ferroan-region/src` finds 80 reads across 25 files. `serve`
-        // writes the identity, the configuration line and the snapshot again
-        // right after, so clearing at the top of the first start costs nothing.
-        region_restart::prepare();
-        let config = RegionConfig::load(load)?;
-        serve(config).await
+        // Q819: the start is one named function and this loop is the only thing
+        // between it and the runtime, so every generation clears the readout the
+        // generation before it left. The clear is the start's and not the loop's,
+        // so that a test driving the loop beside this crate's counter tests cannot
+        // wipe a count it is measuring — a grep for `ferroan_diag::metrics()`
+        // under `crates/ferroan-region/src` finds 80 reads across 25 files.
+        start_region(load).await
     }))?;
     Ok(())
 }
@@ -2576,20 +2576,30 @@ mod tests {
 
     use super::*;
 
-    /// The `region.info-writes` `refuse` counter's serialization lock. The
-    /// three write helpers' full-queue sections each report it, and libtest
-    /// runs their bodies in parallel against one process-global diagnostics
-    /// state, so every test that snapshots the counter around a full-queue
-    /// call holds this mutex: an increment from one landing between another's
-    /// `before` snapshot and its re-read would satisfy the delta even when
-    /// that read's own call never reported. The hit's route is not a metrics
-    /// label — `ferroan_limit_hits_total` keys on limit and action alone —
-    /// so what the assertion proves is that the funnel's own `refuse` ran;
-    /// the route stays the readout's own text.
-    static INFO_WRITES_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The serialization lock over this binary's reads of the process-global
+    /// diagnostics registry. Five tests read a counter — three through
+    /// [`info_writes_refuses`] and two through [`limit_hits`] — and libtest runs
+    /// their bodies in parallel against one registry, so every test that
+    /// snapshots a count around the call it measures holds this mutex: an
+    /// increment or a clear from another landing between a `before` snapshot and
+    /// its re-read would satisfy the delta even when that read's own call never
+    /// reported. The three write helpers' full-queue sections report
+    /// `region.info-writes`, the god-mark bound reports its own `drop`, and
+    /// `the_start_clears_the_readout_before_it_loads` empties the whole registry,
+    /// which is the strongest of the three things that can land in another's
+    /// window. The hit's route is not a metrics label — `ferroan_limit_hits_total`
+    /// keys on limit and action alone — so what the assertion proves is that the
+    /// funnel's own `refuse` ran; the route stays the readout's own text.
+    ///
+    /// `std`'s mutex and not `tokio`'s: four of the five readers are synchronous
+    /// `#[test]` bodies and cannot await a `tokio` guard. The one that is async
+    /// holds it only across synchronous statements, which is the hazard
+    /// `region_restart`'s own `hold` records and this lock avoids by keeping
+    /// every holder free of awaits under the guard.
+    static DIAG_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn lock_info_writes_serial() -> std::sync::MutexGuard<'static, ()> {
-        INFO_WRITES_SERIAL
+    fn lock_diag_serial() -> std::sync::MutexGuard<'static, ()> {
+        DIAG_SERIAL
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }
@@ -2606,6 +2616,63 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The start the binary runs clears the readout before it reads the
+    /// configuration, and this is the witness that the call is there.
+    ///
+    /// The loop's own witness cannot be it. `the_loop_leaves_the_readout_alone`
+    /// lives in `ferroan_region`'s library and proves the loop omits the clear;
+    /// the library cannot see the binary's start, so before this test existed,
+    /// deleting `ferroan_region::region_restart::prepare()` from
+    /// [`start_config`] left every test in the workspace green with the readout
+    /// race straight back. The two witnesses meet at the split: the library's
+    /// proves the omission, this one proves the call.
+    ///
+    /// The load names a master ini nothing creates, so `RegionConfig::load`
+    /// answers `ConfigError::MissingMaster` (`ferroan-config`'s `load.rs` 99)
+    /// and [`start_region`]'s run is never reached. The start fails at the read,
+    /// after the clear, and that is the whole of what this test asserts. The id
+    /// is this test's own and no bound's, so it bounds nothing from outside and
+    /// owes no row under `docs/limits/`, and it is unique so that no other test's
+    /// refusal can move the count.
+    ///
+    /// It holds [`lock_diag_serial`] for the same reason the other four do:
+    /// `prepare` empties the whole registry, and a clear landing inside another
+    /// test's window would turn its count level. The body has no await under the
+    /// guard, which is the shape the lock's own doc records.
+    #[test]
+    fn the_start_clears_the_readout_before_it_loads() {
+        const ID: &str = "test.start-clear";
+        let _serial = lock_diag_serial();
+        let count = || limit_hits(ID, "refuse");
+        let before = count();
+        ferroan_diag::refuse(ID, ferroan_diag::Kind::Hard, 8, 9, "the-start-witness");
+        let armed = count();
+        assert_eq!(armed, before + 1, "the refusal was not counted: {ID}");
+
+        let mut argv = Config::default();
+        argv.set("Startup", "inimaster", "ferroan-q819-no-such-master.ini");
+        // `RegionConfig` implements no `Debug`, so `expect_err` is not
+        // available and the match says the same thing in the crate's own words.
+        let error = match start_config(&RegionLoad {
+            config_dir: std::env::temp_dir(),
+            argv,
+            environment: Default::default(),
+        }) {
+            Ok(_) => panic!("a master ini nothing creates must stop the start"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, RunError::Config(_)),
+            "the start stopped somewhere other than the configuration read: {error:?}"
+        );
+
+        let after = count();
+        assert_eq!(
+            after, 0,
+            "the start left the readout standing: {ID} went from {armed} to {after}"
+        );
     }
 
     /// A gate over one estate owner, for the tests that need a rule rather
@@ -2792,7 +2859,7 @@ mod tests {
             reply: None,
         }))
         .unwrap();
-        let _serial = lock_info_writes_serial();
+        let _serial = lock_diag_serial();
         let before = info_writes_refuses();
         let answer = set_region_info_write(jobs, gate, 100, owner, message);
         assert_eq!(
@@ -3205,7 +3272,7 @@ mod tests {
             }],
         }))
         .unwrap();
-        let _serial = lock_info_writes_serial();
+        let _serial = lock_diag_serial();
         let before = info_writes_refuses();
         let answer = set_terrain_textures(jobs, gate, &caps, owner, textures);
         assert_eq!(
@@ -3317,7 +3384,7 @@ mod tests {
             at: 0,
         }))
         .unwrap();
-        let _serial = lock_info_writes_serial();
+        let _serial = lock_diag_serial();
         let before = info_writes_refuses();
         let answer = change_estate_covenant(jobs, gate, owner, vec![second]);
         assert_eq!(
@@ -16244,6 +16311,10 @@ mod tests {
     /// test reads is a bound nobody sees fail.
     #[tokio::test]
     async fn the_god_mark_bound_refuses_past_the_cap_and_reports_it() {
+        // The fifth of the five readers, and the only one of them that is
+        // async; it holds the guard across synchronous statements only, which is
+        // the shape the lock's own doc records.
+        let _serial = lock_diag_serial();
         let groups = GroupsClient::from_config(
             &ferroan_config::Config::parse("[Modules]\nSetup_GroupsModule=disabled\n").unwrap(),
         )

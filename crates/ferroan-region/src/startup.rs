@@ -41,6 +41,38 @@ use ferroan_region::status::region_router;
 use std::sync::OnceLock;
 use tokio::sync::watch;
 
+/// One start's clear and its configuration read, split out of [`start_region`]
+/// so a test can drive both without reaching the run.
+///
+/// The clear is here and not in the loop, and
+/// [`run_starts`](ferroan_region::region_restart::run_starts) records why at
+/// length: the clear empties one process-global cell, so a loop that emptied it
+/// between generations would wipe a readout another start in the same process
+/// was measuring. Two witnesses cover the pair, one each side of the split.
+/// `the_loop_leaves_the_readout_alone` in `ferroan_region`'s library proves the
+/// loop omits it, and `the_start_clears_the_readout_before_it_loads` in the
+/// binary's own test module proves this function makes it — neither can see the
+/// other's half, and deleting the call here reddens only the second.
+pub(super) fn start_config(load: &RegionLoad) -> Result<RegionConfig, RunError> {
+    ferroan_region::region_restart::prepare();
+    let config = RegionConfig::load(load)?;
+    Ok(config)
+}
+
+/// One start of the region binary: the clear, the configuration read and the
+/// run. The binary builds its runtime once and hands this to
+/// [`run_starts`](ferroan_region::region_restart::run_starts) as the loop's
+/// start, so every generation is this function and the loop is the only thing
+/// between them.
+///
+/// The configuration is read inside the start, so an edit an operator made
+/// during the restart takes effect. The pin passes its process-level `Config`
+/// to `SetupScene` instead (`OpenSimBase.cs` 452) and does not re-read the ini,
+/// and `docs/found/Q819.md` records the divergence.
+pub(super) async fn start_region(load: &RegionLoad) -> Result<RegionEnd, RunError> {
+    serve(start_config(load)?).await
+}
+
 pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunError> {
     // Q819: this start's restart request, armed before the first stage so a
     // request that arrives while the region is still starting is answered by
