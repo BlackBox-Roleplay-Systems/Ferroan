@@ -335,6 +335,14 @@ mod scene_capability_light_share;
 // this file already imports are `ferroan_scripting::scene_ids`'s, which the
 // door does not use.
 mod scene_environment_door;
+// Q461: the fifteen sun, moon and day names' frame half, in its own file per
+// the row's busy-file rule, beside Q803's door — the first row to read the
+// region's installed environment module from a scene call, where Q803 exposed
+// one getter through a region-side API. `frame.rs` carries the `mod` line and
+// the fifteen dispatch arms below, and adds no import: the module's types are
+// reached from the child by full path and the three clock helpers it reads are
+// `ferroan_scripting`'s, imported there.
+mod scene_sun_moon_day;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -20327,6 +20335,31 @@ impl Scene {
             SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
             SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
             SCENE_GET_ENV => self.scene_get_env(call),
+            // The Q461 sun, moon and day: the fifteen names over the
+            // environment module's day cycle, in their own module
+            // `scene_sun_moon_day`, read through Q803's door. The two
+            // time-of-day names reach no module, and the two region day names
+            // read no host, so those four take no call; the other eleven read
+            // the installed module and the host's position. Nine of those
+            // eleven take an instant with them, `llGetDayLength` and
+            // `llGetDayOffset` do not, and the two time-of-day names take one
+            // and nothing else — so of the fifteen eleven read an instant and
+            // the four day length and day offset names read none.
+            SCENE_GET_TIME_OF_DAY => self.scene_get_time_of_day(),
+            SCENE_GET_REGION_TIME_OF_DAY => self.scene_get_region_time_of_day(),
+            SCENE_GET_SUN_DIRECTION => self.scene_get_sun_direction(call),
+            SCENE_GET_MOON_DIRECTION => self.scene_get_moon_direction(call),
+            SCENE_GET_MOON_ROTATION => self.scene_get_moon_rotation(call),
+            SCENE_GET_SUN_ROTATION => self.scene_get_sun_rotation(call),
+            SCENE_GET_REGION_SUN_DIRECTION => self.scene_get_region_sun_direction(call),
+            SCENE_GET_REGION_SUN_ROTATION => self.scene_get_region_sun_rotation(call),
+            SCENE_GET_REGION_MOON_DIRECTION => self.scene_get_region_moon_direction(call),
+            SCENE_GET_REGION_MOON_ROTATION => self.scene_get_region_moon_rotation(call),
+            SCENE_GET_REGION_LIGHT_DIR => self.scene_get_region_light_dir(call),
+            SCENE_GET_DAY_LENGTH => self.scene_get_day_length(call),
+            SCENE_GET_DAY_OFFSET => self.scene_get_day_offset(call),
+            SCENE_GET_REGION_DAY_LENGTH => self.scene_get_region_day_length(),
+            SCENE_GET_REGION_DAY_OFFSET => self.scene_get_region_day_offset(),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -31711,7 +31744,7 @@ impl Scene {
                             &linkset,
                             root,
                             scheduled.steps,
-                            self.objects.is_attachment(root),
+                            self.objects.attachment(root),
                         )
                     })
                     .map_err(|err| crate::stored_scene::copy_update_error(&err));
@@ -31956,7 +31989,7 @@ impl Scene {
                 linkset,
                 root,
                 scheduled.steps,
-                self.objects.is_attachment(root),
+                self.objects.attachment(root),
             ),
             Err(err) => Err(crate::stored_scene::copy_update_error(err)),
         };
@@ -33367,22 +33400,40 @@ impl Scene {
     /// field writes are P2.13c's: the parent, `AttachedPos`, the group position,
     /// `AttachedAvatar` and the experience id, `AttachToAgent` 1144–1150.
     ///
-    /// The bound is one id, `region.attachments` (38 per presence); P2.13c adds
-    /// the refusal, so this appends without one and is the list's only writer.
+    /// The bound is one id, `region.attachments` (38 per presence), and Q571c
+    /// adds the refusal here, at the append: [`AttachmentList::add_within`]
+    /// re-reads the list and re-tests it under one hold of its lock, so the
+    /// count the test reads is the one the list holds at the moment the entry
+    /// lands and not one a caller read earlier. A refusal writes neither half
+    /// and reports the id, which is why the list is seated first and the
+    /// registry second — the pin writes the byte at 710 before the lock and the
+    /// entry at 1152 inside it, and a Ferroan refusal that left the byte behind
+    /// would mark a group no presence wears. The pin's own 703 test stays in
+    /// `AttachmentsModule.AttachObjectInternal`, ahead of both, so on a
+    /// single-threaded frame the two answer together and only the racing
+    /// crossing receiver reaches this one.
     /// Returns the seated root uuid, or `None` when the presence or the group is
-    /// absent, and then writes neither half. (Q571a)
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// absent or the bound refused, and then writes neither half. (Q571a, Q571c)
     fn add_attachment(&self, agent: Uuid, local_id: u32, point: u8) -> Option<Uuid> {
         let avatar = self.presences.get(&agent)?;
         let (_, root) = self.objects.parts_of(local_id)?;
         let root_id = root.local_id;
         let uuid = root.uuid;
+        match avatar.attachments.add_within(
+            PresenceAttachment {
+                root_local_id: root_id,
+                uuid,
+                point,
+            },
+            crate::attachments::MAX_AGENT_ATTACHMENTS,
+        ) {
+            Ok(()) => {}
+            Err(observed) => {
+                scene_attachments::refuse_attachment_bound(agent, observed);
+                return None;
+            }
+        }
         self.objects.set_attachment(root_id, point);
-        avatar.attachments.add(PresenceAttachment {
-            root_local_id: root_id,
-            uuid,
-            point,
-        });
         Some(uuid)
     }
 
@@ -34513,6 +34564,7 @@ mod tests {
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
+    mod attach;
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;
@@ -34617,6 +34669,7 @@ mod tests {
     mod stand_pose_replay;
     mod status_replay;
     mod stored_arrival;
+    mod sun_moon_day_replay;
     mod teleports;
     mod teleports_replay;
     mod text_replay;
