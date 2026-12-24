@@ -367,13 +367,15 @@ fn admitted(inbox: &mut SetHomeInbox) -> SetHomeJob {
 /// water height; that queues `Request::TelehubObject`, whose answer arm writes
 /// the scene's field; and [`TerrainFrame::set_home`] queues the
 /// `Inbound::SetHome` whose handler freezes `telehub_here` from it. The tests
-/// above write that field directly, so a setter that posted nothing, an answer
-/// arm that wrote nothing, or a startup that never called it would leave every
-/// one of them green while `telehub_here` read false forever and the group
-/// allow at 2673 never fired. This drives all three and reads back the job the
-/// worker would be handed: the same request on the same scene answers no while
-/// nothing is installed — the pin's `IsNotZero` refusal, 2659-2660 — and the
-/// installed group's root inside the cover once it is.
+/// above write that field directly, so a setter that posted nothing or an
+/// answer arm that wrote nothing would leave every one of them green while
+/// `telehub_here` read false forever and the group allow at 2673 never fired.
+/// This drives those two posts and reads back the job the worker would be
+/// handed: the same request on the same scene answers no while nothing is
+/// installed — the pin's `IsNotZero` refusal, 2659-2660 — and the installed
+/// group's root inside the cover once it is. The startup's own call is not one
+/// of them and stays unwitnessed: it lives in `ferroan-region`, and no test in
+/// this crate reddens if `stage_estate` stops making it.
 #[test]
 fn the_frames_own_posts_install_the_telehub_the_job_reads() {
     let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();

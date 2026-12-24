@@ -11133,7 +11133,8 @@ fn answer(
         }
         Request::TelehubObject { uuid, reply } => {
             // The region installs the stored row's telehub before logins, as it
-            // does the water height. Nothing reads it back.
+            // does the water height. What reads it back is the set-home
+            // handler, which freezes `telehub_here` from it.
             scene.telehub_object = uuid;
             let _ = reply.send(());
         }
