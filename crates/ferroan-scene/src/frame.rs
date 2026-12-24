@@ -65406,7 +65406,7 @@ mod tests {
         // installs it: a global install would be process-wide state shared with
         // every other test in the binary, and the current-thread runtime polls
         // the buy here, so the arm's own line reaches the capture.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let run = sale_box_owner(true, false).await;
         let out = String::from_utf8(
             lines
@@ -68745,7 +68745,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        ferroan_testkit::log_capture::with_default(subscriber, || {
             apply_inbound(
                 Inbound::ModifyTerrain {
                     agent,
@@ -69527,7 +69527,7 @@ mod tests {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        ferroan_testkit::log_capture::with_default(subscriber, || {
             apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
         });
         let out = String::from_utf8(
@@ -77231,7 +77231,7 @@ mod tests {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        ferroan_testkit::log_capture::with_default(subscriber, || {
             frame.offer_item(sender, offer).unwrap();
         });
         let out = String::from_utf8(
@@ -77311,7 +77311,7 @@ mod tests {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        ferroan_testkit::log_capture::with_default(subscriber, || {
             scene.deliver_response_forward(&job);
         });
         let out = String::from_utf8(
