@@ -554,6 +554,12 @@ static class HgGroupsCases
             ["status"] = (int)response.StatusCode,
             ["contentType"] = response.Content.Headers.ContentType?.ToString() ?? "",
             ["reply"] = Convert.ToHexStringLower(reply),
+            // The header the step carried, or null. `ControlPlaneAccess` asks
+            // whether the marker is present and never reads its value
+            // (ControlPlaneAccess.cs 261-263), so the name is all the refusal
+            // turns on; the value a caller writes is not observable and is not
+            // recorded.
+            ["marker"] = marker == null ? null : JsonValue.Create(marker),
         };
     }
 
