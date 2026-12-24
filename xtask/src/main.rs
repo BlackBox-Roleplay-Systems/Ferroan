@@ -490,6 +490,7 @@ mod groups_mysql;
 mod host_names;
 mod http_oracle;
 mod iar_save_crosscheck;
+mod inventory_compare;
 mod inventory_pg;
 mod inventory_probe;
 mod inventory_replay;
@@ -775,11 +776,11 @@ usage: cargo xtask check [--docs-only]
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
        cargo xtask live up [--assets ferroan]
-       cargo xtask live up grid --region ferroan [--bind <IPv4>]
+       cargo xtask live up grid --region ferroan [--bind <IPv4>] [--rust login]
        cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
-       cargo xtask live persistent-grid-check
+       cargo xtask live persistent-grid-check [--rust login]
        cargo xtask live memory [--bulk]
        cargo xtask live diag [url...]
        cargo xtask live down
@@ -795,6 +796,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live presence [--db sqlite|mysql|pgsql]
        cargo xtask live agentprefs
        cargo xtask live experience [--db mysql]
+       cargo xtask live hg-pair [--write]   (the Pin10-to-Pin10 hypergrid baselines, Q37a1b)
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client
