@@ -354,6 +354,17 @@ fn write_value_element(out: &mut String, value: &XmlValue) {
 fn write_typed_value(out: &mut String, value: &XmlValue) {
     match value {
         XmlValue::Text(text) => {
+            // The writer self-closes an element with no content, as the
+            // `<value />` above and the `<array><data /></array>` below both
+            // show, and `fixtures/hg-baseline/baselines.json` records it for a
+            // string: the gatekeeper's two refusal replies carry the empty
+            // `region_image` as `<string />`, and the pin built them through
+            // `XmlRpcResponseSerializer`'s `XmlTextWriter`. An empty text is
+            // therefore the self-closing form and no other is.
+            if text.is_empty() {
+                out.push_str("<string />");
+                return;
+            }
             out.push_str("<string>");
             escape_text(text, out);
             out.push_str("</string>");
