@@ -1429,10 +1429,9 @@ mod tests {
             ferroan_scene::parcels::open_parcels(Some(&connection(&land)), home, [256, 256], owner)
                 .await
                 .unwrap();
-        let client =
-            GroupsClient::open(&local_ini(&connection(&groups), &connection(&user)))
-                .await
-                .unwrap();
+        let client = GroupsClient::open(&local_ini(&connection(&groups), &connection(&user)))
+            .await
+            .unwrap();
         let member_groups = client.memberships(member).await.unwrap();
         let owner_groups = client.memberships(owner).await.unwrap();
         let other = client.memberships(Uuid::from_u128(99)).await.unwrap();
@@ -1620,13 +1619,15 @@ mod tests {
             include_str!("../../../fixtures/group-memberships/seed.sql"),
         )
         .await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db), &connection(&user)))
-            .unwrap();
+        let client =
+            GroupsClient::from_config(&local_ini(&connection(&db), &connection(&user))).unwrap();
         assert!(!client.registered());
         let error = client.memberships(Uuid::from_u128(1)).await.unwrap_err();
         assert!(matches!(error, GridError::Store(_)));
         assert!(
-            error.to_string().contains("the groups service has not opened"),
+            error
+                .to_string()
+                .contains("the groups service has not opened"),
             "the refusal names the unopened service: {error}"
         );
         assert!(matches!(
@@ -1780,8 +1781,9 @@ mod tests {
         let agent = Uuid::from_u128(0xaa);
         let count = 501;
         let nil = Uuid::nil();
-        let mut groups_sql =
-            String::from("INSERT INTO os_groups_groups(GroupID, Name, FounderID, InsigniaID) VALUES ");
+        let mut groups_sql = String::from(
+            "INSERT INTO os_groups_groups(GroupID, Name, FounderID, InsigniaID) VALUES ",
+        );
         let mut members_sql = String::from(
             "INSERT INTO os_groups_membership(GroupID, PrincipalID, SelectedRoleID) VALUES ",
         );

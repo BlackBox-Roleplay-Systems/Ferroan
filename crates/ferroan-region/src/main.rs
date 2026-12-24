@@ -16011,11 +16011,17 @@ mod tests {
     async fn seeded_groups(scratch: &ferroan_testkit::TempDir) -> GroupsClient {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = scratch.path().join("os_groups_Store.db");
-        std::fs::copy(manifest.join("../../fixtures/db/sqlite/os_groups_Store.db"), &path)
-            .unwrap();
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/os_groups_Store.db"),
+            &path,
+        )
+        .unwrap();
         let user = scratch.path().join("griduser.db");
-        std::fs::copy(manifest.join("../../fixtures/db/sqlite/GridUserStore.db"), &user)
-            .unwrap();
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/GridUserStore.db"),
+            &user,
+        )
+        .unwrap();
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
