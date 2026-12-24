@@ -1517,6 +1517,70 @@ mod tests {
         assert_eq!(form_field(&folders[1], "ID"), new_folder.to_string());
     }
 
+    /// The pin's `AddItem` writes the item's own `ExperienceID` onto the wire
+    /// (`XInventoryServicesConnector.cs` 442 at Pin10 `7dbaf74dd6`), and the
+    /// contents move carries the task item's link: `moved_item` is the one
+    /// construction site where a Ferroan value exists instead of the nil the
+    /// pin's `InventoryItemBase` initializer leaves. Every recorded row holds
+    /// that nil, so no other test can see the difference — this one supplies
+    /// a real link, moves it, and reads the recorded `ADDITEM` form back: a
+    /// client that hardcoded the nil, which is what the line was before this
+    /// family threaded the field, or a move that dropped the link, both
+    /// redden it. The sibling add keeps its own nil, so what the assertion
+    /// witnesses is the moved link and not a blanket non-nil.
+    #[tokio::test]
+    async fn the_contents_move_posts_the_experience_id_on_the_add_form() {
+        let case = case_named("contents-buy-stranger-moves");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let root_folder_id = fx_uuid(&world["root_folder_stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+        let mut items: Vec<ferroan_scene::InventoryItem> = recorded_root["items"]
+            .as_array()
+            .expect("the task items")
+            .iter()
+            .map(task_item)
+            .collect();
+        let experience = Uuid::from_u128(0x5710_0001);
+        items[0].experience_id = experience;
+        let item_count = items.len();
+
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_CONTENTS,
+            category,
+            group: None,
+            contents: Some(ferroan_scene::ContentsSnapshot {
+                root: recorded_root["local"].as_u64().expect("a local") as u32,
+                name: recorded_root["name"].as_str().expect("a name").to_owned(),
+                owner: fx_uuid(&recorded_root["owner"]),
+                items,
+            }),
+        };
+
+        let (base, services) = mock_services(root_folder_id, 1, false, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        let frame = test_frame();
+        contents_job(&job, &inventory, &frame, true, false).await;
+
+        // The adds ride in stored order, so the first is the moved link's.
+        let adds = services.of_method("ADDITEM");
+        assert_eq!(adds.len(), item_count, "one add per task item");
+        let first = fields_of(&adds[0]);
+        assert_eq!(
+            first.get("ExperienceID").map(String::as_str),
+            Some(experience.to_string().as_str()),
+            "the AddItem form carries the moved item's ExperienceID (XInventoryServicesConnector.cs 442)"
+        );
+        let second = fields_of(&adds[1]);
+        assert_eq!(
+            second.get("ExperienceID").map(String::as_str),
+            Some(Uuid::nil().to_string().as_str()),
+            "the sibling add keeps its task item's own nil link"
+        );
+    }
+
     /// The root-plus-child contents recording: the snapshot carries the
     /// root's single card — the pin lists the root part's own inventory
     /// (243), so the child's locked item neither refuses the buy (the gate
