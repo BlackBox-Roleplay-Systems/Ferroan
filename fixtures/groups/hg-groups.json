@@ -699,6 +699,32 @@
       }
     },
     {
+      "label": "ADDNOTICE an attachment name with no type",
+      "method": "POST",
+      "target": "/hg-groups",
+      "body": "METHOD=ADDNOTICE\u0026GroupID=00000000-0000-4000-8000-0000000000a2\u0026NoticeID=00000000-0000-4000-8000-0000000000c3\u0026FromName=Origin%20Grid\u0026Subject=Welcome%20%26%20%3Cbye%3E\u0026Message=first%20line%0Asecond%20line\u0026HasAttachment=true\u0026AttachmentName=icon.tga\u0026AttachmentItemID=00000000-0000-4000-8000-0000000000d1\u0026AttachmentOwnerID=00000000-0000-4000-8000-000000000009\u0026RequestingAgentID=00000000-0000-4000-8000-000000000001",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e4e554c4c3c2f524553554c543e3c524541534f4e3e556e6b6e6f776e206d6574686f643c2f524541534f4e3e3c2f536572766572526573706f6e73653e",
+      "marker": null,
+      "origin": null,
+      "notice": {
+        "group_id": "00000000-0000-4000-8000-0000000000a2",
+        "notice_id": "00000000-0000-4000-8000-0000000000c3",
+        "data": {
+          "TMStamp": "\u003Cstamp\u003E",
+          "FromName": "Origin Grid",
+          "Subject": "Welcome \u0026 \u003Cbye\u003E",
+          "Message": "first line\nsecond line",
+          "HasAttachment": "0",
+          "AttachmentType": "0",
+          "AttachmentName": "",
+          "AttachmentItemID": "",
+          "AttachmentOwnerID": ""
+        }
+      }
+    },
+    {
       "label": "VERIFYNOTICE the notice of another group",
       "method": "POST",
       "target": "/hg-groups",

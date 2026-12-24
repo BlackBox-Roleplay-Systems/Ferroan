@@ -358,7 +358,8 @@ static class HgGroupsCases
         // is asked in the order the cases reach it, so the answers below are
         // "no", then a throw the service turns into a refusal of its own
         // (270-281), then "yes" twice. A case that reaches it is recorded with
-        // what it was asked, and the six that do not are recorded with nothing.
+        // what it was asked, and the seven that do not are recorded with
+        // nothing.
         ("ADDNOTICE marker header", AddNotice(Proxy, NewNotice, false), MarkerHeader),
         ("ADDNOTICE bad network data", "METHOD=ADDNOTICE&GroupID=" + Proxy + "&NoticeID=" + NewNotice, null),
         ("ADDNOTICE a group that does not exist", AddNotice(Nobody, NewNotice, false), null),
@@ -372,6 +373,17 @@ static class HgGroupsCases
         // for a local group refuses the same way.
         ("ADDNOTICE an id another group holds", AddNotice(Proxy, NoticeTwo, false), null),
         ("ADDNOTICE with an attachment", AddNotice(Proxy, AttachedNotice, true), null),
+        // The connector's guard at 380 admits `AttachmentName` and the read at
+        // 381 asks for `AttachmentType`, so this shape throws a
+        // `KeyNotFoundException` inside the handler's own branch, which the
+        // catch at 162-165 logs and the fall-through at 167 answers as the
+        // failure document. Nothing is stored, the
+        // duplicate check is not reached — the notice id the case sends is the
+        // one an earlier case already stored — and the origin check is not
+        // reached either, because the connector parses the four attachment keys
+        // before it calls the service (374-389). TB425 records the defect
+        // behind the guard.
+        ("ADDNOTICE an attachment name with no type", AddNotice(Proxy, NewNotice, true, true), null),
 
         // VERIFYNOTICE, ungated (150-151), and the two comparisons
         // (HGGroupsService.cs 290-301). The notice id is looked up across every
@@ -416,9 +428,14 @@ static class HgGroupsCases
     /// the order the pin's own connector writes them, `RequestingAgentID` last
     /// and the four attachment keys only when the notice has one
     /// (GroupsServiceHGConnector.cs 201-219), so the body this half records is
-    /// the body the other half sends.
+    /// the body the other half sends. `nameWithoutType` breaks that set on
+    /// purpose: it keeps `AttachmentName` and drops `AttachmentType`, which is
+    /// the shape the handler's guard at 380 admits and its read at 381 cannot,
+    /// and no caller of the pin's own connector ever sends — the connector
+    /// writes all four together (211-217), so the case is another grid's.
     /// </summary>
-    static string AddNotice(string group, string notice, bool attachment)
+    static string AddNotice(string group, string notice, bool attachment,
+        bool nameWithoutType = false)
     {
         var body = new StringBuilder("METHOD=ADDNOTICE&GroupID=")
             .Append(group)
@@ -429,8 +446,11 @@ static class HgGroupsCases
             .Append("&HasAttachment=").Append(attachment ? "true" : "false");
         if (attachment)
         {
-            body.Append("&AttachmentType=3")
-                .Append("&AttachmentName=").Append(Encode("icon.tga"))
+            if (!nameWithoutType)
+            {
+                body.Append("&AttachmentType=3");
+            }
+            body.Append("&AttachmentName=").Append(Encode("icon.tga"))
                 .Append("&AttachmentItemID=").Append(AttachmentItem)
                 .Append("&AttachmentOwnerID=").Append(AttachmentOwner);
         }

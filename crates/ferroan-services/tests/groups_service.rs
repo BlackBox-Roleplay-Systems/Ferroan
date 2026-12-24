@@ -4545,8 +4545,8 @@ async fn sqlite_hg_groups_http_matches_pin10() {
     let replayed = hg_replay(&http, &origin, &store, &messages).await;
     // A fixture whose steps silently stopped matching would still pass, and a
     // floor left at the read half's count would pass a regenerated file that
-    // dropped the writes with it. The fixture holds 51 steps at this tip, so the
-    // floor sits just under the whole: a regeneration that loses the proxy or the
+    // dropped the writes with it. The fixture holds 52 steps at this tip, so the
+    // floor sits under the whole: a regeneration that loses the proxy or the
     // notice half goes red here, and one that grows the file cannot lower it.
     assert!(replayed >= 45, "only {replayed} hypergrid steps replayed");
     store.close().await;

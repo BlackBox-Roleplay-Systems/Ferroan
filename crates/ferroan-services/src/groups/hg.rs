@@ -1472,12 +1472,16 @@ async fn handle_add_notice(service: &Arc<HgGroupsService>, request: &FieldMap) -
         Some(field) => csharp_u8(field)?,
         None => 0,
     };
-    // 381: the pin reads `AttachmentType` into `attName`.
+    // 381: the pin reads `AttachmentType` into `attName` behind a guard on
+    // `AttachmentName`, so a request that carries the name without the type
+    // throws a `KeyNotFoundException` out of the guard's own branch, which the
+    // handler's catch (162-165) logs and its fall-through (167) answers as the
+    // failure document. The port raises that answer through the same seam as
+    // every other parse refusal in this handler rather than storing an empty
+    // name: the two are different documents, and TB425 records the defect
+    // behind the guard.
     let attachment_name = match request.get("AttachmentName") {
-        Some(_) => request
-            .get("AttachmentType")
-            .map(http::form_text)
-            .unwrap_or_default(),
+        Some(_) => http::form_text(request.get("AttachmentType").ok_or(HgError::Parse)?),
         None => String::new(),
     };
     let attachment_item_id = match request.get("AttachmentItemID") {
