@@ -2793,6 +2793,31 @@ mod tests {
         ferroan_db::close_sqlx_pool(&pool).await;
     }
 
+    /// A call that reached a pending local source answers the one refusal: a
+    /// store error naming the service that has not opened. It never answers an
+    /// empty shape, which would read as an answer from a service that was
+    /// never asked. The label names the call, so a failure says which one
+    /// answered instead of refusing.
+    fn assert_unopened<T: std::fmt::Debug>(label: &str, result: Result<T, GridError>) {
+        match result {
+            Ok(answer) => panic!(
+                "{label} answered a pending local service instead of refusing it: {answer:?}"
+            ),
+            Err(error) => {
+                assert!(
+                    matches!(error, GridError::Store(_)),
+                    "{label} refused with something other than a store error: {error}"
+                );
+                assert!(
+                    error
+                        .to_string()
+                        .contains("the groups service has not opened"),
+                    "{label} refused without naming the unopened service: {error}"
+                );
+            }
+        }
+    }
+
     fn captured_map(xml: &str) -> BTreeMap<Uuid, u64> {
         memberships(&ferroan_http::parse_xml_response(xml).unwrap()).unwrap()
     }
@@ -3305,12 +3330,13 @@ mod tests {
         scratch.assert_removed();
     }
 
-    /// Before the open the local source is pending, and a read that reaches it
+    /// Before the open the local source is pending, and a call that reaches it
     /// answers loudly: `registered()` false as the pin's `AddRegion` registers
     /// only an initialised connector (`GroupsServiceLocalConnectorModule.cs`
-    /// 100-108, `m_Enabled` 84-85), the two membership reads refuse, and
-    /// `group_exists` is false. A silent empty map would paint every group
-    /// cell as non-member.
+    /// 100-108, `m_Enabled` 84-85), the membership reads and the notice and ban
+    /// calls refuse, and `group_exists` is false. A silent empty answer would
+    /// paint every group cell as non-member and pass a ban or a notice off as
+    /// stored.
     #[tokio::test]
     async fn a_read_before_the_open_answers_loudly() {
         let scratch = Scratch::new();
@@ -3337,6 +3363,39 @@ mod tests {
             Err(GridError::Store(_))
         ));
         assert!(!client.group_exists(Uuid::from_u128(10)).await);
+        // The notice and ban calls reach the same pending source, and each of
+        // them refuses with the same one error rather than answering the empty
+        // shape a call with no connector answers.
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let notice = Uuid::from_u128(11);
+        assert_unopened("group_bans", client.group_bans(agent, east).await);
+        assert_unopened(
+            "change_group_bans",
+            client
+                .change_group_bans(agent, east, true, &["banned".to_owned()])
+                .await,
+        );
+        assert_unopened(
+            "add_group_notice",
+            client
+                .add_group_notice(
+                    agent,
+                    east,
+                    notice,
+                    "From",
+                    "subject",
+                    "message",
+                    true,
+                    3,
+                    "notes.txt",
+                    Uuid::from_u128(12),
+                    "owner",
+                )
+                .await,
+        );
+        assert_unopened("group_notice", client.group_notice(agent, notice).await);
+        assert_unopened("group_notices", client.group_notices(agent, east).await);
         client.close().await;
         scratch.dir.assert_removed();
     }
