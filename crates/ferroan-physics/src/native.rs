@@ -63905,6 +63905,68 @@ mod tests {
         );
     }
 
+    /// Q197: `NativeVehicleBody::try_get_wind` (`JoltVehicleBody.cs` 142) is the
+    /// Update-rate answer off the scene's own holder, and it is **not** the path
+    /// the drive takes. A collision step reads the wind the Arm snapshot holds,
+    /// through `VehicleStepProvider` (`vehicle_body.rs` 477, whose `wind` is
+    /// built at 15565 from `VehicleStepFacts.wind` and the scene's holder at
+    /// 15680), so the pair's 1584 reads witness that snapshot and say nothing
+    /// about this method: a `try_get_wind` reverted to the constant `None` the
+    /// trait's own default gives (`vehicle_body.rs` 152-155) would leave the
+    /// pair green. This test asks it directly and holds the two things its body
+    /// decides - that the answer comes off the scene's holder, and that the
+    /// position it was given is the position forwarded.
+    ///
+    /// The clamp and the finite check are not repeated here. Both live in
+    /// `sample_wind` (`vehicle_body.rs` 489-499), which this method forwards to,
+    /// and the wind family in `vehicle_step.rs` already witnesses them through
+    /// the same function: `wind_sampled` (4803) for the sample and
+    /// `wind_nonfinite` (4847) for the answer at a position that is not finite.
+    #[test]
+    fn the_update_rate_wind_answer_reads_the_scene_holder() {
+        use crate::vehicle_body::VehicleBody as _;
+        let _hold = hold_jolt();
+        // The family's own recorder over the wind the pin's own sailboat test
+        // blows (VehicleWindTests.cs 42), so the probe asks the holder through
+        // the same module the pair injects and records the cell it was asked
+        // at. One ask, so `taken`'s first-cell semantics are the whole of it.
+        let count = Arc::new(SailboatWindCount::default());
+        let wind = sailboat_wind([10.0, 0.0, 0.0], Arc::clone(&count));
+        // Fractional in all three axes, so the floor is witnessed and not
+        // assumed. The cell it floors to is the one the recording's own first
+        // ask names: `wind_cell_first` 60-128-20, off `box_position` 60, 128,
+        // 20.5.
+        let placed = [60.7, 128.2, 20.9];
+        let local = 1u32;
+        run_scene_with(SceneSettings::SHIPPED, move |scene| {
+            scene.set_wind_module(Some(wind));
+            let body = NativeVehicleBody::without_body(scene, local);
+            assert_eq!(
+                body.try_get_wind(placed),
+                Some([10.0, 0.0, 0.0]),
+                "the Update-rate answer is the wind the region's holder answers, as \
+                 JoltVehicleBody.TryGetWind (142) forwards to JoltScene.TryGetWind (120)",
+            );
+            assert_eq!(
+                count.reads.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "the holder was asked exactly once, so the answer came off it and not off \
+                 the trait's default",
+            );
+            assert_eq!(
+                (
+                    count.x.load(std::sync::atomic::Ordering::Relaxed),
+                    count.y.load(std::sync::atomic::Ordering::Relaxed),
+                    count.z.load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                (60, 128, 20),
+                "the position asked for is the position forwarded, floored to its cell as \
+                 JoltScene.SampleWind (129-138) floors it",
+            );
+            Ok(())
+        });
+    }
+
     /// Q162: the body params the vehicle type puts on and takes off -
     /// `ApplyVehicleBodyParams` and `RestoreVehicleBodyParams`
     /// (`JoltPrim.cs` 2755-2767, 2794-2810): registration zeroes the body's
