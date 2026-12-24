@@ -882,6 +882,9 @@ dependencies = [
 [[package]]
 name = "ferroan-testkit"
 version = "0.1.0"
+dependencies = [
+ "tracing",
+]
 
 [[package]]
 name = "ferroan-types"

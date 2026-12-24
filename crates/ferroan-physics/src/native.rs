@@ -150,12 +150,13 @@ use oxijolt_sys::{
     JPH_BodyLockWrite, JPH_BodyType_Rigid, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CharacterBase_Destroy,
-    JPH_CharacterContactListener_Destroy, JPH_CollideShapeResult, JPH_CollideShapeSettings,
-    JPH_CollideShapeSettings_Init, JPH_CollisionCollectorType_AllHit,
-    JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
-    JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
-    JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
-    JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
+    JPH_CharacterContactListener_Destroy, JPH_CharacterVsCharacterCollision,
+    JPH_CharacterVsCharacterCollision_CreateSimple, JPH_CharacterVsCharacterCollision_Destroy,
+    JPH_CollideShapeResult, JPH_CollideShapeSettings, JPH_CollideShapeSettings_Init,
+    JPH_CollisionCollectorType_AllHit, JPH_CollisionCollectorType_AllHitSorted,
+    JPH_CollisionEstimationResult, JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener,
+    JPH_ContactListener_Create, JPH_ContactListener_Destroy, JPH_ContactListener_Procs,
+    JPH_ContactListener_SetProcs, JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
     JPH_ContactManifold_GetSubShapeID2, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
@@ -2392,14 +2393,19 @@ const PHASE_END: u8 = 2;
 ///
 /// `Begin` is what `OnContactAdded` reported and `Persist` what
 /// `OnContactPersisted` reported (`JoltPhysicsBackend.cs` 1043–1044, Pin9).
-/// The `End` phase is not collected by this row; it belongs to the collision
-/// dispatch rows.
+/// `End` is what `OnContactRemoved` reported (3152–3153) for the character's
+/// own contacts, and what the body listener's removed pair carries
+/// (`OnContactPairRemoved`, 1590–1595); Q814 (P3.14c2) lands the character's
+/// `End`, which is the one the pin raises from inside a callback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneContactPhase {
     /// Newly added. Never gated.
     Begin,
     /// Still touching. Gated on a body that wants events.
     Persist,
+    /// No longer touching. Never gated: `PushCharacterBodyContact` (3195–3216)
+    /// gates `Persist` alone, so an `End` always reaches the ring.
+    End,
 }
 
 /// One backend contact report the region scene built during the update that
@@ -2415,6 +2421,23 @@ pub enum SceneContactPhase {
 /// clamped at zero — or zero when neither body wants contact events, because
 /// then the estimator is skipped (`PushContact`, `JoltPhysicsBackend.cs`
 /// 1641–1679, Pin9).
+///
+/// The four user-data fields are `ContactReport`'s `UserDataA`,
+/// `ChildUserDataA`, `UserDataB` and `ChildUserDataB` (5331–5377, Pin9), which
+/// is what lets a reader tell the two sides apart when neither is a body:
+/// `JoltScene.cs` 3351–3362 tests `!c.BodyA.IsValid` and looks the avatar up by
+/// `c.ChildUserDataA`, and tells two avatars apart by `c.ChildUserDataB`. Q814
+/// (P3.14c2) fills them on the three character reports, whose side A is the
+/// avatar and carries no body.
+///
+/// **They read zero on a body-vs-body report.** The pin's `BuildContact`
+/// (1688–1705) fills all four on every report, from `_joltToRecord` and
+/// `ResolveStruckPart` (1599–1603); this port's ring resolves a body's scene
+/// handle at the drain and carries no body-to-user-data map, so the body path
+/// stores nothing here and `a`/`b` alone name its sides. Filling them needs the
+/// manifold's two sub-shape ids and a struck-part resolution the body callback
+/// does not make today; P3.15c (Q153c), which wires the dispatch layer to this
+/// ring, reads them. The zero and side B's drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneContactReport {
     /// The scene handle of `body1`, or 0.
@@ -2431,6 +2454,24 @@ pub struct SceneContactReport {
     pub relative_speed: f32,
     /// The summed per-point normal impulses, at least zero.
     pub impulse: f32,
+    /// `UserDataA`: side A's local id. On a character report that is the
+    /// avatar's own (`ch.UserData`, 3206); on a body-vs-body report it is zero,
+    /// as the doc above records.
+    pub user_a: u32,
+    /// `ChildUserDataA`: the struck part on side A. A character has no
+    /// sub-shapes, so the pin gives it the avatar's own id (3208) and this
+    /// port does the same; zero on a body-vs-body report.
+    pub child_user_a: u32,
+    /// `UserDataB`: side B's local id. Resolved at the drain for a body side B
+    /// (zero when the scene no longer holds it, as `BodyId.Invalid` is), read
+    /// from the other controller on an avatar-vs-avatar report (3730), and zero
+    /// on a body-vs-body report.
+    pub user_b: u32,
+    /// `ChildUserDataB`: the struck part on side B — `ResolveStruckPart`
+    /// (3209), the linkset child the avatar touched, or the body's own id when
+    /// it has no child there. Resolved at the drain for a body side B and read
+    /// from the other controller on an avatar-vs-avatar report (3732).
+    pub child_user_b: u32,
 }
 
 /// The backend contact ring: `MaxContactConstraints * 2` reports
@@ -2440,7 +2481,13 @@ pub struct SceneContactReport {
 const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
 
 /// One report held in the scene's ring. The bodies are Jolt ids; the drain
-/// resolves the scene handles.
+/// resolves the scene handles and, for a character report whose side B is a
+/// body, that body's user data and struck part.
+///
+/// `sub_shape` is side B's sub-shape id, kept because `ResolveStruckPart`
+/// (1599–1603) reads it and the callback that raises an `End`
+/// (`OnContactRemoved`, 3152–3153) is handed one. The body path stores zero:
+/// it resolves no struck part, as [`SceneContactReport`] records.
 struct StoredReport {
     a: u32,
     b: u32,
@@ -2449,6 +2496,11 @@ struct StoredReport {
     normal: [f32; 3],
     relative_speed: f32,
     impulse: f32,
+    user_a: u32,
+    child_user_a: u32,
+    user_b: u32,
+    child_user_b: u32,
+    sub_shape: u32,
 }
 
 struct StoredContact {
@@ -2593,6 +2645,14 @@ pub(crate) struct RegionScene {
     /// The engine's body-activation listener (Q162): its callbacks queue the
     /// activation deltas the law's drain stamps into the contact records.
     activation_listener: *mut JPH_BodyActivationListener,
+    /// The backend's `_charVsChar` (`JoltPhysicsBackend.cs` 706, Pin9): the one
+    /// shared avatar-vs-avatar collision every character registers in, so the
+    /// capsules push and block each other as Jolt's default does. Created once
+    /// per scene and disposed after the characters (`DisposeNative`, 1353),
+    /// which is the order [`Drop`] keeps. Q814 (P3.14c2) lands it with the
+    /// avatar-vs-avatar contact report; before that row no character was
+    /// registered and nothing collided with anything.
+    char_vs_char: *mut JPH_CharacterVsCharacterCollision,
     /// Heap address the listener holds. Always [`ContactSink::Law`].
     sink: Box<ContactSink>,
     handles: std::collections::BTreeMap<u32, u32>,
@@ -2792,9 +2852,41 @@ impl RegionScene {
         ensure_foundation()?;
         let _guard = system_lock();
         let threads = job_threads();
+        // `_charVsChar = new CharacterVsCharacterCollisionSimple()`
+        // (`JoltPhysicsBackend.cs` 1054, Pin9). It takes no system, so it is
+        // made before the region: a refusal of the region then leaves nothing
+        // behind, and a null registry is joltc's allocation failure and refuses
+        // the scene as `create_region`'s own nulls do.
+        // SAFETY:
+        // Ownership: joltc allocates the registry and this value owns it; the
+        // one destroy is `Drop`, after the characters, as `DisposeNative`
+        // (1353-1354) orders it. A refused region destroys it here first.
+        // Lifetime: nothing borrows it until a character is added, and the
+        // scene outlives every controller registered in it.
+        // Threading: the caller holds `system_lock` and `JPH_Init` has run.
+        // Bounds: one registry for the scene, against at most
+        // `REGION_MAX_CHARACTERS` characters.
+        let char_vs_char = unsafe { JPH_CharacterVsCharacterCollision_CreateSimple() };
+        if char_vs_char.is_null() {
+            return Err(NativeError::System);
+        }
         // SAFETY: see `create_region`. The lock is held and Jolt is initialised.
         // The returned pointers are the ones this value owns.
-        let created = unsafe { create_region(threads, settings)? };
+        let created = match unsafe { create_region(threads, settings) } {
+            Ok(created) => created,
+            Err(error) => {
+                // SAFETY:
+                // Ownership: `char_vs_char` is the registry the call above
+                // created and nothing else holds it; this is its one destroy on
+                // the one path that leaves the scene unbuilt.
+                // Lifetime: no character exists, so no controller references
+                // it.
+                // Threading: the caller holds `system_lock`.
+                // Bounds: one registry.
+                unsafe { JPH_CharacterVsCharacterCollision_Destroy(char_vs_char) };
+                return Err(error);
+            }
+        };
         let mut scene = Self {
             system: created.system,
             bodies: created.bodies,
@@ -2802,6 +2894,7 @@ impl RegionScene {
             jobs: created.jobs,
             listener: created.listener,
             activation_listener: created.activation,
+            char_vs_char,
             sink: created.sink,
             handles: std::collections::BTreeMap::new(),
             terrain_shape: std::ptr::null_mut(),
@@ -3624,6 +3717,13 @@ impl RegionScene {
                             native_vec([-normal[0], -normal[1], -normal[2]]),
                         ),
                         impulse: 0.0,
+                        // The body path stores no user data: `SceneContactReport`
+                        // records why, and Q814's scope is the avatar side.
+                        user_a: 0,
+                        child_user_a: 0,
+                        user_b: 0,
+                        child_user_b: 0,
+                        sub_shape: 0,
                     });
                 }
             }
@@ -8254,6 +8354,11 @@ impl RegionScene {
     /// with the scene's handles resolved. A body the scene no longer holds
     /// reads handle 0, as `BodyId.Invalid` does. A drain past the ring cap
     /// counts `physics.contacts`.
+    ///
+    /// A character report whose side B is a body also has that body's user
+    /// data and struck part resolved here ([`Self::struck_part`]), because the
+    /// callback that raises an `End` is handed a body id and not a live body,
+    /// and only this side of the ring knows whether the scene still holds it.
     pub(crate) fn drain_contacts(&self) -> Vec<SceneContactReport> {
         // The region scene's sink is always the law; a foreign sink reports
         // no drain.
@@ -8273,20 +8378,70 @@ impl RegionScene {
         }
         reports
             .into_iter()
-            .map(|report| SceneContactReport {
-                a: self.handle_of(report.a),
-                b: self.handle_of(report.b),
-                phase: if report.phase == PHASE_PERSIST {
-                    SceneContactPhase::Persist
+            .map(|report| {
+                // `JoltScene.cs` 3351 and 3359 read the sides by their body
+                // validity — an avatar is not a solver body, so its side is the
+                // invalid one — and the same two tests decide which side B this
+                // port resolves at the drain.
+                let avatar_side = report.a == INVALID_BODY;
+                let body_side = avatar_side && report.b != INVALID_BODY;
+                let (user_b, child_user_b) = if body_side {
+                    self.struck_part(law, report.b, report.sub_shape)
                 } else {
-                    SceneContactPhase::Begin
-                },
-                point: report.point,
-                normal: report.normal,
-                relative_speed: report.relative_speed,
-                impulse: report.impulse,
+                    (report.user_b, report.child_user_b)
+                };
+                SceneContactReport {
+                    a: self.handle_of(report.a),
+                    b: self.handle_of(report.b),
+                    phase: match report.phase {
+                        PHASE_PERSIST => SceneContactPhase::Persist,
+                        PHASE_END => SceneContactPhase::End,
+                        _ => SceneContactPhase::Begin,
+                    },
+                    point: report.point,
+                    normal: report.normal,
+                    relative_speed: report.relative_speed,
+                    impulse: report.impulse,
+                    user_a: report.user_a,
+                    child_user_a: report.child_user_a,
+                    user_b,
+                    child_user_b,
+                }
             })
             .collect()
+    }
+
+    /// `ResolveStruckPart` (`JoltPhysicsBackend.cs` 1599–1603, Pin9) for one
+    /// side of a character report: the struck child's local id where the body
+    /// has one, the body's own id otherwise, and zero for both when the scene
+    /// no longer holds the body — which is what `BodyId.Invalid` (3207) and
+    /// `other?.UserData ?? 0u` (3208) answer for a body the reverse map has
+    /// lost.
+    ///
+    /// The body's own id is the one the backend stored at create
+    /// (`JPH_BodyCreationSettings_SetUserData`), read back from Jolt. The read
+    /// runs only for an id [`Self::handles`] still holds — the same table
+    /// [`Self::handle_of`] answers from, so the handle and the user data of one
+    /// report cannot disagree, and no freed body is read.
+    fn struck_part(&self, law: &ContactLaw, body: u32, sub_shape: u32) -> (u32, u32) {
+        if !self.handles.contains_key(&body) {
+            return (0, 0);
+        }
+        // SAFETY:
+        // Ownership: the call copies one 64-bit value out and takes no
+        // ownership of the body or of the interface.
+        // Lifetime: `handles` still holds `body`, and `release_handle` is the
+        // one remover of an entry from it, so the body is live and not
+        // destroyed.
+        // Threading: the drain runs on the physics thread inside a
+        // `Job::Scene` hand-off, between steps, so no `Update2`, no character
+        // callback and no destroy is in flight against the body table.
+        // Bounds: one body id of this scene, and one sub-shape index the law
+        // looks up in a map that answers 0 for a body it does not hold.
+        let own =
+            u32::try_from(unsafe { JPH_BodyInterface_GetUserData(self.bodies, body) }).unwrap_or(0);
+        let child = law.child_user_data(body, sub_shape);
+        (own, if child != 0 { child } else { own })
     }
 
     /// The scene handle of one Jolt body id, or 0 when the scene no longer
@@ -10739,6 +10894,23 @@ impl Drop for RegionScene {
                 if self.terrain_body != INVALID_BODY {
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, self.terrain_body);
                 }
+            }
+            // `_charVsChar?.Dispose()` (`JoltPhysicsBackend.cs` 1353-1354,
+            // Pin9), after the characters above: `DisposeNative` clears
+            // `_characterList` and then disposes the registry, so the registry
+            // is the last of the two to go.
+            // SAFETY:
+            // Ownership: `char_vs_char` is the one `RegionScene::new` created
+            // for this value and this is its one destroy; `null` is the
+            // refusal path's, which never reaches here with a scene built.
+            // Lifetime: every controller registered in it is destroyed by the
+            // loop above, and nothing steps after this point, so the registry
+            // is never read against a freed controller.
+            // Threading: `system_lock` is held and the drop runs on the physics
+            // thread the scene was created on.
+            // Bounds: one registry.
+            if !self.char_vs_char.is_null() {
+                JPH_CharacterVsCharacterCollision_Destroy(self.char_vs_char);
             }
             if !self.system.is_null() {
                 JPH_PhysicsSystem_SetContactListener(self.system, std::ptr::null_mut());
@@ -13276,6 +13448,13 @@ unsafe fn push_scene_report(
         normal: [normal.x, normal.y, normal.z],
         relative_speed,
         impulse,
+        // The body path stores no user data: `SceneContactReport` records why,
+        // and Q814's scope is the avatar side.
+        user_a: 0,
+        child_user_a: 0,
+        user_b: 0,
+        child_user_b: 0,
+        sub_shape: 0,
     });
 }
 
@@ -19519,16 +19698,20 @@ mod tests {
 
     /// The recorded beats of one case: each beat's `(index, reports)`, in
     /// beat order, with the header's own count checked against the report
-    /// lines that follow it.
-    fn parse_contact_beats(
+    /// lines that follow it. `parse` reads one `report` line, and the two
+    /// contact recorders differ in the fields theirs carry: `scene-contacts`
+    /// keeps the pair's eight and no user data, `avatar-contacts` keeps all
+    /// eleven of a character's.
+    fn parse_beats<T>(
         block: &str,
         case: &str,
         beats: usize,
-    ) -> Vec<(usize, Vec<RecordedReport>)> {
-        let mut out: Vec<(usize, Vec<RecordedReport>)> = Vec::new();
+        parse: impl Fn(&str, &str) -> T,
+    ) -> Vec<(usize, Vec<T>)> {
+        let mut out: Vec<(usize, Vec<T>)> = Vec::new();
         let mut index: Option<usize> = None;
         let mut count: Option<usize> = None;
-        let mut reports: Vec<RecordedReport> = Vec::new();
+        let mut reports: Vec<T> = Vec::new();
         for line in block.lines() {
             if let Some(rest) = line.strip_prefix("beat ") {
                 if let (Some(index), Some(count)) = (index, count) {
@@ -19559,7 +19742,7 @@ mod tests {
                 index = Some(next);
             } else if let Some(rest) = line.strip_prefix("report ") {
                 assert!(index.is_some(), "{case}: report before its beat");
-                reports.push(parse_report(case, rest));
+                reports.push(parse(case, rest));
             }
         }
         if let (Some(index), Some(count)) = (index, count) {
@@ -19575,18 +19758,21 @@ mod tests {
         out
     }
 
-    /// The backend contact reports `scene-contacts.txt` records (Q392): a
-    /// watched drop, a quiet drop and a tilted spin onto one static platform,
-    /// recorded on the pinned backend itself. The Rust scene builds the same
-    /// bodies, wakes the box as the pending-activation drain does, and steps
-    /// the same heartbeats. On linux-x64 every report field compares bit for
-    /// bit (D150); elsewhere the run still proves the path: the reports that
-    /// arrive are finite, and the first one is a Begin on the recorded pair,
-    /// closing along the normal.
-    #[test]
-    fn scene_contacts_match_the_recording() {
-        let _hold = hold_jolt();
-        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+    fn parse_contact_beats(
+        block: &str,
+        case: &str,
+        beats: usize,
+    ) -> Vec<(usize, Vec<RecordedReport>)> {
+        parse_beats(block, case, beats, parse_report)
+    }
+
+    /// The solver inputs both backend contact recordings name in their header:
+    /// the channel, the deterministic baseline, the heartbeat, the slice count
+    /// and the six solver constants. Both recorders set them from the same
+    /// shipped `[Jolt]` values the Rust scene carries as constants, so a change
+    /// on either side fails here before any report bit compares. Returns the
+    /// heartbeat and the slice count the cases step with.
+    fn assert_contact_recording_header(recording: &str) -> (f32, i32) {
         assert_eq!(fixture_word(recording, "channel"), "backend");
         assert_eq!(
             fixture_word(recording, "baseline"),
@@ -19602,14 +19788,15 @@ mod tests {
             .expect("collision steps");
         // The slice count the recording's backend stepped with: the oracle
         // drives the backend directly, one step per heartbeat, with the
-        // config's own count (`ContactsOracle.cs` sets `CollisionSteps = 6`,
-        // the shipped config's) — the scenario a `PhysicsStepRate = 0` region
-        // runs, whose worker passes `collision_steps_at` the rate-0 branch's
-        // configured count (`Engine::from_load`, thread.rs). The default
-        // region's rate-45 worker computes a different count and the
-        // recording does not reproduce it, so the tie is through the
-        // production computation at rate 0: a change to the config's count
-        // or to that branch fails here before any bit compares.
+        // config's own count (`ContactsOracle.cs` and `AvatarContactsOracle.cs`
+        // both set `CollisionSteps = 6`, the shipped config's) — the scenario a
+        // `PhysicsStepRate = 0` region runs, whose worker passes
+        // `collision_steps_at` the rate-0 branch's configured count
+        // (`Engine::from_load`, thread.rs). The default region's rate-45 worker
+        // computes a different count and the recordings do not reproduce it, so
+        // the tie is through the production computation at rate 0: a change to
+        // the config's count or to that branch fails here before any bit
+        // compares.
         let loaded = crate::jolt_config::load(
             &ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
                 .expect("the startup config parses"),
@@ -19650,6 +19837,22 @@ mod tests {
             fixture_word(recording, "min_velocity_for_restitution"),
             format!("{:08X}", MIN_VELOCITY_FOR_RESTITUTION.to_bits())
         );
+        (heartbeat, collision_steps)
+    }
+
+    /// The backend contact reports `scene-contacts.txt` records (Q392): a
+    /// watched drop, a quiet drop and a tilted spin onto one static platform,
+    /// recorded on the pinned backend itself. The Rust scene builds the same
+    /// bodies, wakes the box as the pending-activation drain does, and steps
+    /// the same heartbeats. On linux-x64 every report field compares bit for
+    /// bit (D150); elsewhere the run still proves the path: the reports that
+    /// arrive are finite, and the first one is a Begin on the recorded pair,
+    /// closing along the normal.
+    #[test]
+    fn scene_contacts_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        let (heartbeat, collision_steps) = assert_contact_recording_header(recording);
         let from_bits = |words: [u32; 3]| {
             [
                 f32::from_bits(words[0]),
@@ -19810,6 +20013,516 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The command one recorded case gives its avatar before a named beat, as
+    /// `AvatarContactsOracle.cs` drives the pin's two character setters with.
+    #[derive(Clone, Copy)]
+    enum AvatarCommand {
+        /// `SetCharacterMovement` (`JoltPhysicsBackend.cs` 3954-3966).
+        Move([f32; 3]),
+        /// `SetCharacterMovement` to zero, then `SetCharacterTransform`
+        /// (3795-3807), which writes the pose and sets `Placed`.
+        Place([f32; 3]),
+    }
+
+    /// One report the `avatar-contacts` recording holds: all eleven
+    /// `ContactReport` fields, where [`RecordedReport`] carries the eight a
+    /// body-vs-body report has. The four user-data words are what
+    /// `JoltScene.cs` 3351-3362 reads to tell an avatar from a body and one
+    /// avatar from another, and this is the only recording that carries them.
+    ///
+    /// Gated with the bit compare that is its only reader (D150 pins the
+    /// compare to linux-x64), as `PushBeat` is: on every other host the
+    /// reports would carry fields nothing reads, and the Windows lib-test
+    /// check fails on exactly that. The parser's own structural asserts
+    /// (beat order, beat count, field presence) run before the scene on the
+    /// host that compares the bits; the other hosts check the scene's output.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[derive(Debug)]
+    struct RecordedAvatarReport {
+        phase: SceneContactPhase,
+        a: u32,
+        b: u32,
+        user_a: u32,
+        user_b: u32,
+        child_user_a: u32,
+        child_user_b: u32,
+        point: [u32; 3],
+        normal: [u32; 3],
+        speed: u32,
+        impulse: u32,
+    }
+
+    /// Gated with the struct it returns and the compare that reads it, for
+    /// the reason the struct's own comment gives.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn parse_avatar_report(case: &str, line: &str) -> RecordedAvatarReport {
+        let mut phase: Option<SceneContactPhase> = None;
+        let mut a: Option<u32> = None;
+        let mut b: Option<u32> = None;
+        let mut user_a: Option<u32> = None;
+        let mut user_b: Option<u32> = None;
+        let mut child_user_a: Option<u32> = None;
+        let mut child_user_b: Option<u32> = None;
+        let mut point = [None; 3];
+        let mut normal = [None; 3];
+        let mut speed: Option<u32> = None;
+        let mut impulse: Option<u32> = None;
+        for token in line.split_whitespace() {
+            let (name, value) = token
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{case}: {token}"));
+            let bits =
+                || u32::from_str_radix(value, 16).unwrap_or_else(|_| panic!("{case}: {token}"));
+            match name {
+                "i" => {
+                    value
+                        .parse::<usize>()
+                        .unwrap_or_else(|_| panic!("{case}: {token}"));
+                }
+                "phase" => {
+                    phase = Some(match value {
+                        "begin" => SceneContactPhase::Begin,
+                        "persist" => SceneContactPhase::Persist,
+                        "end" => SceneContactPhase::End,
+                        other => panic!("{case}: unknown phase {other}"),
+                    })
+                }
+                "a" => a = Some(bits()),
+                "b" => b = Some(bits()),
+                "ua" => user_a = Some(bits()),
+                "ub" => user_b = Some(bits()),
+                "ca" => child_user_a = Some(bits()),
+                "cb" => child_user_b = Some(bits()),
+                "px" => point[0] = Some(bits()),
+                "py" => point[1] = Some(bits()),
+                "pz" => point[2] = Some(bits()),
+                "nx" => normal[0] = Some(bits()),
+                "ny" => normal[1] = Some(bits()),
+                "nz" => normal[2] = Some(bits()),
+                "speed" => speed = Some(bits()),
+                "impulse" => impulse = Some(bits()),
+                other => panic!("{case}: unknown report field {other}"),
+            }
+        }
+        RecordedAvatarReport {
+            phase: phase.unwrap_or_else(|| panic!("{case}: no phase")),
+            a: a.unwrap_or_else(|| panic!("{case}: no a")),
+            b: b.unwrap_or_else(|| panic!("{case}: no b")),
+            user_a: user_a.unwrap_or_else(|| panic!("{case}: no ua")),
+            user_b: user_b.unwrap_or_else(|| panic!("{case}: no ub")),
+            child_user_a: child_user_a.unwrap_or_else(|| panic!("{case}: no ca")),
+            child_user_b: child_user_b.unwrap_or_else(|| panic!("{case}: no cb")),
+            point: std::array::from_fn(|axis| {
+                point[axis].unwrap_or_else(|| panic!("{case}: no point"))
+            }),
+            normal: std::array::from_fn(|axis| {
+                normal[axis].unwrap_or_else(|| panic!("{case}: no normal"))
+            }),
+            speed: speed.unwrap_or_else(|| panic!("{case}: no speed")),
+            impulse: impulse.unwrap_or_else(|| panic!("{case}: no impulse")),
+        }
+    }
+
+    /// Drive one recorded case: the shared platform, the avatars the case names
+    /// and the commands it gives them before the beats it names, then every
+    /// report the ring held after each beat, in push order.
+    fn run_avatar_case(
+        platform_half: [f32; 3],
+        platform_pos: [f32; 3],
+        heartbeat: f32,
+        collision_steps: i32,
+        avatars: Vec<([f32; 3], u32, bool)>,
+        commands: Vec<(usize, usize, AvatarCommand)>,
+        beats: usize,
+    ) -> Vec<Vec<SceneContactReport>> {
+        // Checked here rather than inside the scene, where a panic would unwind
+        // through the physics thread.
+        for (_, avatar, _) in &commands {
+            assert!(
+                *avatar < avatars.len(),
+                "a command names an avatar the case does not create"
+            );
+        }
+        run_scene(move |scene| {
+            scene.add_scenario_box(
+                platform_half,
+                platform_pos,
+                [0.0, 0.0, 0.0, 1.0],
+                false,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
+            let mut handles = Vec::with_capacity(avatars.len());
+            for (position, user_data, wants) in &avatars {
+                handles.push(scene.add_character(&contact_avatar(*position, *user_data, *wants))?);
+            }
+            let mut out = Vec::with_capacity(beats);
+            for beat in 0..beats {
+                for (at, avatar, command) in &commands {
+                    if *at != beat {
+                        continue;
+                    }
+                    match command {
+                        AvatarCommand::Move(desired) => {
+                            scene.set_character_movement(
+                                handles[*avatar],
+                                *desired,
+                                false,
+                                false,
+                            )?;
+                        }
+                        AvatarCommand::Place(position) => {
+                            scene.set_character_movement(
+                                handles[*avatar],
+                                [0.0; 3],
+                                false,
+                                false,
+                            )?;
+                            scene.set_character_transform(
+                                handles[*avatar],
+                                *position,
+                                [0.0, 0.0, 0.0, 1.0],
+                            )?;
+                        }
+                    }
+                }
+                scene.update(heartbeat, collision_steps)?;
+                out.push(scene.drain_contacts());
+            }
+            Ok(out)
+        })
+    }
+
+    /// The bit compare D150 pins to linux-x64: every field of every report, in
+    /// the order the ring held them, plus the reader's own distinction on each —
+    /// a character report has no body on side A (3204) and names the avatar by
+    /// one id on both of its words (3205-3206).
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn compare_avatar_reports(
+        case: &str,
+        want: &[(usize, Vec<RecordedAvatarReport>)],
+        got: &[Vec<SceneContactReport>],
+    ) {
+        assert_eq!(got.len(), want.len(), "{case}: beat count");
+        for (beat, ((index, want_reports), got_reports)) in want.iter().zip(got).enumerate() {
+            assert_eq!(*index, beat, "{case}: beat order");
+            assert_eq!(
+                got_reports.len(),
+                want_reports.len(),
+                "{case} beat {beat}: report count\nexpected {want_reports:?}\ngot {got_reports:?}"
+            );
+            for (i, (report, got_report)) in want_reports.iter().zip(got_reports).enumerate() {
+                let at = format!("{case} beat {beat} report {i}");
+                assert_eq!(got_report.phase, report.phase, "{at}: phase");
+                assert_eq!(got_report.a, report.a, "{at}: a");
+                assert_eq!(got_report.b, report.b, "{at}: b");
+                assert_eq!(
+                    report.a, 0,
+                    "{case}: a character report has a body on side A"
+                );
+                assert_eq!(
+                    report.user_a, report.child_user_a,
+                    "{case}: a character is not named by one id on both its words"
+                );
+                assert_eq!(got_report.user_a, report.user_a, "{at}: user_a");
+                assert_eq!(got_report.user_b, report.user_b, "{at}: user_b");
+                assert_eq!(
+                    got_report.child_user_a, report.child_user_a,
+                    "{at}: child_user_a"
+                );
+                assert_eq!(
+                    got_report.child_user_b, report.child_user_b,
+                    "{at}: child_user_b"
+                );
+                for axis in 0..3 {
+                    assert_eq!(
+                        got_report.point[axis].to_bits(),
+                        report.point[axis],
+                        "{at}: point {axis}"
+                    );
+                    assert_eq!(
+                        got_report.normal[axis].to_bits(),
+                        report.normal[axis],
+                        "{at}: normal {axis}"
+                    );
+                }
+                // The one field of the eleven that is not compared bit for bit,
+                // and why that is measured rather than assumed.
+                // `FinishCharacterContacts` computes the relative speed as
+                // `Vector3.Dot(vBody - vChar, c.Normal)` (3360), and on a resting
+                // contact every operand is an exact zero: the platform is
+                // `BodyMotionType.Static` (`IPhysicsBackend.cs` 297), so `vBody` is
+                // `Vector3.Zero`, and the avatar is not moving. The scalar expression
+                // that transcription writes gives -0.0; .NET 10's `Vector3.Dot` gives
+                // +0.0, measured on this host against the recording's own normal
+                // (`80000000 B2A4E1A0 BF800000`) and all five signed-zero patterns in
+                // `vChar` — `Dot` returned `00000000` where `d.X * n.X + d.Y * n.Y +
+                // d.Z * n.Z` returned `80000000`, every time. That is the reference
+                // library's evaluation of its own dot product, not a difference in
+                // what the port computes, and the port reproduces the scalar form the
+                // source text writes. So this field compares up to the sign of an exact zero, and
+                // every nonzero value still compares bit for bit — both cases' first report among them, at `BEE43A3E`.
+                // The divergence is registered in [D-Q814-the-signed-zero-relative-speed](../../../docs/decisions/D-Q814-the-signed-zero-relative-speed.md).
+                let signed_zero = |bits: u32| bits == 0 || bits == 0x8000_0000;
+                if report.speed != got_report.relative_speed.to_bits() {
+                    assert!(
+                        signed_zero(report.speed)
+                            && signed_zero(got_report.relative_speed.to_bits()),
+                        "{at}: relative speed {:08X} against {:08X}",
+                        report.speed,
+                        got_report.relative_speed.to_bits()
+                    );
+                }
+                assert_eq!(
+                    got_report.impulse.to_bits(),
+                    report.impulse,
+                    "{at}: impulse"
+                );
+            }
+        }
+    }
+
+    /// Every host but linux-x64. The solver's contact law carries the platform's
+    /// logarithm past the first touch, so the geometry and the per-beat counts
+    /// are not bound here; what the character writers set themselves is, and so
+    /// is the reader's own distinction: a character report has no body on side
+    /// A and names the avatar by one id on both of its words (3204-3206).
+    ///
+    /// The recording is not a parameter here, so the gated-out
+    /// `RecordedAvatarReport` has no reader on this host to leave behind. The
+    /// beat count the parameter used to check bound nothing: `parse_beats`
+    /// fixes the recorded beats at the header's `beats` and `run_avatar_case`
+    /// pushes one entry per beat of the same `beats`, so the two lengths were
+    /// equal by construction on every host.
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    fn compare_avatar_reports(case: &str, got: &[Vec<SceneContactReport>]) {
+        let reports: Vec<&SceneContactReport> = got.iter().flatten().collect();
+        assert!(!reports.is_empty(), "{case}: no report arrived");
+        for report in reports {
+            assert!(
+                report
+                    .point
+                    .iter()
+                    .chain(&report.normal)
+                    .all(|v| v.is_finite())
+                    && report.relative_speed.is_finite()
+                    && report.impulse.is_finite(),
+                "{case}: a report carried a non-finite field"
+            );
+            assert_eq!(
+                report.a, 0,
+                "{case}: a character report has a body on side A"
+            );
+            assert_ne!(
+                report.user_a, 0,
+                "{case}: a character report carried no user data"
+            );
+            assert_eq!(
+                report.user_a, report.child_user_a,
+                "{case}: a character is not named by one id on both its words"
+            );
+        }
+    }
+
+    /// The backend contact reports `avatar-contacts.txt` records (Q814,
+    /// P3.14c2): a standing avatar that is not watching events, the same avatar
+    /// watching events, walked and then lifted clear of the platform, and two
+    /// avatars close enough for the `_charVsChar` registry to collide them —
+    /// each driven through the pinned backend directly over one static platform
+    /// and the shipping avatar's capsule. This is the only recording that
+    /// carries a character's contact report at all: `scene-contacts.txt` holds
+    /// body-vs-body pairs and none of its 391 report rows carries a user word.
+    ///
+    /// What it pins that the five Rust contact tests cannot is the producer's
+    /// own encoding, measured on the pin rather than reasoned from it. `standing`
+    /// is the `Persist` gate at 3198-3200 as an observation: one `Begin` on beat
+    /// 0 and eleven empty beats, which is the pin's own point at 3130-3131 that
+    /// a standing avatar re-reports its floor every step. `stepping` is the same
+    /// avatar subscribed, so the gate forwards, and the `End` on beat 8 carries a
+    /// zero point, a zero normal and a zero relative speed, as 3153's `default`
+    /// leaves them — a port that filled those from the last contact would be
+    /// wrong and would show here. `pair` is the registry at 3157-3161: three
+    /// `Begin`s on one beat, the avatar-vs-avatar one first, both of its sides
+    /// invalid and each carrying its own user data on both words.
+    #[test]
+    fn avatar_contacts_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/avatar-contacts.txt");
+        let (heartbeat, collision_steps) = assert_contact_recording_header(recording);
+        let from_bits = |words: [u32; 3]| {
+            [
+                f32::from_bits(words[0]),
+                f32::from_bits(words[1]),
+                f32::from_bits(words[2]),
+            ]
+        };
+        let platform_half = from_bits(fixture_bits(recording, "platform_half"));
+        let platform_pos = from_bits(fixture_bits(recording, "platform_pos"));
+        // The recording's capsule is the descriptor the replay builds, so a
+        // change on either side fails here rather than in a report bit.
+        let avatar = contact_avatar([0.0; 3], 0, false);
+        assert_eq!(
+            fixture_word(recording, "capsule_half"),
+            format!("{:08X}", avatar.half_height.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "capsule_radius"),
+            format!("{:08X}", avatar.radius.to_bits())
+        );
+        // The height the avatars rest at is the platform's top face plus the
+        // capsule's two extents, in the order the recorder adds them.
+        let rest_z = f32::from_bits(
+            u32::from_str_radix(fixture_word(recording, "rest_z"), 16).expect("rest height"),
+        );
+        assert_eq!(
+            rest_z.to_bits(),
+            (platform_pos[2] + platform_half[2] + avatar.half_height + avatar.radius).to_bits(),
+            "the recording's rest height is not the platform's top plus the capsule"
+        );
+        let beats: usize = fixture_word(recording, "beats").parse().expect("beats");
+
+        // `standing`: one avatar over the platform's centre, not watching.
+        let standing = case_block(recording, "standing");
+        assert_eq!(
+            fixture_word(standing, "wants"),
+            "0",
+            "the standing case is the unsubscribed one the gate suppresses"
+        );
+        // The recorded reports bind and compare only on the host D150 pins the
+        // bit compare to; every other host runs the same scene and checks its
+        // output, for the reason `RecordedAvatarReport`'s comment gives.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let standing_want = parse_beats(standing, "standing", beats, parse_avatar_report);
+        let standing_got = run_avatar_case(
+            platform_half,
+            platform_pos,
+            heartbeat,
+            collision_steps,
+            vec![(
+                from_bits(fixture_bits(standing, "avatar_pos")),
+                fixture_word(standing, "user_data")
+                    .parse()
+                    .expect("standing user data"),
+                false,
+            )],
+            Vec::new(),
+            beats,
+        );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        compare_avatar_reports("standing", &standing_want, &standing_got);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        compare_avatar_reports("standing", &standing_got);
+
+        // `stepping`: the same avatar subscribed, at rest, then walked, then
+        // lifted clear. The lift is two `walk_beats` in, which is what the case
+        // is built from.
+        let stepping = case_block(recording, "stepping");
+        assert_eq!(
+            fixture_word(stepping, "wants"),
+            "1",
+            "the stepping case is the subscribed one the gate forwards"
+        );
+        let walk_beats: usize = fixture_word(stepping, "walk_beats")
+            .parse()
+            .expect("walk beats");
+        assert!(walk_beats * 2 < beats, "the lift falls outside the case");
+        let lift = from_bits(fixture_bits(stepping, "lift_pos"));
+        assert!(
+            lift[2] > rest_z,
+            "the lift does not clear the resting height: {} against {}",
+            lift[2],
+            rest_z
+        );
+        let lift_at = walk_beats * 2;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let stepping_want = parse_beats(stepping, "stepping", beats, parse_avatar_report);
+        let stepping_got = run_avatar_case(
+            platform_half,
+            platform_pos,
+            heartbeat,
+            collision_steps,
+            vec![(
+                from_bits(fixture_bits(stepping, "avatar_pos")),
+                fixture_word(stepping, "user_data")
+                    .parse()
+                    .expect("stepping user data"),
+                true,
+            )],
+            vec![
+                (
+                    walk_beats,
+                    0,
+                    AvatarCommand::Move([
+                        f32::from_bits(
+                            u32::from_str_radix(fixture_word(stepping, "walk_speed"), 16)
+                                .expect("walk speed"),
+                        ),
+                        0.0,
+                        0.0,
+                    ]),
+                ),
+                (lift_at, 0, AvatarCommand::Place(lift)),
+            ],
+            beats,
+        );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        compare_avatar_reports("stepping", &stepping_want, &stepping_got);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        compare_avatar_reports("stepping", &stepping_got);
+
+        // `pair`: two avatars close enough that their capsules overlap and the
+        // registry collides them.
+        let pair = case_block(recording, "pair");
+        assert_eq!(fixture_word(pair, "wants"), "0");
+        let first_pos = from_bits(fixture_bits(pair, "avatar_pos_first"));
+        let second_pos = from_bits(fixture_bits(pair, "avatar_pos_second"));
+        // The separation the two positions were chosen for, read back off them
+        // rather than taken as a literal of its own.
+        assert_eq!(
+            (second_pos[0] - first_pos[0]).to_bits(),
+            u32::from_str_radix(fixture_word(pair, "separation"), 16).expect("separation"),
+            "the pair's recorded separation is not the difference of its positions"
+        );
+        assert!(
+            second_pos[0] - first_pos[0] < 2.0 * avatar.radius,
+            "the pair's avatars do not overlap: {} m apart at a {} m radius",
+            second_pos[0] - first_pos[0],
+            avatar.radius
+        );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let pair_want = parse_beats(pair, "pair", beats, parse_avatar_report);
+        let pair_got = run_avatar_case(
+            platform_half,
+            platform_pos,
+            heartbeat,
+            collision_steps,
+            vec![
+                (
+                    first_pos,
+                    fixture_word(pair, "first_user_data")
+                        .parse()
+                        .expect("first user data"),
+                    false,
+                ),
+                (
+                    second_pos,
+                    fixture_word(pair, "second_user_data")
+                        .parse()
+                        .expect("second user data"),
+                    false,
+                ),
+            ],
+            Vec::new(),
+            beats,
+        );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        compare_avatar_reports("pair", &pair_want, &pair_got);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        compare_avatar_reports("pair", &pair_got);
     }
 
     /// The provider parameters and the two providers of the listener
@@ -27420,6 +28133,7 @@ mod tests {
             .unwrap();
         let mut begins = 0usize;
         let mut persists = 0usize;
+        let mut ends = 0usize;
         let mut first: Option<SceneContactReport> = None;
         for _ in 0..30 {
             physics.heartbeat(f64::from(dt)).unwrap();
@@ -27432,6 +28146,11 @@ mod tests {
                 match report.phase {
                     SceneContactPhase::Begin => begins += 1,
                     SceneContactPhase::Persist => persists += 1,
+                    // Q814 (P3.14c2) adds the `End` phase to the ring. This
+                    // scene holds no character, and the only writer of an `End`
+                    // is a character's `OnContactRemoved` (3152-3153), so none
+                    // may appear.
+                    SceneContactPhase::End => ends += 1,
                 }
                 if first.is_none() {
                     first = Some(report);
@@ -27444,6 +28163,7 @@ mod tests {
             persists, 0,
             "the gate forwarded a Persist without a watcher"
         );
+        assert_eq!(ends, 0, "a scene with no character reported an End");
         let pair = [first.a, first.b];
         assert!(
             pair.contains(&0x0100_0000) && pair.contains(&0x0100_0001),
@@ -27453,6 +28173,608 @@ mod tests {
             first.relative_speed < 0.0,
             "the first contact did not close"
         );
+    }
+
+    /// Q814 (P3.14c2): one avatar's descriptor for the contact-report tests.
+    /// The tuning is the shipping avatar's and each test names the one field it
+    /// varies — the position, the user data the reports name the avatar by, and
+    /// the subscription flag the Persist gate reads (3198-3200).
+    fn contact_avatar(position: [f32; 3], user_data: u32, wants: bool) -> crate::MarkerDesc {
+        crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: wants,
+            user_data,
+        }
+    }
+
+    /// Step the scene `heartbeats` times and return every report the ring held
+    /// after each, in push order. `update` is the frame's own step: it runs the
+    /// characters' phase 1 (`step_characters`, 3294) and then `Update2`, so a
+    /// report raised from inside a callback and one raised by
+    /// `FinishCharacterContacts` after it both land here.
+    fn character_reports(scene: &mut RegionScene, heartbeats: usize) -> Vec<SceneContactReport> {
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let mut out = Vec::new();
+        for _ in 0..heartbeats {
+            scene.update(heartbeat, 6).expect("step");
+            out.extend(scene.drain_contacts());
+        }
+        out
+    }
+
+    /// A standing avatar reports the ground under it, with the avatar on side A
+    /// and no body there (Q814, P3.14c2).
+    ///
+    /// Every expectation here is the pin's own, read at `JoltPhysicsBackend.cs`
+    /// 3195-3216 and `JoltScene.cs` 3351-3353 at Pin9 `41f18f983b`: side A is
+    /// `BodyId.Invalid` because a character is not a solver body (3204),
+    /// `ChildUserDataA` is the avatar's own id because a character has no
+    /// sub-shapes and is itself the struck part (3206), and a contact whose
+    /// normal points down past `AvatarFeetNormalZ` — 0.5, the module's
+    /// `CharacterFeetNormalZ` at 3326 — is the one the reader calls a foot
+    /// contact. The normal's sign is the port's too: Jolt 5.6 hands the listener
+    /// `mContactNormal` pointing toward the character, so the module's normal,
+    /// from the avatar into what it touches, is its negation (3145-3147).
+    ///
+    /// `wants_contact_events` is false, so the gate at 3198-3200 forwards
+    /// `Begin` alone and this asserts that: a `Persist` here would mean the gate
+    /// was dropped.
+    #[test]
+    fn a_standing_avatar_reports_its_floor() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // The capsule's feet are `stand_half` (0.825 + 0.225) below its
+            // centre, so this rests on the 25 m field.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let floor: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b != 0)
+                .collect();
+            assert!(
+                !floor.is_empty(),
+                "a standing avatar reported no contact at all in {} reports",
+                reports.len()
+            );
+            for report in &floor {
+                assert_eq!(
+                    report.phase,
+                    SceneContactPhase::Begin,
+                    "an unsubscribed avatar's continuing contact was forwarded"
+                );
+                assert_eq!(
+                    report.child_user_a, 7,
+                    "side A is not named by the avatar's own id"
+                );
+                assert_eq!(report.user_a, 7, "side A carries no user data");
+                assert!(
+                    report.normal[2] < -0.5,
+                    "the floor's normal does not point down past the feet threshold: {:?}",
+                    report.normal
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// A lifted avatar reports the end of contact (Q814, P3.14c2): the `End`
+    /// phase `OnContactRemoved` raises (3152-3153), and the only phase the pin
+    /// raises from inside a callback.
+    ///
+    /// The report's shape is the pin's own at 3153, which passes `default` for
+    /// the point and the normal and takes `relativeSpeed`'s `0f` default — so
+    /// all three are zero, and a port that filled them from the last contact
+    /// would be wrong. The gate does not reach an `End`: `PushCharacterBodyContact`
+    /// gates `Persist` alone (3200).
+    #[test]
+    fn a_lifted_avatar_reports_the_end_of_contact() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let before = character_reports(scene, 6);
+            assert!(
+                before.iter().any(|report| report.a == 0 && report.b != 0),
+                "no floor contact to end"
+            );
+            // `SetCharacterTransform` (3795-3807) writes the pose and sets
+            // `Placed`; lifting the avatar clear of its ground is what ends the
+            // contact, and Jolt then reports the removal.
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0])
+                .expect("transform");
+            let after = character_reports(scene, 6);
+            let ends: Vec<&SceneContactReport> = after
+                .iter()
+                .filter(|report| report.phase == SceneContactPhase::End)
+                .collect();
+            assert!(
+                !ends.is_empty(),
+                "the lift ended no contact; the reports after it were {:?}",
+                after
+                    .iter()
+                    .map(|report| (report.phase, report.a, report.b))
+                    .collect::<Vec<_>>()
+            );
+            for report in &ends {
+                assert_eq!(report.a, 0, "an End named a body on side A");
+                assert_eq!(report.child_user_a, 7, "an End is not the avatar's");
+                assert_eq!(report.point, [0.0; 3], "an End carried a point");
+                assert_eq!(report.normal, [0.0; 3], "an End carried a normal");
+                assert_eq!(report.relative_speed, 0.0, "an End carried a speed");
+                assert_eq!(report.impulse, 0.0, "an End carried an impulse");
+            }
+            Ok(())
+        });
+    }
+
+    /// Two avatars report each other (Q814, P3.14c2), which needs the
+    /// `_charVsChar` registration at 3157-3161: without it Jolt never collides
+    /// the two capsules and `OnCharacterContactAdded` never fires.
+    ///
+    /// The shape is `PushCharacterCharacterContact`'s (3718-3739): both sides
+    /// invalid, both user-data pairs the controllers' own ids (3729-3732), and
+    /// the relative speed the two controllers close along the normal (3724)
+    /// — zero here, both at rest. The gate is this avatar's own flag alone
+    /// (3721-3722), so an unsubscribed avatar still raises its `Begin`.
+    #[test]
+    fn two_avatars_report_each_other() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // 0.3 m apart: the two capsules, each of radius 0.225, overlap.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("first");
+            scene
+                .add_character(&contact_avatar([64.3, 64.0, 26.05], 11, false))
+                .expect("second");
+            let reports = character_reports(scene, 12);
+            let pairs: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b == 0)
+                .collect();
+            assert!(
+                !pairs.is_empty(),
+                "two overlapping avatars reported no pair in {} reports",
+                reports.len()
+            );
+            for report in &pairs {
+                assert_eq!(report.phase, SceneContactPhase::Begin);
+                let named = [report.child_user_a, report.child_user_b];
+                assert!(
+                    named.contains(&7) && named.contains(&11),
+                    "the pair was not named by both avatars: {named:?}"
+                );
+                assert_eq!(report.user_a, report.child_user_a);
+                assert_eq!(report.user_b, report.child_user_b);
+                // The closing speed of two avatars at rest. Not exactly zero:
+                // the registry's own collision has already nudged the two
+                // controllers by the time the report is raised, and the measured
+                // value on this scene is 1.77e-7 m/s. A real closing speed is
+                // three orders of magnitude above this floor.
+                assert!(
+                    report.relative_speed.abs() < 1e-3,
+                    "two avatars at rest close at {:?} m/s",
+                    report.relative_speed
+                );
+                assert_eq!(report.impulse, 0.0, "a controller-resolved contact");
+            }
+            Ok(())
+        });
+    }
+
+    /// A resize keeps the wiring (Q814, P3.14c2): the case the row's brief
+    /// singles out, and `ReplaceCharacterForSupportRadius`'s re-wire at
+    /// 3927-3931 — the old controller out of the registry, the listener back on
+    /// the replacement, and the replacement in the registry.
+    ///
+    /// This is mutation-proof in the direction that matters. `CharacterVirtual`'s
+    /// `mListener` is a raw pointer the controller does not own
+    /// (`vendor/JoltPhysics/Jolt/Physics/Character/CharacterVirtual.h` 693), so
+    /// destroying the old one leaves the listener alive and attached to nothing;
+    /// delete the re-attach and the resized avatar notes no contact at all and
+    /// this test goes red. Delete the registry calls and the pair test above
+    /// goes red with it.
+    #[test]
+    fn a_resize_keeps_the_wiring() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let before = character_reports(scene, 6);
+            assert!(
+                before.iter().any(|report| report.a == 0 && report.b != 0),
+                "no floor contact before the resize"
+            );
+            // A radius the supporting plane did not have rebuilds the controller
+            // (3893-3894), joltc having no call to change it (3168-3169).
+            scene
+                .set_character_shape(handle, 0.825, 0.34)
+                .expect("shape");
+            let after = character_reports(scene, 12);
+            assert!(
+                after
+                    .iter()
+                    .any(|report| report.a == 0 && report.child_user_a == 7),
+                "the resized avatar reported no contact: the wiring was not \
+                 re-established"
+            );
+            Ok(())
+        });
+    }
+
+    /// A removed avatar reports nothing afterwards (Q814, P3.14c2). `RemoveCharacter`
+    /// (3760-3793) takes the controller out of the registry before it destroys
+    /// it, so the registry never collides against a freed controller and no
+    /// callback runs against a slot that is about to be freed.
+    #[test]
+    fn a_removed_avatar_reports_nothing_afterwards() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let before = character_reports(scene, 6);
+            assert!(
+                !before.is_empty(),
+                "the avatar reported nothing before its removal"
+            );
+            scene.remove_character(handle).expect("remove");
+            let after = character_reports(scene, 12);
+            assert!(
+                after.is_empty(),
+                "a removed avatar still reported {} reports after its removal",
+                after.len()
+            );
+            Ok(())
+        });
+    }
+
+    /// The Persist gate's writer is the setter, not the descriptor (Q814,
+    /// P3.14c2). Q149 carried `WantsContactEvents` on `CharacterEntry` with
+    /// `#[cfg_attr(not(test), allow(dead_code))]` and no reader, because its
+    /// only reader was the unlanded report. This row lands the gate and moves
+    /// the flag to the slot, so `SetCharacterWantsContactEvents` (3810-3818) —
+    /// which the frame calls when a script registers or drops a collision
+    /// handler — is now the writer of a live gate, and the descriptor's flag is
+    /// only its initial value. A setter that wrote somewhere the callback does
+    /// not read would leave every test in this file green and the gate shut for
+    /// the rest of that avatar's life, so this drives the setter and reads the
+    /// ring. The scene-level method is what `Physics::
+    /// set_scene_character_wants_contact_events` (thread.rs 1383) posts; the
+    /// post itself is one `with_scene` delegation and is covered by the scene
+    /// methods around it.
+    #[test]
+    fn a_late_subscription_opens_the_persist_gate() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            // Unsubscribed, as the descriptor said: the recording's `standing`
+            // case forwards the floor's Begin and nothing else.
+            let shut = character_reports(scene, 6);
+            assert!(
+                shut.iter()
+                    .all(|report| report.phase != SceneContactPhase::Persist),
+                "an unsubscribed avatar's Persist was forwarded"
+            );
+            scene
+                .set_character_wants_contact_events(handle, true)
+                .expect("subscribe");
+            let open = character_reports(scene, 6);
+            assert!(
+                open.iter()
+                    .any(|report| report.phase == SceneContactPhase::Persist),
+                "a subscribed avatar reported no Persist in {} reports",
+                open.len()
+            );
+            scene
+                .set_character_wants_contact_events(handle, false)
+                .expect("unsubscribe");
+            let shut_again = character_reports(scene, 6);
+            assert!(
+                shut_again
+                    .iter()
+                    .all(|report| report.phase != SceneContactPhase::Persist),
+                "a Persist was forwarded after the setter closed the gate"
+            );
+            Ok(())
+        });
+    }
+
+    /// The touched body's own flag is the gate's second half, and until this
+    /// case nothing reached it (Q814, P3.14c2).
+    ///
+    /// `PushCharacterBodyContact` forwards a `Persist` only if the avatar **or**
+    /// the touched body wants events — Pin9 `41f18f983b`, `JoltPhysicsBackend.cs`
+    /// 3199-3201, `bool wants = ch.WantsContactEvents || (other?.WantsContactEvents
+    /// ?? false);` — and `a_late_subscription_opens_the_persist_gate` proves the
+    /// first disjunct alone. Every other contact case in this file touches the
+    /// heightmap or the shared platform, whose records are carried at `false`
+    /// (`carry_wants` 10291-10295, called for the terrain at 3097), so deleting
+    /// `|| other_wants` from the port left the whole suite green with the second
+    /// disjunct unproven.
+    ///
+    /// This stands an unsubscribed avatar **on** a static slab whose record is
+    /// created watching — `add_scenario_box`'s last argument, the descriptor
+    /// flag `AddBody` reads (`JoltPhysicsBackend.cs` 2157, Pin9) — and requires
+    /// the ring to carry a `Persist` naming that slab on side B. The slab is the
+    /// only body in the scene whose record wants: the terrain's is carried at
+    /// `false` and a metre out of reach, and an absent body answers false as the
+    /// pin's `other?.` does (3199), so a `Persist` on side A can only have come
+    /// through the second disjunct. Deleting `|| other_wants` empties the ring of
+    /// every `Persist` and turns this red on a count that never moved.
+    ///
+    /// Standing is not a choice of convenience but the only geometry that can
+    /// reach the gate. A box *beside* the capsule was measured first, at the
+    /// position `an_avatar_touching_a_body_reports_that_body_s_user_data` gives
+    /// its analytic box and built watching, so the flag is not the reason it
+    /// fails: the pair reports one `Begin` and one `End`, both in the first
+    /// step, and no `Persist` in any of the twelve, because a contact the
+    /// avatar is not supported by gives the gate nothing to forward. The slab's
+    /// top face is 1 m above the 25 m field and the avatar's feet are on it,
+    /// which is the standing case the pin's own comment at 3130–3131 describes.
+    #[test]
+    fn a_watched_body_opens_the_persist_gate() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let index = scene.add_scenario_box(
+                [2.0, 2.0, 0.5],
+                [64.0, 64.0, 25.5],
+                [0.0, 0.0, 0.0, 1.0],
+                false,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                true,
+            )?;
+            let watched = scene.handle_of(scene.more_body_id(index).ok_or(NativeError::Body)?);
+            assert_ne!(watched, 0, "the watched body has no scene handle");
+            // The capsule's feet are `stand_half` (0.825 + 0.225) below its
+            // centre, as in `a_standing_avatar_reports_its_floor`, so this
+            // rests on the slab's top face at 26 m and not on the field.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 27.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let persist: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.phase == SceneContactPhase::Persist)
+                .collect();
+            assert!(
+                !persist.is_empty(),
+                "an unsubscribed avatar reported no Persist from a watched body in {} reports",
+                reports.len()
+            );
+            for report in persist {
+                assert_eq!(
+                    report.b, watched,
+                    "the Persist side B names is not the watched body"
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// A removed avatar leaves the collision registry and the survivor is
+    /// unaffected (Q814, P3.14c2). `RemoveCharacter` takes the controller out
+    /// of `_charVsChar` before it destroys it (3770-3771), and the registry is
+    /// the one place that holds a borrow of a controller the scene does not
+    /// own. `a_removed_avatar_reports_nothing_afterwards` stands a single
+    /// avatar, which the registry never collides, so it proves nothing about
+    /// that borrow; these two stand 0.28 m apart, close enough that their
+    /// 0.225 m capsules overlap and the registry collides them, so the pair
+    /// reports before the removal. After it the survivor — subscribed, so it
+    /// reports every step — still reports its floor, and no report names the
+    /// one that went.
+    ///
+    /// What this kills and how, measured rather than assumed: deleting
+    /// `JPH_CharacterVsCharacterCollisionSimple_RemoveCharacter` from
+    /// `remove_character` and re-running makes the test binary die of
+    /// `SIGSEGV: invalid memory reference` before any assertion runs, because
+    /// the next step collides the survivor against the freed controller. So the
+    /// deletion is caught, but by the crash and not by an assertion — a run that
+    /// happened to reuse the freed memory cleanly would pass these three and
+    /// leave the dangling borrow in place. The assertions are the behaviour the
+    /// pin orders; the crash is what makes the deletion red.
+    #[test]
+    fn a_removed_avatar_leaves_the_registry_and_the_survivor_reports() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let first = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("first");
+            scene
+                .add_character(&contact_avatar([64.28, 64.0, 26.05], 11, true))
+                .expect("second");
+            let paired = |report: &SceneContactReport| report.a == 0 && report.b == 0;
+            let before = character_reports(scene, 6);
+            assert!(
+                before
+                    .iter()
+                    .any(|report| paired(report) && report.user_a == 7 && report.user_b == 11),
+                "the two avatars never reported each other in {} reports",
+                before.len()
+            );
+            scene.remove_character(first).expect("remove");
+            let after = character_reports(scene, 12);
+            assert!(
+                !after.iter().any(paired),
+                "a report named the removed avatar after its removal: {after:?}"
+            );
+            assert!(
+                !after
+                    .iter()
+                    .any(|report| report.user_b == 7 || report.child_user_b == 7),
+                "a report named the removed avatar on side B after its removal"
+            );
+            assert!(
+                after
+                    .iter()
+                    .any(|report| report.phase == SceneContactPhase::Persist),
+                "the survivor stopped reporting in {} reports",
+                after.len()
+            );
+            Ok(())
+        });
+    }
+
+    /// Side B's user data names the body the avatar touched, resolved at the
+    /// drain (Q814, P3.14c2). Every other case in this file touches the shared
+    /// platform or the heightmap, neither of which carries a user data, so side
+    /// B answers 0 on all of them and a `struck_part` that returned `(0, 0)`
+    /// unconditionally would pass them all. This one stands the avatar against
+    /// a static box whose user data is 33, and requires the report to name it on
+    /// both of side B's words: a single-shape body has no struck child, so
+    /// `ResolveStruckPart` (1599-1603) falls back to the body's own id, which is
+    /// the branch a compound child would not take. The child branch is
+    /// `an_avatar_on_a_welded_linkset_reports_the_struck_child`'s, the test
+    /// beside this one: an avatar standing on a welded compound's child, where
+    /// the two words of side B differ and the point is the child's top face.
+    #[test]
+    fn an_avatar_touching_a_body_reports_that_body_s_user_data() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // A 1 m static box whose west face reaches into the avatar's
+            // capsule: `add_analytic_static` takes the whole size and halves it,
+            // and puts the body on `LAYER_STATIC`, so the character's own sweep
+            // meets it and `NoteCharacterBodyContact` notes the pair.
+            scene.add_analytic_static(
+                AnalyticKind::Box,
+                [1.0, 1.0, 1.0],
+                [64.5, 64.0, 25.5],
+                33,
+            )?;
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let struck: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b != 0 && report.user_b != 0)
+                .collect();
+            assert!(
+                !struck.is_empty(),
+                "the avatar reported no body with a user data in {} reports",
+                reports.len()
+            );
+            for report in struck {
+                assert_eq!(
+                    report.user_b, 33,
+                    "side B is not named by the body's own user data"
+                );
+                assert_eq!(
+                    report.child_user_b, 33,
+                    "a single-shape body has no struck child, so side B's struck part is its own id"
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// A standing avatar on a welded linkset reports the struck **child**, which
+    /// is the brief's first case's third part and the one branch
+    /// `an_avatar_touching_a_body_reports_that_body_s_user_data` cannot reach.
+    ///
+    /// Every expectation is the pin's own, read at Pin9 `41f18f983b`:
+    /// `PushCharacterBodyContact` takes the touched body's sub-shape as
+    /// `otherSubShape` (3195) and puts `ResolveStruckPart(other, otherSubShape)`
+    /// on `ChildUserDataB` (3209), and `ResolveStruckPart` (1599–1603) answers
+    /// the compound child's id when `ResolveChildUserData` (2273–2284) is not
+    /// zero and the body's own `UserData` otherwise. The port's counterpart is
+    /// `ContactLaw::child_user_data`, which reads the `CompoundParts` entry the
+    /// weld registers, and `struck_part`, which calls it at the drain.
+    ///
+    /// The two words of side B differ only when the child branch fires: a
+    /// prim's body carries its own local id as its user data (`native.rs` 4771),
+    /// so `user_b` names the compound's root and `child_user_b` names the
+    /// sub-shape the avatar's feet are on. A `struck_part` that dropped the
+    /// child word, or a weld that registered no `parts` entry, answers the root
+    /// on both and this goes red.
+    ///
+    /// Both parts carry dynamics, which is not a choice but the pin's own
+    /// condition: `link_prim` refuses a pair unless both held parts carry a
+    /// weld, and a weld is built only from `PrimDynamics` (`native.rs` 4782–4786
+    /// and 7351–7361). What the avatar stands on is never loose at a foot
+    /// contact, so the boxes hold still under it
+    /// (`JoltPhysicsBackend.cs` 3231–3233).
+    #[test]
+    fn an_avatar_on_a_welded_linkset_reports_the_struck_child() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // Two 1 m boxes at the same column, the child's bottom on the
+            // root's top: the compound spans 25.0 to 27.0 and its top face at
+            // 27.0 is the child's sub-shape.
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        force_test_box(9601, 9601, [64.0, 64.0, 25.5], true),
+                        force_test_box(9602, 9601, [64.0, 64.0, 26.5], true),
+                    ],
+                ),
+                2
+            );
+            assert!(scene.link_prim(9602, 9601), "the link was refused");
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&9602),
+                "the weld did not absorb the child's entry"
+            );
+            // The weld beat, so the root's body is the compound and the law
+            // holds its parts before the avatar arrives.
+            let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+            scene.update(heartbeat, 6).expect("the weld beat");
+            // The capsule's feet are `stand_half` (0.825 + 0.225) below its
+            // centre, so this rests on the child's top face at 27.0.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 28.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let struck: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b != 0)
+                .collect();
+            assert!(
+                !struck.is_empty(),
+                "the avatar reported no body in {} reports: {reports:?}",
+                reports.len()
+            );
+            // Rendered before the loop, which moves the vector.
+            let got = format!("{struck:?}");
+            for report in &struck {
+                assert_eq!(
+                    (report.user_b, report.child_user_b),
+                    (9601, 9602),
+                    "side B must name the root's body and the struck child: {got}"
+                );
+            }
+            Ok(())
+        });
     }
 
     /// The report ring counts what the cap drops, as the backend ring does:
@@ -27469,6 +28791,11 @@ mod tests {
             normal: [0.0, 0.0, 1.0],
             relative_speed: 0.0,
             impulse: 0.0,
+            user_a: 0,
+            child_user_a: 0,
+            user_b: 0,
+            child_user_b: 0,
+            sub_shape: 0,
         };
         for index in 0..CONTACT_RING_CAP as u32 {
             law.push_report(report(index));
@@ -27511,6 +28838,11 @@ mod tests {
                     normal: [0.0, 0.0, 1.0],
                     relative_speed: 0.0,
                     impulse: 0.0,
+                    user_a: 0,
+                    child_user_a: 0,
+                    user_b: 0,
+                    child_user_b: 0,
+                    sub_shape: 0,
                 });
             }
             Ok(scene.drain_contacts())
@@ -27528,6 +28860,99 @@ mod tests {
             contact_drops(),
             before + 1,
             "the drain did not report the ring's drops exactly once"
+        );
+    }
+
+    /// The per-avatar report bound reads the drops its own loop makes, in the
+    /// step that made them (Q814, P3.14c2).
+    ///
+    /// `finish_character_contacts` raises three kinds of report per step and
+    /// `docs/limits/physics.avatar-contact-reports.md` names the per-note one —
+    /// the `PushCharacterBodyContact` at 3410 — as "the last of the three
+    /// sources to run", so the read that feeds the `physics.avatar-contact-reports`
+    /// readout has to come after it. Read before the loop, a drop the loop
+    /// causes is left in the slot for the next step's readout to report as its
+    /// own, or is lost outright when `remove_character` frees the slot before
+    /// anything reads it again, and the bound then reports a count that does not
+    /// describe the step it was raised for.
+    ///
+    /// What this kills and how: moving the read back above the loop turns this
+    /// test red on a delta of 0 against 1, and nothing else in the crate catches
+    /// it — `the_per_avatar_report_bound_drops_past_its_cap` drives
+    /// `queue_character_report` on a slot of its own and never reaches this
+    /// function. The queue is filled through
+    /// [`RegionScene::finish_contacts_with_a_full_report_queue`] rather than by
+    /// standing `AVATAR_REPORT_CAP` bodies in the scene because Jolt's own
+    /// collection cap is what makes that state expensive to reach: an update's
+    /// body contacts and its avatar-vs-avatar contacts go through one
+    /// `ContactCollector` bounded by `CharacterVirtual::mMaxNumHits` (256,
+    /// `CharacterVirtual.h` 53 and 572 in `oxijolt-sys` 1.6.0), so the two
+    /// sources cannot queue past the cap together and only `OnContactRemoved`'s
+    /// `End`s — diffed against the active contacts, not collected — can. That
+    /// function's doc carries the argument.
+    #[test]
+    fn the_report_bound_reads_the_drops_the_per_note_loop_makes() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = report_bound_drops();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            // The callbacks left the queue at its cap and counted no drop, so
+            // the one contact below is the report that arrives past it — and
+            // the loop is the last source to run, which is the whole of what
+            // this case is about.
+            scene.finish_contacts_with_a_full_report_queue(
+                handle,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                0,
+                1,
+            )?;
+            Ok(())
+        });
+        assert_eq!(
+            report_bound_drops(),
+            before + 1,
+            "the per-note report the loop dropped was not reported in the step \
+             that dropped it"
+        );
+    }
+
+    /// The bound's no-contact exit reports too (Q814, P3.14c2).
+    ///
+    /// A standing avatar notes nothing on most steps and takes
+    /// `finish_character_contacts`'s early return, and what it drops there is
+    /// the callbacks' doing — the `End`s and the avatar-vs-avatar reports the
+    /// extended update raised — so that exit has to read the count as well as
+    /// the loop's. This case is green on either side of the fix the case above
+    /// turns on; it is here because deleting the early return's read would
+    /// leave the common case unreported and no other test the worse for it.
+    #[test]
+    fn the_report_bound_reads_the_drops_on_the_no_contact_exit() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = report_bound_drops();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            // One drop already counted, as the callbacks' would be, and no
+            // contact for the loop to push.
+            scene.finish_contacts_with_a_full_report_queue(
+                handle,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                1,
+                0,
+            )?;
+            Ok(())
+        });
+        assert_eq!(
+            report_bound_drops(),
+            before + 1,
+            "the no-contact exit did not report the drops the callbacks made"
         );
     }
 
@@ -28266,6 +29691,19 @@ mod tests {
 
     fn contact_drops() -> u64 {
         let needle = "ferroan_limit_hits_total{limit=\"physics.contacts\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The per-avatar report bound's hit count, read the same way as
+    /// [`contact_drops`] and for the same reason: the two cases below and
+    /// nothing else in the crate report this id, so their deltas are exact
+    /// while the crate's shared limit lock serializes them.
+    fn report_bound_drops() -> u64 {
+        let needle =
+            "ferroan_limit_hits_total{limit=\"physics.avatar-contact-reports\",action=\"drop\"} ";
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(needle)?.parse().ok())
@@ -62597,5 +64035,90 @@ mod tests {
                 .expect("pose set after the toggle"),
             "a pose was taken on a part the toggle left supported"
         );
+    }
+
+    /// A subscribed avatar reports the avatar pair it touches, once
+    /// (Q814, P3.14c2).
+    ///
+    /// The pair's callbacks are the registrations at `WireCharacter`'s
+    /// 3162-3165 and what each forwards is gated on the reporting avatar's own
+    /// flag alone (3721-3722). The `Persist` registration had no test behind
+    /// it and no scene could give it one: across the twelve beats this scene
+    /// runs, the pair contact measures one-shot — one `Begin` and nothing
+    /// after it, no `Persist` and no second `Begin` — and the recording's pair
+    /// case gates its persist beats (`wants 0`), so it records neither either.
+    /// The notification reaches the first-added avatar alone: the recording's
+    /// one pair `Begin` is its first-added avatar 7's, and this scene's single
+    /// pair report is the subscribed first-added side's, the second-added
+    /// avatar's listener hearing nothing. The wiring test in `avatar.rs`'s
+    /// test module pins the registration itself; this test pins what a scene
+    /// reaches — the subscribed avatar, standing first at the recording's own
+    /// 0.3 m pair separation, receives exactly one pair report, the `Begin`,
+    /// both sides invalid and both avatars named on both of their words.
+    #[test]
+    fn a_subscribed_avatar_reports_the_pair_once() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // The recording's `pair` case stands its two avatars 0.3 m apart,
+            // capsules of radius 0.225 overlapping, and its one pair report is
+            // the first-added avatar's (avatar 7, `ua=00000007`). The
+            // subscribed avatar goes in first here, so the pair report the
+            // assertions below read is the subscribed side's.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 11, true))
+                .expect("subscribed");
+            scene
+                .add_character(&contact_avatar([64.3, 64.0, 26.05], 7, false))
+                .expect("unsubscribed");
+            let reports = character_reports(scene, 12);
+            let pairs: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b == 0)
+                .collect();
+            // One pair report in twelve beats: the `Begin` of beat 0 and
+            // nothing after it, from this side or the other's.
+            assert_eq!(
+                pairs.len(),
+                1,
+                "the pair reported {} times in {} reports, not once",
+                pairs.len(),
+                reports.len()
+            );
+            for report in &pairs {
+                assert_eq!(report.phase, SceneContactPhase::Begin);
+                // Both sides invalid: an avatar is not a solver body, and the
+                // pair's two sides are both invalid (3727-3728). Each side
+                // names itself on both of its words (3729-3732): the avatar is
+                // its own struck part (3731), and side B is the other avatar's
+                // own id.
+                assert_eq!(
+                    report.user_a, 11,
+                    "the pair report did not name the subscribed avatar on side A"
+                );
+                assert_eq!(
+                    report.user_b, 7,
+                    "the pair report did not name the other avatar on side B"
+                );
+                assert_eq!(
+                    report.child_user_a, report.user_a,
+                    "side A is its own part (3731)"
+                );
+                assert_eq!(
+                    report.child_user_b, report.user_b,
+                    "side B is its own part (3731)"
+                );
+                // Both avatars at rest: the closing speed is the registry's own
+                // nudge, under the floor `two_avatars_report_each_other`
+                // measures (1.77e-7 m/s on that scene).
+                assert!(
+                    report.relative_speed.abs() < 1e-3,
+                    "two avatars at rest close at {:?} m/s",
+                    report.relative_speed
+                );
+                assert_eq!(report.impulse, 0.0, "a controller-resolved contact (3735)");
+            }
+            Ok(())
+        });
     }
 }
