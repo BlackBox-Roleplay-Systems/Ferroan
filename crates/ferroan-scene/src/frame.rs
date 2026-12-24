@@ -34585,6 +34585,7 @@ mod tests {
     mod agent_rot_replay;
     mod animation_replay;
     mod attach;
+    mod attach_replay;
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;

@@ -1359,6 +1359,18 @@ fn ran_name(event: RanEvent) -> &'static str {
         // post-payload name and `executor.rs`'s `RanEvent` display carry for
         // it, so the three vocabularies agree, as the damage arms' did.
         RanEvent::RunTimePermissions => "RUN_TIME_PERMISSIONS",
+        // Q478's, which this row's own variant left the match non-exhaustive —
+        // the break after Q809's, and the third the row's own commits caused
+        // rather than one main grew. No script of this file posts one, but the
+        // row's own replay does: `attach_replay.rs`'s granted, worn-hud and
+        // temp-granted sections wear a group, the pin posts the event from
+        // `TriggerOnAttach` (AttachmentsModule.cs 743), and the drain waits on
+        // this arm's completion rather than on the start alone. The word is the
+        // pin's own — `SupportedEventList.cs` 26 at Pin10 7dbaf74dd6 spells the
+        // event `ATTACH`, which is also what `events.rs`'s post-payload name and
+        // `executor.rs`'s `RanEvent` display carry for it, so the three
+        // vocabularies agree, as the permission arm's did.
+        RanEvent::Attach => "ATTACH",
     }
 }
 
