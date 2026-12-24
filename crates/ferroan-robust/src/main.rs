@@ -110,6 +110,8 @@ use ferroan_services::{
 };
 
 use ferroan_robust::status;
+use ferroan_services::grid::{GridService, SystemClock};
+use ferroan_services::regions::RegionStore;
 use tokio::net::TcpListener;
 
 fn main() -> ExitCode {
@@ -158,6 +160,9 @@ fn run() -> Result<(), String> {
         let bakes = Bakes::configured(config, port).map_err(|e| e.to_string())?;
         let griduser = config.section_names().any(|name| name == "GridUserService");
         let grid = config.section_names().any(|name| name == "GridService");
+        // `GatekeeperServiceInConnector`'s own gate, which lives with the
+        // wiring so `tests/gatekeeper_registration.rs` drives it (Q37a2a).
+        let gatekeeper = ferroan_robust::gatekeeper_wiring::gatekeeper_enabled(config);
         let presence = config.section_names().any(|name| name == "PresenceService");
         let appearance = AppearanceHttp::selected(config, port).map_err(|error| error.to_string())?;
         if appearance.is_some() && (!avatars || !assets) {
@@ -222,6 +227,11 @@ fn run() -> Result<(), String> {
         let mut shared_auth = None;
         let mut shared_grid_user = None;
         let mut shared_grid = None;
+        // The grid service the gatekeeper answers over, handed down by the grid
+        // block below when the grid connector is selected (Q37a2a).
+        let mut gatekeeper_grid: Option<
+            std::sync::Arc<GridService<dyn RegionStore, SystemClock>>,
+        > = None;
         let mut shared_presence = None;
         let mut shared_avatar = None;
         let mut shared_inventory = None;
@@ -230,9 +240,11 @@ fn run() -> Result<(), String> {
         // (`BaseHttpServer.cs` 659-693) over the tables the selected
         // connectors register, so no section pair is refused for sharing the
         // path (Q816, beside D-Q34f). Each block below adds its own arm; the
-        // order is the pin's `[ServiceList]` order — login, then grid info —
-        // and the XML-RPC table's rule is the pin's indexer, so a name two
-        // connectors register is answered by the later one.
+        // XML-RPC table's rule is the pin's indexer, so a name two connectors
+        // register is answered by the later one. The pin's `[ServiceList]`
+        // orders the three root registrars grid info (122), login (127) and the
+        // gatekeeper (154); the blocks below run login first, and no two of the
+        // three share a method name, so the difference is not observable.
         let mut root = RootDispatch::new();
         if login {
             // The connector's reads first (P1.13a, Q36a), then the pin's own
@@ -504,6 +516,9 @@ fn run() -> Result<(), String> {
                     .await
                     .map_err(|error| error.to_string())?,
             };
+            // The gatekeeper answers over this service, so its seat below takes
+            // it from here rather than opening a second one (Q37a2a).
+            gatekeeper_grid = Some(http.service().clone());
             // The six console commands the pin's `GridService` constructor
             // registers when console commands are not suppressed
             // (`GridService.cs` 92–135), on this process's remote console.
@@ -615,6 +630,33 @@ fn run() -> Result<(), String> {
             // method joins the merged table, and the pin's `[ServiceList]`
             // order puts it after the login connector's two names.
             root = root.with_xml_rpc(status::grid_info_root_table(config));
+        }
+        if gatekeeper {
+            // `GatekeeperServiceInConnector.cs` 89-90's two registrations, into
+            // the one table. The pin's `[ServiceList]` lists the connector after
+            // the grid info and the login connectors (122, 127 and 154), so the
+            // arm is last of the three; no other connector names either method,
+            // so the table's later-registration rule is not exercised here.
+            //
+            // The pin's gatekeeper loads `GridService` as a plugin of its own
+            // (`GatekeeperService.cs` 78-104) and can serve with the grid
+            // connector unselected, so the service is opened here over the same
+            // store when the block above did not run, and the opener's own
+            // refusal is the answer when `[GridService]` names no module this
+            // build serves.
+            let service = match gatekeeper_grid.take() {
+                Some(service) => service,
+                None => GridHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .service()
+                    .clone(),
+            };
+            if let Some(table) = ferroan_robust::gatekeeper_wiring::gatekeeper_root(config, service)?
+            {
+                root = root.with_xml_rpc(table);
+                tracing::info!("ferroan-robust: gatekeeper answers link_region and get_region on the root");
+            }
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);
