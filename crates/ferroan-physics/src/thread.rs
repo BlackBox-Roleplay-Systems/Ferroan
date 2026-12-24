@@ -5067,6 +5067,21 @@ mod tests {
             "the create answered fewer than both: {:?}",
             created.created
         );
+        // The loop below asserts once per plane, so an empty answer would run none
+        // of them and frame two's comparison would then match None against None.
+        assert_eq!(
+            created.planes.len(),
+            2,
+            "the create frame answered {} planes and not both avatars'",
+            created.planes.len()
+        );
+        for local_id in [windowed, blind] {
+            assert!(
+                plane_of(&created.planes, local_id).is_some(),
+                "avatar {local_id} was not told on the frame it landed: {:?}",
+                created.planes
+            );
+        }
 
         // Frame one of the run: both avatars are at rest on the terrain, Jolt
         // reports a `Begin` for each, and a `Begin` is not gated by the window,
