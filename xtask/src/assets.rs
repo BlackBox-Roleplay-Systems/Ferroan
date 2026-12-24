@@ -537,7 +537,7 @@ pub(crate) fn start_grid_services(
 
 /// The `[UserAccountService]` plugin keys `services_ini` appends after
 /// `AllowCreateUser`, in the order the C# Robust ini writes them
-/// (`xtask/src/grid.rs` 655, 656 and 658), each one gated on the database this
+/// (`xtask/src/grid.rs` 681, 682 and 684), each one gated on the database this
 /// process serves. The C# ini writes all three unconditionally in its
 /// in-process branch because that Robust has every database; this ini must not
 /// name a service its own sections do not open, or `AccountHttp::open_with`
@@ -610,7 +610,7 @@ fn services_ini(
         login: login_library,
     } = databases;
     // The three `[UserAccountService]` keys the C# Robust ini sets and this one
-    // did not (`xtask/src/grid.rs` 649-659, measured in `docs/found/Q813.md`
+    // did not (`xtask/src/grid.rs` 675-685, measured in `docs/found/Q813.md`
     // question 3). Each plugin key is written only when this process serves the
     // service it names, because `AccountHttp::open_with` refuses a key with no
     // handle behind it rather than opening a second pool on the store; the flag
@@ -1686,7 +1686,7 @@ mod tests {
     }
 
     /// Q813b: `--rust accounts,inventory,avatars` writes the three plugin keys
-    /// the C# Robust ini sets at `xtask/src/grid.rs` 655-658, each of the two
+    /// the C# Robust ini sets at `xtask/src/grid.rs` 681-684, each of the two
     /// plugin keys gated on the section that serves the service it names, so a
     /// partial config never hands `AccountHttp::open_with` a key with no handle
     /// behind it, and the flag gated on the inventory section alone, which is
