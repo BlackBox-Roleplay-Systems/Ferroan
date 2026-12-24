@@ -489,6 +489,11 @@ mod tests {
         Refused,
         /// A true result with no `item` element, the other null.
         Missing,
+        /// No answer at all. The handler records the request and then never
+        /// returns, which holds the worker inside `save()` past any bound —
+        /// the shape a service that stops answering has in production, where
+        /// `post_raw`'s own per-request timeout outlasts the drain's.
+        Hangs,
     }
 
     /// What the mock answers `UPDATEITEM` with. `Down` is a 500, which
@@ -618,6 +623,9 @@ mod tests {
                             ItemAnswer::OtherOwned => {
                                 item_row(worn_item(), stranger(), old_asset(), STORED_FLAGS)
                             }
+                            // `pending`'s output is the reply's own type, so
+                            // the arm needs no value it can never produce.
+                            ItemAnswer::Hangs => std::future::pending::<String>().await,
                         }
                     } else if body.contains("METHOD=UPDATEITEM") {
                         match services.update {
@@ -1314,6 +1322,103 @@ mod tests {
         assert!(
             assets[0].id != assets[1].id,
             "UUID.Random() at Scene.Inventory.cs 1650 gives each save its own asset"
+        );
+    }
+
+    /// The drop count for the drain's own id in the process-wide ferroan-diag
+    /// readout. The counter is the witness rather than the line, because the
+    /// rate limit suppresses a duplicate line while always incrementing the
+    /// count — a second crossing in one process still moves it.
+    fn drain_hits() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+            ferroan_diag::REGION_ATTACHMENT_SAVE_DRAIN
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The drain bound crossing, which the case above cannot reach: a service
+    /// that never answers holds the worker inside `save()` past the five
+    /// seconds `region.attachment-save-drain` bounds, so the wait times out, the
+    /// readout is the worker's own last line and the task is aborted. The pin has
+    /// no equivalent — `Scene.Close()` never derezes attachments — so what this
+    /// pins is Ferroan's bound, and the crossing is reachable in production
+    /// rather than only here: `post_raw` sets a per-request thirty-second
+    /// timeout that overrides the client builder's, so a service that stops
+    /// answering holds the worker well past the bound instead of giving up with
+    /// it.
+    ///
+    /// The clock is real, not paused: this case is about an actual wait, and a
+    /// virtual one would let the auto-advance fire inside the mock service's own
+    /// I/O.
+    ///
+    /// Expectation source: [`SaveWorker::stop`]'s timeout arm and
+    /// `docs/limits/region.attachment-save-drain.md`. The readout's two figures
+    /// are read from [`STOP_BOUND`] rather than written out, so the case pins
+    /// that the line reports the bound the wait actually used.
+    #[tokio::test]
+    async fn the_drain_bound_ends_a_save_the_service_never_answers() {
+        let (base, services) = mock_services(ItemAnswer::Hangs, Answer::Admitted, false).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(job()).await.unwrap();
+        // The sender stays alive across the stop: dropping it first would close
+        // the queue, and a closed queue ends the drain without crossing anything.
+        let mut worker =
+            SaveWorker::spawn(rx, inventory, assets, Arc::clone(&frame), REGION_HANDLE);
+
+        let before = drain_hits();
+        worker.stop().await;
+        drop(tx);
+
+        // The bound was crossed inside a save and not over a queued job: the
+        // service took the item's form and never answered it.
+        assert_eq!(
+            services.paths(),
+            ["/xinventory"],
+            "the worker was in flight at the item's GETITEM when the bound expired"
+        );
+        assert_eq!(
+            drain_hits(),
+            before + 1,
+            "the crossing is counted once, under the drain's own id"
+        );
+        assert!(
+            services.stored_assets().is_empty(),
+            "a save the drain did not reach writes nothing, so the item keeps the asset it had"
+        );
+        assert!(
+            worker.task.is_finished(),
+            "the task was ended rather than left running past the bound, which is what every other worker a region stop meets does"
+        );
+
+        let millis = u64::try_from(STOP_BOUND.as_millis()).unwrap_or(u64::MAX);
+        let log = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .unwrap();
+        assert!(
+            log.contains(&format!(
+                "limit {} hard drop configured={millis} observed={millis} route=attachment-save-drain",
+                ferroan_diag::REGION_ATTACHMENT_SAVE_DRAIN
+            )),
+            "the readout names the id, the kind, the action, the bound and the step: {log}"
         );
     }
 

@@ -49,7 +49,7 @@ registration-failure cascade, where logins are not enabled yet so the queue is
 necessarily empty. The pin has no shutdown save at all: `Scene.Close()` never
 derezes attachments.
 
-The tests are seven, each over the real HTTP path against a mock of the two
+The tests are nine, each over the real HTTP path against a mock of the two
 services, and each naming its source: the C# at Pin10 for the write set and its
 order, and the pin's own compiled `InventoryItemFlags` enum in
 `fixtures/give/cases.json`'s `enums.inventoryItemFlags` block for the six bits.
@@ -59,7 +59,24 @@ every field of the update body — the five folded words against four distinct r
 masks, the cleared flags with the two bits 1070–1072 name kept, and the ten
 fields the branch writes no write for. The reply is pinned against an attached
 viewer's feed. The four failure legs are pinned by what reaches the service, what
-reaches the log and what still goes. Two mutations were run against them and each
+reaches the log and what still goes. Two more pin what no queued job can reach,
+and each for a different reason. The fold's second Move force lands on
+`NextPermissions`, and `NEXT_OWNER_MASK` already carries the bit, so
+`(base & mask) | Move` equals `base & mask` and a fold that dropped the force
+answers the same on every case above; that case hands the root a next-owner mask
+which omits Move, the one shape in which the two forces differ from an unforced
+fold. The drain bound's crossing is unreachable from a queued job at all, because
+a job that completes ends the task before the wait expires, so its service answers
+`GETITEM` never: the worker stays inside its save, the wait runs the five seconds
+out on a real clock rather than a virtual one, and what is asserted is that the
+service took the form and never answered, that the crossing is counted once under
+the id, that the readout carries the bound as both its figures and the step, that
+nothing was stored so the item keeps the asset it had, and that the task was ended
+rather than left running. Two mutations were run against the write set and each
 was caught: pairing `EveryonePermissions` with the group word, and zeroing the
-flag clear. The frame's own half is tested in
+flag clear. Both cases above were proved against their own line as well. Dropping
+the fold's second force reddens only the mask case. Silencing the drain's
+readout, inverting the wait's own result, zeroing its two figures and dropping
+the abort each redden only the crossing case, the last of those on the assertion
+that the task was ended and not left running. The frame's own half is tested in
 [`ferroan-scene`](../../ferroan-scene/entries/attachment-save-q571h.md).
