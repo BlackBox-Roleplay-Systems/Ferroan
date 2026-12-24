@@ -449,6 +449,7 @@ impl TerrainFrame {
             name_waiters: Arc::clone(&name_waiters),
             name_entered: Arc::clone(&name_entered),
             name_queue: std::collections::VecDeque::new(),
+            open_agent_requests: HashMap::new(),
             notecard_asset_tx,
             _notecard_asset_hold: None,
             landmark_tx,
