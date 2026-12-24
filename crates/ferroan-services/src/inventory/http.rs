@@ -154,8 +154,12 @@ impl InventoryHttp {
         }
     }
 
-    pub fn service(&self) -> &InventoryService {
-        &self.service
+    /// The service the router dispatches to, as the same `Arc` the router holds.
+    /// `ferroan-robust` hands it to [`crate::account::AccountHttp::open_with`] so
+    /// the account service loads the plugin over the store this process already
+    /// opened rather than opening a second pool on it (Q813b).
+    pub fn service(&self) -> Arc<InventoryService> {
+        Arc::clone(&self.service)
     }
 
     pub fn pool_occupancy(&self) -> (u32, u32) {

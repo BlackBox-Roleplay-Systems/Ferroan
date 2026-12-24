@@ -826,6 +826,21 @@ pub(super) struct Scene {
     /// drains (`DrainAsyncQueue` 3503-3523), bounded by
     /// [`NAME_REQUEST_WAITING`](crate::name_requests::NAME_REQUEST_WAITING).
     pub(super) name_queue: VecDeque<crate::name_requests::AccountJob>,
+    /// The agent-data and user-key requests one script holds open (Q485): the
+    /// asking script's item to the query ids it has drawn and no answer has
+    /// landed for, bounded by
+    /// [`OPEN_AGENT_REQUESTS_PER_SCRIPT`](crate::name_requests::OPEN_AGENT_REQUESTS_PER_SCRIPT)
+    /// entries per item. The frame's half of the pin's `m_PendingDataserver`
+    /// (`LSLSystemAPI.cs` 840-853 at Pin10), scoped to the two requests'
+    /// queries: an answer that lands while its entry is present finds the asker
+    /// still owed it, and one that lands while it is absent finds the asker
+    /// reset or changed state, which the fan-out answers by skipping the asker
+    /// (`PostDataserverEvent` 19538-19546). A reset or a state change drops the
+    /// whole entry (`Scene::scene_listen_release`), an answer drops its own, and
+    /// a job the queue did not take is dropped where it is refused. Frame-thread
+    /// only — every touchpoint runs on the frame's thread, so it carries no
+    /// atomics.
+    pub(super) open_agent_requests: HashMap<Uuid, Vec<[u8; 16]>>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,

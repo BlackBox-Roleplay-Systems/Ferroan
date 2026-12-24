@@ -290,9 +290,15 @@ async fn open_accounts(
     let accounts_closer = pool.closer();
     let store = AccountStore::new(pool, realm)
         .map_err(|error| ProfilesError::Message(error.to_string()))?;
-    let accounts = AccountService::open(store, Arc::new(SystemClock))
-        .await
-        .map_err(|error| ProfilesError::Message(error.to_string()))?;
+    // Profiles reads account rows to display them and never creates one, so it
+    // holds no plugins: `CreateUser` is not reachable from here.
+    let accounts = AccountService::open(
+        store,
+        Arc::new(SystemClock),
+        crate::account::AccountPlugins::none(),
+    )
+    .await
+    .map_err(|error| ProfilesError::Message(error.to_string()))?;
     Ok((Some(accounts), Some(accounts_closer)))
 }
 
