@@ -348,9 +348,8 @@ fn tail(headers: &HeaderMap) -> Response {
 /// an "Unexpected server error", and the service's own verdict decides the
 /// answer.
 async fn handle_add(inner: &Arc<Inner>, caller: IpAddr, body: Body) -> Response {
-    let bytes = match read_body(body, "mapimage.add").await {
-        Ok(bytes) => bytes,
-        Err(response) => return response,
+    let Some(bytes) = read_body(body, "mapimage.add").await else {
+        return empty_html(StatusCode::PAYLOAD_TOO_LARGE);
     };
     // The pin reads through a `StreamReader`, which drops a leading UTF-8
     // BOM, and trims the rest.
@@ -451,9 +450,8 @@ async fn handle_add(inner: &Arc<Inner>, caller: IpAddr, body: Body) -> Response 
 /// 95–164): one try, so a parse failure is an "Unexpected server error" at
 /// 200 and only the missing X or Y key is the 400.
 async fn handle_remove(inner: &Arc<Inner>, caller: IpAddr, body: Body) -> Response {
-    let bytes = match read_body(body, "mapimage.remove").await {
-        Ok(bytes) => bytes,
-        Err(response) => return response,
+    let Some(bytes) = read_body(body, "mapimage.remove").await else {
+        return empty_html(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let text = String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes));
     let fields = match parse_query_string_limited(text.trim(), POST_BODY_CAP, MAX_FIELDS) {
@@ -671,12 +669,15 @@ async fn grid_check(
     }
 }
 
-/// `axum::body::to_bytes` under `mapimage.post-body`, answering the pin's
-/// empty 413 the grid's body bound answers (the streamed size is unknown
-/// past the cap, so the readout reports the cap and one more).
-async fn read_body(body: Body, route: &str) -> Result<axum::body::Bytes, Response> {
+/// `axum::body::to_bytes` under `mapimage.post-body`: `None` means the body
+/// ran past the cap, the refusal is recorded — the streamed size is unknown
+/// past the cap, so the readout reports the cap and one more — and the
+/// caller answers the pin's empty 413, the shape the grid's body bound
+/// answers. A `Result` whose error is a `Response` trips clippy's
+/// `result_large_err`, the shape `asset/http.rs` records.
+async fn read_body(body: Body, route: &str) -> Option<axum::body::Bytes> {
     match axum::body::to_bytes(body, POST_BODY_CAP).await {
-        Ok(bytes) => Ok(bytes),
+        Ok(bytes) => Some(bytes),
         Err(_) => {
             ferroan_diag::refuse(
                 MAPIMAGE_POST_BODY,
@@ -685,7 +686,7 @@ async fn read_body(body: Body, route: &str) -> Result<axum::body::Bytes, Respons
                 (POST_BODY_CAP as u64) + 1,
                 route,
             );
-            Err(empty_html(StatusCode::PAYLOAD_TOO_LARGE))
+            None
         }
     }
 }

@@ -279,11 +279,9 @@ impl MapImageService {
                     if !is_jpeg_maptile(&full_name) {
                         None
                     } else {
-                        match fs::read(&full_name) {
-                            Ok(bytes) => Some(bytes),
-                            // The pin's empty catch: the water tile.
-                            Err(_) => None,
-                        }
+                        // A read failure answers the water tile, through the
+                        // pin's empty catch.
+                        fs::read(&full_name).ok()
                     }
                 }
                 Err(_) => None,

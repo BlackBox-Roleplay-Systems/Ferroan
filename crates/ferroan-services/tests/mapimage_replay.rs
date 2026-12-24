@@ -177,11 +177,10 @@ fn assert_pixels_within_tolerance(got: &[u8], want: &[u8], label: &str) {
         "{label}: mean R {:.4} G {:.4} B {:.4} A {:.4}, worst {}",
         means[0], means[1], means[2], means[3], worst
     );
-    for channel in 0..4 {
+    for (channel, mean) in means.iter().enumerate() {
         assert!(
-            means[channel] <= 20.0,
-            "{label}: the channel {channel} mean difference {:.2} is over D-Q30's 20.0",
-            means[channel]
+            *mean <= 20.0,
+            "{label}: the channel {channel} mean difference {mean:.2} is over D-Q30's 20.0"
         );
     }
     assert!(
@@ -489,11 +488,22 @@ async fn wait_for_keys(tiles: &Path, want: &BTreeSet<String>, what: &str) {
     }
 }
 
+/// One seeded region row: the id, the name, the cell and the data pairs.
+type RegionRow<'a> = (
+    &'a str,
+    &'a str,
+    i32,
+    i32,
+    i32,
+    i32,
+    &'a [(&'a str, &'a str)],
+);
+
 /// The five regions the oracle's `OnServer` seeded, with the same identities
 /// and cells: the matching address, the mismatching one, the unspecified
 /// address, the missing server IP and the missing port.
 async fn seed(store: &Arc<dyn RegionStore>) {
-    let regions: [(&str, &str, i32, i32, i32, i32, &[(&str, &str)]); 5] = [
+    let regions: [RegionRow; 5] = [
         (
             "11111111-0000-0000-0000-000000000001",
             "q30-match",

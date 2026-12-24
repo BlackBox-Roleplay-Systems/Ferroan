@@ -213,11 +213,8 @@ fn do_zooms(state: &ZoomState, scope_folder: &Path, work: &HashSet<(i32, i32)>) 
         work.iter().map(|&(x, y)| (x as u32, y as u32)).collect();
     for child_level in 1..MapImageService::ZOOM_LEVELS {
         let mut parent_set: HashSet<(u32, u32)> = HashSet::new();
-        loop {
-            // "Pick a tile, any tile! Don't care which."
-            let Some(child) = child_set.iter().next().copied() else {
-                break;
-            };
+        // "Pick a tile, any tile! Don't care which."
+        while let Some(child) = child_set.iter().next().copied() {
             let (cx, cy) = child;
             let parent_size = 1_u32 << (child_level - 1);
             let mask = !((parent_size << 1) - 1);
