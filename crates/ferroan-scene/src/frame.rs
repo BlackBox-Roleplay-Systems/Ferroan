@@ -2428,18 +2428,6 @@ pub(crate) enum Request {
     BakedTerrain {
         reply: oneshot::Sender<Option<Heightmap>>,
     },
-    /// One reading of the scene for the region's map upload worker to draw,
-    /// cut and post (Q675, P5.59): the heightmap as a `ferroan_modules`
-    /// `Terrain`, every part as the prim pass reads them, and the four
-    /// `RegionInfo` fields `MapImageServiceModule.UploadMapTile
-    /// (`MapImageServiceModule.cs` 194–279) and `ConvertAndUploadMaptile`
-    /// (282–314) use. `None` is the pin's `if (m_scene.Heightmap == null)
-    /// return` at `WorldMapModule.cs` 1529–1530. The drawing runs off the
-    /// frame thread — see [`crate::map_tile_snapshot`] — so the frame answers
-    /// the reading and never waits for the tile.
-    MapTileSnapshot {
-        reply: oneshot::Sender<Option<crate::map_tile_snapshot::MapTileSnapshot>>,
-    },
     /// The outfit names saved under one owner from the session's reverse map
     /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
     BotOutfits {
@@ -2983,6 +2971,18 @@ pub(crate) enum Request {
     MakeChild {
         agent: Uuid,
         reply: oneshot::Sender<()>,
+    },
+    /// One reading of the scene for the region's map upload worker to draw,
+    /// cut and post (Q675, P5.59): the heightmap as a `ferroan_modules`
+    /// `Terrain`, every part as the prim pass reads them, and the four
+    /// `RegionInfo` fields `MapImageServiceModule.UploadMapTile
+    /// (`MapImageServiceModule.cs` 194–279) and `ConvertAndUploadMaptile`
+    /// (282–314) use. `None` is the pin's `if (m_scene.Heightmap == null)
+    /// return` at `WorldMapModule.cs` 1529–1530. The drawing runs off the
+    /// frame thread — see [`crate::map_tile_snapshot`] — so the frame answers
+    /// the reading and never waits for the tile.
+    MapTileSnapshot {
+        reply: oneshot::Sender<Option<crate::map_tile_snapshot::MapTileSnapshot>>,
     },
     /// The resolved `[Economy]` section, installed before logins (Q614).
     MoneyConfig {
@@ -9481,25 +9481,6 @@ fn answer(
         Request::BakedTerrain { reply } => {
             let _ = reply.send(scene.baked.clone());
         }
-        Request::MapTileSnapshot { reply } => {
-            // Q675: the one reading the frame thread takes for the region's
-            // map upload. The live map the loop owns, not `scene.baked` — the
-            // pin draws `m_scene.Heightmap`, and a brush, a terraform and a
-            // rez between two refreshes are all in the live one. The drawing
-            // and the post run on the region's worker, so nothing here waits
-            // for them.
-            let answer = crate::map_tile_snapshot::build(
-                map,
-                &scene.terrain,
-                &scene.region_info.settings,
-                scene.sim_geo.size,
-                scene.script_clock.location,
-                scene.sim_geo.scope_id,
-                &scene.region_info.sim_name,
-                &scene.objects,
-            );
-            let _ = reply.send(answer);
-        }
         Request::BotOutfits { owner, reply } => {
             // The reverse map's names for one owner (Q631), sorted.
             let answer = scene.bot_outfit_names(owner);
@@ -10084,6 +10065,25 @@ fn answer(
                 viewer.initial.made_child();
             }
             let _ = reply.send(());
+        }
+        Request::MapTileSnapshot { reply } => {
+            // Q675: the one reading the frame thread takes for the region's
+            // map upload. The live map the loop owns, not `scene.baked` — the
+            // pin draws `m_scene.Heightmap`, and a brush, a terraform and a
+            // rez between two refreshes are all in the live one. The drawing
+            // and the post run on the region's worker, so nothing here waits
+            // for them.
+            let answer = crate::map_tile_snapshot::build(
+                map,
+                &scene.terrain,
+                &scene.region_info.settings,
+                scene.sim_geo.size,
+                scene.script_clock.location,
+                scene.sim_geo.scope_id,
+                &scene.region_info.sim_name,
+                &scene.objects,
+            );
+            let _ = reply.send(answer);
         }
         Request::MoneyConfig { config, reply } => {
             scene.money = crate::money::MoneyModule::new(config);
