@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q153c: the pose owner, the reconcile, the feed and the answer.
+//! Q153c: the pose owner, the reconcile, the feed and the answer. Q153e adds the
+//! collision plane to this module: four rigs that drive a real worker and read
+//! the plane off the presence the terse block reads, two that answer one by hand
+//! to test the guard and the reset, and the constants they share.
 //!
 //! The owner's table is the row's first claim — the region's ini and only the
 //! region's ini throws the switch, so D38's stand-in stays the default for every
@@ -10,6 +13,11 @@
 //! `walk::integrate` makes: a presence with no map and no velocity lands on
 //! `AVATAR_SIZE_Z` when the stand-in writes it and stays where the character
 //! wrote it when the stand-in does not, so one test can show both halves.
+//!
+//! Every C# citation in this file is at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` unless it names a pin of its own;
+//! the `frame::character` module's doc gives each file's shift from Pin9
+//! `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 use std::collections::HashMap;
 
@@ -109,6 +117,7 @@ fn answer_created(scene: &mut Scene, agent: Uuid, local_id: u32, handle: u32) {
             created: vec![(local_id, handle)],
             refused: Vec::new(),
             states: Vec::new(),
+            planes: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -344,6 +353,7 @@ fn a_state_that_is_not_finite_does_not_reach_the_pose() {
                 .collect(),
             refused: Vec::new(),
             states: Vec::new(),
+            planes: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -363,6 +373,7 @@ fn a_state_that_is_not_finite_does_not_reach_the_pose() {
                 state(bad_id, [f32::NAN, 0.0, 0.0], [1.0, 2.0, 3.0], true),
                 state(good_id, [40.0, 50.0, 60.0], [0.0, 0.0, 0.0], true),
             ],
+            planes: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -400,7 +411,16 @@ fn a_stepping_presence_gets_a_character() {
     let desc = &work.create[0].desc;
     assert_eq!(desc.user_data, scene.characters[&agent].local_id);
     assert_eq!(desc.jump_speed, tuning().jump_speed);
-    assert!(!desc.wants_contact_events, "not subscribed at construction");
+    // Q153e: the window is carried at construction, so the descriptor wants
+    // contact events from its first frame (`ScenePresence.cs` 5557,
+    // `pa.SubscribeEvents(100)`). This was the row's own divergence and the
+    // collision plane needs it closed: an unsubscribed character is gated out
+    // of every `Persist` report, so a resting avatar would be told once and
+    // then have its plane reset every frame.
+    assert!(
+        desc.wants_contact_events,
+        "subscribed at construction, so the Persist contacts reach the ring"
+    );
     assert_eq!(
         desc.position,
         [10.0, 20.0, 30.0],
@@ -703,6 +723,7 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             created: Vec::new(),
             refused: Vec::new(),
             states: vec![state(local_id, [128.0, 64.0, 9.0], [1.0, -2.0, 0.5], false)],
+            planes: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -724,6 +745,7 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             created: Vec::new(),
             refused: Vec::new(),
             states: vec![state(local_id, [128.0, 64.0, 9.0], [0.0, 0.0, 0.0], true)],
+            planes: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -739,6 +761,7 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             created: Vec::new(),
             refused: Vec::new(),
             states: vec![state(local_id, [400.0, -20.0, 9.0], [0.0; 3], true)],
+            planes: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -814,6 +837,7 @@ fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
             created: Vec::new(),
             refused: Vec::new(),
             states: vec![state(local_id, [12.0, 20.0, 30.0], [2.0, 0.0, 0.0], true)],
+            planes: Vec::new(),
         },
         past_deadline,
     );
@@ -859,6 +883,7 @@ fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
             created: Vec::new(),
             refused: Vec::new(),
             states: vec![state(local_id, [10.0, 20.0, 7.5], [0.0; 3], true)],
+            planes: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -1258,6 +1283,619 @@ fn a_frame_walks_its_avatar_on_jolt_terrain_and_onto_a_prim() {
         "and the next frame asks for nothing: {:?} and {:?}",
         again.remove,
         again.create
+    );
+}
+
+/// The plane's own numbers, read off a rig's constants and not off a run: the
+/// pin builds `Vector4(negated contact normal, contact point · negated normal)`
+/// (`ScenePresence.cs` 5708-5733 at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`,
+/// 5718-5743 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — the range the
+/// recording's own header names at line 19), so on a level support the plane's Z
+/// is 1 and its W is the contact point's Z, which for a character resting on a
+/// surface is that surface's own height.
+///
+/// The captured file is the expectation every plane assertion here is checked
+/// against, and all 15 of its `plane` rows are either that shape or the unit W:
+/// `avatar-pair`'s contact point Z 3.0 answers W 3.0, `avatar-repeat-window`'s
+/// 1.0 answers 1.0, and the four unit-W rows are the four nothing qualified for
+/// — `avatar-no-feet` on both its frames, `avatar-sleeps` on the frame whose set
+/// is empty, and `avatar-pair`'s second recipient. `cargo xtask jolt file`
+/// writes it from compiled pinned C# and `collision.rs`'s replay test compares
+/// Rust's `ActorSets::dispatch` against every row of it, so a rig that drives
+/// the same dispatch lands on the recording's numbers and not merely on numbers
+/// that could be made to agree.
+///
+/// How far the contact point can sit from the surface it rests on is the one
+/// number these tests allow themselves, and it is the tolerance the terse
+/// threshold already uses for a position: the pin's `POSITION_SMALLTOLERANCE` is
+/// 0.05 m (`ScenePresence.cs` 4117-4119 at Pin10) and `crate::terse` carries it
+/// under the Rust name. The solver leaves a character a few microns inside the
+/// surface it rests on, so a 25.0 terrain answered 25.000017 and a platform whose
+/// top is 25.3 answered 25.3.
+const PLANE_W_TOLERANCE: f32 = 0.05;
+
+/// The settings every rig in this module that needs a worker hands
+/// [`object_scene`], spelled out once so the plane tests read as the plane tests
+/// and not as eleven lines of culling.
+fn plane_cull() -> crate::culling::CullSettings {
+    crate::culling::CullSettings {
+        enabled: false,
+        interval_ms: 5000.0,
+        distance: 32.0,
+        region_x: 256,
+        region_y: 256,
+        viewer_cache: true,
+    }
+}
+
+/// A flat region on a real Jolt worker, with the characters leg owning it and one
+/// presence arrived 3 m above the terrain so the first frames are a fall.
+fn plane_rig(agent: u128, terrain: f32) -> (Physics, Scene, Uuid, Heightmap) {
+    plane_rig_over(
+        agent,
+        vec![terrain; (REGION_SIZE[0] * REGION_SIZE[1]) as usize],
+        terrain,
+    )
+}
+
+/// The same region on a terrain that rises [`SLOPE`] metres per metre in X, so
+/// the support under the avatar is a slope and not a level plane. `BASE` is the
+/// height of the X 0 column and is chosen by the caller so the cell under the
+/// arrival is the height it wants.
+///
+/// Both sides get the same cells: the worker's heightfield and the scene's map
+/// have to agree or the stand-in's ground answer and the character's seat read
+/// two different terrains, which is the disagreement [`arrival_centre`] records
+/// the pin does not have.
+fn slope_rig(agent: u128, base: f32, slope: f32, seat_x: f32) -> (Physics, Scene, Uuid, Heightmap) {
+    let cells = slope_cells(base, slope);
+    let seat = base + seat_x * slope;
+    plane_rig_over(agent, cells, seat)
+}
+
+/// One cell per metre, `y * REGION_SIZE[0] + x`, the ordering
+/// [`Heightmap::cell_height`] and the worker's `pad_heightfield` both read.
+fn slope_cells(base: f32, slope: f32) -> Vec<f32> {
+    (0..REGION_SIZE[1])
+        .flat_map(|_y| (0..REGION_SIZE[0]).map(move |x| base + x as f32 * slope))
+        .collect()
+}
+
+/// The body both rigs above share: a worker over `cells`, the scene's map over
+/// the same cells, and one presence arrived 3 m above the cell under its seat.
+fn plane_rig_over(
+    agent: u128,
+    cells: Vec<f32>,
+    seat: f32,
+) -> (Physics, Scene, Uuid, Heightmap) {
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    physics.set_scene_terrain(&cells).expect("the terrain");
+    let mut scene = object_scene(Vec::new(), plane_cull());
+    scene.pose_owner = PoseOwner::Characters;
+    let map = Heightmap::from_cells(REGION_SIZE[0] as i32, REGION_SIZE[1] as i32, cells);
+    let agent = Uuid::from_u128(agent);
+    arrive_in(&mut scene, agent, [104.0, 128.0, seat + 3.0]);
+    scene.character_extent = region_extent(Some(&map));
+    sync_prim_bodies(&physics, &mut scene, true);
+    hand_to_physics(&physics, &mut scene);
+    (physics, scene, agent, map)
+}
+
+/// One frame of the production loop over [`plane_rig`], and the plane and the
+/// animator's ground flag the presence carries after it.
+fn plane_frame(
+    physics: &Physics,
+    scene: &mut Scene,
+    map: &mut Heightmap,
+    agent: Uuid,
+    frame: u32,
+) -> ([f32; 4], bool) {
+    use std::sync::atomic::Ordering;
+
+    walk_at(scene, agent, 1_000 + u64::from(frame) * 91, frame + 1);
+    let pose = take_physics_heartbeat(physics, scene, Some(map))
+        .expect("the frame's post reaches the worker");
+    scene
+        .time_dilation
+        .store(pose.time_dilation_bits, Ordering::Release);
+    tick(scene, Some(map), 1);
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    (avatar.collision_plane, avatar.body.is_colliding())
+}
+
+/// Q153e's own evidence on a real Jolt worker: the plane the dispatch chose for
+/// the contact this avatar lands on is on the presence, the terse block built
+/// from that presence carries it, and the flag the animator reads flips on the
+/// same frame.
+///
+/// This is the terrain case and the landing case of the brief's list, and it is
+/// the whole production caller and not a piece of it: `take_physics_heartbeat`
+/// posts the work, the worker's `ReportStep` drains the characters and runs
+/// `DispatchContacts` over the reports the step pushed, and `character::apply`
+/// writes what came back. Nothing here answers an answer by hand.
+///
+/// The expectations are the pin's and the recording's. An avatar in the air
+/// carries [`UNIT_W`], because nothing qualified and the pin's last branch says
+/// so (`ScenePresence.cs` 5741-5742 at Pin10, 5731-5732 at Pin9); once it rests
+/// on the terrain the plane is the negated contact normal of the lowest feet
+/// contact with its W the contact point's Z, so on flat terrain it is
+/// `[0, 0, 1, terrain]` to within the penetration the solver leaves. The feet
+/// flag is `SceneCharacterState::supported`, which is `CharacterVirtual.IsSupported`
+/// and not a contact report at all (`JoltCharacter.cs` 198-200, the same at both
+/// pins), so the two halves of the brief arrive from two different drains of the
+/// same step and the claim here is only that they flip together.
+///
+/// The last third is the jump's observable. Ferroan presses no jump yet —
+/// `a_frame_walks_its_avatar_state_for_state_against_the_recording` asserts the
+/// recording's `intent_jump` is 0 and that nothing on this side latches one — so
+/// what a jump does to the plane is reached here the one way this row can: lift
+/// the avatar off the ground with the production position set and watch the
+/// contact end. The pin's own `End` report and its empty set are the same fact
+/// (`JoltPhysicsBackend.cs` 3119-3120 at Pin10, 3152-3153 at Pin9;
+/// `ScenePresence.cs` 5718-5719 at Pin10, 5708-5709 at Pin9).
+#[test]
+fn the_plane_of_the_contact_it_lands_on_reaches_the_terse_update() {
+    const TERRAIN: f32 = 25.0;
+    const FRAMES: u32 = 20;
+
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0001, TERRAIN);
+    let mut run = Vec::with_capacity(FRAMES as usize);
+    for frame in 0..FRAMES {
+        run.push(plane_frame(&physics, &mut scene, &mut map, agent, frame));
+    }
+    let planes: Vec<[f32; 4]> = run.iter().map(|(plane, _)| *plane).collect();
+    let colliding: Vec<bool> = run.iter().map(|(_, flag)| *flag).collect();
+
+    // Airborne first. The avatar starts 3 m above the terrain, so the first
+    // frames have no contact to qualify and the plane is the constant.
+    assert_eq!(
+        planes[0],
+        crate::terse::UNIT_W,
+        "the avatar starts in the air, so nothing has told it a plane yet: {planes:?}"
+    );
+    let landed = planes
+        .iter()
+        .position(|plane| *plane != crate::terse::UNIT_W)
+        .expect("the avatar never got a plane off the terrain: {planes:?}");
+    assert!(
+        colliding[landed],
+        "the plane arrived on frame {landed} and the animator's ground flag on a \
+         different one: {colliding:?}"
+    );
+    let last = planes[FRAMES as usize - 1];
+    let (normal_z, plane_w) = (last[2], last[3]);
+    assert!(
+        normal_z > ferroan_physics::AVATAR_FEET_NORMAL_Z,
+        "the answered plane's normal Z is {normal_z:?}, which is not above the \
+         pin's feet threshold: {planes:?}"
+    );
+    assert!(
+        (plane_w - TERRAIN).abs() < PLANE_W_TOLERANCE,
+        "the plane's W is {plane_w:?} and the terrain it rests on is {TERRAIN}: \
+         {planes:?}"
+    );
+
+    // The terse block reads the presence's own plane, which is the deliverable:
+    // the viewer's `CreateAvatartImprovedTerseBlock` puts `CollisionPlane` in the
+    // block (`LLClientView.cs` 7300-7304) and this is the value it would carry.
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    let local_id = scene.characters[&agent].local_id;
+    let terse = crate::frame::terse_of(local_id, avatar);
+    assert_eq!(
+        terse.collision_plane, last,
+        "the terse block did not carry the plane the presence holds"
+    );
+    assert_ne!(
+        terse.collision_plane,
+        crate::terse::UNIT_W,
+        "and it carried the constant instead"
+    );
+
+    // Now the jump's observable: the production position set lifts the avatar
+    // clear of the terrain, the contact ends, and the plane goes back to the
+    // constant while the seat is still this avatar's.
+    let stand_half = stand_half_for(DEFAULT_AVATAR_SIZE);
+    let lifted = [
+        avatar.pose.position[0],
+        avatar.pose.position[1],
+        TERRAIN + stand_half + 3.0,
+    ];
+    scene.teleport_bot(agent, lifted);
+    let airborne = (0..6u32)
+        .map(|frame| plane_frame(&physics, &mut scene, &mut map, agent, FRAMES + frame))
+        .collect::<Vec<_>>();
+    assert!(
+        scene.characters.contains_key(&agent),
+        "a same-region lift is not a leave, so the seat stays and the next frames \
+         still answer for this avatar"
+    );
+    assert!(
+        airborne.iter().any(|(plane, _)| *plane == crate::terse::UNIT_W),
+        "the avatar was lifted 3 m clear of the terrain and still carries a \
+         plane: {airborne:?}"
+    );
+}
+
+/// The prim case of the brief's list and its edge of a step, on the same worker
+/// and the same post: the support changes under the avatar and the plane follows
+/// it, which is the claim the constant-plane stand-in could never make, and then
+/// the avatar walks off the far edge and the plane follows it back down.
+///
+/// The platform is the worker's own box door and not a rezzed group, for the
+/// reason the rig above gives, and its top is 0.3 m above the terrain — inside
+/// the character's 0.45 m step, so the avatar walks up rather than bouncing off
+/// the riser. The recorded comparison is the same fixture the native channel's
+/// own platform test reads: `fixtures/jolt-record/avatar-platform.txt`.
+#[test]
+fn the_plane_follows_the_avatar_onto_a_prim() {
+    const TERRAIN: f32 = 25.0;
+    /// Half extents and centre. Its top is 25.3, its near edge is 4 m past the
+    /// arrival so the avatar lands on the terrain first, and it is wide enough in
+    /// X that an avatar which steps up stays on it for the rest of the run.
+    const PLATFORM: ([f32; 3], [f32; 3]) = ([16.0, 12.0, 0.15], [124.0, 128.0, 25.15]);
+    const FRAMES: u32 = 150;
+    /// How far the walk runs in all. The platform's far edge is at X 140 and the
+    /// avatar covers about 0.175 m a frame, so this is the budget that gets it off
+    /// the step and onto the terrain past it.
+    const TAIL_FRAMES: u32 = 320;
+
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0002, TERRAIN);
+    physics
+        .add_scene_box(PLATFORM.0, PLATFORM.1, false, 1.0)
+        .expect("the platform");
+    let platform_top = PLATFORM.1[2] + PLATFORM.0[2];
+
+    let mut planes = Vec::with_capacity(FRAMES as usize);
+    for frame in 0..FRAMES {
+        planes.push(plane_frame(&physics, &mut scene, &mut map, agent, frame).0);
+    }
+
+    let terrain_seat = planes
+        .iter()
+        .position(|plane| {
+            *plane != crate::terse::UNIT_W && (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE
+        })
+        .unwrap_or_else(|| panic!("the avatar never stood on the terrain: {planes:?}"));
+    let platform_seat = planes
+        .iter()
+        .position(|plane| {
+            *plane != crate::terse::UNIT_W && (plane[3] - platform_top).abs() < PLANE_W_TOLERANCE
+        })
+        .unwrap_or_else(|| panic!("the avatar never stood on the prim: {planes:?}"));
+    assert!(
+        platform_seat > terrain_seat,
+        "the prim's plane came before the terrain's: {planes:?}"
+    );
+    let last = *planes.last().expect("one frame ran");
+    assert!(
+        (last[3] - platform_top).abs() < PLANE_W_TOLERANCE,
+        "the avatar ended on neither support: last {last:?}, platform top \
+         {platform_top}, terrain {TERRAIN}, {planes:?}"
+    );
+    assert!(
+        last[2] > ferroan_physics::AVATAR_FEET_NORMAL_Z,
+        "the plane the prim answered is not above the feet threshold: {last:?}"
+    );
+
+    // The edge of a step, which is the last geometry of the brief's list this
+    // worker can be asked for. The avatar keeps walking and leaves the platform's
+    // far edge, so the support under it is the terrain again and the plane follows
+    // it off the step. The platform's top is 0.3 m above the terrain and the
+    // tolerance the plane's W is read at is 0.05, so the two seats cannot be
+    // confused for one another.
+    let mut tail = Vec::new();
+    for frame in FRAMES..TAIL_FRAMES {
+        tail.push(plane_frame(&physics, &mut scene, &mut map, agent, frame).0);
+    }
+    let off = tail
+        .iter()
+        .position(|plane| {
+            *plane != crate::terse::UNIT_W && (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE
+        })
+        .unwrap_or_else(|| panic!("the avatar never left the step: {tail:?}"));
+    assert!(
+        tail[off] != last,
+        "the avatar walked off the platform and the plane never changed: {tail:?}"
+    );
+}
+
+/// The slope case of the brief's list, on a real worker and on the same post, and
+/// the one geometry the level rigs above cannot witness.
+///
+/// A level support answers `[0, 0, 1, height]`: the negated contact normal is
+/// straight up and the contact point's Z is the surface's own height, so the
+/// plane's W reads as the ground under the avatar. That is a coincidence of a
+/// level surface and not the pin's rule. The pin builds
+/// `Vector4(negated contact normal, contact point · negated normal)`
+/// (`ScenePresence.cs` 5718-5743 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`,
+/// 5708-5733 at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`), and on a
+/// surface that tilts the two halves part company: the normal is no longer
+/// `[0, 0, 1]`, so the terse block's compared components X and Y are no longer
+/// zero, and the W is a projection of the contact point and not that point's
+/// height.
+///
+/// The recording cannot show that difference, and `collision::dot`'s doc says so.
+/// Measured over all 15 `plane` rows of `fixtures/jolt-file/collision/replay.txt`:
+/// four are the unit W, nine carry a normal of Z exactly 1, and the last two are
+/// the strict-threshold and lowest-of-two probes at Z 0.51 (`avatar-feet-threshold`,
+/// W 4.08 from a contact point Z 8.0) and 0.9 (`avatar-two-points`, W 2.7 from a
+/// contact point Z 3.0). **Not one of the fifteen has a non-zero X or Y**, so no
+/// recorded C# plane can tell a projection from a height. This test is the
+/// repository's first measurement of it, and the expectation it pins is the pin's
+/// rule over the rig's own heightmap and not a number read off a run.
+///
+/// The rig rises 0.125 m per metre in X, which is 7.1 degrees and well inside the
+/// character's walkable slope, so the avatar walks up it rather than sliding off.
+/// The arrival is at X 104, where the cell is 25.0, so the fall that lands it is
+/// the same 3 m the flat rigs use.
+#[test]
+fn the_plane_of_a_slope_is_tilted_and_its_w_is_the_projection() {
+    /// The height of the X 0 column. Chosen so the cell under the arrival at
+    /// X 104 is 25.0, the same terrain height the flat rigs use.
+    const BASE: f32 = 12.0;
+    /// Metres of rise per metre of X.
+    const SLOPE: f32 = 0.125;
+    const ARRIVAL_X: f32 = 104.0;
+    const FRAMES: u32 = 40;
+
+    let (physics, mut scene, agent, mut map) =
+        slope_rig(0x153e_0004, BASE, SLOPE, ARRIVAL_X);
+    let mut run = Vec::with_capacity(FRAMES as usize);
+    for frame in 0..FRAMES {
+        run.push(plane_frame(&physics, &mut scene, &mut map, agent, frame));
+    }
+
+    // The fall first: the avatar starts 3 m above the slope, so the opening
+    // frames have no contact to qualify and carry the constant.
+    assert_eq!(
+        run[0].0,
+        crate::terse::UNIT_W,
+        "the avatar starts in the air: {run:?}"
+    );
+    let landed = run
+        .iter()
+        .position(|(plane, _)| *plane != crate::terse::UNIT_W)
+        .unwrap_or_else(|| panic!("the avatar never got a plane off the slope: {run:?}"));
+    assert!(
+        run[landed].1,
+        "the plane arrived on frame {landed} and the animator's ground flag on a \
+         different one: {run:?}"
+    );
+
+    let last = run[FRAMES as usize - 1].0;
+    let (x, y, z, w) = (last[0], last[1], last[2], last[3]);
+
+    // The pin's rule negates the contact normal, and a contact normal is unit,
+    // so the plane's normal is unit too. That is the one thing about it the level
+    // rigs cannot be wrong about and this can.
+    let length = (x * x + y * y + z * z).sqrt();
+    assert!(
+        (length - 1.0).abs() < 1e-3,
+        "the plane's normal is not unit: {last:?}, length {length}"
+    );
+
+    // It qualifies as feet, which is the pin's strict test on the report's own Z
+    // (`collision.rs`'s `into_b.feet`, `JoltScene.cs` 3511 at Pin10, 3353 at
+    // Pin9): a 7.1 degree slope is still a floor and not a wall.
+    assert!(
+        z > ferroan_physics::AVATAR_FEET_NORMAL_Z,
+        "the slope's normal Z is {z:?}, which is not above the pin's feet \
+         threshold: {last:?}"
+    );
+
+    // It is tilted, and tilted downhill. The terrain rises in X, so the surface
+    // pushes back toward -X and the negated normal carries that; Y carries none of
+    // it, because the slope is in X alone.
+    assert!(
+        x < -0.05,
+        "the slope's plane does not tilt downhill in X: {last:?}"
+    );
+    assert!(
+        z < 1.0 - 0.005,
+        "the slope answered a level plane, so the normal was never read off the \
+         contact: {last:?}"
+    );
+    assert!(
+        y.abs() < 0.01,
+        "a slope that rises in X answered a tilt in Y: {last:?}"
+    );
+
+    // And the tilt is the rig's own, read through the pin's rule rather than read
+    // off the run: a surface rising `SLOPE` metres per metre in X has a unit normal
+    // of `(-SLOPE, 0, 1) / sqrt(1 + SLOPE^2)`, so the negated normal the plane
+    // carries satisfies `-x / z == SLOPE`. This is a tolerance and not an equality
+    // because Jolt answers the contact normal of the heightfield triangle the point
+    // landed on and not of the ideal plane; 2e-3 covers both triangles this run
+    // produced, which sit on either side of the ideal.
+    let tilt = -x / z;
+    assert!(
+        (tilt - SLOPE).abs() < 2e-3,
+        "the plane's tilt is {tilt:?} and the rig rises {SLOPE} metres per metre: \
+         {last:?}"
+    );
+
+    // And the W is the projection and not the height. The cell under the avatar is
+    // more than 15 m above what the plane says, which is the whole difference this
+    // test exists to measure: read the W as a ground height and a viewer standing
+    // on this slope is told it is 15 m below its feet.
+    let pose = scene.presences.get(&agent).expect("the presence").pose;
+    let cell = map.cell_height(pose.position[0] as i32, pose.position[1] as i32);
+    assert!(
+        (w - cell).abs() > 1.0,
+        "the plane's W {w:?} reads as the ground height {cell:?} under the avatar \
+         at {:?}, so this slope answered a level plane's arithmetic: {last:?}",
+        pose.position
+    );
+    assert!(
+        w < cell,
+        "the projection sat above the surface it was projected from: W {w:?}, cell \
+         {cell:?}"
+    );
+
+    // The deliverable: the terse block built from this presence carries the tilted
+    // plane, and not the constant and not a level one.
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    let local_id = scene.characters[&agent].local_id;
+    let terse = crate::frame::terse_of(local_id, avatar);
+    assert_eq!(
+        terse.collision_plane, last,
+        "the terse block did not carry the plane the presence holds"
+    );
+    assert_ne!(
+        terse.collision_plane,
+        crate::terse::UNIT_W,
+        "and it carried the constant instead"
+    );
+}
+
+/// With the switch off nothing changes: the stand-in owns the pose, posts through
+/// the door it uses today, is answered no plane, and keeps the constant
+/// `ScenePresence.cs` 311 gives it.
+///
+/// This is the brief's "a test says so" and it says it on a real worker rather
+/// than on a stub: the region is a walker the stand-in owns, the post runs for
+/// real, and the plane is still [`UNIT_W`] at the end of it. The reconcile does
+/// not run for this region, so there is no character, no contact report and no
+/// dispatch — which is the same thing as saying the plane the worker would have
+/// answered never reaches a presence that has no seat.
+#[test]
+fn the_stand_in_keeps_its_constant_plane_with_the_switch_off() {
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0003, 25.0);
+    scene.pose_owner = PoseOwner::StandIn;
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "the presence is a walker the stand-in owns, so the switch is the only \
+         thing keeping the character leg out"
+    );
+
+    for frame in 0..20u32 {
+        plane_frame(&physics, &mut scene, &mut map, agent, frame);
+    }
+
+    assert!(
+        scene.characters.is_empty(),
+        "the stand-in region created no character, so there was nothing to \
+         dispatch: {:?}",
+        scene.characters
+    );
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    assert_eq!(
+        avatar.collision_plane,
+        crate::terse::UNIT_W,
+        "the stand-in wrote a plane of its own"
+    );
+    // The id is not the point here: a stand-in region has no character and so no
+    // local id of its own, and `terse_of` copies the one it is handed straight
+    // into the block.
+    let terse = crate::frame::terse_of(1, avatar);
+    assert_eq!(
+        terse.collision_plane,
+        crate::terse::UNIT_W,
+        "and the terse block carried it"
+    );
+}
+
+/// A plane the worker answered that is not finite is refused, exactly as a state
+/// that is not finite is: a NaN in the plane would reach the terse threshold,
+/// which compares three of its four components, and then the wire.
+#[test]
+fn an_answered_plane_that_is_not_finite_is_refused() {
+    let agent = Uuid::from_u128(31);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 7);
+    for bad in [
+        [f32::NAN, 0.0, 0.0, 1.0],
+        [0.0, 0.0, f32::INFINITY, 1.0],
+        [0.0, 0.0, 1.0, f32::NAN],
+    ] {
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: Vec::new(),
+                planes: vec![(local_id, bad)],
+            },
+            APPLY_NOW_MS,
+        );
+        assert_eq!(
+            scene.presences[&agent].collision_plane,
+            crate::terse::UNIT_W,
+            "the unusable plane {bad:?} was written onto the presence"
+        );
+    }
+    // The guard is per plane and not per answer: a usable one beside an unusable
+    // one still writes.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: Vec::new(),
+            planes: vec![
+                (local_id, [f32::NAN; 4]),
+                (local_id, [0.0, 0.0, 1.0, 3.0]),
+            ],
+        },
+        APPLY_NOW_MS,
+    );
+    assert_eq!(
+        scene.presences[&agent].collision_plane,
+        [0.0, 0.0, 1.0, 3.0],
+        "the guard skipped one plane and not the whole answer"
+    );
+}
+
+/// The seat going puts the plane back, which is `ScenePresence.MakeChildAgent`'s
+/// `CollisionPlane = Vector4.UnitW` (`ScenePresence.cs` 1802) and the reason a
+/// crossed or seated avatar does not report a grounded plane across a teleport.
+/// The terse threshold reads the plane's X, Y and W, so a stale plane is a stale
+/// update, not a cosmetic one.
+#[test]
+fn the_seat_going_puts_the_plane_back() {
+    let agent = Uuid::from_u128(41);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 9);
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: Vec::new(),
+            planes: vec![(local_id, [-0.0, -0.0, 1.0, 30.0])],
+        },
+        APPLY_NOW_MS,
+    );
+    assert_ne!(
+        scene.presences[&agent].collision_plane,
+        crate::terse::UNIT_W,
+        "the setup did not give the presence a plane to lose"
+    );
+
+    // The sit: the presence stops stepping, so the reconcile asks for a remove
+    // and `acknowledge` lets the seat go.
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(0x153e_0004),
+            group_local_id: 120,
+            offset: [0.0, 0.0, 0.0],
+        });
+    acknowledge(&mut scene);
+    assert!(
+        scene.characters.is_empty(),
+        "the seat is what the acknowledgment reads"
+    );
+    assert_eq!(
+        scene.presences[&agent].collision_plane,
+        crate::terse::UNIT_W,
+        "the presence kept the plane the worker chose for a scene it is no longer in"
     );
 }
 
@@ -1733,14 +2371,22 @@ fn a_frame_walks_its_avatar_state_for_state_against_the_recording() {
             assert_eq!(record.field("desc_step_height"), bits(desc.step_height));
             assert_eq!(record.field("desc_push_strength"), bits(desc.push_strength));
             assert_eq!(record.field("desc_jump_speed"), bits(desc.jump_speed));
-            // The two fields the row records as divergences and does not
-            // reconcile: the harness subscribed its character for contact events
-            // and its user data is `ScenePresence.LocalId`, while Ferroan's local
-            // id is its own and `SUBSCRIBED_MS` is zero.
+            // One of the two fields Q153c recorded as a divergence and did not
+            // reconcile is closed here. The harness subscribed its character for
+            // contact events; Ferroan carried a zero window, so its descriptor
+            // wanted nothing and every `Persist` report was gated out. Q153e
+            // carries the pin's own 100 ms at construction
+            // (`ScenePresence.cs` 5557, `pa.SubscribeEvents(100)`), so the two
+            // now agree and the collision plane has a set to read. The other
+            // stays: the harness's user data is `ScenePresence.LocalId` and
+            // Ferroan's local id is its own, which is what the `desc.user_data`
+            // assertion above compares it to.
             assert_eq!(record.field("desc_wants_contact_events"), "1");
             assert!(
-                !desc.wants_contact_events,
-                "docs/found/Q153c.md records Ferroan subscribing at construction"
+                desc.wants_contact_events,
+                "Q153e closes the Q153c divergence: the window is carried at \
+                 construction, so the descriptor wants contact events as the \
+                 harness's does"
             );
             assert_eq!(record.field("intent_jump"), "0");
             assert!(!create.jump, "nothing in Ferroan presses AvatarJump yet");
