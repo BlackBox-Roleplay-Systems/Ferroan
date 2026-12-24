@@ -515,6 +515,57 @@ mod tests {
         }
     }
 
+    /// The read-back half of `mapimage.tile-file-bytes`: the served half's
+    /// test drives `service.rs`'s cap, and nothing else plants a file past
+    /// it where the zoom walk reads children back. An over-cap level-1 JPEG
+    /// beside three valid children answers the readout and stays out of the
+    /// composite — the cap refuses the file before its bytes are read,
+    /// exactly as an unreadable one does at the pin.
+    #[test]
+    fn an_over_cap_child_is_refused_and_left_out_of_the_composite() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q30-zoom-cap");
+        let scope = Uuid::nil();
+        let scope_folder = dir.path().join(scope.to_string());
+        let st = state(dir.path());
+        write_tile(&scope_folder, 1, 1, 0, [200, 60, 60, 255]);
+        write_tile(&scope_folder, 1, 0, 1, [60, 200, 60, 255]);
+        write_tile(&scope_folder, 1, 1, 1, [60, 60, 200, 255]);
+        // The (0,0) child: a real 256x256 JPEG whose header still reads as
+        // a maptile, padded one byte past the cap.
+        let canvas = RgbaImage::from_pixel(256, 256, Rgba([10, 20, 30, 255]));
+        let mut oversized = encode_q80(&canvas).expect("encode");
+        oversized.resize(MapImageService::MAX_TILE_FILE_BYTES as usize + 1, 0);
+        fs::write(scope_folder.join("map-1-0-0-objects.jpg"), &oversized).expect("write tile");
+
+        let work: HashSet<(i32, i32)> = [(0, 0)].into_iter().collect();
+        do_zooms(&st, &scope_folder, &work);
+
+        assert!(
+            ferroan_diag::metrics().contains("mapimage.tile-file-bytes"),
+            "the read-back cap left no readout"
+        );
+        // The level-2 parent composites from the three valid children: the
+        // bottom-left quadrant — the over-cap child's slot — answers water,
+        // and the bottom-right quadrant carries the valid child's colour.
+        let l2 = fs::read(scope_folder.join("map-2-0-0-objects.jpg")).expect("read l2");
+        let decoded = image::load_from_memory(&l2).expect("decode l2");
+        assert_eq!(decoded.dimensions(), (256, 256));
+        let bottom_left = decoded.get_pixel(64, 192);
+        let bottom_right = decoded.get_pixel(192, 192);
+        for (got, want) in bottom_left.0.iter().zip(MapImageService::WATER_COLOR) {
+            assert!(
+                got.abs_diff(want) <= 12,
+                "the over-cap child's slot answers {got:?}, want water {want:?}"
+            );
+        }
+        for (got, want) in bottom_right.0.iter().zip([200u8, 60, 60, 255]) {
+            assert!(
+                got.abs_diff(want) <= 12,
+                "the valid child's slot answers {got:?}, want {want:?}"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn the_worker_builds_its_batch_and_ends_with_the_senders() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q30-worker");
