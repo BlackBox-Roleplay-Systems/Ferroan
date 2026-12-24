@@ -96,7 +96,7 @@ pub use model::{
     omv_uuid, omv_uuid_ctor, omv_uuid_parsed, search_pattern,
 };
 pub use mysql::{LIKE_ESCAPE, MysqlGroupsStore, prefix_pattern};
-pub use open::{CONNECTOR, GroupsOpenError, SECTION};
+pub use open::{CONNECTOR, GroupsOpenError, SECTION, open_local_service};
 pub use postgres::PgGroupsStore;
 pub use rules::{
     ALL_POWERS, ASSIGN_MEMBER, ASSIGN_MEMBER_LIMITED, CHANGE_ACTIONS, CHANGE_IDENTITY,

@@ -26,7 +26,9 @@
 // Copyright (c) 2026 Ferroan contributors
 //
 // Ported to Rust for Ferroan from
-//   Addons/OpenSim.Addons.Groups/Service/GroupsServiceBase.cs 36-90
+//   Addons/OpenSim.Addons.Groups/Service/GroupsServiceBase.cs 36-94
+//   Addons/OpenSim.Addons.Groups/Local/GroupsServiceLocalConnectorModule.cs
+//     64-88 (the Init and Initialise Q747's local open follows)
 //   Addons/OpenSim.Addons.Groups/Remote/GroupsServiceRobustConnector.cs
 //     49-80 and 84-111 (the key gate's config half and the change-notifier
 //     factory Q33f ports; the gate itself is in http.rs)
@@ -38,8 +40,9 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Which ini turns `POST /groups` on, the two pools it opens, and the change
-//! notifier `[Groups] SecretKey` selects (P1.10f, Q33f).
+//! Which ini turns `POST /groups` on, the two pools it opens, the change
+//! notifier `[Groups] SecretKey` selects (P1.10f, Q33f), and the standalone
+//! region's local service over the same two pools (Q747).
 
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
@@ -94,31 +97,48 @@ impl GroupsHttp {
             .unwrap_or("")
             .to_string();
 
-        // `GroupsServiceBase` 46-92: `[Groups]` overrides `[DatabaseService]`,
-        // and `[GridUserService]` then overrides what `[Groups]` left. A key
-        // that is present wins, even when its value is empty, as Nini's
-        // `GetString` does; only an absent key falls through.
-        let ((provider, connection), (user_provider, user_connection)) = plugin_settings(config);
-        let backend = groups_backend(&provider)?;
-        let realm = setting(config, SECTION, "Realm", DEFAULT_REALM);
-        let pool = Pool::open(backend, &connection, &["os_groups_Store"]).await?;
-        let store = GroupsStoreBackend::open(pool, &realm)?;
-
-        let user_backend = griduser_backend(&user_provider)?;
-        let user_realm = setting(config, "GridUserService", "Realm", USER_REALM);
-        let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
-        let griduser = GridUserStore::new(user_pool, &user_realm)?;
+        let service = open_service(config).await?;
 
         // `Initialise` 78-80: the notifier the key selects, built beside the
         // service it tells of changes.
         let (notifier, grid_closer) = change_notifier(config, &secret_key).await;
-        Ok(Self::with_key(
-            GroupsService::new(store, griduser),
-            secret_key,
-            notifier,
-            grid_closer,
-        ))
+        Ok(Self::with_key(service, secret_key, notifier, grid_closer))
     }
+}
+
+/// The service both connectors open: `GroupsServiceBase` 46-94 — `[Groups]`
+/// overrides `[DatabaseService]`, and `[GridUserService]` then overrides what
+/// `[Groups]` left. A key that is present wins, even when its value is empty,
+/// as Nini's `GetString` does; only an absent key falls through. The two pools
+/// open beside the service, and an empty `StorageProvider` is the pin's first
+/// throw (74-75), carrying its message.
+async fn open_service(config: &Config) -> Result<GroupsService, GroupsOpenError> {
+    let ((provider, connection), (user_provider, user_connection)) = plugin_settings(config);
+    let backend = groups_backend(&provider)?;
+    let realm = setting(config, SECTION, "Realm", DEFAULT_REALM);
+    let pool = Pool::open(backend, &connection, &["os_groups_Store"]).await?;
+    let store = GroupsStoreBackend::open(pool, &realm)?;
+
+    let user_backend = griduser_backend(&user_provider)?;
+    let user_realm = setting(config, "GridUserService", "Realm", USER_REALM);
+    let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
+    let griduser = GridUserStore::new(user_pool, &user_realm)?;
+
+    Ok(GroupsService::new(store, griduser))
+}
+
+/// `GroupsServiceLocalConnectorModule.Init` (64-68): what a standalone region
+/// constructs when its configuration names the local connector — the service
+/// over the two pools the config names, with no HTTP checks, no secret key and
+/// no change notifier, because the pin's local module has none of those. The
+/// module's own gates (`Initialise` 72-88: the `[Groups]` section, `Enabled`,
+/// the connector's name) belong to the caller — the region reads them in its
+/// config pass, as the pin's `Initialise` reads them before it calls `Init`
+/// at 84. A failure here is the pin's constructor throwing inside
+/// `Initialise`, which the module loader does not catch
+/// (`RegionModulesControllerPlugin.cs` 173-184): the region's start stops.
+pub async fn open_local_service(config: &Config) -> Result<GroupsService, GroupsOpenError> {
+    open_service(config).await
 }
 
 /// `ChangeNotifier` (`GroupsServiceRobustConnector.cs` 84-111): the notifier
@@ -241,11 +261,11 @@ async fn online_region_servers(
 }
 
 /// `GroupsServiceBase` 46-92: the two plugins' `StorageProvider` and
-/// `ConnectionString`, the groups pair first. One function, and the one `open`
-/// calls, so that the inheritance the test below reads is the inheritance the
-/// connector uses: a private function `open` does not call is a build error
-/// under this workspace's warnings as errors, so the pair cannot be quietly
-/// re-derived from `[DatabaseService]` at the call site.
+/// `ConnectionString`, the groups pair first. One function, and the one
+/// `open_service` calls, so that the inheritance the test below reads is the
+/// inheritance both opens use: a private function neither open calls is a
+/// build error under this workspace's warnings as errors, so the pair cannot
+/// be quietly re-derived from `[DatabaseService]` at the call site.
 fn plugin_settings(config: &Config) -> ((String, String), (String, String)) {
     let groups = groups_settings(config);
     let users = grid_user_settings(config, (&groups.0, &groups.1));
@@ -296,7 +316,16 @@ fn setting(config: &Config, section: &str, key: &str, default: &str) -> String {
 /// its store opens, and an unknown provider is a configuration mistake that
 /// names what the service opens, as `griduser_backend` does. The mapping is
 /// the name only — each store's own `new` refuses a pool of another engine.
+/// An empty provider is the pin's first throw (`GroupsServiceBase.cs` 74-75),
+/// and both opens carry its message; `griduser_backend` keeps its narrowing,
+/// because the pin's users-module throw (93-94) is a load that failed and not
+/// an empty check.
 fn groups_backend(provider: &str) -> Result<Backend, GroupsOpenError> {
+    if provider.is_empty() {
+        return Err(GroupsOpenError::Config(
+            "No StorageProvider configured".to_string(),
+        ));
+    }
     if provider.contains("SQLite") {
         Ok(Backend::Sqlite)
     } else if provider.contains("MySQL") {
@@ -752,5 +781,42 @@ mod tests {
         assert!(groups_backend("OpenSim.Data.InMemory.dll").is_err());
         assert!(griduser_backend("OpenSim.Data.PGSQL.dll").is_ok());
         assert!(griduser_backend("OpenSim.Data.InMemory.dll").is_err());
+    }
+
+    /// `GroupsServiceBase.cs` 74-75: an empty `StorageProvider` is the pin's
+    /// first throw, and both opens carry its message — the region's start
+    /// stops with it (Q747). The users-module throw (93-94) is a load that
+    /// failed and not an empty check, so `griduser_backend` keeps its own
+    /// narrowing message for the empty name.
+    #[test]
+    fn an_empty_provider_carries_the_pins_message() {
+        let error = groups_backend("").expect_err("empty is the pin's throw");
+        assert!(
+            matches!(&error, GroupsOpenError::Config(message) if message == "No StorageProvider configured"),
+            "{error}"
+        );
+        assert!(matches!(
+            griduser_backend(""),
+            Err(GroupsOpenError::Config(_))
+        ));
+    }
+
+    /// `open_local_service` (Q747): the standalone connector's construction
+    /// over the same two pools `GroupsHttp::open` takes — no section gate, no
+    /// HTTP checks, no notifier — and `close` leaves no handle behind, which
+    /// Windows removal needs (docs/TESTING.md).
+    #[tokio::test]
+    async fn the_local_service_opens_the_same_two_pools() {
+        let stores = sealed_stores("ferroan-groups-local-service");
+        let service = open_local_service(&config_for(&stores, None))
+            .await
+            .expect("the local service opens");
+        let group = service
+            .group_by_id(Uuid::from_u128(10))
+            .await
+            .expect("the seeded group reads");
+        assert!(group.is_some(), "the fixture carries the East group");
+        service.close().await;
+        stores.dir.assert_removed();
     }
 }
