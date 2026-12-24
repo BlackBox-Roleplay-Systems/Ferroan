@@ -13,8 +13,9 @@
 //! `region::set_home_drive`'s carry the worker's half and its composition;
 //! neither reaches the wiring between them — the 255.5 substitution at the
 //! presence the scene holds and not at none, the two parcel reads that refuse
-//! before the queue is touched, the telehub test, the reservation and its two
-//! queue-send arms — so this does.
+//! before the queue is touched, the telehub test and the install that fills
+//! the field it reads, the reservation and its two queue-send arms — so this
+//! does.
 //!
 //! The scene is the hand-built one the object tests build on, with its queue
 //! receiver held by the test: keeping it is the admitted case, filling it
@@ -23,6 +24,10 @@
 //! no runtime, because every answer is read with `try_recv`. A scene is
 //! therefore drained exactly once, and [`drain`] says so rather than reporting
 //! an empty queue for a handle already taken.
+//!
+//! One test runs on a real [`TerrainFrame`] instead, because the telehub's
+//! install path has no hand-built entry point: a setter posts to the frame
+//! thread and only the frame's answer arm writes the field.
 
 use super::*;
 
@@ -333,6 +338,85 @@ fn the_telehub_test_reads_the_object_the_region_installed() {
         telehub_at(TELEHUB),
         "the installed group's root stands at [100, 200], inside the cover's one parcel"
     );
+}
+
+/// The job the frame thread admits next, polled to a deadline the way
+/// `frames_at_first_terse` waits for a terse update: the frame drains the
+/// inbound on its own tick, so a single `try_recv` could read the queue before
+/// the tick that fills it.
+fn admitted(inbox: &mut SetHomeInbox) -> SetHomeJob {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match inbox.try_recv() {
+            Ok(job) => return job,
+            Err(TryRecvError::Empty) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the frame admitted no job"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(TryRecvError::Disconnected) => panic!("the queue closed under the test"),
+        }
+    }
+}
+
+/// The install the region's startup runs, end to end through the frame's own
+/// two posts. `stage_estate` in `ferroan-region`'s startup calls
+/// [`TerrainFrame::set_telehub_object`] once before logins, as it does the
+/// water height; that queues `Request::TelehubObject`, whose answer arm writes
+/// the scene's field; and [`TerrainFrame::set_home`] queues the
+/// `Inbound::SetHome` whose handler freezes `telehub_here` from it. The tests
+/// above write that field directly, so a setter that posted nothing, an answer
+/// arm that wrote nothing, or a startup that never called it would leave every
+/// one of them green while `telehub_here` read false forever and the group
+/// allow at 2673 never fired. This drives all three and reads back the job the
+/// worker would be handed: the same request on the same scene answers no while
+/// nothing is installed — the pin's `IsNotZero` refusal, 2659-2660 — and the
+/// installed group's root inside the cover once it is.
+#[test]
+fn the_frames_own_posts_install_the_telehub_the_job_reads() {
+    let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        Some(crate::parcels::test_parcel_cover(Uuid::from_u128(OWNER), 0)),
+        Arc::new(vec![cube(TELEHUB, STANDING)]),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        config,
+    )
+    .unwrap();
+    let (_local_id, _feed, _seeds) = attach(&frame, Uuid::from_u128(AGENT));
+    let mut inbox = frame
+        .set_home_inbox()
+        .expect("the region takes the queue once");
+
+    // Nothing installed yet: the scene opens on the nil uuid, which is the
+    // state a region with no telehub row stays in.
+    frame.set_home(Uuid::from_u128(AGENT), AT, LOOK).unwrap();
+    assert!(
+        !admitted(&mut inbox).telehub_here,
+        "a frame that has installed no telehub answers the pin's refusal"
+    );
+
+    // The install itself, awaited the way the startup awaits it.
+    frame
+        .set_telehub_object(Uuid::from_u128(TELEHUB))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    frame.set_home(Uuid::from_u128(AGENT), AT, LOOK).unwrap();
+    let job = admitted(&mut inbox);
+    assert!(
+        job.telehub_here,
+        "the post reached the frame thread and the answer arm wrote the field"
+    );
+    assert_eq!(job.agent, Uuid::from_u128(AGENT), "the request's own actor");
+    assert_eq!(job.position, AT, "and the packet's own position");
 }
 
 /// The queue's cap. `SET_HOME_JOBS` requests are in flight and the
