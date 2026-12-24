@@ -34,6 +34,7 @@ static class CharacterOracle
         run.Subscription();
         run.RejectTarget();
         run.KeepCases();
+        run.ForceCases();
         return new Texts(run.Calls.ToString(), run.Result.ToString());
     }
 
@@ -380,6 +381,115 @@ static class CharacterOracle
             Result.Append(' ').Append(Hex(stored)).Append('\n');
             if (forwarded && _backend.Buoyancies[^1] != stored)
                 throw new InvalidOperationException("buoyancy backend call does not match the stored value");
+        }
+
+        // Q174: the wearer's attachment force at the command seam. Each case calls
+        // the actor's own method and records the exact acceleration the backend
+        // received, so the port's ConstantForce::set, add_force and
+        // rotate_by_quaternion are compared to the pin bit for bit. The golden
+        // answer is the pin's own PushConstantForce output, not a second
+        // transcription of it. The orientation is arranged through the private
+        // field PushConstantForce reads (JoltCharacter.cs 495), so a force call is
+        // the only backend call a case makes; the public Orientation setter's
+        // re-push of a stored local force (335-336) is a separate behaviour this
+        // fixture does not claim. The mass is recorded per line because the size
+        // cases above leave the avatar at its last finite size, not the default.
+        internal void ForceCases()
+        {
+            MethodInfo setForce = Require(_type, "SetConstantForce", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo addForce = Require(_type, "AddForce", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo addAngular = Require(_type, "AddAngularForce", BindingFlags.Instance | BindingFlags.Public);
+
+            // A world-axis force: not turned, then over the mass (Vector3 / float,
+            // which OpenMetaverse does as a reciprocal multiply).
+            ForceCase(setForce, 2f, 0f, 0f, false);
+            // The same force in the avatar's own axes at the identity orientation,
+            // turned by the identity, so the same acceleration reaches the backend.
+            ForceCase(setForce, 2f, 0f, 0f, true);
+            // A quarter turn about Z, then a local force: PushConstantForce turns it
+            // by the new orientation, so the X push becomes a Y push.
+            TurnTo(0f, 0f, 0.70710678118654752f, 0.70710678118654752f);
+            ForceCase(setForce, 2f, 0f, 0f, true);
+            // A cancelled force: zero ends it, but PushConstantForce still calls the
+            // backend, with a zero acceleration (JoltCharacter.cs 491-497).
+            ForceCase(setForce, 0f, 0f, 0f, false);
+            // A non-finite force is refused where it enters: the guard returns
+            // before anything is stored or forwarded (485), so the backend is not
+            // called and the stored force is the cancelled zero left above.
+            ForceCase(setForce, float.NaN, 0f, 0f, false);
+            // An angular impulse on an avatar is a no-op: AddAngularForce is inert
+            // (472) and reaches no backend method, so nothing is forwarded.
+            AngularCase(addAngular, 1f, 2f, 3f);
+            // A linear push does reach the backend, as an impulse over the mass
+            // (466-471), which is what makes the angular no-op a decision about the
+            // angular path alone.
+            PushCase(addForce, 2f, 0f, 0f);
+        }
+
+        void ForceCase(MethodInfo setForce, float x, float y, float z, bool local)
+        {
+            int before = _backend.ConstantForces.Count;
+            Invoke(setForce, _character, new object[] { Om(x, y, z), local });
+            bool forwarded = _backend.ConstantForces.Count == before + 1;
+            Vector3 acceleration = forwarded ? _backend.ConstantForces[^1] : Vector3.Zero;
+            Vector3 stored = Om(Field(_character, "_constantForce"));
+            bool storedLocal = (bool)Field(_character, "_constantForceLocal");
+            float mass = (float)Field(_character, "_mass");
+            object orientation = Field(_character, "_orientation");
+            Calls.Append("force ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Calls.Append(' ').Append(Bit(local)).Append('\n');
+            Result.Append("force ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Result.Append(' ').Append(Bit(local));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "X")));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "Y")));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "Z")));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "W")));
+            Result.Append(' ').Append(Hex(mass));
+            Result.Append(' ').Append(Bit(forwarded));
+            Result.Append(' ').Append(Hex(acceleration.X)).Append(' ').Append(Hex(acceleration.Y)).Append(' ').Append(Hex(acceleration.Z));
+            Result.Append(' ').Append(Hex(stored.X)).Append(' ').Append(Hex(stored.Y)).Append(' ').Append(Hex(stored.Z));
+            Result.Append(' ').Append(Bit(storedLocal)).Append('\n');
+        }
+
+        void AngularCase(MethodInfo addAngular, float x, float y, float z)
+        {
+            int before = _backend.Impulses.Count + _backend.ConstantForces.Count;
+            Invoke(addAngular, _character, new object[] { Om(x, y, z), false });
+            bool forwarded = _backend.Impulses.Count + _backend.ConstantForces.Count != before;
+            Calls.Append("angular ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z)).Append('\n');
+            Result.Append("angular ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Result.Append(' ').Append(Bit(forwarded)).Append('\n');
+            if (forwarded)
+                throw new InvalidOperationException("AddAngularForce is inert and must reach no backend method");
+        }
+
+        void PushCase(MethodInfo addForce, float x, float y, float z)
+        {
+            int before = _backend.Impulses.Count;
+            Invoke(addForce, _character, new object[] { Om(x, y, z), false });
+            bool forwarded = _backend.Impulses.Count == before + 1;
+            Vector3 impulse = forwarded ? _backend.Impulses[^1] : Vector3.Zero;
+            float mass = (float)Field(_character, "_mass");
+            Calls.Append("push ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z)).Append('\n');
+            Result.Append("push ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Result.Append(' ').Append(Hex(mass));
+            Result.Append(' ').Append(Bit(forwarded));
+            Result.Append(' ').Append(Hex(impulse.X)).Append(' ').Append(Hex(impulse.Y)).Append(' ').Append(Hex(impulse.Z)).Append('\n');
+        }
+
+        void TurnTo(float x, float y, float z, float w)
+        {
+            FieldInfo orientation = _type.GetField("_orientation", BindingFlags.Instance | BindingFlags.NonPublic);
+            orientation.SetValue(_character, Activator.CreateInstance(orientation.FieldType, x, y, z, w));
+        }
+
+        static float QuatComponent(object value, string name)
+        {
+            Type type = value.GetType();
+            FieldInfo field = type.GetField(name);
+            if (field != null)
+                return (float)field.GetValue(value);
+            return (float)type.GetProperty(name).GetValue(value);
         }
 
         void Subscribe(string method, int ms)

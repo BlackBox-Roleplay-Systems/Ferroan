@@ -40,6 +40,8 @@
 //! calls that produce them arrive with Phase 4; the backend that acts on them,
 //! `StepCharacter`'s force and hover branches, is in `native/avatar.rs`.
 
+use crate::vehicle_math::{div_scalar, mul_quat};
+
 /// `DefaultAvatarMass`. Second Life's fixed avatar mass, in the same units as a prim.
 pub const DEFAULT_AVATAR_MASS: f32 = 1.954922;
 
@@ -544,52 +546,28 @@ pub enum HoverKind {
 /// `Vector3 * Quaternion` (OpenMetaverse.Types), the rotation
 /// `PushConstantForce` turns a local force by (`JoltCharacter.cs` 495). `q` is
 /// `[x, y, z, w]`, the order the actor's `_orientation` and the descriptor's
-/// orientation carry.
-///
-/// This is the library's fully-expanded, left-associative form, confirmed
-/// bit-for-bit against `OpenMetaverse.Types.dll` on fifteen cases (the identity,
-/// a yaw, a pitch, a roll, a negative `w`, a combined rotation, un-normalised
-/// quaternions, a tiny and a large vector and an avatar-weight force). The
-/// factored form `1 - 2*(yy + zz)` and `2*(xy - wz)` rounds one ulp away from
-/// the library on some inputs, so each product and each sum is written out and
-/// associated exactly as the operator does: `(1 - 2*yy) - 2*zz` and
-/// `(a + b) + c`. On x86-64 without FMA, Rust and the .NET JIT agree on every
-/// bit.
+/// orientation carry. This is the library's expanded form, term for term, and
+/// delegates to `vehicle_math::mul_quat` — the same port the vehicle laws use,
+/// which pairs each product the way the hardware does (`x + x` before `x * (y +
+/// y)`) — so the force path cannot drift from it. A factored `2 * (x * y)` rounds
+/// one ulp away from the library on some inputs; the expanded form does not.
 #[must_use]
 pub fn rotate_by_quaternion(value: [f32; 3], q: [f32; 4]) -> [f32; 3] {
-    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
-    let xx = x * x;
-    let yy = y * y;
-    let zz = z * z;
-    let xy = x * y;
-    let xz = x * z;
-    let yz = y * z;
-    let wx = w * x;
-    let wy = w * y;
-    let wz = w * z;
-    [
-        value[0] * (1.0 - 2.0 * yy - 2.0 * zz)
-            + value[1] * (2.0 * xy - 2.0 * wz)
-            + value[2] * (2.0 * xz + 2.0 * wy),
-        value[0] * (2.0 * xy + 2.0 * wz)
-            + value[1] * (1.0 - 2.0 * xx - 2.0 * zz)
-            + value[2] * (2.0 * yz - 2.0 * wx),
-        value[0] * (2.0 * xz - 2.0 * wy)
-            + value[1] * (2.0 * yz + 2.0 * wx)
-            + value[2] * (1.0 - 2.0 * xx - 2.0 * yy),
-    ]
+    mul_quat(value, q)
 }
 
 /// `AddForce` (`JoltCharacter.cs` 466-471): an impulse an attachment's
 /// `llApplyImpulse` or a `llPushObject` hands to the wearer. A non-finite force
 /// is refused by the actor's guard and forwards nothing; otherwise the backend
-/// receives `force / mass` lane by lane, when the character is valid and the
-/// mass is above zero. Second Life ignores the angular part on an avatar
-/// (`llPushObject` ignores it for agents and their attachments), so
-/// `AddAngularForce` (472) is inert and has no counterpart here.
+/// receives `force / mass`, when the character is valid and the mass is above
+/// zero. Second Life ignores the angular part on an avatar (`llPushObject`
+/// ignores it for agents and their attachments), so `AddAngularForce` (472) is
+/// inert and has no counterpart here.
 ///
-/// The division is lane by lane, as `Vector3 / float` is, and is exact: IEEE-754
-/// division is correctly rounded, so it is the same in Rust and in .NET.
+/// `force / mass` is OpenMetaverse `Vector3 / float`, which forms one reciprocal
+/// `1 / mass` and multiplies every lane by it rather than dividing lane by lane.
+/// The two agree on most inputs but differ by an ulp on some, so the port forms
+/// the reciprocal first through `vehicle_math::div_scalar`, as the operator does.
 #[must_use]
 pub fn add_force(force: [f32; 3], mass: f32, character_valid: bool) -> Option<[f32; 3]> {
     // C# guards `if (_character.IsValid && _mass > 0f)` (`JoltCharacter.cs`
@@ -599,7 +577,7 @@ pub fn add_force(force: [f32; 3], mass: f32, character_valid: bool) -> Option<[f
     if !finite3(force) || !character_valid || !(mass > 0.0) {
         None
     } else {
-        Some([force[0] / mass, force[1] / mass, force[2] / mass])
+        Some(div_scalar(force, mass))
     }
 }
 
@@ -620,9 +598,10 @@ impl ConstantForce {
     /// non-finite force is refused by the actor's guard: nothing is stored and
     /// nothing is forwarded. Otherwise the force and the flag are stored, and the
     /// backend receives the acceleration — the force turned by the orientation
-    /// when local, divided by the mass lane by lane — but only when the character
-    /// is valid and the mass is above zero. The return is that acceleration, or
-    /// `None` when nothing is forwarded.
+    /// when local, then `force / mass` (OpenMetaverse `Vector3 / float`, a
+    /// reciprocal multiply through `vehicle_math::div_scalar`) — but only when
+    /// the character is valid and the mass is above zero. The return is that
+    /// acceleration, or `None` when nothing is forwarded.
     ///
     /// A zero force ends it: the backend is still called, with a zero
     /// acceleration, which is how a cancelled force reaches `StepCharacter`.
@@ -650,7 +629,9 @@ impl ConstantForce {
         } else {
             self.force
         };
-        Some([turned[0] / mass, turned[1] / mass, turned[2] / mass])
+        // As `add_force`: `Vector3 / float` multiplies by one reciprocal, so the
+        // port does too rather than dividing lane by lane.
+        Some(div_scalar(turned, mass))
     }
 }
 

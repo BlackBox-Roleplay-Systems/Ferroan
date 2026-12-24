@@ -36,6 +36,13 @@ sealed class RecordingBackend : IPhysicsBackend
     internal readonly List<float> Buoyancies = new();
     internal readonly List<bool> Contacts = new();
     internal readonly List<Vector3> Transforms = new();
+    // The wearer's attachment force (Q174). SetCharacterConstantForce carries the
+    // acceleration PushConstantForce divided by the mass, turned by the orientation
+    // when the force is local (JoltCharacter.cs 491-497). AddCharacterImpulse
+    // carries AddForce's force over the mass (466-471). AddAngularForce is inert
+    // (472), so it reaches neither list.
+    internal readonly List<Vector3> ConstantForces = new();
+    internal readonly List<Vector3> Impulses = new();
     // Simulate's budget, step and capacity reads. Off unless the dilation
     // capture is proving that a successful Simulate returns 1.
     internal bool RecordHeartbeat;
@@ -583,7 +590,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void AddCharacterImpulse(CharacterId character, Vector3 velocityChange)
     {
-        Unexpected();
+        Impulses.Add(velocityChange);
     }
     public void SetCharacterCarry(CharacterId character, Vector3 velocity)
     {
@@ -595,7 +602,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetCharacterConstantForce(CharacterId character, Vector3 acceleration)
     {
-        Unexpected();
+        ConstantForces.Add(acceleration);
     }
     public bool TryGetCharacterState(CharacterId character, out CharacterState state)
     {
