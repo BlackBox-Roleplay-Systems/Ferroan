@@ -848,10 +848,12 @@ impl Scene {
             }
             // 1171–1173: the fudge, so the scheduled full update succeeds.
             self.objects.set_selected(root, false);
-            // 1175: `ScheduleGroupForUpdate(FullUpdatewithAnimMatOvr)` — the
-            // full update on the root and the terse ones on the children, the
-            // shape the ground detach's 902–903 gives and `SendScheduledUpdates`
-            // (3636–3700) reads.
+            // 1175: `ScheduleGroupForUpdate(FullUpdatewithAnimMatOvr)` — a full
+            // update on the root and on every child, because 1149 had set
+            // `IsAttachment` and `SceneObjectPart.ScheduleUpdate` (3471–3505)
+            // ORs `FullUpdate` into every part of an attachment's word. See
+            // [`Self::offer_attached`] for the walk and the send side reads the
+            // resulting word in `SceneObjectPart.SendScheduledUpdates` (3639).
             self.offer_attached(root);
         }
         true
@@ -947,20 +949,33 @@ impl Scene {
         }
     }
 
-    /// 1175's update schedule for a group the wearer now wears: the full update
-    /// on the root and the terse ones on the children, the shape
-    /// [`Self::offer_detached`] gives the ground detach's 902–903 and
-    /// `SendScheduledUpdates` reads.
+    /// 1175's update schedule for a group the wearer now wears: a full update
+    /// on the root **and on every child**, and not the root-full-and-children-
+    /// terse shape the ground detach's 902–903 gives. 1175 is
+    /// `ScheduleGroupForUpdate(PrimUpdateFlags.FullUpdatewithAnimMatOvr)`, which
+    /// `SceneObjectGroup.cs` 4096–4115 schedules on `RootPart` and then on every
+    /// part that is not the root, and `SceneObjectPart.ScheduleUpdate`
+    /// (3471–3505) ORs `FullUpdate` into the word of every part whose
+    /// `ParentGroup.IsAttachment` is true — which 1149 had already set when
+    /// 1175 ran. The pin's terse branch is therefore not reached on this path,
+    /// and a child of a worn group is sent in full.
+    ///
+    /// This side states the same rule once already: `crate::object_change`'s
+    /// `schedule` upgrades an attachment's terse offer to a full one. It is
+    /// private to that module and `offer_edit` takes its offers already decided,
+    /// so the upgrade is made here instead of being relied on.
     fn offer_attached(&self, root: u32) {
         let Some((root_part, parts)) = self.objects.group_parts(root) else {
             return;
         };
+        // The root first, as the pin schedules it, then every other part in the
+        // group's own order, each carrying a full update.
         let mut offers = vec![Offer::Full(root_part.local_id)];
         offers.extend(
             parts
                 .iter()
                 .filter(|part| part.local_id != root_part.local_id)
-                .map(|part| Offer::Terse(part.local_id)),
+                .map(|part| Offer::Full(part.local_id)),
         );
         self.offer_edit(&offers);
     }

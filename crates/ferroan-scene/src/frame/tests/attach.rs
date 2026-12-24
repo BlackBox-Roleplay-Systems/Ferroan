@@ -24,7 +24,7 @@
 //! `TerrainFrame::object_attach`; the door only pushes, as Q571d's drop does.
 
 use super::*;
-use crate::terse::ViewerFeed;
+use crate::terse::{ViewerFeed, ViewerUpdate};
 
 /// The module's resolved section, the two reads `Initialise` (64–76) makes.
 fn attach_config(
@@ -110,6 +110,15 @@ fn attach_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
         rez_parameter: None,
         parts: vec![root, child],
     }
+}
+
+/// The same admitted group with its child taken off, so the one-prim case below
+/// differs from the two-prim one only in the part count and not in the shape it
+/// was admitted with.
+fn single_prim_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
+    let mut group = attach_group(uuid_tail, from_item);
+    group.parts.truncate(1);
+    group
 }
 
 /// A cull setting with the viewer cache off, as the detach scene's is: the
@@ -257,6 +266,35 @@ fn kills_of(feed: &ViewerFeed) -> Vec<u32> {
         })
         .flatten()
         .collect()
+}
+
+/// The object updates one feed holds, as the local ids each names and the kind
+/// of update it is. `SendScheduledUpdates` (`SceneObjectPart.cs` 3639) sends the
+/// word a part carries, so the kind is what the viewer is sent. The terse block
+/// leads with the part's local id (`prim_block`'s first four bytes), which is
+/// what names the part it is for: two `contains` over the kinds alone would
+/// survive a schedule that offered the root terse and a child full.
+fn offers_of(feed: &ViewerFeed) -> (Vec<u32>, Vec<u32>) {
+    let mut full = Vec::new();
+    let mut terse = Vec::new();
+    while let Some(update) = feed.take_update() {
+        match update {
+            ViewerUpdate::Full { part, .. } => full.push(part.local_id),
+            ViewerUpdate::PrimTerse { block, .. } => terse.push(
+                u32::from_le_bytes(block[0..4].try_into().expect("the block's leading local id")),
+            ),
+            ViewerUpdate::Probe { local_id, .. } => {
+                panic!("the viewer cache is off, but a probe was offered for {local_id}")
+            }
+            ViewerUpdate::Kill { local_id } => {
+                panic!("a kill rides the avatar queue, not this one, but {local_id} was offered")
+            }
+            ViewerUpdate::Terse(_) => {
+                panic!("the schedule offers a part's terse block, not an avatar's")
+            }
+        }
+    }
+    (full, terse)
 }
 
 /// The count of `region.attachments` refusals reported with the `refuse`
@@ -1171,6 +1209,92 @@ fn the_wear_writes_the_appearance_record_and_arms_the_save() {
             .is_some_and(|timing| timing.save.is_some()),
         "the save queue is armed behind the changed answer"
     );
+}
+
+/// 1175's schedule, witnessed on both audiences: a group the wearer now wears is
+/// offered a **full** update on its root and on every child, and nothing terse.
+/// 1149 set `IsAttachment` before 1175 ran, and `SceneObjectPart.ScheduleUpdate`
+/// (3471–3505) ORs `FullUpdate` into the word of every part whose group is an
+/// attachment, so the pin's terse branch is not reached here and a child of a
+/// worn group is sent in full. The ground detach's 902–903 schedules the root in
+/// full and the group terse, and `frame/tests/detach.rs` witnesses that one;
+/// taking the attach's schedule for the detach's is the wrong implementation this
+/// test exists to catch, and so is reversing the two kinds.
+///
+/// The oracle records no scheduled updates for either shape to compare against,
+/// so the part each offer names is the whole of the witness. Both audiences are
+/// read because `offer_edit` walks every open viewer, and a schedule that reached
+/// only the wearer would still pass a one-feed reading.
+#[test]
+fn an_attach_offers_a_full_update_for_the_root_and_every_child() {
+    let (mut scene, feed, _save) = one_group_scene();
+    let root = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+    let (_, parts) = scene
+        .objects
+        .group_parts(root)
+        .expect("the admitted group's parts");
+    let child = parts
+        .iter()
+        .map(|part| part.local_id)
+        .find(|id| *id != root)
+        .expect("the group's child");
+    let watcher_feed = seat_viewer(&mut scene, other_agent(7));
+
+    // The seat's own offers leave first, so what is read below is the attach's.
+    feed.begin_update_pass();
+    let _ = offers_of(&feed);
+    watcher_feed.begin_update_pass();
+    let _ = offers_of(&watcher_feed);
+
+    attach_post(&mut scene, wearer(), root, 1);
+    assert!(scene.objects.is_attachment(root), "the group is worn");
+
+    for (who, audience) in [
+        ("the wearer", &feed),
+        ("the second client", &watcher_feed),
+    ] {
+        let (full, terse) = offers_of(audience);
+        assert_eq!(
+            full,
+            vec![root, child],
+            "1175 offers {who} both parts, root first as the pin schedules it"
+        );
+        assert!(
+            terse.is_empty(),
+            "{who} is offered no terse update: an attachment's child goes in full"
+        );
+    }
+}
+
+/// The same schedule on a one-prim group: the root is the whole group, so the
+/// offer is the root's alone and the child walk has nothing to carry. What it
+/// cannot witness is a duplicate root offer — the pin schedules `RootPart` and
+/// then every part that is not it (`SceneObjectGroup.cs` 4107–4114), so the
+/// filter excludes the root, and were it not, the update word would swallow the
+/// repeat: `ViewerFeed::offer_full` (`terse.rs` 1169) enqueues into a bitmask
+/// and answers false for a part already scheduled. A repeated offer is
+/// therefore not observable on the wire in either shape, and the mutation that
+/// reverses the filter reddens the two-prim test below by losing the child, not
+/// by gaining a second root.
+#[test]
+fn a_single_prim_attach_offers_its_root_alone() {
+    let tail = 0x1111_1111_2222_4333_8444_5555_5555_5557u128;
+    let (mut scene, feed, _save) = attach_scene(vec![single_prim_group(tail, worn_item())]);
+    let root = root_of_uuid(&scene, Uuid::from_u128(tail));
+    let (_, parts) = scene
+        .objects
+        .group_parts(root)
+        .expect("the admitted group's parts");
+    assert_eq!(parts.len(), 1, "the group is one prim, or this proves nothing");
+
+    feed.begin_update_pass();
+    let _ = offers_of(&feed);
+
+    attach_post(&mut scene, wearer(), root, 1);
+
+    let (full, terse) = offers_of(&feed);
+    assert_eq!(full, vec![root], "the root is the whole group");
+    assert!(terse.is_empty(), "and there is no child to offer");
 }
 
 // --- the oracle's own recording (Q571c) --------------------------------------

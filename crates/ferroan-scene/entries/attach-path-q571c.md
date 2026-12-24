@@ -119,7 +119,15 @@ mark the pass leaves, so the frame's next sync removes the bodies the group had
 instead of keeping a HUD simulated. The private-HUD kill (1156–1169) goes to
 every open viewer but the wearer, over the inclusive `HUDCenter2` to
 `HUDBottomRight` range 467–473 defines, and 1173's `IsSelected = false` and
-1175's update schedule follow it inside the `!silent` arm. 1130's
+1175's update schedule follow it inside the `!silent` arm. 1175 is
+`ScheduleGroupForUpdate(FullUpdatewithAnimMatOvr)`, which `SceneObjectGroup.cs`
+4096–4115 puts on the root and then on every part that is not it, and
+`SceneObjectPart.ScheduleUpdate` (3471–3505) ORs `FullUpdate` into the word of
+every part whose group is an attachment — which 1149 had set by then — so a worn
+group's children are offered in full and not terse. The ground detach's
+902–903 is a different schedule — the root in full and the group terse — and the
+two are witnessed separately: `frame/tests/attach.rs` reads the attach's offers
+and `frame/tests/detach.rs` the detach's. 1130's
 `DeleteFromStorage` is the scene's own storage-delete queue and 1131's parcel
 prim-count taint keeps Q649's "not fired" stance.
 
