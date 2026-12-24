@@ -47,25 +47,30 @@ impl Scene {
     // nothing a caller can see. The guards differ per family and each
     // handler's doc carries its own citations.
 
-    /// Whether the part at `local_id` holds what the pin's guards read as its
-    /// `PhysActor` (Q466a): a physics worker is running and the part's own
-    /// stored word carries the `PrimFlags.Physics` bit — the read
-    /// [`Scene::root_flag`] runs for the root's `UsesPhysics` and its
-    /// siblings run per part.
+    /// Whether the part at `local_id` holds the actor the pin's guards read
+    /// (Q466a): a physics worker is running and the region placed an actor
+    /// for that part — [`StoredScene::holds_actor`], the admission test
+    /// `physics_prims` runs, and the pin's `PhysActor != null`.
     ///
-    /// The pin's guards read the actor itself: the move pair's group methods
-    /// read the root's `RootPart.PhysActor` (`SceneObjectGroup.cs`
-    /// 3679-3680 and 3713-3714), the hover trio's LSL bodies read the calling
-    /// part's `m_host?.PhysActor` (`LSLSystemAPI.cs` 2408, 2417 and 2424) and
-    /// the hover trio's group method reads the root's too (3876-3878). A worn
-    /// attachment holds no actor in either implementation — the pin's own
-    /// comment at `SceneObjectGroup.cs` 3870-3871 reading "while worn the
-    /// prims have no actor", and the placement here ending `!attachment`
+    /// The pin's guards read the actor itself and never the part's
+    /// `PrimFlags.Physics` bit: the move pair's group methods read the root's
+    /// `RootPart.PhysActor` (`SceneObjectGroup.cs` 3679-3680 and
+    /// 3713-3714), the hover trio's LSL bodies read the calling part's
+    /// `m_host?.PhysActor` (`LSLSystemAPI.cs` 2408, 2417 and 2424) and the
+    /// hover trio's group method reads the root's too (3876-3878). The bit is
+    /// the dynamic flag, and `ApplyPhysics` makes an actor for a part that is
+    /// not phantom, or physical, or a volume detector, nulling it only in the
+    /// else (`SceneObjectPart.cs` 2350-2366) — so a plain box whose Physics
+    /// bit is clear holds one and drives, and `JoltPrim.IsPhysical` is a
+    /// further field of that actor rather than the actor (`JoltPrim.Targets.cs`
+    /// 224-245 keeps an armed request while it is false). A worn attachment
+    /// holds no actor in either implementation — the pin's own comment at
+    /// `SceneObjectGroup.cs` 3870-3871 reading "while worn the prims have no
+    /// actor", and the placement here ending `!attachment`
     /// (`stored_scene.rs`'s `actor_clamps_scale`) — so each handler refuses
-    /// the attachment before this read, and for every part that is not worn
-    /// the flag answers the actor's nullness.
+    /// the attachment before this read.
     fn holds_actor(&self, local_id: u32, physics: Option<&Physics>) -> bool {
-        physics.is_some() && self.root_flag(local_id, crate::prim_flags::PHYSICS)
+        physics.is_some() && self.objects.holds_actor(local_id)
     }
 
     /// The water flag's hover type (`LSLSystemAPI.cs` 2409-2412 and
@@ -320,9 +325,10 @@ impl Scene {
             return gone;
         }
         // The pin's two guards compose: the LSL body's caller actor (2408) and
-        // the group's root actor (3876-3878). A mixed-flag linkset — a
-        // physical root, a non-physical caller — the pin refuses at the
-        // caller's null actor, and the two flag reads answer the same.
+        // the group's root actor (3876-3878). A child the region placed no
+        // actor for — one stored with no shape type, which returns at 2342-2348
+        // before `AddToPhysics` — the pin refuses at the caller's actor while
+        // the move pair still arms the root, and the two reads answer the same.
         if !self.holds_actor(local_id, physics) || !self.holds_actor(root, physics) {
             return gone;
         }

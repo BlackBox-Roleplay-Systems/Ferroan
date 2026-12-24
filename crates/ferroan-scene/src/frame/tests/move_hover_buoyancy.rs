@@ -17,12 +17,17 @@
 //! here witnesses the handler ran the forward, refusals included, as the
 //! float-on-water and inertia records do.
 //!
-//! The mixed-flag linkset test is the one that tells the guard families
-//! apart: the move pair's group methods read the root's actor and the
-//! buoyancy body addresses the root directly, while the hover trio's LSL
-//! body reads the calling part's actor first — a physical root with a
-//! non-physical child caller arms a move and refuses a hover, exactly as
-//! the pin's two guards compose.
+//! The gate under all six handlers is the region's placement of an actor, not
+//! the part's own `PrimFlags.Physics` bit: `ApplyPhysics` gives a part an
+//! actor unless it is phantom and not physical and not a volume detector
+//! (`SceneObjectPart.cs` 2350-2366) and `ApplyPhysicsToParts` hands every part
+//! the ROOT's effective flags (`SceneObjectGroup.cs` 3163-3178), so a plain
+//! box holds one and the six calls drive it. The two linkset tests then tell
+//! the guard families apart: the move pair's group methods read the root's
+//! actor and the buoyancy body addresses the root directly, while the hover
+//! trio's LSL body reads the calling part's actor first — a child the region
+//! placed no actor for is refused a hover, and refuses nothing of the move
+//! pair.
 
 use super::*;
 
@@ -40,11 +45,18 @@ fn drive_cull() -> crate::culling::CullSettings {
 }
 
 /// One one-metre box at the region's middle, a real worker behind it and the
-/// scene synced onto that worker, as the vehicle replay's worker test builds.
-/// `physical` sets the root's `PrimFlags.Physics` bit — the bit every guard
-/// here reads as the pin's `PhysActor` nullness. Returns the worker, the
-/// scene and the root's local id.
-fn drive(physical: bool) -> (Physics, Scene, u32) {
+/// scene synced onto that worker, as the vehicle replay's worker test builds,
+/// with the root's stored flag word `flags`. Returns the worker, the scene and
+/// the root's local id.
+///
+/// The flag word is not the guard's question. `ApplyPhysics` gives a part an
+/// actor unless it is phantom and not physical and not a volume detector
+/// (`SceneObjectPart.cs` 2350-2366), so the word that leaves this box without
+/// one is `PrimFlags.Phantom` — the flag the recording's non-physical section
+/// carries (`MoveHoverBuoyancy.cs` 65-70 and 342), because that is how the
+/// harness gets a null actor. A box with neither bit holds an actor and the
+/// six calls drive it.
+fn drive_flags(flags: u32) -> (Physics, Scene, u32) {
     let config =
         ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
             .unwrap();
@@ -53,13 +65,22 @@ fn drive(physical: bool) -> (Physics, Scene, u32) {
     physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
     let owner = Uuid::from_u128(0x4660_A001);
     let mut group = box_group(0x4660_A002, owner, [128.0, 128.0, 40.0]);
-    if physical {
-        group.parts[0].flags |= 1; // PrimFlags.Physics
-    }
+    group.parts[0].flags |= flags;
     let mut scene = object_scene(vec![group], drive_cull());
     sync_prim_bodies(&physics, &mut scene, true);
     let root = scene.objects.physics_roots()[0];
     (physics, scene, root)
+}
+
+/// [`drive_flags`] with the root's `PrimFlags.Physics` bit set on `physical`
+/// and nothing set on `false` — the plain box, which holds an actor either
+/// way unless the word also carries `PrimFlags.Phantom`.
+fn drive(physical: bool) -> (Physics, Scene, u32) {
+    drive_flags(if physical {
+        crate::prim_flags::PHYSICS
+    } else {
+        0
+    })
 }
 
 /// `llMoveToTarget`'s call in the shape the bridge posts: the target vector
@@ -331,10 +352,13 @@ fn stop_move_to_target_clears_the_flag_and_rides_the_terse_update() {
 
 /// The ride runs for any root — the pin's `ScheduleTerseUpdate` at 3718 is
 /// outside the actor check — while a root without an actor forwards
-/// nothing: the clear and the stamp are the stop's whole behaviour there.
+/// nothing: the clear and the stamp are the stop's whole behaviour there. The
+/// root is the phantom one, the only word that leaves this box without an
+/// actor (`SceneObjectPart.cs` 2357-2366); a plain non-physical root holds
+/// one and forwards the disarm like any other.
 #[test]
 fn stop_move_to_target_rides_the_terse_update_without_an_actor() {
-    let (physics, mut scene, root) = drive(false);
+    let (physics, mut scene, root) = drive_flags(crate::prim_flags::PHANTOM);
     scene.objects.take_physics_dirty();
     let stop = stop_move_call(root);
     assert_eq!(
@@ -357,7 +381,9 @@ fn stop_move_to_target_rides_the_terse_update_without_an_actor() {
 /// The buoyancy split: the pin's setter stores `m_buoyancy` on every path
 /// that reaches the root (`SceneObjectPart.cs` 1756) and writes the actor
 /// only when it holds one (1753-1754). A physical root stores and forwards;
-/// a non-physical root stores and sends nothing.
+/// a plain non-physical root stores and forwards too, its actor having been
+/// made for it (2350-2366) — the bit is not the actor; and a phantom root
+/// stores and sends nothing.
 #[test]
 fn buoyancy_stores_on_every_root_and_forwards_only_an_actor() {
     {
@@ -376,6 +402,20 @@ fn buoyancy_stores_on_every_root_and_forwards_only_an_actor() {
     }
     {
         let (physics, mut scene, root) = drive(false);
+        let call = buoyancy_call(root, 0.5);
+        assert_eq!(
+            scene.scene_call(&call, None, Some(&physics)),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+        assert_eq!(scene.objects.buoyancy(root), 0.5, "the stored value");
+        assert_eq!(
+            scene.buoyancy_forwarded,
+            vec![(root, 0.5)],
+            "the plain box holds an actor, so the write runs"
+        );
+    }
+    {
+        let (physics, mut scene, root) = drive_flags(crate::prim_flags::PHANTOM);
         let call = buoyancy_call(root, 0.5);
         assert_eq!(
             scene.scene_call(&call, None, Some(&physics)),
@@ -709,14 +749,17 @@ fn ground_repel_remembers_the_repel_flag_and_stop_hover_clears_it() {
     );
 }
 
-/// A root without the `PrimFlags.Physics` bit holds no actor, and the move
-/// pair stores nothing and forwards nothing against it — the pin's
-/// `pa is not null` (3680-3681, 3713-3714) answering false — while the
-/// hover trio's LSL guard (2408, 2417, 2424) refuses the same part before
-/// its two guards even read.
+/// A root the region places no actor for holds nothing, and the move pair
+/// stores nothing and forwards nothing against it — the pin's `pa is not
+/// null` (3680-3681, 3713-3714) answering false — while the hover trio's LSL
+/// guard (2408, 2417, 2424) refuses the same part before its two guards even
+/// read. The root is the phantom one: `ApplyPhysics` nulls the actor in its
+/// else, for a part that is phantom and not physical and not a volume
+/// detector (`SceneObjectPart.cs` 2357-2366), which is the only word that
+/// does it to this box.
 #[test]
-fn the_families_refuse_a_part_without_an_actor() {
-    let (physics, mut scene, root) = drive(false);
+fn the_families_refuse_a_part_the_region_places_no_actor_for() {
+    let (physics, mut scene, root) = drive_flags(crate::prim_flags::PHANTOM);
     let arm = move_call(root, [130.0, 128.0, 40.0], 1.5);
     assert_eq!(
         scene.scene_call(&arm, None, Some(&physics)),
@@ -755,6 +798,131 @@ fn the_families_refuse_a_part_without_an_actor() {
     assert_eq!(scene.objects.hover_state(root), None, "nothing stored");
     assert!(scene.move_forwarded.is_empty(), "nothing forwarded");
     assert!(scene.hover_forwarded.is_empty(), "nothing forwarded");
+}
+
+/// A plain box — neither `PrimFlags.Physics` nor `PrimFlags.Phantom` — holds
+/// an actor, so all six calls drive it. This is the gate's own witness:
+/// `ApplyPhysics` nulls the actor only in its else, for a part that is phantom
+/// and not physical and not a volume detector (`SceneObjectPart.cs`
+/// 2350-2366), and a placed part that is not physical still takes the write
+/// (`JoltPrim.Targets.cs` 224-245 keeps an armed move or hover while
+/// `!_isPhysical`). The recording cannot tell the two apart: its non-physical
+/// section carries `PrimFlags.Phantom` (`MoveHoverBuoyancy.cs` 65-70 and 342),
+/// one of the two words that do leave a part without an actor, so the oracle
+/// passes whichever way the gate reads.
+#[test]
+fn a_plain_box_holds_an_actor_so_all_six_calls_drive_it() {
+    let (physics, mut scene, root) = drive(false);
+    let arm = move_call(root, [130.0, 128.0, 40.0], 1.5);
+    assert_eq!(
+        scene.scene_call(&arm, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(
+        scene.objects.move_state(root),
+        Some(MoveState {
+            active: true,
+            target: [130.0, 128.0, 40.0],
+            tau: 1.5,
+        }),
+        "the plain box arms its move"
+    );
+    let repel = hover_call(
+        ferroan_scripting::scene_ids::SCENE_GROUND_REPEL,
+        root,
+        4.0,
+        0,
+        1.0,
+    );
+    assert_eq!(
+        scene.scene_call(&repel, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(
+        scene.objects.hover_state(root),
+        Some(crate::stored_scene::HoverState {
+            active: true,
+            height: 4.0,
+            hover_type: 0,
+            tau: 1.0,
+            repel: true,
+        }),
+        "the plain box repels"
+    );
+    let stop_hover = stop_hover_call(root);
+    assert_eq!(
+        scene.scene_call(&stop_hover, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(
+        scene.objects.hover_state(root),
+        Some(crate::stored_scene::HoverState {
+            active: false,
+            height: 4.0,
+            hover_type: 0,
+            tau: 1.0,
+            repel: true,
+        }),
+        "the plain box stops hovering"
+    );
+    let buoyancy = buoyancy_call(root, 0.75);
+    assert_eq!(
+        scene.scene_call(&buoyancy, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(
+        scene.objects.buoyancy(root),
+        0.75,
+        "the plain box stores its buoyancy"
+    );
+    scene.objects.take_physics_dirty();
+    let stop_move = stop_move_call(root);
+    assert_eq!(
+        scene.scene_call(&stop_move, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    let state = scene
+        .objects
+        .move_state(root)
+        .expect("the arm's remember survives the stop");
+    assert!(!state.active, "the plain box stops moving");
+    assert_eq!(state.target, [130.0, 128.0, 40.0]);
+    assert_eq!(state.tau, 1.5);
+    assert_eq!(
+        scene.move_forwarded,
+        vec![
+            (
+                root,
+                MoveWrite::Arm {
+                    target: [130.0, 128.0, 40.0],
+                    tau: 1.5
+                }
+            ),
+            (root, MoveWrite::Disarm),
+        ],
+        "the arm and the disarm both reached the worker"
+    );
+    assert_eq!(
+        scene.hover_forwarded,
+        vec![
+            (
+                root,
+                HoverWrite::Set {
+                    height: 4.0,
+                    hover_type: 0,
+                    tau: 1.0,
+                    repel: true,
+                }
+            ),
+            (root, HoverWrite::Clear),
+        ],
+        "the repel's set and the stop's clear both reached the worker"
+    );
+    assert_eq!(
+        scene.buoyancy_forwarded,
+        vec![(root, 0.75)],
+        "the buoyancy write reached the worker"
+    );
 }
 
 /// The six calls' missing arguments: each answers the frame's failure with
@@ -872,15 +1040,26 @@ fn the_six_calls_answer_void_for_a_gone_part() {
     assert!(scene.buoyancy_forwarded.is_empty(), "nothing forwarded");
 }
 
-/// The guard families on one mixed-flag linkset — a physical root and a
-/// non-physical child caller. The hover trio refuses the child at the LSL
-/// caller guard (`LSLSystemAPI.cs` 2408, 2417, 2424: the calling part holds
-/// no actor), the move pair arms through the group's root read
-/// (`SceneObjectGroup.cs` 3679-3680) and the buoyancy body addresses the
-/// root directly (2403) — the three families' guards telling each other
-/// apart on the one linkset where they diverge.
-#[test]
-fn the_hover_trio_refuses_a_child_caller_the_move_pair_does_not() {
+/// The guard families on the one linkset where they diverge — a physical root
+/// and a child caller the region places no actor for. `ApplyPhysics` returns
+/// before `AddToPhysics` for a child stored with `PhysShapeType.none`
+/// (`SceneObjectPart.cs` 2342-2348), so the hover trio refuses that child at
+/// the LSL caller guard (`LSLSystemAPI.cs` 2408, 2417, 2424: the calling part
+/// holds no actor), while the move pair arms through the group's root read
+/// (`SceneObjectGroup.cs` 3679-3680) and the buoyancy body addresses the root
+/// directly (2403).
+///
+/// The child's own `PrimFlags.Physics` bit is not what makes it diverge:
+/// `ApplyPhysicsToParts` hands every part the ROOT's effective flags
+/// (`SceneObjectGroup.cs` 3163-3178 over `GetEffectiveObjectFlags`,
+/// `SceneObjectPart.cs` 2645-2651), so a plain non-physical child of a
+/// physical root holds an actor and all three families act from it — the test
+/// after this one.
+/// A two-part linkset — a physical root and one child — the child stored under
+/// `child_shape` (`PhysShapeType`: `prim` 0, `none` 1, `ExtraPhysicsData.cs`
+/// 30-36 at Pin10), on a real worker with the scene synced onto it. Returns
+/// the worker, the scene, the root's local id and the child's.
+fn linkset(child_shape: u8) -> (Physics, Scene, u32, u32) {
     let config =
         ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
             .unwrap();
@@ -901,12 +1080,13 @@ fn the_hover_trio_refuses_a_child_caller_the_move_pair_does_not() {
     child.owner_id = owner;
     child.offset = [1.0, 0.0, 0.0];
     child.link_num = 2;
+    child.physics_shape_type = child_shape;
     let mut group = crate::ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
         parts: vec![root, child],
     };
-    group.parts[0].flags |= 1; // the root physical, the child not
+    group.parts[0].flags |= crate::prim_flags::PHYSICS; // the root physical
     let mut scene = object_scene(vec![group], drive_cull());
     sync_prim_bodies(&physics, &mut scene, true);
     let root_id = scene.objects.physics_roots()[0];
@@ -914,6 +1094,15 @@ fn the_hover_trio_refuses_a_child_caller_the_move_pair_does_not() {
         .objects
         .local_id_of_uuid(child_uuid)
         .expect("the child admitted");
+    (physics, scene, root_id, child_id)
+}
+
+#[test]
+fn the_hover_trio_refuses_a_child_caller_the_move_pair_does_not() {
+    // `PhysShapeType.none`: the pin's `ApplyPhysics` returns before
+    // `AddToPhysics` for a child stored with no shape (2342-2348), so this is
+    // the child that holds no actor while its physical root does.
+    let (physics, mut scene, root_id, child_id) = linkset(1);
 
     // The hover trio: the caller guard refuses the child, so nothing stores
     // and nothing forwards — for the child or the root.
@@ -989,6 +1178,79 @@ fn the_hover_trio_refuses_a_child_caller_the_move_pair_does_not() {
         scene.buoyancy_forwarded,
         vec![(root_id, 0.8)],
         "the buoyancy's forward names the root"
+    );
+}
+
+/// A plain non-physical child of a physical root holds the actor the root's
+/// flags made, so all three families act from that caller.
+/// `ApplyPhysicsToParts` hands every part `m_rootPart.GetEffectiveObjectFlags()`
+/// (`SceneObjectGroup.cs` 3163-3178) and `ApplyPhysics` reads `isPhysical` and
+/// `isPhantom` out of the word it is given (`SceneObjectPart.cs` 2350-2351),
+/// so the child's own `PrimFlags.Physics` bit is never consulted: the hover
+/// trio's caller guard (2408, 2417, 2424) passes, and the group stores on the
+/// root as it does for a call from the root itself.
+#[test]
+fn a_nonphysical_child_of_a_physical_root_holds_the_actor_the_roots_flags_made() {
+    let (physics, mut scene, root_id, child_id) = linkset(0); // PhysShapeType.prim
+    let hover = hover_call(
+        ferroan_scripting::scene_ids::SCENE_SET_HOVER_HEIGHT,
+        child_id,
+        5.0,
+        1,
+        1.5,
+    );
+    assert_eq!(
+        scene.scene_call(&hover, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(
+        scene.objects.hover_state(root_id),
+        Some(crate::stored_scene::HoverState {
+            active: true,
+            height: 5.0,
+            hover_type: 1,
+            tau: 1.5,
+            repel: false,
+        }),
+        "the child's call hovered the root"
+    );
+    let arm = move_call(child_id, [130.0, 128.0, 40.0], 1.5);
+    assert_eq!(
+        scene.scene_call(&arm, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(
+        scene.objects.move_state(root_id),
+        Some(MoveState {
+            active: true,
+            target: [130.0, 128.0, 40.0],
+            tau: 1.5,
+        }),
+        "the child's call armed the root"
+    );
+    assert_eq!(
+        scene.hover_forwarded,
+        vec![(
+            root_id,
+            HoverWrite::Set {
+                height: 5.0,
+                hover_type: 1,
+                tau: 1.5,
+                repel: false,
+            }
+        )],
+        "the hover's forward names the root"
+    );
+    assert_eq!(
+        scene.move_forwarded,
+        vec![(
+            root_id,
+            MoveWrite::Arm {
+                target: [130.0, 128.0, 40.0],
+                tau: 1.5
+            }
+        )],
+        "the move's forward names the root"
     );
 }
 

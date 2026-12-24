@@ -9033,6 +9033,81 @@ impl StoredScene {
         Vec::new()
     }
 
+    /// Whether the region places a physics actor for the part at `local_id` —
+    /// the pin's `PhysActor != null`, which is what the six drive calls read:
+    /// the root's in `MoveToTarget` and `StopMoveToTarget`
+    /// (`SceneObjectGroup.cs` 3679-3680 and 3713-3714) and in
+    /// `SetHoverHeight` (3876-3878), and the calling part's in the hover
+    /// trio's LSL bodies (`LSLSystemAPI.cs` 2408, 2417 and 2424).
+    ///
+    /// The test is the admission one [`Self::physics_prims`] runs, not the
+    /// part's own `PrimFlags.Physics` bit. `ApplyPhysics` hands every part of
+    /// a linkset the ROOT's effective flags (`SceneObjectGroup.cs`
+    /// 3163-3178, over `GetEffectiveObjectFlags` at `SceneObjectPart.cs`
+    /// 2645-2651), and a part that is neither phantom nor physical still
+    /// receives an actor — `AddToPhysics` with `isPhysical` false
+    /// (`SceneObjectPart.cs` 2350-2366) — so a plain box whose Physics bit is
+    /// clear holds one, and the bit is the dynamic flag rather than the
+    /// actor. What does hold no actor: a child stored with no shape type
+    /// (2342-2348), a worn group's parts (`IsAttachmentCheckFull`), a phantom
+    /// part that is not physical and does not detect volume (2357-2366), and
+    /// every part of a region whose collidable prims are off.
+    pub(crate) fn holds_actor(&self, local_id: u32) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let collidable = self.collidable_prims;
+        // `IsAttachmentCheckFull`, as the placement reads it.
+        let attachment = |root: &ObjectPart| root.shape.pcode == 9 && root.shape.state != 0;
+        {
+            let runtime = self.runtime();
+            if let Some(member) = runtime.parts.get(&local_id) {
+                // A member resolves to its linkset's root and is read against
+                // that root, as [`Self::physics_prims`] walks it (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let Some(root) = runtime.parts.get(&root_id) else {
+                    return false;
+                };
+                return actor_clamps_scale(
+                    &member.part,
+                    local_id == root_id,
+                    root.part.flags,
+                    attachment(&root.part),
+                    collidable,
+                );
+            }
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return false;
+        };
+        let group = &self.groups[self.parts[index].group];
+        let (Some(root), Some(part)) = (
+            group.parts.first(),
+            group.parts.iter().find(|part| part.local_id == local_id),
+        ) else {
+            return false;
+        };
+        // The posed overlay the placement reads, when one exists.
+        let runtime = self.runtime();
+        let rooted = runtime
+            .posed
+            .get(&root.local_id)
+            .map(|posed| Arc::as_ref(&posed.part))
+            .unwrap_or(root);
+        let member = runtime
+            .posed
+            .get(&part.local_id)
+            .map(|posed| Arc::as_ref(&posed.part))
+            .unwrap_or(part);
+        actor_clamps_scale(
+            member,
+            member.local_id == rooted.local_id,
+            rooted.flags,
+            attachment(rooted),
+            collidable,
+        )
+    }
+
     /// World poses for the geometric rez ray. Hidden parts are skipped.
     /// Runtime prims pose against their linkset root; a stored part shadowed
     /// by the runtime set poses there instead. A stored part that has been

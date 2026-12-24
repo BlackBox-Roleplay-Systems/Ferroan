@@ -542,10 +542,14 @@ fn mh_part() -> ObjectPart {
 
 /// The region ini both sections run under: the startup line that builds the
 /// frame's worker (`default_jolt_config`, the stock ini `vehicle_replay.rs`'s
-/// frame runs on), which is what makes the physical section's `holds_actor`
-/// read true. The nonphys section runs the same ini — its part carries no
-/// physics bit, so the guard refuses the forward the way the pin's null actor
-/// does.
+/// frame runs on). The worker is the guard's first half; its second half is the
+/// actor the region placed, and the section's flag word answers that — the
+/// nonphys section's `Phantom` bit is the word that leaves its part without one
+/// (`SceneObjectPart.cs` 2350-2366), so the guard refuses the forward the way
+/// the pin's null actor does. A part carrying neither bit holds an actor and
+/// the six calls drive it, which is the case this recording does not carry
+/// (`MoveHoverBuoyancy.cs` 65-70 and 342 flag its non-physical section
+/// `Phantom`); the frame tests carry it instead.
 const MH_INI: &str = "[Startup]\nphysics = Jolt\n";
 
 /// A frame holding the section's part, on the stock ini, with the part flagged
