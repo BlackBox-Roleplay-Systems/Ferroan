@@ -115,10 +115,13 @@ use axum::{
     routing::any,
 };
 use ferroan_client::{
-    CapsError, CapsRegistry, CircuitExpect, CircuitServer, CircuitStop, LoginReservation,
-    ROOT_WAIT, ReturnPose, ReturnSlot,
+    CapsError, CapsRegistry, CircuitExpect, CircuitServer, CircuitStop, CrossAttachment,
+    LoginReservation, ROOT_WAIT, ReturnPose, ReturnSlot,
 };
-use ferroan_diag::{self, HTTP_POST_BODY, Kind, REGION_CHILD_ADMISSIONS, ROOT_AGENTS, ROOT_BYPASS};
+use ferroan_diag::{
+    self, HTTP_POST_BODY, Kind, REGION_CHILD_ADMISSIONS, REGION_CROSS_ATTACHMENTS, ROOT_AGENTS,
+    ROOT_BYPASS,
+};
 use ferroan_http::control_plane::ControlPlaneAccess;
 use flate2::read::GzDecoder;
 use serde_json::{Map, Value, json};
@@ -1981,6 +1984,13 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     let Some(session) = json_uuid(args.get("session_uuid")) else {
         return false;
     };
+    // `AgentData.Unpack` reads `attach_objects` (892–908) before any other
+    // field is applied. Ferroan bounds the array's own length here, before
+    // the first element is decoded and before the presence is resolved: a
+    // payload past the bound reports `region.cross-attachments` and rides on
+    // with no attachments, so the arrival completes the way an arrival with
+    // none does (docs/limits/region.cross-attachments.md).
+    let attachments = parse_cross_attachments(args.get("attach_objects"));
     let ChildGate::Child(slot) = child_gate(state, agent, session) else {
         return false;
     };
@@ -2008,6 +2018,7 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
             control_flags: json_u32_text(args.get("control_flags")),
             always_run: json_bool(args.get("always_run")),
             animations: agent_animations(args),
+            attachments,
         },
         callback,
     ) {
@@ -2027,6 +2038,62 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     } else {
         true
     }
+}
+
+/// The `attach_objects` array as the hop carries it (Q571i). `Unpack`
+/// (`ChildAgentDataUpdate.cs` 893–907) skips an element that is not a map,
+/// and Ferroan bounds the array's own length before it decodes the first:
+/// an absent key, a non-array answer and a past-the-bound array all ride on
+/// as no attachments, and the bound refuses through
+/// `region.cross-attachments` while the rest of the payload still applies.
+/// A missing or invalid `sog` refuses its element alone — the pin's
+/// `info["sog"].AsString()` on a missing key throws and takes the whole
+/// `Unpack` with it (docs/found/Q571i.md).
+fn parse_cross_attachments(value: Option<&Value>) -> Vec<CrossAttachment> {
+    let Some(Value::Array(entries)) = value else {
+        return Vec::new();
+    };
+    let bound = ferroan_scene::attachments::MAX_CROSS_ATTACHMENTS;
+    if entries.len() > bound {
+        ferroan_diag::refuse(
+            REGION_CROSS_ATTACHMENTS,
+            Kind::Hard,
+            bound as u64,
+            entries.len() as u64,
+            "/agent",
+        );
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let Some(entry) = entry.as_object() else {
+                // 898: `if (o is OSDMap info)` — a non-map element is
+                // skipped, and it counted against the bound above.
+                return None;
+            };
+            let Some(sog) = entry.get("sog").and_then(Value::as_str) else {
+                tracing::warn!(
+                    "ferroan-region: refused a crossing attachment: the payload carried no `sog`"
+                );
+                return None;
+            };
+            Some(CrossAttachment {
+                sog: sog.to_owned(),
+                extra: entry
+                    .get("extra")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                modified: json_bool(entry.get("modified")),
+                state: entry
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// `LocalSimulationConnector.UpdateAgent(AgentPosition)`

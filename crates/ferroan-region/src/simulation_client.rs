@@ -331,6 +331,11 @@ pub struct AgentData {
     /// Release callback for a hop outside the view. Packed as `cb_uri`.
     /// An in-view hop leaves this empty, so the key is omitted.
     pub callback: Option<String>,
+    /// The attachments worn at departure (`CopyAttachments` 315–345), packed
+    /// as `attach_objects` between `cb_uri` and `parent_part`
+    /// (`ChildAgentDataUpdate.Pack` 574–598). Empty packs no key, which is
+    /// how the pin's null list packs.
+    pub attach_objects: Vec<ferroan_client::CrossAttachment>,
 }
 
 /// What the caller asks `QueryAccess`.
@@ -1192,6 +1197,27 @@ fn pack_update(destination: &RegionEnd, data: &AgentData, context: &TransferCont
     }
     if let Some(callback) = &data.callback {
         entries.push(("cb_uri", Osd::Str(callback.clone())));
+    }
+    // `ChildAgentDataUpdate.Pack` 574–598: one map per worn attachment with
+    // the keys `sog`, `extra`, `modified` and `state`, the array written
+    // while the list is non-null and right before `parent_part`.
+    if !data.attach_objects.is_empty() {
+        entries.push((
+            "attach_objects",
+            Osd::Array(
+                data.attach_objects
+                    .iter()
+                    .map(|entry| {
+                        Osd::Map(vec![
+                            ("sog".into(), Osd::Str(entry.sog.clone())),
+                            ("extra".into(), Osd::Str(entry.extra.clone())),
+                            ("modified".into(), Osd::Bool(entry.modified)),
+                            ("state".into(), Osd::Str(entry.state.clone())),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ));
     }
     entries.push(("parent_part", Osd::Uuid(Uuid::nil())));
     entries.push(("sit_offset", Osd::Str(format_vec3(data.sit_offset))));
@@ -2884,6 +2910,21 @@ mod tests {
                 .get("cb_uri")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            attach_objects: body
+                .get("attach_objects")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let entry = entry.as_object()?;
+                    Some(ferroan_client::CrossAttachment {
+                        sog: text_of(entry.get("sog")),
+                        extra: text_of(entry.get("extra")),
+                        modified: osd_bool(entry.get("modified")),
+                        state: text_of(entry.get("state")),
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -3067,6 +3108,7 @@ mod tests {
             sit_offset: [0.0; 3],
             children_seeds: Vec::new(),
             callback: None,
+            attach_objects: Vec::new(),
         }
     }
 

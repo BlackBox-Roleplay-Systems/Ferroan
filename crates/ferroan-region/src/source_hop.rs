@@ -1036,6 +1036,10 @@ fn agent_update(
         sit_offset: [0.0; 3],
         children_seeds: Vec::new(),
         callback,
+        // `CopyAttachments` (315–345) packed the worn groups as
+        // `attach_objects`; the departing frame answered them on the
+        // Departure call and the hop carries them to the neighbour.
+        attach_objects: request.attachments.clone(),
     }
 }
 
@@ -1674,6 +1678,7 @@ mod tests {
                 ..Default::default()
             },
             throttle: ferroan_client::ThrottleShare::default(),
+            attachments: Vec::new(),
         };
         let data = super::agent_update(&session, &request, request.position, None);
         assert!(data.throttles.is_empty());
@@ -1706,6 +1711,7 @@ mod tests {
             client_ip: "127.0.0.1".into(),
             pose: ferroan_client::HopPose::default(),
             throttle: share,
+            attachments: Vec::new(),
         };
         let data = super::agent_update(&session, &request, request.position, None);
         assert_eq!(data.throttles, captured[0]);
