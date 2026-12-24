@@ -1,8 +1,6 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Q819: the region's restart loop, counted over twenty-one starts.
 //!
 //! The row asks for one test that counts what a stop leaves before and after
@@ -55,6 +53,22 @@
 //!   starts and stops in-process today; the rest of the stop is enumerated in
 //!   `ferroan_region::region_restart`'s module doc, and the parts that do not
 //!   hold are proposed as the split in `docs/found/Q819.md`.
+//!
+//! The whole file is Linux-only, and the reason is the census and not the
+//! frame: all three `/proc` reads above degrade to an empty or a zero answer
+//! rather than to an error — `read_dir` failing gives `unwrap_or(0)` for the
+//! threads and an empty vector for the descriptors, and `resident_kib` returns
+//! 0 — so on the other runners the four counted items would all read zero
+//! before and after and the level assertion would pass on a count that
+//! witnessed nothing. The shape is the one
+//! `crates/ferroan-scripting/tests/archive_space.rs` documents: it gates the
+//! same way and says why. The loop itself is not Linux-only —
+//! `ferroan_region::region_restart`'s three unit tests carry it on every
+//! runner, and neither `crates/ferroan-log`'s nor `crates/ferroan-diag`'s test
+//! reads `/proc`.
+
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
