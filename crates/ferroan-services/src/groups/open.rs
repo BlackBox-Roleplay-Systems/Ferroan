@@ -801,21 +801,52 @@ mod tests {
         ));
     }
 
+    /// Seeds the membership seed's East group into a copied store. The SQLite
+    /// fixture carries the pin's schema and no rows — the oracle and the live
+    /// phase seed before they read — so a test that reads a row has to seed
+    /// it. The insert is the seed's own (`fixtures/group-memberships/seed.sql`
+    /// 3-4), with the ids the service's row read requires explicit.
+    async fn seed_east_group(path: &std::path::Path) {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(false),
+            )
+            .await
+            .expect("the seed pool opens");
+        sqlx::query(
+            "INSERT INTO os_groups_groups(GroupID,Name,InsigniaID,FounderID,OwnerRoleID) \
+             VALUES ('00000000-0000-0000-0000-00000000000a','East', \
+             '00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000002', \
+             '00000000-0000-0000-0000-000000000020')",
+        )
+        .execute(&pool)
+        .await
+        .expect("the seed insert lands");
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
     /// `open_local_service` (Q747): the standalone connector's construction
     /// over the same two pools `GroupsHttp::open` takes — no section gate, no
     /// HTTP checks, no notifier — and `close` leaves no handle behind, which
-    /// Windows removal needs (docs/TESTING.md).
+    /// Windows removal needs (docs/TESTING.md). The groups fixture holds the
+    /// pin's schema and no rows, so the test seeds East and the read proves
+    /// the row comes back through the service the connector holds.
     #[tokio::test]
     async fn the_local_service_opens_the_same_two_pools() {
         let stores = sealed_stores("ferroan-groups-local-service");
+        seed_east_group(&stores.groups_db).await;
         let service = open_local_service(&config_for(&stores, None))
             .await
             .expect("the local service opens");
         let group = service
             .group_by_id(Uuid::from_u128(10))
             .await
-            .expect("the seeded group reads");
-        assert!(group.is_some(), "the fixture carries the East group");
+            .expect("the seeded group reads")
+            .expect("the seeded East group is present");
+        assert_eq!(group.group_name, "East");
         service.close().await;
         stores.dir.assert_removed();
     }
