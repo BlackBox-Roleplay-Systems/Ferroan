@@ -6,13 +6,15 @@
 //! are exercised and not only the handlers in
 //! [`crate::frame::scene_sun_moon_day`].
 //!
-//! The row's recording — the pin's angles, quaternions and day offset at three
-//! times of day, for the region and for a parcel with its own environment — is
-//! `fixtures/script-oracle/sun-moon-day.txt`, and [docs/found/Q461.md] records
-//! why it is not committed yet: the script oracle on `origin/main` does not
-//! compile until Q810 lands, so no base carries both Q803's door and a
-//! building oracle. What is pinned here is the half the recording cannot carry
-//! and the half that is this row's own decision rather than the module's:
+//! The row's recording has landed with it:
+//! `fixtures/script-oracle/sun-moon-day.txt`, the pin's own `EnvironmentModule`
+//! answers on the harness scene, digest-checked and replayed by
+//! `crates/ferroan-scene/tests/sun_moon_day_recording.rs` — which is also where
+//! the three times of day are taken, and why the fixture cannot carry them: the
+//! pin's clock has no seam, so an instant derived from the run's clock would
+//! move the file on every run. What is pinned here is the half the recording
+//! cannot carry and the half that is this row's own decision rather than the
+//! module's; [docs/found/Q461.md] records the measurements behind both:
 //!
 //! * the pin asks for the environment module **first** in all fifteen bodies
 //!   (`LSLSystemAPI.cs` 10157-10168, 19666-19756 at Pin10 7dbaf74dd6), so the
