@@ -190,25 +190,6 @@
 //!
 //! # What is not cleared, and what a restart cannot undo
 //!
-//! - **Two tasks per start are never stopped, and they accumulate.** The row
-//!   says a stop leaves "no task", and this is where that does not hold.
-//!   `WorldMap::start` (`crates/ferroan-client/src/world_map.rs` 757) spawns
-//!   `serve` and `serve_names` at 788–789, and those exit only on
-//!   `WorldMap::stop()` (796–798), whose only caller is `displaced()` (804–808)
-//!   on replacement; the worker holds its own reference to the shared state, as
-//!   the doc at 752–756 says, so dropping the map does not end it.
-//!   `CircuitInner::drop` (`crates/ferroan-client/src/circuit.rs` 5945–5956)
-//!   aborts only the UDP reader, and the two workers hold `Arc<Inner>`, so a
-//!   channel disconnect can never end them either. Each holds the grid-map and
-//!   grid-names reqwest clients and wakes on a `PASS_WAIT` timer forever
-//!   (`world_map.rs` 121, read at 1063 and 1144), so twenty restarts leave
-//!   forty. `RegionNames::start` (`crates/ferroan-client/src/names.rs` 256–264)
-//!   does not: its `serve_lookups` (346–364) returns when the channel's last
-//!   `Sender<Job>` clone drops. A `WorldMap::stop()` from the circuit teardown
-//!   is the fix, and it is proposed as the split in
-//!   [docs/found/Q819.md](../../../docs/found/Q819.md) and not taken here,
-//!   because it is region-level work and the leak test below starts no world
-//!   map, so nothing in this item's evidence would redden when it lands.
 //! - **The physics thread is detached, not joined.** `Physics::drop`
 //!   (`crates/ferroan-physics/src/thread.rs` 2245–2252) sets the stop flag,
 //!   pokes and drops the handle without joining; the joining `Physics::stop`
