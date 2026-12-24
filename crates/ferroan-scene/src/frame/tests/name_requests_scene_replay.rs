@@ -5,17 +5,26 @@
 //! two bounds on the account leg's queue.
 //!
 //! `fixtures/script-oracle/name-requests.txt` is the pin's recording of these
-//! three calls at `7dbaf74dd6` — five sections and 24 scripts — and the replay
-//! of it that compares every line is **not** written yet: the `primwide`
-//! section's three lines are in the pin's own order, because the pin raises the
-//! `dataserver` event inside the call (`LSLSystemAPI.cs` 4907's own comment
-//! says so) while Ferroan's key answer goes back first and the event rides the
-//! frame's fan-out afterwards. `docs/found/Q484b.md` records that deferral and
-//! the adjudication it waits on.
+//! three calls at `7dbaf74dd6` — five sections, 24 scripts and 30 said lines —
+//! and the foot of this file replays it: each recorded script's own source, out
+//! of `name-requests.lsl`, driven through the frame's start and read against the
+//! slice of its section the case table gives it, line for line and in order.
+//! `primwide`, the one section the tool runs with both of its scripts in the
+//! prim, is compared in the pin's own order. The pin raises the `dataserver`
+//! event inside the call (`LSLSystemAPI.cs` 4907's own comment says so); Ferroan
+//! owes the key from the call and the event rides the prim's fan-out, and the two
+//! land in the same order because the script the call parks is the asker and the
+//! listener is not.
 //!
-//! What is here instead are the legs of the other four sections that the
-//! recording's pass depends on, each one a case the recording carries and each
-//! one driven through `Request::ScriptScene` — the shape the bridge posts and
+//! A census fixes what the engine cannot drive: the recorded sources that
+//! concatenate a key onto a string are refused at the parse, which
+//! `docs/found/Q493.md` records as a gap in Ferroan's engine that needs a row of
+//! its own. The replay drives every case the census leaves, which is the whole of
+//! what this row's door answers.
+//!
+//! Above the replay are the legs of the scan the recording's pass depends on and
+//! the engine cannot be driven through, each one a case the recording carries and
+//! each one driven through `Request::ScriptScene` — the shape the bridge posts and
 //! the region start's own drive reaches — rather than through a script, because
 //! the leg under test is the frame's and not the engine's:
 //!
@@ -33,9 +42,10 @@
 //!   from the presence leg's;
 //! * TB408's separator-only name, which the pin raises on and this row refuses.
 //!
-//! The ids and the words are `tools/script-oracle/Sets/NameRequests.cs`'s own
-//! (85-110), so a regenerated recording and this file fail together rather than
-//! drift apart.
+//! The ids and the words the legs above assert are
+//! `tools/script-oracle/Sets/NameRequests.cs`'s own (85-110), so a regenerated
+//! recording and this file fail together rather than drift apart. The replay
+//! below reads its agents, its words and its lines out of the fixture instead.
 //!
 //! # The account leg's two bounds
 //!
@@ -58,7 +68,7 @@ use crate::name_requests::{
     ACCOUNT_JOBS, AccountAnswer, AccountFuture, AccountJob, AccountNames, AccountQuery,
     NAME_REQUEST_PLACES, NAME_REQUEST_WAITING,
 };
-use ferroan_scripting::{SceneArgs, SessionId};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -124,12 +134,14 @@ const NR_SLEEP_MS: u32 = 100;
 /// oracle's `name2key_default_resident` and `name2key_account` lines carry.
 struct RecordingReach {
     by_name: Vec<(String, String, Option<Uuid>)>,
+    by_key: Vec<(u128, String, String)>,
 }
 
 impl RecordingReach {
     fn new() -> Self {
         Self {
             by_name: Vec::new(),
+            by_key: Vec::new(),
         }
     }
 
@@ -140,21 +152,37 @@ impl RecordingReach {
             .push((first.to_owned(), last.to_owned(), key.map(Uuid::from_u128)));
         self
     }
+
+    /// One account `GetUserAccount(scopeID, agent)` answers, by the principal id.
+    /// The recording's `account` section carries both halves of it — the key its
+    /// `name2key_account` line answers and the words its `username_account` line
+    /// raises — and [`nr_scene_of`] reads the pair out of the fixture rather than
+    /// writing it here.
+    fn with_key(mut self, agent: u128, first: &str, last: &str) -> Self {
+        self.by_key.push((agent, first.to_owned(), last.to_owned()));
+        self
+    }
 }
 
 impl AccountNames for RecordingReach {
     /// `GetUserAccount(scopeID, agent)`, the two requests' account leg. It
-    /// answers the null account for every key: that answer rides the prim-wide
-    /// fan-out (`PhloxEngine.cs` 2137-2163) and the door this rig drives holds
-    /// the asker's prim and no script to post it to, so there is nothing for a
-    /// name to be delivered through. What the child leg's case witnesses is the
-    /// job the frame posted, and the job carries the key.
+    /// answers the null account for a key its table does not carry, which is the
+    /// pin's answer for a missing service, an account the service does not hold
+    /// and a lookup that failed (`UserAccountServicesConnector.cs` 382-398) —
+    /// and the answer the recording's `username_zero`, `username_stranger` and
+    /// `username_child` lines carry, each of which raises a key and no event.
     fn name_by_key(
         &self,
         _scope: Uuid,
-        _agent: Uuid,
+        agent: Uuid,
     ) -> AccountFuture<'_, Option<(String, String)>> {
-        Box::pin(async move { None })
+        let agent = agent.as_u128();
+        let answer = self
+            .by_key
+            .iter()
+            .find(|(key, _, _)| *key == agent)
+            .map(|(_, first, last)| (first.clone(), last.clone()));
+        Box::pin(async move { answer })
     }
 
     fn key_by_name(
@@ -194,7 +222,14 @@ fn nr_part() -> ObjectPart {
 /// `docs/limits/region.account-lookup-jobs.md` is about, and a test that took
 /// the inbox and dropped it would be watching the closed queue instead.
 fn nr_scene(reach: &Arc<RecordingReach>) -> TerrainFrame {
-    let frame = notecard_frame(notecard_config(""), vec![nr_part()]);
+    nr_scene_with(vec![nr_part()], reach)
+}
+
+/// The same frame over other prims: the `primwide` section's prim carries both
+/// of its scripts, and the drive starts them in the order the section rez's
+/// them.
+fn nr_scene_with(parts: Vec<ObjectPart>, reach: &Arc<RecordingReach>) -> TerrainFrame {
+    let frame = notecard_frame(notecard_config(""), parts);
     let names: Arc<dyn AccountNames> = {
         let concrete: Arc<RecordingReach> = Arc::clone(reach);
         concrete
@@ -205,6 +240,20 @@ fn nr_scene(reach: &Arc<RecordingReach>) -> TerrainFrame {
         .blocking_wait()
         .expect("the reach is installed");
     frame
+}
+
+/// The `primwide` section's prim: the two scripts the section rez's, each row
+/// named as its script, because the fan-out's order is the pin's UTF-16 ordinal
+/// sort over the names (`PhloxEngine.cs` 2137-2163).
+fn nr_pair_part() -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(NR_PRIM);
+    part.link_num = 1;
+    part.name = NR_PRIM_NAME.to_owned();
+    part.owner_id = Uuid::from_u128(NR_OWNER);
+    part.items.push(script_row(NR_ITEM, "primwide_listen"));
+    part.items.push(script_row(NR_ITEM + 1, "primwide_ask"));
+    part
 }
 
 /// One resident in the frame's presence map, root or child, from the pinned key
@@ -997,5 +1046,844 @@ fn a_closed_queue_answers_like_a_missing_account_and_reports_no_bound() {
         (0, 0, 0),
         "a lookup the queue did not take left the cap holding a place that no \
          answer will ever give back"
+    );
+}
+
+// ── The recording, read ──────────────────────────────────────────────────────
+
+/// The recording, the digest over it, the sources behind it and the case table
+/// the tool wrote beside it. Four `include_str!` ties: the row's pass names this
+/// recording, so a test reads it rather than a reader alone.
+const NR_TXT: &str = include_str!("../../../../../fixtures/script-oracle/name-requests.txt");
+const NR_SHA: &str = include_str!("../../../../../fixtures/script-oracle/name-requests.sha256");
+const NR_LSL: &str = include_str!("../../../../../fixtures/script-oracle/name-requests.lsl");
+const NR_CASES: &str =
+    include_str!("../../../../../fixtures/script-oracle/name-requests-cases.txt");
+
+fn nr_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// One `script <name> <sha256>` line of the head, in the recording's own order.
+fn nr_head_scripts() -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    for line in NR_TXT.lines() {
+        if let Some(rest) = line.strip_prefix("script ") {
+            let mut words = rest.split(' ');
+            let name = words.next().expect("a script line has no name");
+            let hash = words.next().expect("a script line has no hash");
+            assert!(words.next().is_none(), "a script line has extra words");
+            out.push((name, hash));
+        }
+    }
+    out
+}
+
+/// One line of `name-requests-cases.txt`: `name, kind, section, expr, expects`.
+/// The tool builds it from the same table the scripts are (`NameRequests.cs`'s
+/// `NameRequestsCasesText`), so the two cannot drift, and its `expects` column
+/// is the line count `NameCaseLines` gives the case.
+#[derive(Clone, Copy)]
+struct NrCase {
+    name: &'static str,
+    kind: &'static str,
+    section: &'static str,
+    expr: &'static str,
+    expects: &'static str,
+}
+
+fn nr_cases() -> Vec<NrCase> {
+    NR_CASES
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            assert_eq!(
+                fields.len(),
+                5,
+                "a cases line does not hold five fields: {line:?}"
+            );
+            NrCase {
+                name: fields[0],
+                kind: fields[1],
+                section: fields[2],
+                expr: fields[3],
+                expects: fields[4],
+            }
+        })
+        .collect()
+}
+
+/// Each script's source as `name-requests.lsl` carries it: the lines between
+/// its `// == <name> ==` marker and the next, rejoined with the trailing
+/// newline the engine's own source string ends with. That is the rule
+/// `notecard_lsl_sources` states for the set beside it, and the one
+/// `NameRequestsLsl`'s `Line`-then-`Append` writer produces here: all twenty-four
+/// bodies hash to their recorded lines under it and no other.
+fn nr_lsl_sources() -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut tag: Option<&'static str> = None;
+    let mut body: Vec<&'static str> = Vec::new();
+    for line in NR_LSL.lines() {
+        if let Some(name) = line
+            .strip_prefix("// == ")
+            .and_then(|rest| rest.strip_suffix(" =="))
+        {
+            if let Some(previous) = tag.replace(name) {
+                out.push((previous, body.join("\n") + "\n"));
+                body.clear();
+            }
+            continue;
+        }
+        if tag.is_some() {
+            body.push(line);
+        }
+    }
+    if let Some(name) = tag {
+        out.push((name, body.join("\n") + "\n"));
+    }
+    out
+}
+
+/// One parsed section: the prim its scripts ran in, every said line's bytes in
+/// order, and the pending-event count it left.
+struct NrSection {
+    name: &'static str,
+    prim: &'static str,
+    says: Vec<Vec<u8>>,
+    queue: usize,
+}
+
+fn nr_sections() -> Vec<NrSection> {
+    let mut out: Vec<NrSection> = Vec::new();
+    for line in NR_TXT.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("section") => {
+                let name = words.next().expect("a section line has no name");
+                assert!(words.next().is_none(), "a section line has extra words");
+                out.push(NrSection {
+                    name,
+                    prim: "",
+                    says: Vec::new(),
+                    queue: 0,
+                });
+            }
+            Some("prim") => {
+                let section = out.last_mut().expect("a prim line before any section");
+                section.prim = words.next().expect("a prim line has no key");
+                assert_eq!(words.next(), Some("at"), "a prim line has no position");
+                let numbers: Vec<&str> = words.by_ref().collect();
+                assert_eq!(
+                    numbers.len(),
+                    3,
+                    "a prim line's position is not three numbers"
+                );
+                assert!(words.next().is_none(), "a prim line has extra words");
+            }
+            Some("said") => {
+                let section = out.last_mut().expect("a said line before any section");
+                let channel: i32 = words
+                    .next()
+                    .expect("a said line has no channel")
+                    .parse()
+                    .expect("the said channel is a number");
+                assert_eq!(channel, 0, "the recording holds a say on channel {channel}");
+                let hex = words.next().expect("a said line has no hex");
+                assert!(
+                    hex.len().is_multiple_of(2),
+                    "the hex in the recording has a half byte"
+                );
+                let bytes: Vec<u8> = (0..hex.len() / 2)
+                    .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("recording hex"))
+                    .collect();
+                assert!(words.next().is_none(), "a said line has extra words");
+                section.says.push(bytes);
+            }
+            Some("queue") => {
+                let section = out.last_mut().expect("a queue line before any section");
+                section.queue = words
+                    .next()
+                    .expect("a queue line has no count")
+                    .parse()
+                    .expect("the queue count is a number");
+                assert!(words.next().is_none(), "a queue line has extra words");
+            }
+            Some("engine") | Some("pin") | Some("script") => {
+                // The head's three kinds, and each section's own engine line:
+                // checked by the tests below rather than folded into a section.
+            }
+            other => panic!("unknown line in name-requests.txt: {other:?}"),
+        }
+    }
+    out
+}
+
+#[test]
+fn the_recording_is_the_file_its_digest_names_at_the_pin() {
+    assert_eq!(
+        nr_sha256(NR_TXT.as_bytes()),
+        NR_SHA.trim(),
+        "name-requests.txt is not the file its digest records"
+    );
+    let mut lines = NR_TXT.lines();
+    let pin = lines.next().expect("the recording opens with a pin line");
+    assert_eq!(
+        pin, "pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "name-requests.txt is not the recording at Pin10"
+    );
+    assert_eq!(
+        lines.next(),
+        Some("engine InWorldz.Phlox"),
+        "the recording does not open with its engine"
+    );
+}
+
+#[test]
+fn every_recorded_script_hashes_to_its_source_in_the_lsl() {
+    let scripts = nr_head_scripts();
+    let sources = nr_lsl_sources();
+    assert_eq!(
+        scripts.len(),
+        sources.len(),
+        "the recording and name-requests.lsl disagree on how many scripts the run has"
+    );
+    assert_eq!(
+        scripts.len(),
+        nr_cases().len(),
+        "the recording, the lsl and the case table disagree on the script count"
+    );
+    for (index, (name, hash)) in scripts.iter().enumerate() {
+        let (tag, source) = &sources[index];
+        assert_eq!(
+            tag, name,
+            "the lsl's script order and the recording's diverge at {name}"
+        );
+        assert_eq!(
+            nr_sha256(source.as_bytes()),
+            *hash,
+            "script {name} hashes differently than its recorded line"
+        );
+    }
+}
+
+/// The case table's cases for one section, in the table's own order.
+fn nr_own_cases(cases: &[NrCase], section: &str) -> Vec<NrCase> {
+    cases
+        .iter()
+        .filter(|case| case.section == section)
+        .copied()
+        .collect()
+}
+
+/// The slice of one section's said lines a single case's run made, as
+/// `(start, len)`: the count `NameCaseLines` gives the case, taken in case
+/// order. The sections the tool runs one script at a time (`RunNameSection`: rez
+/// a case, pump it to `Waiting`, clear the transcript, next case) therefore have
+/// a transcript that is exactly their cases' slices concatenated, and the last
+/// slice ends the section.
+fn nr_case_slices(section: &NrSection, own: &[NrCase]) -> Vec<(usize, usize)> {
+    let mut slices = Vec::with_capacity(own.len());
+    let mut index = 0;
+    for case in own {
+        let lines = match case.expects {
+            "event" => 2,
+            "silent" => 1,
+            other => panic!("a case expects {other:?}, which is neither event nor silent"),
+        };
+        assert!(
+            index + lines <= section.says.len(),
+            "the {} section runs out of said lines at case {}: it holds {} and the table asks for more",
+            section.name,
+            case.name,
+            section.says.len()
+        );
+        slices.push((index, lines));
+        index += lines;
+    }
+    assert_eq!(
+        index,
+        section.says.len(),
+        "the {} section's cases account for {index} of its {} said lines",
+        section.name,
+        section.says.len()
+    );
+    slices
+}
+
+/// The sections the tool runs one script at a time, sliced by the case table:
+/// every said line of every section but `primwide` is named by the case that
+/// said it.
+#[test]
+fn the_case_table_slices_every_line_of_the_four_single_script_sections() {
+    let cases = nr_cases();
+    let sections = nr_sections();
+    let mut checked = 0;
+    for section in &sections {
+        if section.name == "primwide" {
+            continue;
+        }
+        let own = nr_own_cases(&cases, section.name);
+        assert!(
+            !own.is_empty(),
+            "the case table holds no case for the {} section",
+            section.name
+        );
+        for (case, (start, lines)) in own.iter().zip(nr_case_slices(section, &own)) {
+            for offset in 0..lines {
+                let text = String::from_utf8(section.says[start + offset].clone())
+                    .expect("a said line is the recording's utf-8");
+                assert!(
+                    text.starts_with(case.name),
+                    "the {} section's line {} is {text:?}, which case {} did not say",
+                    section.name,
+                    start + offset,
+                    case.name
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(
+        checked,
+        sections.len() - 1,
+        "every section but primwide is checked by the case table"
+    );
+}
+
+/// `primwide` is the one section the tool runs with both scripts in the prim
+/// before either runs (`RunNamePrimwide`), so its transcript is not the cases'
+/// lines concatenated: the asker draws the query, the listener hears the answer
+/// the prim carries, and the section is the asker's key line plus one event line
+/// per case. Both of its cases expect an event and one of the two is the
+/// `request`, which is what makes three the count the table implies.
+#[test]
+fn the_primwide_section_is_the_two_scripts_sharing_one_prim() {
+    let cases = nr_cases();
+    let sections = nr_sections();
+    let section = sections
+        .iter()
+        .find(|section| section.name == "primwide")
+        .expect("the recording holds no primwide section");
+    let own: Vec<NrCase> = cases
+        .iter()
+        .filter(|case| case.section == "primwide")
+        .copied()
+        .collect();
+    assert_eq!(
+        own.len(),
+        2,
+        "the case table holds {} primwide cases, the section runs two scripts",
+        own.len()
+    );
+    let asker = own
+        .iter()
+        .find(|case| case.kind == "request")
+        .expect("the primwide section holds no asking case");
+    assert_eq!(
+        asker.expects, "event",
+        "the asking case expects no event, so it would carry no event line"
+    );
+    let expected = 1 + own.len();
+    for case in &own {
+        assert_eq!(
+            case.expects, "event",
+            "the {} case expects no event, so the prim would hear nothing from it",
+            case.name
+        );
+        let heard = section
+            .says
+            .iter()
+            .filter(|bytes| {
+                String::from_utf8_lossy(bytes).starts_with(&format!("{} ds ", case.name))
+            })
+            .count();
+        assert_eq!(
+            heard, 1,
+            "the primwide section holds {heard} event lines from {}, not one",
+            case.name
+        );
+    }
+    let keys = section
+        .says
+        .iter()
+        .filter(|bytes| String::from_utf8_lossy(bytes).starts_with(&format!("{} key", asker.name)))
+        .count();
+    assert_eq!(
+        keys, 1,
+        "the primwide section holds {keys} key lines from {}, not one",
+        asker.name
+    );
+    assert_eq!(
+        section.says.len(),
+        expected,
+        "the primwide section said {} lines, the two shared scripts imply {expected}",
+        section.says.len()
+    );
+    // The listener's event is the pin's synchronous dispatch inside the asker's
+    // call, so it is the section's first line. Ferroan posts the event on the
+    // prim's fan-out after the key is owed, and `the_primwide_order_is_the_pins`
+    // below measures what that leaves.
+    let first = String::from_utf8_lossy(&section.says[0]).to_string();
+    assert!(
+        first.starts_with("primwide_listen ds "),
+        "the recording's first primwide line is {first:?}, which is not the listener's event"
+    );
+}
+
+/// The census: which of the recording's sources Ferroan's engine compiles and
+/// which it refuses. The refusal is not this row's to close — `docs/found/Q493.md`
+/// records that Ferroan's engine refuses `string + key` where the pin's accepts
+/// it, that closing it is a patch to the pinned SLua tree under
+/// `crates/ferroan-scripting/slua-patch/`, and that it needs a row of its own.
+/// What the census fixes is the extent: the `llName2Key` sources say their key by
+/// concatenating it onto a string, so those do not compile here and the rest do.
+/// A source that stops compiling, or one that starts, reddens this test and the
+/// record has to follow.
+#[test]
+fn the_engine_compiles_every_recorded_source_but_the_key_concatenations() {
+    let sources = nr_lsl_sources();
+    let mut compiled: Vec<&str> = Vec::new();
+    let mut refused: Vec<(&str, String)> = Vec::new();
+    for (name, source) in &sources {
+        match nr_start_alone(source) {
+            RegionScriptOutcome::Refused(text) => refused.push((name, text)),
+            _ => compiled.push(*name),
+        }
+    }
+    let concat: Vec<&str> = sources
+        .iter()
+        .filter(|(_, source)| source.contains("+ llName2Key("))
+        .map(|(name, _)| *name)
+        .collect();
+    let refused_names: Vec<&str> = refused.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        refused_names,
+        concat,
+        "the engine refused {} and compiled {} of the recording's sources",
+        refused_names.len(),
+        compiled.len()
+    );
+    for name in &concat {
+        assert!(
+            refused_names.contains(name),
+            "{name} concatenates a key onto a string and the engine compiled it, so the gap docs/found/Q493.md records is closed and this census is stale"
+        );
+    }
+    for (name, text) in &refused {
+        assert!(
+            text.contains("Parse Errors"),
+            "{name} was refused outside the parse, so it is not the string-plus-key gap: {text}"
+        );
+    }
+}
+
+/// One source through the frame's own start, in a frame of its own: the census
+/// is about what the engine compiles, and a session left held would not be.
+fn nr_start_alone(source: &str) -> RegionScriptOutcome {
+    let reach = Arc::new(RecordingReach::new());
+    let frame = nr_scene(&reach);
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(NR_ITEM),
+        part_id: Uuid::from_u128(NR_PRIM),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the start posts")
+        .blocking_wait()
+        .expect("the start answers")
+}
+
+// ── The recording, driven ────────────────────────────────────────────────────
+
+/// The region clock the drives start from, as `notecard_replay.rs`'s own `Run`
+/// starts its `T0`.
+const NR_T0: u64 = 5_000;
+
+/// How far each pump walks the region clock. The pin's pause is a pause on the
+/// engine's clock and not on the host's, so a drive that read the wallclock
+/// would report the host's speed; a drive that left the clock still would report
+/// nothing at all, because the handler the call parked never wakes. The step is
+/// the engine's and the wait beside it is the host's.
+const NR_STEP_MS: u64 = 20;
+
+/// The agent a case's own expression names, read out of the fixture's column and
+/// not written beside the assertion. `None` for the case whose expression is not
+/// a key — the parse refusal — and for the `primwide` cases, whose expression
+/// column names the section and not a call.
+fn nr_case_agent(case: &NrCase) -> Option<u128> {
+    let open = case.expr.find('"')? + 1;
+    let close = case.expr[open..].find('"')? + open;
+    Uuid::parse_str(&case.expr[open..close])
+        .ok()
+        .map(|key| key.as_u128())
+}
+
+/// The two words a case's own expression asks for, split at the first space as
+/// the frame's scan splits them. `None` for a one-part name, which 5175 answers
+/// with the resident's own last name.
+fn nr_case_words(case: &NrCase) -> Option<(String, String)> {
+    let open = case.expr.find('"')? + 1;
+    let close = case.expr[open..].find('"')? + open;
+    nr_split_words(&case.expr[open..close])
+}
+
+/// The same split, of text the recording already raised.
+fn nr_split_words(text: &str) -> Option<(String, String)> {
+    let split = text.find(' ')?;
+    Some((text[..split].to_owned(), text[split + 1..].to_owned()))
+}
+
+/// The lines one case's run made, sliced out of its section by the case table.
+fn nr_case_says(section: &NrSection, cases: &[NrCase], case: &NrCase) -> Vec<String> {
+    let own = nr_own_cases(cases, section.name);
+    let slices = nr_case_slices(section, &own);
+    let position = own
+        .iter()
+        .position(|own| own.name == case.name)
+        .unwrap_or_else(|| panic!("the case table holds no {} case", case.name));
+    let (start, lines) = slices[position];
+    section.says[start..start + lines]
+        .iter()
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .collect()
+}
+
+/// The data of the case's event line, which is the name the pin raised for it.
+fn nr_ds_data<'a>(says: &'a [String], case: &NrCase) -> Option<&'a str> {
+    let prefix = format!("{} ds ", case.name);
+    says.iter().find_map(|line| line.strip_prefix(&prefix))
+}
+
+/// One section's scene: the agent the region holds, seated with the words the
+/// recording's own lines carry, and the account the reach answers.
+///
+/// The words are read out of the fixture and not written here — the data of the
+/// `ds` line the section's asking case raised, or, for a section whose asking
+/// case raised none, the words the section's scan expression asks for — so a
+/// seat and the reach cannot drift from the recording they answer.
+struct NrScene {
+    /// The agent, its two words, and whether the region holds it as a child.
+    seat: Option<(u128, String, String, bool)>,
+    /// The accounts `GetUserAccount(scopeID, agent)` answers, by principal id.
+    keys: Vec<(u128, String, String)>,
+}
+
+/// Which sections' agents the region holds in its presence map, and whether as a
+/// child. This is `NameRequests.cs`'s seeding and the recording does not carry
+/// it: an agent the region holds and one the account answers raise the same two
+/// lines. Everything else [`nr_scene_of`] reads out of the fixture.
+fn nr_holds(section: &str) -> Option<bool> {
+    match section {
+        "region" => Some(false),
+        "child" => Some(true),
+        "nonascii" => Some(false),
+        _ => None,
+    }
+}
+
+fn nr_scene_of(section: &NrSection, cases: &[NrCase]) -> NrScene {
+    let held = nr_holds(section.name);
+    let own = nr_own_cases(cases, section.name);
+    let asking = own
+        .iter()
+        .find(|case| case.kind == "request")
+        .unwrap_or_else(|| panic!("the {} section holds no asking case", section.name));
+    let agent = nr_case_agent(asking);
+    let raised = nr_case_says(section, cases, asking);
+    let words = nr_ds_data(&raised, asking)
+        .and_then(nr_split_words)
+        .or_else(|| {
+            own.iter()
+                .find(|case| case.kind == "name2key")
+                .and_then(nr_case_words)
+        });
+    NrScene {
+        seat: match (held, agent, &words) {
+            (Some(child), Some(agent), Some((first, last))) => {
+                Some((agent, first.clone(), last.clone(), child))
+            }
+            _ => None,
+        },
+        keys: match (held, agent, &words) {
+            (None, Some(agent), Some((first, last))) => vec![(agent, first.clone(), last.clone())],
+            _ => Vec::new(),
+        },
+    }
+}
+
+/// The reach [`nr_scene_of`] gives the frame: the accounts the recording's own
+/// lines carry, and nothing else, so a key the recording does not name answers
+/// the null account.
+fn nr_reach_of(scene: &NrScene) -> Arc<RecordingReach> {
+    let mut reach = RecordingReach::new();
+    for (agent, first, last) in &scene.keys {
+        reach = reach.with_key(*agent, first, last);
+    }
+    Arc::new(reach)
+}
+
+/// Every say one or more recorded scripts made, driven through the frame's own
+/// start, in arrival order.
+///
+/// The region's account worker is another crate's
+/// (`crates/ferroan-region/src/account_drive.rs`) and this door is the frame's,
+/// so the lookup the frame posted is answered here the way the worker answers
+/// it, off the inbox the frame handed over, and the event the answer owes rides
+/// the prim's fan-out.
+fn nr_drive(
+    frame: &TerrainFrame,
+    reach: &RecordingReach,
+    sources: &[&[u8]],
+    want: usize,
+) -> Vec<String> {
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the handle answers")
+        .expect("the frame started a script thread");
+    thread
+        .set_region_clock(Some(NR_T0))
+        .expect("the clock freezes");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut inbox = frame.account_inbox();
+    let mut says: Vec<String> = Vec::new();
+    let drain = |says: &mut Vec<String>| {
+        while let Ok(note) = rx.try_recv() {
+            match note {
+                RegionNote::Says(s) => {
+                    for say in s {
+                        says.push(String::from_utf8_lossy(&say.message).into_owned());
+                    }
+                }
+                RegionNote::Ran(_) => {}
+                other => panic!("the session handed {other:?}"),
+            }
+        }
+    };
+    for (index, source) in sources.iter().enumerate() {
+        let sender = tx.clone();
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = sender.send(note);
+        });
+        let item = RegionScriptItem {
+            item_id: Uuid::from_u128(NR_ITEM + index as u128),
+            part_id: Uuid::from_u128(NR_PRIM),
+            asset_id: Uuid::nil(),
+        };
+        let outcome = frame
+            .start_region_script(item, source, true, sink, shipped_layout())
+            .expect("the start posts")
+            .blocking_wait()
+            .expect("the start answers");
+        assert!(
+            matches!(outcome, RegionScriptOutcome::Started { .. }),
+            "the recorded script did not start: {outcome:?}"
+        );
+    }
+    let deadline = Instant::now() + NR_WAIT;
+    let mut tick = 0u64;
+    let mut quiet: Option<Instant> = None;
+    loop {
+        drain(&mut says);
+        if let Some(until) = quiet
+            && Instant::now() >= until
+        {
+            // Nothing more arrives: the case's slice is the whole of what the
+            // pin's run said, and a line past it is a line the recording does
+            // not carry.
+            break;
+        }
+        if says.len() >= want && quiet.is_none() {
+            quiet = Some(Instant::now() + Duration::from_millis(300));
+        }
+        assert!(
+            quiet.is_some() || Instant::now() < deadline,
+            "the drive said {} of the {} lines the recording carries: {says:?}",
+            says.len(),
+            want
+        );
+        if let Some(inbox) = inbox.as_mut() {
+            while let Ok(job) = inbox.try_recv() {
+                let answer = match &job.query {
+                    AccountQuery::ByKey(agent) => {
+                        AccountAnswer::Name(nr_block(reach.name_by_key(job.scope, *agent)))
+                    }
+                    AccountQuery::ByName(first, last) => {
+                        AccountAnswer::Key(nr_block(reach.key_by_name(job.scope, first, last)))
+                    }
+                };
+                frame
+                    .account_resolved(job, answer)
+                    .expect("the frame takes the answer");
+            }
+        }
+        tick += 1;
+        let report = thread
+            .set_region_clock(Some(NR_T0 + tick * NR_STEP_MS))
+            .expect("the pump runs");
+        assert!(!report.capped, "the pump hit a cap");
+        std::thread::sleep(NR_TICK);
+    }
+    says
+}
+
+/// The sections the tool runs one script at a time, replayed: each case's own
+/// script — the recording's source, out of `name-requests.lsl` — driven alone
+/// through the frame's start, against the slice of the section the case table
+/// gives it, byte for byte and in order.
+///
+/// The cases whose script concatenates a key onto a string are not driven, and
+/// the census test above fixes that set: the engine refuses those sources and
+/// `docs/found/Q493.md` records that closing it is a patch to the pinned SLua
+/// tree and needs a row of its own. What is driven here is the whole of what
+/// this row's door answers — every `llRequestUsername` and
+/// `llRequestDisplayName` case the recording carries outside `primwide`.
+#[test]
+fn the_recorded_requests_say_what_the_recording_says() {
+    let cases = nr_cases();
+    let sections = nr_sections();
+    let sources = nr_lsl_sources();
+    let mut driven: Vec<&str> = Vec::new();
+    let mut blocked: Vec<&str> = Vec::new();
+    for section in &sections {
+        if section.name == "primwide" {
+            continue;
+        }
+        let own = nr_own_cases(&cases, section.name);
+        let slices = nr_case_slices(section, &own);
+        let scene = nr_scene_of(section, &cases);
+        let reach = nr_reach_of(&scene);
+        for (case, (start, lines)) in own.iter().zip(slices) {
+            let source = &sources
+                .iter()
+                .find(|(name, _)| *name == case.name)
+                .unwrap_or_else(|| panic!("the lsl holds no body for {}", case.name))
+                .1;
+            if source.contains("+ llName2Key(") {
+                blocked.push(case.name);
+                continue;
+            }
+            let frame = nr_scene(&reach);
+            if let Some((agent, first, last, child)) = &scene.seat {
+                nr_seat(&frame, *agent, first, last, *child);
+            }
+            let got = nr_drive(&frame, &reach, &[source.as_bytes()], lines);
+            let want: Vec<String> = section.says[start..start + lines]
+                .iter()
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                .collect();
+            assert_eq!(
+                got, want,
+                "the {} section's {} said something else",
+                section.name, case.name
+            );
+            driven.push(case.name);
+        }
+    }
+    assert!(
+        !driven.is_empty(),
+        "the replay drove nothing: the census refuses every recorded source"
+    );
+    for name in &driven {
+        let case = cases
+            .iter()
+            .find(|case| case.name == *name)
+            .expect("named above");
+        assert_eq!(
+            case.kind, "request",
+            "{name} is not one of the two requests this row's door answers, so the replay is comparing something else"
+        );
+    }
+    for name in &blocked {
+        let case = cases
+            .iter()
+            .find(|case| case.name == *name)
+            .expect("named above");
+        assert_eq!(
+            case.kind, "name2key",
+            "{name} is blocked by the engine's parse refusal and is not a scan case, so the census is wider than the gap docs/found/Q493.md records"
+        );
+    }
+}
+
+/// The `primwide` section: both of its scripts in the one prim, driven together
+/// in the order the section rez's them, read against the section's three lines —
+/// the whole of it, every line and no line, in the order the recording carries.
+///
+/// The order is the one the found record raised and it is the pin's. The pin
+/// raises the `dataserver` event inside the call, so the listener hears the
+/// answer before the asker says the key it drew. Ferroan owes the key from the
+/// call and the event rides the prim's fan-out, and the listener still hears
+/// first: the script the call parks for its 100 ms is the asker, and the
+/// listener is the one free to run the event it was posted.
+#[test]
+fn the_primwide_prim_says_the_lines_the_recording_carries() {
+    let cases = nr_cases();
+    let sections = nr_sections();
+    let sources = nr_lsl_sources();
+    let primwide = sections
+        .iter()
+        .find(|section| section.name == "primwide")
+        .expect("the recording holds no primwide section");
+    let region = sections
+        .iter()
+        .find(|section| section.name == "region")
+        .expect("the recording holds no region section");
+    // The section runs in the region's prim and holds the region's agent. The
+    // recording's own prim line is the witness for the prim, and the region
+    // section's asking case is the scene, because the case table's `primwide`
+    // rows name the section and not a call.
+    assert_eq!(
+        primwide.prim, region.prim,
+        "the primwide section ran in a prim the recording does not name as the region's"
+    );
+    let scene = nr_scene_of(region, &cases);
+    let reach = nr_reach_of(&scene);
+    let frame = nr_scene_with(vec![nr_pair_part()], &reach);
+    if let Some((agent, first, last, child)) = &scene.seat {
+        nr_seat(&frame, *agent, first, last, *child);
+    }
+    let body = |name: &str| {
+        sources
+            .iter()
+            .find(|(script, _)| *script == name)
+            .unwrap_or_else(|| panic!("the lsl holds no body for {name}"))
+            .1
+            .clone()
+    };
+    let listener = body("primwide_listen");
+    let asker = body("primwide_ask");
+    let got = nr_drive(
+        &frame,
+        &reach,
+        &[listener.as_bytes(), asker.as_bytes()],
+        primwide.says.len(),
+    );
+    let want: Vec<String> = primwide
+        .says
+        .iter()
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .collect();
+    let mut got_sorted = got.clone();
+    let mut want_sorted = want.clone();
+    got_sorted.sort();
+    want_sorted.sort();
+    assert_eq!(
+        got_sorted, want_sorted,
+        "the primwide prim said lines the recording does not carry, or missed ones it does"
+    );
+    assert_eq!(
+        got, want,
+        "the primwide prim said the recording's lines in another order"
     );
 }
