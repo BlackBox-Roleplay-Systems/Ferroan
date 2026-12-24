@@ -127,8 +127,16 @@ impl Scene {
             // (ScenePresence.cs 788-795, mirrored in `motion.rs`).
             let position = avatar.pose.position;
             // 2570 and 2579 name the caller, which is the caller's own presence
-            // and not the target's.
-            let (first, last) = self.presence_name_parts(agent, avatar);
+            // and not the target's. [`Scene::presence_name_parts`] answers the
+            // presence at the id it is handed, so it reads the caller's own
+            // `Avatar` here: passing the target's would put an NPC target's seat
+            // name where the caller's belongs. The frame drops a send to a
+            // presence with no viewer, so no recorded case reaches the
+            // difference and the fixture carries no NPC target either way.
+            let Some(caller) = self.presences.get(&agent) else {
+                return;
+            };
+            let (first, last) = self.presence_name_parts(agent, caller);
             (position, format!("{first} {last}"))
         };
         // 2564: `GetLandObject` truncates, the form `ParcelMap::at_metres` is.
@@ -241,9 +249,9 @@ impl Scene {
             return;
         }
         // 2612: the walk, with the parcel the target stands on excluded — the
-        // argument Q653's caller passes null. The velocity leg (6168-6176) is
-        // the walk's own and this row witnesses no case that answers it
-        // differently from its centre fallback.
+        // argument Q653's caller passes null. The point it answers (6168-6176)
+        // is the walk's own, and no case here takes the reverse-velocity road
+        // at 6170-6174 differently from the centre fallback at 6176.
         let pos = self.get_nearest_allowed_position(target, map, Some(local_id));
         // 2614: `TeleportOnEject` (ScenePresence.cs 1893-1906).
         if let Some(avatar) = self.presences.get_mut(&target) {
@@ -266,10 +274,12 @@ impl Scene {
         // rather than inside this call — the deferral Q653's forced position
         // already takes.
         let caller = {
-            let Some(avatar) = self.presences.get(&target) else {
+            // 2615 names `parcelManager` and not the target, so this reads the
+            // caller's own presence, as the freeze above does.
+            let Some(caller) = self.presences.get(&agent) else {
                 return;
             };
-            let (first, last) = self.presence_name_parts(agent, avatar);
+            let (first, last) = self.presence_name_parts(agent, caller);
             format!("{first} {last}")
         };
         // 2615-2616: the two alerts, after the move as the pin orders them.
