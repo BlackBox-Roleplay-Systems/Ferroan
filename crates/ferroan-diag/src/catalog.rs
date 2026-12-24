@@ -1686,3 +1686,31 @@ pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
 /// decoder has already produced bounds the tool's own planes and not the
 /// allocation that bitmap came from.
 pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";
+
+/// The cache root the live harness resolves for the deterministic Jolt library
+/// a `--physics jolt` run overlays (Q153b). A rule rather than a capacity: one
+/// value is measured, the root the harness resolved, and the readout reports
+/// one value that broke the rule when the resolved root is not an absolute
+/// UTF-8 path. `FERROAN_JOLT_NATIVE_CACHE`, then `CARGO_TARGET_DIR`'s parent,
+/// then `$XDG_CACHE_HOME` or `$HOME` plus `ferroan/jolt-native`; a value
+/// that is set but empty counts as unset, and one that is set and not absolute
+/// is refused rather than resolved against the run's working directory, because
+/// the recipe writes a 2.7 MB library and a build tree into it and a relative
+/// root would put them wherever the harness was started.
+pub const LIVE_JOLT_CACHE_ROOT: &str = "live.jolt-cache-root";
+
+/// The bytes the live harness reads from any one file on the Jolt native path
+/// (Q153b): the record, the two recipe files the cache key is taken over, a
+/// cache entry and the file overlaid over the published region output. 8 MiB,
+/// against a recorded library of 2,709,968 bytes, the stock package file's
+/// 2,148,976 and an unstripped build's 3,349,616, so every file the path
+/// legitimately holds is under it and a substituted or truncated one is
+/// refused before its bytes are hashed or retained.
+pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
+
+/// The bytes the live harness retains from one run of the build recipe, its
+/// stdout and stderr together (Q153b). The recipe's own output goes to a log
+/// file in the cache directory rather than into a pipe, so nothing here bounds
+/// what the build writes and only what the harness reads back to report a
+/// failure; 1 MiB is several times the 146-object compile's own output.
+pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
