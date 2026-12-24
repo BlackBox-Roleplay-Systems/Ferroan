@@ -68,9 +68,9 @@
 //! as one command text. MySQL implicitly commits any open transaction before
 //! and after a DDL statement, so the wrapper protects nothing and makes the
 //! `ALTER` atomic with nothing; sqlx cannot put DDL in a transaction at all.
-//! This module sends each `ALTER` on its own. The `BEGIN;` around
-//! [`crate::balances::withdraw_money`] and [`crate::balances::give_money`] is
-//! around DML and is real, so those two run in a sqlx transaction.
+//! This module sends each `ALTER` on its own. The pin's `BEGIN;` around the DML
+//! of [`crate::balances::withdraw_money`] and [`crate::balances::give_money`]
+//! is not built here: both send the bare `UPDATE` on the pool's autocommit.
 //!
 //! # What is not sent, and why it changes nothing
 //!

@@ -64,10 +64,10 @@
 //!
 //! # `BEGIN;` around one statement
 //!
-//! Both methods build `"BEGIN;UPDATE ...;COMMIT;"`. MySQL autocommits every
-//! statement outside an explicit transaction and implicitly commits before and
-//! after this kind of statement inside one, so the wrapper changes nothing
-//! observable, and each method here is one statement that is atomic on its own.
+//! The pin builds `"BEGIN;UPDATE ...;COMMIT;"` around each statement; the port
+//! sends the bare `UPDATE` on the pool's autocommit — `MoneyStore` passes the
+//! pool, so neither runs in a transaction. MySQL autocommits every statement
+//! outside an explicit transaction; the wrapper changes nothing observable.
 //! The executor parameter is generic over the pool or over a transaction a
 //! caller holds, so a transfer that spans a debit and a credit — which the pin
 //! does *not* make atomic, and which is the second hole in the entry above — can
