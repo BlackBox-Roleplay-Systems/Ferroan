@@ -111,7 +111,7 @@ fn luau_source() -> Vec<u8> {
         out.push_str(luau);
         out.push_str("\", function() return ");
         out.push_str(luau);
-        out.push_str("(");
+        out.push('(');
         out.push_str(&luau_arg(luau));
         out.push_str(") end)\n");
     }

@@ -1578,13 +1578,14 @@ fn a_reset_drops_the_open_set_and_the_answer_skips_its_asker() {
         }
         // After the drop, answer the held job: the open set is gone, so the
         // fan-out skips the asker and the script hears nothing more.
-        if released && !answered {
-            if let Some(job) = held.take() {
-                frame_b
-                    .account_resolved(job, AccountAnswer::Facts(None))
-                    .expect("the frame takes the answer");
-                answered = true;
-            }
+        if released
+            && !answered
+            && let Some(job) = held.take()
+        {
+            frame_b
+                .account_resolved(job, AccountAnswer::Facts(None))
+                .expect("the frame takes the answer");
+            answered = true;
         }
         if answered {
             if quiet.is_none() && !says.is_empty() {
