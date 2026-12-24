@@ -329,7 +329,7 @@ struct Legs {
     /// The command form this run is. It names the report line and the command
     /// a reader is told to run to re-record.
     form: &'static str,
-    /// The fixture file this run writes and compares.
+    /// The fixture file this run writes; both forms compare [`FIXTURE_FILE`].
     file: &'static str,
     /// Grid b's tree: its source root and its RegionServer publish directory.
     b_source: PathBuf,
