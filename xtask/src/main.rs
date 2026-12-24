@@ -482,6 +482,7 @@ mod inventory_pg;
 mod inventory_probe;
 mod inventory_replay;
 mod inventory_service;
+mod inventory_tree;
 mod jolt;
 mod jolt_library;
 mod jolt_native;
