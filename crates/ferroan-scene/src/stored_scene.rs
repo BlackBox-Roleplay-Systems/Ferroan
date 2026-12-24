@@ -9703,6 +9703,20 @@ impl StoredScene {
         Some(start)
     }
 
+    /// The `CopyAttachments` counterpart's read (Q571i): the worn group as
+    /// the sender serializes it, with the `HasGroupChanged` mark `Pack` 585
+    /// reads (`ChildAgentDataUpdate.cs`). `begin_crossing`'s guards without
+    /// its in-transit marking — a worn attachment is not walking a border,
+    /// and the transit set belongs to the group's own crossing. `None` is a
+    /// missing or hidden root or a child id, as `begin_crossing`'s is.
+    pub(crate) fn crossing_snapshot(&self, root: u32) -> Option<(crate::ObjectGroup, bool)> {
+        if root == 0 || self.hidden(root) || self.root_local(root) != Some(root) {
+            return None;
+        }
+        let group = self.snapshot_group(root)?;
+        Some((group, self.runtime().dirty.contains(&root)))
+    }
+
     /// `CrossAsyncCompleted` for a group that stays (`SceneObjectGroup.cs`
     /// 1840–1880 at Pin10): the root is put back 0.5 m inside the border and
     /// stopped, `inTransit` is cleared, and the group is attached to backup

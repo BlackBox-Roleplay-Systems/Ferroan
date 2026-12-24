@@ -351,6 +351,33 @@ impl AttachmentsModule {
 /// already reaches the count (Q571c).
 pub(crate) const MAX_AGENT_ATTACHMENTS: usize = 38;
 
+/// The decoded `attach_objects` count one crossing payload may carry
+/// (`region.cross-attachments`, Q571i). Four times [`MAX_AGENT_ATTACHMENTS`],
+/// which is the pin's own `Constants.MaxAgentAttachments`
+/// (`Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the
+/// most the pin's sender can produce, because `CopyAttachments` 320 reads
+/// `sp.GetAttachments()` and `AttachObjectInternal` 703 holds the list at 38.
+/// The headroom over 38 is for a foreign grid whose own cap differs and for a
+/// list that changed between the send and the receive.
+///
+/// The bound is on the count the receiver decodes, not on the count a presence
+/// holds: [`REGION_ATTACHMENTS`] decides what stays attached, and nothing at
+/// the pin decides what one payload costs. `AgentData.Unpack`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 893) reads the array and
+/// 897 to 907 decode one whole group per element — `scene.DeserializeObject`
+/// at 901, the extra at 902, the state at 905 — with no cap, and the owner
+/// filter at `AttachmentsModule.cs` 371 runs after all of them, so a peer's
+/// payload sets both the decode count and the temporary-object count. The
+/// check therefore reads the array's own length before the first element is
+/// decoded, which stops the decodes and the add loop together.
+///
+/// 152 entries are accepted and the 153rd is refused, the shape
+/// [`MAX_AGENT_ATTACHMENTS`] uses where 38 are held and the 39th is refused.
+/// The pin has no opinion on the operator, because nothing on that path is
+/// capped at the pin; the row decides it, and `docs/limits/region.cross-attachments.md`
+/// records the decision and its reachability.
+pub const MAX_CROSS_ATTACHMENTS: usize = 152;
+
 /// `AttachmentPoint.LastValid`, the bound 671 tests. The enum lives in the
 /// OpenMetaverse build Tranquillity ships and not in the pin's source tree, so
 /// the value is read off the pin's own bytes through

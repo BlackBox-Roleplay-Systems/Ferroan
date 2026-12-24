@@ -1215,12 +1215,36 @@ pub struct TeleportStored {
     pub flags: u32,
 }
 
+/// One worn attachment as a crossing payload carries it (Q571i): the four
+/// keys `ChildAgentDataUpdate.Pack` writes per entry of `AttachmentObjects`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 574–598 at Pin10
+/// `7dbaf74dd6`) and `Unpack` (892–908) reads back. The scene's own copy of
+/// `ferroan_client::CrossAttachment`; the region's `scene_call` bridges the
+/// two, and the pin's sender reads `GroupPosition` as the attach offset for
+/// a worn group (`AttachmentsModule.cs` 332's comment).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrossAttachment {
+    /// The group as XML v2.
+    pub sog: String,
+    /// The `<ExtraFromItemID>` wrapper; the receiver reads the item id back.
+    pub extra: String,
+    /// The pin's `HasGroupChanged` mark at the send (585): Ferroan's runtime
+    /// dirty mark for the group's root.
+    pub modified: bool,
+    /// `AttachmentObjectStates[i]` (587). Empty from a Ferroan sender — no
+    /// script state to snapshot (P4.22); the receiver drops a non-empty one.
+    pub state: String,
+}
+
 /// The returning `UpdateAgent` for a hop completion.
 #[derive(Clone, Debug)]
 pub struct HopReturn {
     pub position: [f32; 3],
     pub look_at: [f32; 3],
     pub data: ReturnData,
+    /// The attachments worn at departure, which the `Complete` arm lands
+    /// after the pose is stored (`AttachmentsModule.cs` 347–397).
+    pub attachments: Vec<CrossAttachment>,
 }
 
 /// Shipped `[Startup] FrameTime`. The scene constructor's 0.0908 applies only
@@ -2101,6 +2125,9 @@ pub struct Departure {
     pub camera_center: [f32; 3],
     pub head_rotation: [f32; 4],
     pub body_rotation: [f32; 4],
+    /// The attachments worn at departure (`CopyAttachments` 315–345), carried
+    /// out as the returning `UpdateAgent`'s `attach_objects`.
+    pub attachments: Vec<CrossAttachment>,
 }
 
 /// What GridUser's logout reads when a presence leaves: `AbsolutePosition`
@@ -9642,6 +9669,13 @@ fn answer(
             // A teleport sets CrossingFlags to 0, so this is not the
             // border-crossing child pass (ScenePresence.cs 2573–2584).
             let _ = reply.send(avatar.pose);
+            // `CopyAttachments`'s receiver half (347–397): what the departing
+            // region wore lands after the pose, through the frame's own door
+            // and before the `Arrive` that follows. The presences borrow is
+            // dead by here, so the scene takes the arm's answer whole.
+            if !hop.attachments.is_empty() {
+                scene.apply_crossed_attachments(agent, hop.attachments);
+            }
         }
         #[cfg(test)]
         Request::ControlState { agent, reply } => {
@@ -9701,7 +9735,7 @@ fn answer(
             let _ = reply.send(answer);
         }
         Request::Departure { agent, reply } => {
-            let departure = presences.get(&agent).map(|avatar| {
+            let mut departure = presences.get(&agent).map(|avatar| {
                 let view = avatar.body.view();
                 Departure {
                     always_run: view.always_run,
@@ -9710,8 +9744,15 @@ fn answer(
                     camera_center: view.camera_center,
                     head_rotation: view.head_rotation,
                     body_rotation: view.body_rotation,
+                    attachments: Vec::new(),
                 }
             });
+            // `CopyAttachments` 315–345: what the avatar wears answers beside
+            // the camera fields. The presences borrow above is dead by here,
+            // so the scene reads its own attachment list.
+            if let Some(departure) = &mut departure {
+                departure.attachments = scene.crossing_attachments(agent);
+            }
             let _ = reply.send(departure);
         }
         Request::DerezScript { id, reply } => {
@@ -40587,6 +40628,7 @@ mod tests {
                 always_run: false,
                 animations: crate::animation::AnimationTransfer::default(),
             },
+            attachments: Vec::new(),
         }
     }
 
@@ -71873,6 +71915,7 @@ mod tests {
                     always_run: false,
                     animations: crate::animation::AnimationTransfer::default(),
                 },
+                attachments: Vec::new(),
             },
         );
         assert_eq!(stored.position, [20.0, 30.0, 40.0]);
