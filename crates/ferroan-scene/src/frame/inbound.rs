@@ -44,6 +44,19 @@ pub(super) enum Inbound {
     ScriptStopped {
         local_id: u32,
     },
+    /// A permission question the granter's viewer answered (Q809, P4.12a): the
+    /// `ScriptAnswerYes` (132) the circuit decoded, carrying the task and item
+    /// ids and the `Questions` word, with the answering agent the circuit's
+    /// authenticated one and not the packet's own `AgentData`, which the pin
+    /// never reads (`LLClientView.cs` 10121-10125 at Pin10). The frame matches
+    /// the three against the question it holds for that item and writes the
+    /// grant; one post, no answer, as the pin's handler is void.
+    ScriptAnswer {
+        agent: Uuid,
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    },
     Agent {
         agent: Uuid,
         update: MotionUpdate,
@@ -911,6 +924,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 scene.objects.mark_changed(root);
             }
         }
+        Inbound::ScriptAnswer {
+            agent,
+            task_id,
+            item_id,
+            questions,
+        } => scene.script_answer(agent, task_id, item_id, questions),
         Inbound::HandshakeReply { agent, flags } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.cache_empty = flags & CACHE_EMPTY != 0;

@@ -1,1 +1,1 @@
-| [`ferroan-testkit`](../../../../crates/ferroan-testkit/README.md) | Dev-only test helpers: temp dirs that leave nothing behind on drop and a panic-catching test body for database teardown | 0 | In use by the crates whose tests write scratch space |
+| [`ferroan-testkit`](../../../../crates/ferroan-testkit/README.md) | Dev-only test helpers: temp dirs that leave nothing behind on drop, a panic-catching test body for database teardown, and log-capture subscriber installers | 0 | In use by the crates whose tests write scratch space or capture log lines |

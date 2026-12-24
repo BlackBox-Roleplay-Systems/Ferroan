@@ -360,11 +360,15 @@ pub struct InventoryItem {
     /// the granter's presence and the mask's bits from here. Runtime-only
     /// like `running`: the stores never keep them (the object XML carries the
     /// two columns and `xml_read` skips them), the pin's `PermsChange` writes
-    /// them when an answered `llRequestPermissions` grants, and Ferroan's
-    /// permissions wiring — P4.12's region half — is the row that writes
-    /// them. Until then every loaded item carries the zero granter and the
-    /// empty mask, and the gated calls answer the pin's fresh-item silence;
-    /// the scene-call replay injects a grant the way the pin's own
+    /// them when an answered `llRequestPermissions` grants, and Q809 (P4.12a)
+    /// is the row that writes them here: `StoredScene::set_item_grant`, the
+    /// one place the two words are written, called from
+    /// `crates/ferroan-scene/src/frame/scene_permissions.rs` by the implicit
+    /// grant, by `EndPermissions` and by the viewer's answer, so `llGetPermissions`,
+    /// `llGetPermissionsKey` and every gate read the same fields. A loaded item
+    /// still starts at the zero granter and the empty mask, and the gated calls
+    /// answer the pin's fresh-item silence until a script asks and its granter
+    /// answers; the scene-call replay injects a grant the way the pin's own
     /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
     pub perms_granter: Uuid,
     pub perms_mask: i32,

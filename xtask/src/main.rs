@@ -482,7 +482,9 @@ mod inventory_pg;
 mod inventory_probe;
 mod inventory_replay;
 mod inventory_service;
+mod inventory_tree;
 mod jolt;
+mod jolt_library;
 mod jolt_native;
 mod licence;
 mod limit_ids;
@@ -760,11 +762,11 @@ usage: cargo xtask check [--docs-only]
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
        cargo xtask live up [--assets ferroan]
-       cargo xtask live up grid --region ferroan [--bind <IPv4>]
+       cargo xtask live up grid --region ferroan [--bind <IPv4>] [--rust login]
        cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
-       cargo xtask live persistent-grid-check
+       cargo xtask live persistent-grid-check [--rust login]
        cargo xtask live memory [--bulk]
        cargo xtask live diag [url...]
        cargo xtask live down
@@ -2007,7 +2009,7 @@ mod tests {
             "       cargo xtask live run edit-linkset grid --physics basicphysics\n",
             "       cargo xtask live run bakes grid --region ferroan\n",
             "       cargo xtask live run bakes grid --physics basicphysics\n",
-            "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
+            "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics|jolt] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run set-appearance grid --region ferroan\n",
             "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",

@@ -441,6 +441,29 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
 pub const REGION_PARCELS: &str = "region.parcels";
+/// The permission questions one `llRequestPermissions` may leave open against
+/// a granter's viewer (Q809, P4.12a;
+/// `crates/ferroan-scene/src/frame/scene_permissions.rs`). A question is open
+/// only for a script the script thread holds, and the thread holds 64
+/// (`script.region-held`), so 64 is the count a region can legitimately reach.
+/// The pin caps nothing here: its one `m_waitingForScriptAnswer` and one
+/// `m_requestedPerms` (`LSLSystemAPI.cs` 3166-3168 at Pin10) are per script
+/// instance and die with it, and `CancelPermissionRequests` (3186-3194) ends
+/// the question on a reset, an unload and an owner change. Ferroan's registry
+/// is scene state and outlives a stopped script until that script's answer
+/// arrives, so the cap is the bound; a request that would open one more is
+/// refused under this id and the call answers the pin's silent return — no
+/// question to the granter and no `run_time_permissions` to the script.
+pub const REGION_PERMS_OPEN_QUESTIONS: &str = "region.perms-open-questions";
+/// One `ScriptQuestion`'s two text fields (Q809, P4.12a): the root part's name
+/// and the owner's name, each cut the way `Util.StringToBytes256` cuts at the
+/// pin (`Util.cs` 2880-2883 → `Utils.StringToBytes(str, 255)`), 254 bytes of
+/// text and a NUL, because the template's `Variable 1` field carries a one-byte
+/// length (`message_template.msg` 4253-4254) and a longer text cannot be
+/// written at all. The part's name is the script's own — `llSetObjectName`
+/// writes it — so the cut is a bound on external input, reported through
+/// `ferroan_scene::create_update::text_field_with`'s own truncate action.
+pub const REGION_PERMS_QUESTION_TEXT: &str = "region.perms-question-text";
 /// The per-parcel `SendLandUpdateToAvatarsOverMe` walks (`LandObject.cs`
 /// 1002-1026) one estate environment clear runs
 /// (`crates/ferroan-scene/src/frame/scene_estate_flag_write.rs`, Q716). The
@@ -1053,6 +1076,8 @@ pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
 /// Contacts one character's update may note for `FinishCharacterContacts`.
 pub const PHYSICS_AVATAR_CONTACTS: &str = "physics.avatar-contacts";
+/// Contact reports one character may queue in one step.
+pub const PHYSICS_AVATAR_CONTACT_REPORTS: &str = "physics.avatar-contact-reports";
 /// Hits the avatar strike pass keeps from its two casts.
 pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.
@@ -1685,3 +1710,31 @@ pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
 /// decoder has already produced bounds the tool's own planes and not the
 /// allocation that bitmap came from.
 pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";
+
+/// The cache root the live harness resolves for the deterministic Jolt library
+/// a `--physics jolt` run overlays (Q153b). A rule rather than a capacity: one
+/// value is measured, the root the harness resolved, and the readout reports
+/// one value that broke the rule when the resolved root is not an absolute
+/// UTF-8 path. `FERROAN_JOLT_NATIVE_CACHE`, then `CARGO_TARGET_DIR`'s parent,
+/// then `$XDG_CACHE_HOME` or `$HOME` plus `ferroan/jolt-native`; a value
+/// that is set but empty counts as unset, and one that is set and not absolute
+/// is refused rather than resolved against the run's working directory, because
+/// the recipe writes a 2.7 MB library and a build tree into it and a relative
+/// root would put them wherever the harness was started.
+pub const LIVE_JOLT_CACHE_ROOT: &str = "live.jolt-cache-root";
+
+/// The bytes the live harness reads from any one file on the Jolt native path
+/// (Q153b): the record, the two recipe files the cache key is taken over, a
+/// cache entry and the file overlaid over the published region output. 8 MiB,
+/// against a recorded library of 2,709,968 bytes, the stock package file's
+/// 2,148,976 and an unstripped build's 3,349,616, so every file the path
+/// legitimately holds is under it and a substituted or truncated one is
+/// refused before its bytes are hashed or retained.
+pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
+
+/// The bytes the live harness retains from one run of the build recipe, its
+/// stdout and stderr together (Q153b). The recipe's own output goes to a log
+/// file in the cache directory rather than into a pipe, so nothing here bounds
+/// what the build writes and only what the harness reads back to report a
+/// failure; 1 MiB is several times the 146-object compile's own output.
+pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
