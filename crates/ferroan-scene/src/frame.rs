@@ -12065,7 +12065,7 @@ fn shape_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::SceneP
 /// a `llSetBuoyancy` stores (`SceneObjectPart.cs` 1730-1758's `m_buoyancy`,
 /// which the placement reads for every member's dynamics at creation,
 /// `5076`). Such a root keeps its bodies and gives them the new value in
-/// place, as the pin's `JoltPrim.Buoyancy` (2000-2027) does: the stored
+/// place, as the pin's `JoltPrim.Buoyancy` (1784-1808) does: the stored
 /// `_buoyancy` and the gravity factor the body rewrites with a wake. A pose,
 /// a material, a shape or a part count takes the path it has, and a part
 /// whose dynamics appear or disappear is not a buoyancy change.
@@ -38778,7 +38778,7 @@ mod tests {
     /// heartbeats into the Q156 drop, the stored overlay and a description
     /// edit leave the parts differing from the placed ones in buoyancy alone,
     /// and the sync keeps the bodies and gives them the new value in place
-    /// (`JoltPrim.cs` 2000–2027). A remove and a place would put a new body
+    /// (`JoltPrim.cs` 1784–1808). A remove and a place would put a new body
     /// back at the pose the stored part still carries — the restore height,
     /// because the scene never learns the body fell — where the fixture's
     /// `restore` ray meets it (`fixtures/jolt-record/camera-fall.txt`). The
@@ -38893,7 +38893,7 @@ mod tests {
     /// its first heartbeat has never moved: the sync keeps its body — the keep
     /// is the test above's own witness, not repeated here — and the forward
     /// gives the body the new value, whose gravity factor is `(1 - buoyancy)`
-    /// of the region's gravity (`JoltPrim.cs` 2000–2027). Twelve heartbeats
+    /// of the region's gravity (`JoltPrim.cs` 1784–1820). Twelve heartbeats
     /// later the box floats at its restore height and the fixture's `restore`
     /// ray meets it. A sync that kept the body but did not forward the value
     /// would leave the gravity on, and twelve heartbeats would drop the box
@@ -39061,7 +39061,7 @@ mod tests {
     /// `buoyancy_only` is the branch a `llSetBuoyancy`'s stored overlay
     /// reaches: the parts differ from the placed ones in the dynamics'
     /// buoyancy and in nothing else, so the root keeps its bodies and gives
-    /// them the new value in place (`JoltPrim.cs` 2000–2027) instead of
+    /// them the new value in place (`JoltPrim.cs` 1784–1808) instead of
     /// losing them to a remove and a place. A pose, a material, a shape,
     /// another dynamics field, a part whose dynamics disappear and a part
     /// count each take the path they have.

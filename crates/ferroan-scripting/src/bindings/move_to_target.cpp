@@ -17,16 +17,16 @@
 // (`crates/ferroan-physics/src/target_body.rs`, proved against the pin's
 // recordings in `fixtures/jolt-record/targets.txt` on the placed-body host).
 //
-// The handler in `crates/ferroan-scene/src/frame/scene_targets.rs` runs the
-// group's rules — the tau gate, the attachment branch, the actor-presence
-// guard — stores the pin's group state on the stored scene's root and
-// forwards the request to the physics worker's `set_scene_prim_move`, which
-// commands the controller this row hosts on the region scene's own bodies:
-// the host registers the prim in the step hub, and the Update-rate walk runs
-// the pin's `StepTargets` decision while the collision slices run the spring,
-// as `_targeted` does. The forwarding record and the stored group state are
-// what the replay compares; the refusal the worker answers is logged as the
-// float-on-water and inertia hand-offs log theirs.
+// The handler in `crates/ferroan-scene/src/frame/scene_move_hover_buoyancy.rs`
+// runs the group's rules — the tau gate, the attachment branch, the
+// actor-presence guard — stores the pin's group state on the stored scene's
+// root and forwards the request to the physics worker's `set_scene_prim_move`,
+// which commands the controller this row hosts on the region scene's own
+// bodies: the host registers the prim in the step hub, and the Update-rate
+// walk runs the pin's `StepTargets` decision while the collision slices run
+// the spring, as `_targeted` does. The forwarding record and the stored group
+// state are what the replay compares; the refusal the worker answers is logged
+// as the float-on-water and inertia hand-offs log theirs.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

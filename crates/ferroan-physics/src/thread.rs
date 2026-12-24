@@ -1696,11 +1696,11 @@ impl Physics {
         })
     }
 
-    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2016 at Pin10) for one placed
+    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
     /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
     /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
     /// factor the body rewrites with a wake (`ApplyScriptGravity`,
-    /// 2021–2027). A refusal is the guard's own `physics.prim-finite` report
+    /// 2018–2024). A refusal is the guard's own `physics.prim-finite` report
     /// and note, not an error: the call arrived and the pin's setter would
     /// have ignored it too.
     ///

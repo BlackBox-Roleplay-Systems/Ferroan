@@ -1212,7 +1212,7 @@ fn a_hovering_prim_holds_the_ground_plus_its_height() {
 /// past 1.0 inverts the factor, `script_gravity_factor` being
 /// `(1 - buoyancy) * modifier`, so the same body rises. The setter writes the
 /// factor to the body and wakes it (`ApplyScriptGravity`, `JoltPrim.cs`
-/// 2021-2027) and stores the field the next walk's `step_target` reads back,
+/// 2018-2024) and stores the field the next walk's `step_target` reads back,
 /// so the change reaches the body the region placed and not a copy of it.
 #[test]
 fn a_prim_falls_under_the_default_and_rises_when_buoyancy_inverts_gravity() {

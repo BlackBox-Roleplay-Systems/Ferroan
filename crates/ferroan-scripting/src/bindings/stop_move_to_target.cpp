@@ -6,17 +6,17 @@
 // 7dbaf74dd6): a null host or group runs nothing, else
 // `ParentGroup.StopMoveToTarget()` (SceneObjectGroup.cs 3698-3720): an
 // attachment's call resets the wearer's move target, and a free group under
-// its grab lock clears `m_scriptMoveActive` — before the grabbed check and
-// the actor write, so the clear runs whatever the root holds — and writes the
+// its grab lock clears `m_scriptMoveActive` — before the grabbed check and the
+// actor write, so the clear runs whatever the root holds — and writes the
 // root's actor's `PIDActive = false` when it holds one (a held drag keeps its
-// target until the drag ends). The pin then schedules the root's terse
-// update — "send a stop information" (SceneObjectPart.cs 3442-3460: the
-// pseudo-CRC bump, the group's changed flag, and the update check when a
-// client is open), on the non-attachment path only. The handler in
-// `crates/ferroan-scene/src/frame/scene_targets.rs` runs those rules, stores
-// the clear on the stored scene's root, schedules the same terse update
-// through the stored scene's own change path, and forwards the cancel to the
-// physics worker's `set_scene_prim_move`, which cancels the request the
+// target until the drag ends). The pin then schedules the root's terse update
+// — "send a stop information" (SceneObjectPart.cs 3442-3460: the pseudo-CRC
+// bump, the group's changed flag, and the update check when a client is open),
+// on the non-attachment path only. The handler in
+// `crates/ferroan-scene/src/frame/scene_move_hover_buoyancy.rs` runs those
+// rules, stores the clear on the stored scene's root, schedules the same terse
+// update through the stored scene's own change path, and forwards the cancel
+// to the physics worker's `set_scene_prim_move`, which cancels the request the
 // region scene's controller host holds for the root.
 
 // A fragment of the shim's one translation unit, not a standalone source:

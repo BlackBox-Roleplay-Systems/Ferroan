@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: MIT
 //
 // llStopHover (Q466a, P4.G8.3a): no arguments, no answer. The pin's body is
-// `llStopHover()` (LSLSystemAPI.cs 2415-2419 at Pin10
-// 7dbaf74dd6): a null host or a part without an actor runs nothing, else
-// `m_host.StopHover()` — the part's (SceneObjectPart.cs 2778-2781) forwards
-// to the group's `SetHoverHeight(0f, PIDHoverType.Ground, 0f)`, whose zero
-// height clears the actor's `PIDHoverActive` and the group's
-// `m_scriptHoverActive` (SceneObjectGroup.cs 3886-3908), an attachment's
-// routing on to the wearer's presence (the same branch `llSetHoverHeight`
-// takes). The remembered height, type, tau and repel stay as they were — the
-// pin's D7 reading, which Ferroan's store mirrors. The handler in
-// `crates/ferroan-scene/src/frame/scene_targets.rs` runs those rules and
-// forwards the zero-height cancel to the physics worker's
+// `llStopHover()` (LSLSystemAPI.cs 2415-2419 at Pin10 7dbaf74dd6): a null host
+// or a part without an actor runs nothing, else `m_host.StopHover()` — the
+// part's (SceneObjectPart.cs 2778-2781) forwards to the group's
+// `SetHoverHeight(0f, PIDHoverType.Ground, 0f)`, whose zero height clears the
+// actor's `PIDHoverActive` and the group's `m_scriptHoverActive`
+// (SceneObjectGroup.cs 3886-3908), an attachment's routing on to the wearer's
+// presence (the same branch `llSetHoverHeight` takes). The remembered height,
+// type, tau and repel stay as they were — the pin's D7 reading, which
+// Ferroan's store mirrors. The handler in
+// `crates/ferroan-scene/src/frame/scene_move_hover_buoyancy.rs` runs those
+// rules and forwards the zero-height cancel to the physics worker's
 // `set_scene_prim_hover`, which cancels the request the region scene's
 // controller host holds for the root.
 

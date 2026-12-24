@@ -45,7 +45,7 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// welded part keeps its place in its root's compound, and the old shape's
 /// contacts go with the swap. A root whose parts changed only their
 /// buoyancy keeps the bodies and gives them the new value in place
-/// (`JoltPrim.cs` 2000–2027), as a `llSetBuoyancy`'s stored overlay
+/// (`JoltPrim.cs` 1784–1808), as a `llSetBuoyancy`'s stored overlay
 /// reaching a later edit leaves it. Any other changed root loses the bodies
 /// it had and gets the ones its parts make now.
 ///
@@ -116,7 +116,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 continue;
             }
             if buoyancy_only(&old, &prims) {
-                // `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2027) rewrites the
+                // `JoltPrim.Buoyancy` (`JoltPrim.cs` 1784–1808) rewrites the
                 // body's stored value and its gravity factor in place, with a
                 // wake: the body stays where the fall left it, as a
                 // material-only edit leaves it where it is. The changed pairs

@@ -3,23 +3,23 @@
 //
 // llSetBuoyancy (Q466a, P4.G8.3a): one float, no answer. The pin's body is
 // `llSetBuoyancy(float buoyancy)` (LSLSystemAPI.cs 2400-2404 at Pin10
-// 7dbaf74dd6): a null host, a null group or a deleted group runs nothing,
-// else `ParentGroup.RootPart.SetBuoyancy(buoyancy)` (SceneObjectPart.cs
-// 3776-3779 into the `Buoyancy` property at 1730-1758): the value lands on
-// the group root whatever prim the script runs on, an attachment's routes on
-// to the wearer's presence, a part that holds an actor writes
-// `PhysActor.Buoyancy` — the JoltPrim setter (JoltPrim.cs 2000-2016) that
-// refuses a non-finite value, takes InWorldz's 0.977-to-1 boundary as one
+// 7dbaf74dd6): a null host, a null group or a deleted group runs nothing, else
+// `ParentGroup.RootPart.SetBuoyancy(buoyancy)` (SceneObjectPart.cs 3776-3779
+// into the `Buoyancy` property at 1730-1758): the value lands on the group
+// root whatever prim the script runs on, an attachment's routes on to the
+// wearer's presence, a part that holds an actor writes `PhysActor.Buoyancy` —
+// the JoltPrim setter (JoltPrim.cs 2000-2014) that refuses a non-finite value,
+// takes InWorldz's 0.977-to-1 boundary as one
 // (`HalcyonBasicForces.LegacyBuoyancy`), skips an unchanged value, stores
 // `_buoyancy` and rewrites the body's gravity factor with a wake
-// (`ApplyScriptGravity`, 2021-2027) — and every root stores `m_buoyancy`
+// (`ApplyScriptGravity`, 2018-2024) — and every root stores `m_buoyancy`
 // beside it, actor or not, attachment routed to the wearer or not, which is
-// what a later actor creation reads (SceneObjectPart.cs 5076). The handler
-// in `crates/ferroan-scene/src/frame/scene_targets.rs` runs those rules and
-// stores the root's buoyancy on the stored scene — the field the placement's
-// `PrimDynamics` reads — and forwards the write to the physics worker's
-// `Physics::set_scene_prim_buoyancy`, the port of the pin's setter on the
-// region scene's own bodies; the move and hover springs read the stored
+// what a later actor creation reads (SceneObjectPart.cs 5076). The handler in
+// `crates/ferroan-scene/src/frame/scene_move_hover_buoyancy.rs` runs those
+// rules and stores the root's buoyancy on the stored scene — the field the
+// placement's `PrimDynamics` reads — and forwards the write to the physics
+// worker's `Physics::set_scene_prim_buoyancy`, the port of the pin's setter on
+// the region scene's own bodies; the move and hover springs read the stored
 // value's derived gravity factor at every Update.
 
 // A fragment of the shim's one translation unit, not a standalone source:

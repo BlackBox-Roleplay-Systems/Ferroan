@@ -21,15 +21,15 @@
 // JoltScene's `_targeted` set steps through the laws Ferroan ported in Q128
 // (`crates/ferroan-physics/src/target_body.rs`).
 //
-// The handler in `crates/ferroan-scene/src/frame/scene_targets.rs` runs the
-// group's rules — the actor-presence guard, the water flag, the zero-height
-// clear — stores the pin's group state on the stored scene's root and
-// forwards the request to the physics worker's `set_scene_prim_hover`, which
-// commands the controller this row hosts on the region scene's own bodies and
-// points the spring at the surface the water flag picked, the region's water
-// level for `GroundAndWater`. The attachment's branch waits on the wearer-side
-// forces (P3.26, queue Q174), which Ferroan's avatar port marks as having no
-// hover writer yet.
+// The handler in `crates/ferroan-scene/src/frame/scene_move_hover_buoyancy.rs`
+// runs the group's rules — the actor-presence guard, the water flag, the
+// zero-height clear — stores the pin's group state on the stored scene's root
+// and forwards the request to the physics worker's `set_scene_prim_hover`,
+// which commands the controller this row hosts on the region scene's own
+// bodies and points the spring at the surface the water flag picked, the
+// region's water level for `GroundAndWater`. The attachment's branch waits on
+// the wearer-side forces (P3.26, queue Q174), which Ferroan's avatar port
+// marks as having no hover writer yet.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

@@ -5641,11 +5641,11 @@ impl RegionScene {
         PrimSet::Applied
     }
 
-    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2016 at Pin10) for one placed
+    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
     /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
     /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
     /// factor the body rewrites with a wake (`ApplyScriptGravity`,
-    /// 2021–2027). A refusal is the guard's own `physics.prim-finite` report
+    /// 2018–2024). A refusal is the guard's own `physics.prim-finite` report
     /// and note, as the modifier's is.
     pub(crate) fn set_prim_buoyancy(&mut self, local: u32, value: f32) -> PrimSet {
         let Some(stored) = self.stored_actor(local) else {
@@ -5656,12 +5656,12 @@ impl RegionScene {
                 "Buoyancy refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
-            // `JoltPrim.Buoyancy`'s guard (2003): the refusal's log line is
+            // `JoltPrim.Buoyancy`'s guard (2005): the refusal's log line is
             // Ferroan's report, as the setters' are.
             report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         }
-        // InWorldz: a buoyancy from 0.977 up to 1 is taken as 1 (2008–2010).
+        // InWorldz: a buoyancy from 0.977 up to 1 is taken as 1 (2007–2009).
         let clamped = if self.settings.basic_forces == BasicForces::InWorldz {
             crate::gravity::legacy_buoyancy(value)
         } else {
@@ -5712,11 +5712,11 @@ impl RegionScene {
         ));
         if linked {
             // The root's applies to the linkset; the child's set writes
-            // nothing (`JoltPrim.cs` 2006–2007 routes, the modifier's
+            // nothing (`JoltPrim.cs` 2006 routes, the modifier's
             // note beside).
             return PrimSet::Applied;
         }
-        // `ApplyScriptGravity` (2021–2027): a non-physical part writes
+        // `ApplyScriptGravity` (2018–2024): a non-physical part writes
         // nothing.
         let Some(held) = self.prims.get(&local) else {
             return PrimSet::Applied;
@@ -47212,7 +47212,7 @@ mod tests {
 
     /// The buoyancy guard: a non-finite value reports `physics.prim-finite`
     /// on the script route and leaves the stored one
-    /// (`JoltPrim.Buoyancy` 2003), and an unplaced part is Missing — the
+    /// (`JoltPrim.Buoyancy` 2005), and an unplaced part is Missing — the
     /// guard runs after the actor lookup, so the unplaced call reports
     /// nothing. The admissible write after the refusals is the control.
     #[test]
@@ -47263,7 +47263,7 @@ mod tests {
     /// The child route: a welded child's buoyancy writes the child's entry
     /// under the root and answers Applied — the root's applies to the
     /// linkset, and the child's own set writes nothing to its body
-    /// (`JoltPrim.cs` 2006-2007, the note beside the modifier's).
+    /// (`JoltPrim.cs` 2006, the note beside the modifier's).
     #[test]
     fn a_welded_childs_buoyancy_writes_the_child_under_its_root() {
         let _hold = hold_jolt();

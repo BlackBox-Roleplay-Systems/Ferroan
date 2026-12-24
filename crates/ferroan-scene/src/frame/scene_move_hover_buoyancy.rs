@@ -82,7 +82,7 @@ impl Scene {
     /// 2350-2361 — a null host or group runs nothing (2352), else a target
     /// outside the region has X and Y clamped to `[0, size - 0.01]`
     /// (2354-2358) — Z never. The pin asks its grid (`RegionExistsAt`
-    /// 2248-2255): a position past the edge answers false where no region
+    /// 2248-2254): a position past the edge answers false where no region
     /// sits there, and the frame carries no grid client and no neighbour
     /// table, so every outside target clamps here — the divergence the
     /// region-position row already recorded for the pin's neighbouring-region

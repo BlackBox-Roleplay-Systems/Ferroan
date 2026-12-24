@@ -1,23 +1,23 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// llGroundRepel (Q466a, P4.G8.3a): a float, an integer and a float, no
-// answer. The pin's body is `llGroundRepel(float height, int water, float
-// tau)` (LSLSystemAPI.cs 2420-2429 at Pin10 7dbaf74dd6): a null host or a
-// part without an actor runs nothing, else the water flag picks the hover
-// type exactly as `llSetHoverHeight`'s does and
-// `m_host.SetHoverHeight(height, hoverType, tau, repel: true)` runs —
-// Halcyon's `PIDHoverFlag.Ground|Repel` (the hover members plus the repel
-// flag, PhysicsActor.cs 559-563), which tells an engine the object is only
-// pushed up. Under SecondLife behaviour the spring does not tell the two
-// apart and the repel acts as the hover does; under InWorldz — the default —
-// it only pushes (JoltPrim.Targets.cs 27-31, the comment the port in
-// `crates/ferroan-physics/src/target_body.rs` follows). The handler in
-// `crates/ferroan-scene/src/frame/scene_targets.rs` runs those rules, stores
-// the pin's group state with the repel flag set, and forwards the request to
-// the physics worker's `set_scene_prim_hover`, the seam the region scene's
-// controller host takes, as `llMoveToTarget`'s comment records for the
-// request itself and its hosting.
+// llGroundRepel (Q466a, P4.G8.3a): a float, an integer and a float, no answer.
+// The pin's body is `llGroundRepel(float height, int water, float tau)`
+// (LSLSystemAPI.cs 2420-2429 at Pin10 7dbaf74dd6): a null host or a part
+// without an actor runs nothing, else the water flag picks the hover type
+// exactly as `llSetHoverHeight`'s does and `m_host.SetHoverHeight(height,
+// hoverType, tau, repel: true)` runs — Halcyon's `PIDHoverFlag.Ground|Repel`
+// (the hover members plus the repel flag, PhysicsActor.cs 559-563), which
+// tells an engine the object is only pushed up. Under SecondLife behaviour the
+// spring does not tell the two apart and the repel acts as the hover does;
+// under InWorldz — the default — it only pushes (JoltPrim.Targets.cs 27-31,
+// the comment the port in `crates/ferroan-physics/src/target_body.rs`
+// follows). The handler in
+// `crates/ferroan-scene/src/frame/scene_move_hover_buoyancy.rs` runs those
+// rules, stores the pin's group state with the repel flag set, and forwards
+// the request to the physics worker's `set_scene_prim_hover`, the seam the
+// region scene's controller host takes, as `llMoveToTarget`'s comment records
+// for the request itself and its hosting.
 
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
