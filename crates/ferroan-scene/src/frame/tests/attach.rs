@@ -299,6 +299,52 @@ fn offers_of(feed: &ViewerFeed) -> (Vec<u32>, Vec<u32>) {
     (full, terse)
 }
 
+/// The wire fields of one scheduled full update, as the viewer is sent them:
+/// the parent word, the state byte, the `NameValue` and the position
+/// `CreatePrimUpdateBlock` writes (`LLClientView.cs` 7677–7731). The local id
+/// leads, read the way `offers_of` reads it.
+struct WireBlock {
+    parent_id: u32,
+    state: u8,
+    name_value: Vec<u8>,
+    position: [f32; 3],
+}
+
+/// Every full update one feed holds, in queue order, with the block its part
+/// leaves as. The viewer cache is off in this scene, so an offer is a full
+/// update and nothing else.
+fn wire_blocks_of(feed: &ViewerFeed, agent: Uuid) -> Vec<(u32, WireBlock)> {
+    let mut out = Vec::new();
+    while let Some(update) = feed.take_update() {
+        let ViewerUpdate::Full { part, update, .. } = update else {
+            panic!("the viewer cache is off, so a terse or probe offer arrived");
+        };
+        let Ok(update) = &*update else {
+            panic!("the full block for {} was refused", part.local_id);
+        };
+        let block = update.block_for(agent);
+        out.push((
+            part.local_id,
+            WireBlock {
+                parent_id: block.parent_id,
+                state: block.state,
+                name_value: block.name_value,
+                position: first_vector(&block.object_data),
+            },
+        ));
+    }
+    out
+}
+
+/// The leading vector of a block's `ObjectData`, `zc.AddVector3`.
+fn first_vector(object_data: &[u8]) -> [f32; 3] {
+    let mut out = [0f32; 3];
+    for (slot, bytes) in out.iter_mut().zip(object_data.as_chunks::<4>().0) {
+        *slot = f32::from_le_bytes(*bytes);
+    }
+    out
+}
+
 /// The count of `region.attachments` refusals reported with the `refuse`
 /// action, which is the bound's readout.
 fn attachment_hits() -> u64 {
@@ -1298,6 +1344,132 @@ fn a_single_prim_attach_offers_its_root_alone() {
     let (full, terse) = offers_of(&feed);
     assert_eq!(full, vec![root], "the root is the whole group");
     assert!(terse.is_empty(), "and there is no child to offer");
+}
+
+/// The default group seated at the point it already carries, at a position the
+/// wear can write. 637–640 zeroes the offset when the asked point differs from
+/// the stored one, so a group worn at a point it has never worn is worn at the
+/// origin, and a position leg on it witnesses nothing. `Shape.State` is the
+/// group's stored point (`SceneObjectGroup.cs` 450–457) and the group position
+/// is what 628 reads as `group.AbsolutePosition`.
+fn seated_group() -> crate::ObjectGroup {
+    let mut group = attach_group(ATTACH_TEST_TAIL, worn_item());
+    group.parts[0].shape.state = 1;
+    group.parts[0].group_position = [128.0, 128.0, 26.0];
+    group
+}
+
+/// The default group's two local ids and its two live parts, resolved through
+/// the scene rather than assumed, as `an_attach_offers_a_full_update_for_the_root_and_every_child`
+/// resolves them.
+fn worn_pair(scene: &Scene) -> (u32, u32, Arc<crate::ObjectPart>, Arc<crate::ObjectPart>) {
+    let root = root_of_uuid(scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+    let (_, parts) = scene
+        .objects
+        .group_parts(root)
+        .expect("the admitted group's parts");
+    let child = parts
+        .iter()
+        .map(|part| part.local_id)
+        .find(|id| *id != root)
+        .expect("the group's child");
+    (root, child, root_part(scene, root), root_part(scene, child))
+}
+
+/// The scheduled full update a worn group leaves with. The root's parent word
+/// is the wearer's local id, its state byte is Chest's point nibble-swapped and
+/// it carries the `AttachItemID` name-value naming the group's item id; the
+/// child takes the same state byte, the root's local id as its parent and no
+/// name-value (`LLClientView.cs` 7682–7687, 7690–7691, 7715, 7731).
+///
+/// `attach_root_writes` writes the wear offset to `AttachedPos` and
+/// `GroupPosition` together, as `AttachmentsModule.cs` 1147–1148 does, so the
+/// root's position below witnesses the root arm of `RelativePosition` against
+/// the member arm and not the two root fields' difference. The unit leg in
+/// `prim_update` carries that difference, in the state `UpdateGroupPosition`
+/// leaves (`SceneObjectGroup.cs` 5861–5863).
+#[test]
+fn a_worn_root_leaves_its_block_with_the_wearer_as_its_parent() {
+    let (mut scene, feed, _save) = attach_scene(vec![seated_group()]);
+    let (root, child, _, _) = worn_pair(&scene);
+    // The seat's own offers leave first, so what is read below is the wear's.
+    feed.begin_update_pass();
+    let _ = offers_of(&feed);
+
+    attach_post(&mut scene, wearer(), root, 1);
+
+    let (_, _, worn_root, worn_child) = worn_pair(&scene);
+    let blocks = wire_blocks_of(&feed, wearer());
+    assert_eq!(blocks.len(), 2, "root first, as the pin schedules it");
+    assert_eq!(blocks[0].0, root);
+    assert_eq!(blocks[1].0, child);
+    let wearer_local = scene.viewers[&wearer()].local_id;
+    assert_eq!(
+        blocks[0].1.parent_id, wearer_local,
+        "1144 gives the root the wearer's local id, and 7731 sends that word"
+    );
+    assert_eq!(blocks[0].1.state, 0x10, "Chest is point 1, nibble-swapped");
+    assert_eq!(
+        blocks[0].1.name_value,
+        format!("AttachItemID STRING RW SV {}\0", worn_item()).as_bytes(),
+        "7682–7687 names FromItemID on a worn root"
+    );
+    assert_eq!(blocks[0].1.position, worn_root.attached_pos);
+    assert_ne!(
+        blocks[0].1.position, worn_child.offset,
+        "the two arms of RelativePosition answer differently for this group, \
+         or the position leg witnesses nothing"
+    );
+    assert_eq!(blocks[1].1.parent_id, root, "a child sends the root's id");
+    assert_eq!(
+        blocks[1].1.state, 0x10,
+        "7690–7691 swaps the point for every part of the group"
+    );
+    assert!(
+        blocks[1].1.name_value.is_empty(),
+        "7682 names the root alone, and a null name-value writes two zero bytes"
+    );
+    assert_eq!(blocks[1].1.position, worn_child.offset);
+}
+
+/// The terse block a worn root sends when one is scheduled: byte 4 is the point
+/// nibble-swapped and the position is `AttachedPos` (`LLClientView.cs`
+/// 7169–7186, `SceneObjectPart.cs` 973–980). The root's `ParentID` is the
+/// wearer's local id by then, so a block whose position followed that word —
+/// sending the link offset for any part whose parent is not zero — left the
+/// viewer with this prim at the group's own origin while the root was worn.
+#[test]
+fn a_worn_root_terse_block_sits_at_its_attached_pos() {
+    let (mut scene, feed, _save) = attach_scene(vec![seated_group()]);
+    let (root, _, _, _) = worn_pair(&scene);
+    feed.begin_update_pass();
+    let _ = offers_of(&feed);
+
+    attach_post(&mut scene, wearer(), root, 1);
+    // The wear's full offers leave first, so the queue is empty and the terse
+    // offer below is the only thing in it.
+    let _ = offers_of(&feed);
+    let worn_root = root_part(&scene, root);
+    assert_ne!(
+        worn_root.offset, worn_root.attached_pos,
+        "the two positions differ, or a block that sent the offset passes"
+    );
+    assert_eq!(
+        worn_root.parent_id,
+        scene.viewers[&wearer()].local_id,
+        "the parent word this leg turns on is the wearer's"
+    );
+
+    feed.offer_terse(1, root);
+    let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
+        panic!("the worn root's terse block");
+    };
+    assert_eq!(block[4], 0x10, "byte 4 is still the point");
+    assert_eq!(
+        first_vector(&block[6..18]),
+        worn_root.attached_pos,
+        "a worn root writes AttachedPos, not its link offset"
+    );
 }
 
 // --- the oracle's own recording (Q571c) --------------------------------------

@@ -31400,7 +31400,7 @@ impl Scene {
                             &linkset,
                             root,
                             scheduled.steps,
-                            self.objects.is_attachment(root),
+                            self.objects.attachment(root),
                         )
                     })
                     .map_err(|err| crate::stored_scene::copy_update_error(&err));
@@ -31645,7 +31645,7 @@ impl Scene {
                 linkset,
                 root,
                 scheduled.steps,
-                self.objects.is_attachment(root),
+                self.objects.attachment(root),
             ),
             Err(err) => Err(crate::stored_scene::copy_update_error(err)),
         };

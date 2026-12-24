@@ -559,13 +559,18 @@ mod tests {
             let mut child = part.clone();
             child.uuid = Uuid::from_u128(4);
             child.flags = input.flags;
+            // The recorded case carries `IsAttachment` alone, and this leg
+            // compares only the flag word, which reads `is_some()`. The point
+            // and the item id are the part's own state byte and the nil id: the
+            // pin's `AttachmentPoint` getter reads `m_rootPart.Shape.State`
+            // (`SceneObjectGroup.cs` 448–451), and no recorded case wears a
+            // group at a point this fixture names (Q571c).
+            let attachment = input.attachment.then(|| crate::prim_update::Attachment {
+                point: child.shape.state,
+                from_item: Uuid::nil(),
+            });
             let update = crate::prim_update::StoredPrimUpdate::from_store(
-                &child,
-                &linkset,
-                2,
-                1,
-                false,
-                input.attachment,
+                &child, &linkset, 2, 1, false, attachment,
             )
             .unwrap();
             assert_eq!(
