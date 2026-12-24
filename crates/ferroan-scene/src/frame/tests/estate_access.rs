@@ -143,7 +143,7 @@ struct AccessRun {
 
 /// The flush's allow-and-ban pair (845, 877–884) built off the live model the
 /// branches left. The frame builds it once after every branch has run
-/// (9560–9577) because the second branch changes the lists the pair reads, and
+/// (9667–9684) because the second branch changes the lists the pair reads, and
 /// a single-branch run needs the same builder — so it is its own function
 /// rather than a body of either composition below.
 fn flush_pair(
@@ -175,7 +175,7 @@ fn run_access(scene: &mut Scene, agent: Uuid, delta: &EstateAccessListDelta) -> 
     }
 }
 
-/// One whole delta run the way the frame's arm runs it (9538–9577): the allow
+/// One whole delta run the way the frame's arm runs it (9645–9684): the allow
 /// branch, then the ban branch where the row carries its bits, then the flush's
 /// pair once off the model both left. The recorded allow rows replay through
 /// this and not through the frame, the way Q618's ban replay does — a row needs
