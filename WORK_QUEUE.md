@@ -457,6 +457,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q195 | P3.75: Moving, stopping and dropping support | READY after Q148 and Q130 |
 | Q149 | P3.14c: Avatar push (split 18 Dec 2026: the recorded pushed-avatar and clamp cases stay on the row; the AvatarCapture box trace and the arrival scenario move to Q149a) | READY after Q147 and Q126 |
 | Q149a | P3.14c1: the AvatarCapture box trace and the arrival scenario (builds on the push port the parent delivers) | BLOCKED (the parent's push port must land first, from `feat/q149-avatar-push-ready-after-q147-a`); then READY after Q147 and Q126 |
+| Q814 | P3.14c2: the character's contact reports (Q149's part 2, split out of `docs/found/Q149.md`; the producer the ring's avatar side was missing) | READY after Q149 and Q152 — both landed, the first as #988 and the second as `fbc56a1bf7` |
 | Q150 | P3.14d: Avatar position set | READY after Q109a and Q105 |
 | Q151 | P3.14e: Avatar size | READY after Q109b and Q105 |
 | Q152 | P3.18c: Avatar feet and avatar pairs | READY after Q147 and Q186 |
