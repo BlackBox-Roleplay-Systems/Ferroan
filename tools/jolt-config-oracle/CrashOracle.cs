@@ -409,10 +409,14 @@ static partial class RecordOracle
         /// section built it, `VehicleGroundGravityFactor` the section's own key
         /// carried to the controller, `CollisionSteps` the solver's count for the
         /// step rate the scene runs at, and the type code the `MakeVehicle` the
-        /// scenario called put on the actor. The scene's two are internal to the
-        /// module and the controller's property is public on a private field, so
-        /// they are read by reflection, as the other harness recordings read the
-        /// scene's own settings.</summary>
+        /// scenario called put on the actor. The three scene members are
+        /// `internal` to the module, and the actor's controller handle is an
+        /// `internal` property over a private field, so those four are read
+        /// by reflection, since the oracle's assembly is not on the module's
+        /// `InternalsVisibleTo` list. The other harness recordings read the
+        /// scene's own settings the same way. `VehicleSettings.Behaviour` and
+        /// `Presets` are public and would not need it, but they reach this
+        /// method as an `object`.</summary>
         public void Read(Run run)
         {
             if (run.PhysicsScene is not JoltScene scene)
