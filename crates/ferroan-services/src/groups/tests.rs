@@ -5703,8 +5703,9 @@ async fn seed_bound_members(path: &Path, group: &str, count: usize) {
 /// expectation from these two constants, so a change to either would keep the
 /// whole suite green while `docs/LIMITS.md`'s `groups.store-rows` and
 /// `groups.store-row-bytes` rows, the crate's README and `docs/TESTING.md` all
-/// went stale. The region's own bound probe pins literals instead —
-/// `the_column_byte_bound_admits_1024_and_refuses_1025` — and this is the same
+/// went stale. The region's own bound probe seeds literals instead — 4,097
+/// membership rows, one past the service's documented 4,096-row reply cap
+/// (`more_than_4096_membership_rows_are_refused`, Q747) — and this is the same
 /// check for the stores' pair: the numbers the documents name, written here as
 /// literals so that only a document change can make the two disagree.
 #[test]

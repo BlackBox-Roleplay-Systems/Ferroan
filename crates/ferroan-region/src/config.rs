@@ -82,6 +82,8 @@ pub enum RegionConfigError {
     XmlRegions,
     #[error(transparent)]
     ControlPlane(#[from] ControlPlaneError),
+    #[error(transparent)]
+    Groups(#[from] ferroan_services::groups::GroupsOpenError),
 }
 
 /// Scene.RegionViewDistance settings for child discovery (Pin8 Scene.cs
@@ -135,6 +137,13 @@ pub struct RegionConfig {
     pub grid_server_uri: String,
     pub presence_server_uri: String,
     pub grid_user_server_uri: String,
+    /// The region's groups connector, as the shipped includes select it: the
+    /// field starts from [`GroupsClient::from_config`](crate::groups::GroupsClient::from_config),
+    /// which answers the gates and leaves a local source pending, and
+    /// [`resolve_groups`](Self::resolve_groups) opens the local connector's
+    /// service during startup, before the terrain loads. A local open that
+    /// fails stops startup, as the pin's module loader does not catch the
+    /// store base's throws; a remote or absent source is already final.
     pub groups: crate::groups::GroupsClient,
     /// The Hypergrid groups connector's arrival wiring (P5.23j, Q756): the
     /// connector's load gate, the offline-IM and transfer module handles, and
@@ -630,6 +639,22 @@ impl RegionConfig {
     /// that fails leaves the connector off, as the pin's module system does.
     pub async fn resolve_experience(&mut self) -> Result<(), RegionConfigError> {
         self.experience = crate::experience::ExperienceClient::open(&self.server).await?;
+        Ok(())
+    }
+
+    /// The startup open of the groups connector
+    /// ([`GroupsClient::open`](crate::groups::GroupsClient::open)): a local
+    /// source's `GroupsService` opens over the two pools the config names.
+    /// The failure stops startup, unlike the experience connector's local
+    /// load, which logs and leaves the connector off: the pin's local module
+    /// constructor throws inside `Initialise`
+    /// (`GroupsServiceBase.cs` 74-94), the loader calls `Initialise` outside
+    /// the catch around `CreateInstance`
+    /// (`RegionModulesControllerPlugin.cs` 173-184), and the throw leaves the
+    /// region not started. A remote or absent source is already final at
+    /// `from_config`, and this returns it unchanged.
+    pub async fn resolve_groups(&mut self) -> Result<(), RegionConfigError> {
+        self.groups = crate::groups::GroupsClient::open(&self.server).await?;
         Ok(())
     }
 

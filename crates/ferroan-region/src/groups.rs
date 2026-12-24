@@ -32,17 +32,23 @@
 // and Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (RefreshGroupMembership)
 // at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // GetGroupRecord was read again at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The local connector's Init, Initialise and Close, and the store base
+// constructor's config reads and throws, were read again at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Q747).
 // Those files match c401bceecd outside the Jolt module.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Group memberships for the region's parcel overlay.
 //!
-//! The Remote connector reads Robust. The Local connector reads the SQLite
-//! `os_groups` tables the way `GroupsService.GetAgentGroupMemberships` does.
-//! `group_exists` is `GetGroupRecord`: a row with that GroupID, or a `RESULT`
-//! map from `METHOD=GETGROUP`. `active_membership` is
-//! `GroupsService.GetAgentActiveMembership` plus `MembershipOf`, the read
+//! The Remote connector reads Robust. The Local connector is the pin's own
+//! local module's shape: `GroupsServiceLocalConnectorModule` constructs a
+//! `GroupsService` in `Init` (64-68), and the region reads that one service
+//! — the set of rules the Robust connector's service also runs — instead of
+//! a second hand-written read of the same `os_groups` tables. The service
+//! answers `GetAgentGroupMemberships`, `GetGroupRecord` and
+//! `GetAgentActiveMembership` plus `MembershipOf` itself; this module maps
+//! each to the region's shape. `active_membership` is the read
 //! `GroupsModule.SendDataUpdate` makes for packet 387.
 use crate::{
     config::{RegionConfigError, boolean, boolean_or, check_uri, value},
@@ -50,24 +56,11 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ferroan_config::Config;
-use ferroan_db::{Backend, Pool};
 use ferroan_http::{Field, FieldMap, FormOptions, post_form_with_client};
+use ferroan_services::groups::{GroupsError, GroupsService, open_local_service};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
-
-/// Pin8 reads every row. A membership, group, role or role-membership read past
-/// this count is refused (`groups.membership-rows`).
-const MAX_MEMBERSHIP_ROWS: usize = 4096;
-const ROW_FETCH: usize = MAX_MEMBERSHIP_ROWS + 1;
-/// Longest selected GroupID, OwnerRoleID, RoleID, Powers or PrincipalID value
-/// (`groups.column-bytes`). Measured with `length()` before the value is fetched.
-const MAX_COLUMN_BYTES: i64 = 1024;
-/// `GroupsBatch.Size`. The IN list is split here. It is not a membership cap.
-const GROUP_BATCH: usize = 500;
 
 /// No Debug: the dedicated HTTP client can carry the configured service key.
 #[derive(Clone)]
@@ -92,7 +85,13 @@ impl Default for GroupsClient {
 #[derive(Clone)]
 enum Source {
     Remote(Remote),
-    Local(LocalStore),
+    /// The local connector's gates answered and its service has not opened
+    /// yet. The pin's module is not live until `Initialise` completes —
+    /// `Init` at 84, then `m_Enabled = true` at 85 — and the region's
+    /// [`resolve_groups`](crate::config::RegionConfig::resolve_groups) opens
+    /// the service before startup hands the client to consumers.
+    PendingLocal,
+    Local(Local),
 }
 
 #[derive(Clone)]
@@ -102,13 +101,8 @@ struct Remote {
 }
 
 #[derive(Clone)]
-struct LocalStore {
-    connection: String,
-}
-
-struct StoredGroup {
-    owner: Uuid,
-    roles: HashMap<Uuid, Option<u64>>,
+struct Local {
+    service: Arc<GroupsService>,
 }
 
 /// The agent's active group as `GroupsModule.SendDataUpdate` copies it: the
@@ -151,8 +145,9 @@ impl GroupsClient {
             return Ok(Self::default());
         }
         if connector == Some("Groups Local Service Connector") {
+            local_gates(config)?;
             return Ok(Self {
-                source: Some(Source::Local(local_store(config)?)),
+                source: Some(Source::PendingLocal),
                 notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
             });
         }
@@ -217,6 +212,39 @@ impl GroupsClient {
         })
     }
 
+    /// The pin's `Init` (`GroupsServiceLocalConnectorModule.cs` 64-68) as the
+    /// region's startup pass: a pending local source's service opens here,
+    /// and a failure is the pin's constructor throwing inside `Initialise`,
+    /// which the module loader does not catch
+    /// (`RegionModulesControllerPlugin.cs` 173-184), so the region's start
+    /// stops with it. A remote or absent source is already final at
+    /// [`from_config`](Self::from_config), and this returns it unchanged.
+    pub async fn open(config: &Config) -> Result<Self, RegionConfigError> {
+        let mut client = Self::from_config(config)?;
+        let source = match client.source {
+            Some(Source::PendingLocal) => Some(Source::Local(Local {
+                service: Arc::new(
+                    open_local_service(config)
+                        .await
+                        .map_err(RegionConfigError::Groups)?,
+                ),
+            })),
+            source => source,
+        };
+        client.source = source;
+        Ok(client)
+    }
+
+    /// Close the local service's pools, as `GroupsService::close` does. The
+    /// pin's local module `Close()` (135-137) is empty, so no production
+    /// caller closes; the region's tests do, because a test that opens a
+    /// temporary database leaves no handle behind (docs/TESTING.md).
+    pub async fn close(&self) {
+        if let Some(Source::Local(local)) = &self.source {
+            local.service.close().await;
+        }
+    }
+
     /// All group IDs the agent holds a membership row for, including the
     /// memberships with no roles and their zero powers. `IsMemberOf`
     /// (`LandObject.cs` 745-746) is `GetMembershipData(group, user) is not
@@ -233,7 +261,8 @@ impl GroupsClient {
         match &self.source {
             None => Ok(BTreeMap::new()),
             Some(Source::Remote(remote)) => remote_memberships(remote, agent).await,
-            Some(Source::Local(store)) => local_memberships(store, agent).await,
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_memberships(&local.service, agent).await,
         }
     }
 
@@ -246,14 +275,21 @@ impl GroupsClient {
         match &self.source {
             None => false,
             Some(Source::Remote(remote)) => remote_group_exists(remote, group).await,
-            Some(Source::Local(store)) => local_group_exists(store, group).await,
+            Some(Source::PendingLocal) => false,
+            Some(Source::Local(local)) => local_group_exists(&local.service, group).await,
         }
     }
 
-    /// `GroupsModule` loaded: a connector answered every setup gate. The
-    /// module registers only on this, and every handler checks it first.
+    /// `GroupsModule` loaded: a connector answered every setup gate and, for
+    /// the local one, its service opened. The pin's `AddRegion` (100-108)
+    /// registers the connector only while `m_Enabled`, which `Initialise`
+    /// sets after `Init` completes (84-85), and every handler checks this
+    /// first.
     pub fn registered(&self) -> bool {
-        self.source.is_some()
+        match &self.source {
+            None | Some(Source::PendingLocal) => false,
+            Some(Source::Remote(_)) | Some(Source::Local(_)) => true,
+        }
     }
 
     /// `GroupsModule.NoticesEnabled`, true unless the configuration says false.
@@ -271,7 +307,8 @@ impl GroupsClient {
         match &self.source {
             None => Ok(None),
             Some(Source::Remote(remote)) => remote_active_membership(remote, agent).await,
-            Some(Source::Local(store)) => local_active_membership(store, agent).await,
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_active_membership(&local.service, agent).await,
         }
     }
 }
@@ -349,47 +386,18 @@ async fn remote_group_exists(remote: &Remote, group: Uuid) -> bool {
     matches!(response.get("RESULT"), Some(Field::Map(_)))
 }
 
-/// `GroupsService.GetGroupRecord` reads the first `os_groups_groups` row for
-/// this id. The id is `UUID.ToString()`, which is lowercase, and SQLite
-/// compares it as stored. A row is a record. Parsing a corrupt cell is not
-/// required: a store error is no group.
-async fn local_group_exists(store: &LocalStore, group: Uuid) -> bool {
-    let Ok(pool) = Pool::open(Backend::Sqlite, &store.connection, &["os_groups_Store"]).await
-    else {
-        return false;
-    };
-    let found = match pool.sqlite() {
-        Some(sqlite) => group_row(sqlite, group).await,
-        None => false,
-    };
-    pool.close().await;
-    found
-}
-
-async fn group_row(sqlite: &sqlx::SqlitePool, group: Uuid) -> bool {
-    let id = group.to_string();
-    if within_column_bytes(
-        sqlite,
-        &["GroupID"],
-        "FROM os_groups_groups WHERE GroupID = ?",
-        &[&id],
-    )
-    .await
-    .is_err()
-    {
-        return false;
-    }
-    let rows = sqlx::query_as::<_, (String,)>(
-        "SELECT GroupID FROM os_groups_groups WHERE GroupID = ? LIMIT 2",
-    )
-    .bind(&id)
-    .fetch_all(sqlite)
-    .await;
-    matches!(rows, Ok(rows) if !rows.is_empty())
+/// `GroupsService.GetGroupRecord` over the local service: a row with that
+/// GroupID is a record. A store error is no group — the pin's read answers a
+/// record or throws, and the region's callers take a thrown read here as no
+/// record, as the remote path takes a failed call.
+async fn local_group_exists(service: &GroupsService, group: Uuid) -> bool {
+    matches!(service.group_by_id(group).await, Ok(Some(_)))
 }
 
 /// `[Groups]` overrides `[DatabaseService]` for a key that is present, including
 /// an empty value. `GroupsServiceBase` does not read `[SimulationDataStore]`.
+/// An empty `StorageProvider` carries the pin's throw-1 message
+/// (`GroupsServiceBase.cs` 74-75), which the region's start stops with.
 fn groups_setting<'a>(
     config: &'a Config,
     key: &'static str,
@@ -397,7 +405,7 @@ fn groups_setting<'a>(
     if let Some(text) = config.get("Groups", key) {
         if text.is_empty() {
             let reason = match key {
-                "StorageProvider" => "no storage provider configured",
+                "StorageProvider" => "No StorageProvider configured",
                 _ => "no connection string configured",
             };
             return Err(value("Groups", key, reason));
@@ -409,7 +417,13 @@ fn groups_setting<'a>(
         .filter(|text| !text.is_empty()))
 }
 
-fn local_store(config: &Config) -> Result<LocalStore, RegionConfigError> {
+/// The local connector's config pass: the gates the hand-written read ran
+/// before every lookup, unchanged by Q747's rewire. The pin reads the same
+/// three in its constructor (`GroupsServiceBase.cs` 46-94); the region reads
+/// them here so a bad config still stops at `from_config`, and `open` runs
+/// the provider gate again through the service's own `groups_backend`, which
+/// carries the pin's throw-1 message.
+fn local_gates(config: &Config) -> Result<(), RegionConfigError> {
     match config.get("Groups", "Realm") {
         None | Some("os_groups") => {}
         Some(_) => {
@@ -424,7 +438,7 @@ fn local_store(config: &Config) -> Result<LocalStore, RegionConfigError> {
         return Err(value(
             "Groups",
             "StorageProvider",
-            "no storage provider configured",
+            "No StorageProvider configured",
         ));
     };
     if !provider.to_ascii_lowercase().contains("sqlite") {
@@ -448,432 +462,60 @@ fn local_store(config: &Config) -> Result<LocalStore, RegionConfigError> {
             "not a SQLite connection string",
         ));
     }
-    Ok(LocalStore {
-        connection: connection.to_owned(),
-    })
+    Ok(())
 }
 
+/// `GroupsService.GetAgentGroupMemberships` over the local service: one entry
+/// per group the agent holds a membership row for and whose group row exists,
+/// with the unsigned powers of every role held there. The service folds
+/// duplicate group rows and skips a membership whose group row is gone; the
+/// map is its answer, which is the read the parcel overlay paints from.
 async fn local_memberships(
-    store: &LocalStore,
+    service: &GroupsService,
     agent: Uuid,
 ) -> Result<BTreeMap<Uuid, u64>, GridError> {
-    let pool = Pool::open(Backend::Sqlite, &store.connection, &["os_groups_Store"])
+    let records = service
+        .memberships(&agent.to_string())
         .await
         .map_err(store_error)?;
-    let result = match pool.sqlite() {
-        Some(sqlite) => read_memberships(sqlite, agent).await,
-        None => Err(GridError::Store(
-            "the groups connection is not SQLite".to_owned(),
-        )),
-    };
-    pool.close().await;
-    result
-}
-
-async fn read_memberships(
-    sqlite: &sqlx::SqlitePool,
-    agent: Uuid,
-) -> Result<BTreeMap<Uuid, u64>, GridError> {
-    let agent_id = agent.to_string();
-    let memberships = membership_ids(sqlite, &agent_id).await?;
-    if memberships.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let mut seen = HashSet::new();
-    let mut group_ids = Vec::new();
-    for text in &memberships {
-        let id = parse_uuid(text);
-        if seen.insert(id) {
-            // C# looks the group up by UUID.ToString(), which is lowercase.
-            group_ids.push(id.to_string());
-        }
-    }
-    let groups = group_rows(sqlite, &group_ids).await?;
-    let roles = role_rows(sqlite, &group_ids).await?;
-    let held = held_rows(sqlite, &agent_id).await?;
-    assemble(&memberships, groups, roles, held, &agent_id)
-}
-
-async fn local_active_membership(
-    store: &LocalStore,
-    agent: Uuid,
-) -> Result<Option<ActiveMembership>, GridError> {
-    let pool = Pool::open(Backend::Sqlite, &store.connection, &["os_groups_Store"])
-        .await
-        .map_err(store_error)?;
-    let result = match pool.sqlite() {
-        Some(sqlite) => read_active_membership(sqlite, agent).await,
-        None => Err(GridError::Store(
-            "the groups connection is not SQLite".to_owned(),
-        )),
-    };
-    pool.close().await;
-    result
-}
-
-async fn read_active_membership(
-    sqlite: &sqlx::SqlitePool,
-    agent: Uuid,
-) -> Result<Option<ActiveMembership>, GridError> {
-    let agent_id = agent.to_string();
-    let Some(active) = active_group(sqlite, &agent_id).await? else {
-        return Ok(None);
-    };
-    let group = parse_uuid(&active);
-    // C# looks the group up by UUID.ToString(), which is lowercase.
-    let group_id = group.to_string();
-    let Some((group_name, owner)) = active_group_row(sqlite, &group_id).await? else {
-        return Ok(None);
-    };
-    let Some(selected) = selected_role(sqlite, &group_id, &agent_id).await? else {
-        return Ok(None);
-    };
-    let selected = parse_uuid(&selected);
-    let mut roles: HashMap<Uuid, Option<u64>> = HashMap::new();
-    let mut title: Option<String> = None;
-    for (role_id, role_title, powers) in active_role_rows(sqlite, &group_id).await? {
-        let id = parse_uuid(&role_id);
-        // `MembershipOf`: the selected role's title, and `roles.Find` answers
-        // the first row with that id.
-        if id == selected && title.is_none() {
-            title = Some(role_title);
-        }
-        roles.entry(id).or_insert(parse_powers(&powers));
-    }
-    let held: Vec<Uuid> = active_held_rows(sqlite, &group_id, &agent_id)
-        .await?
-        .iter()
-        .map(|role| parse_uuid(role))
-        .collect();
-    Ok(Some(ActiveMembership {
-        group_id: group,
-        group_name,
-        group_title: title.unwrap_or_default(),
-        // `MembershipOf`: the powers of every held role, zero when none is
-        // held, and the owners role's holders get every bit.
-        group_powers: powers_of(&held, &roles, parse_uuid(&owner)),
-    }))
-}
-
-/// `SQLiteGroupsData.RetrievePrincipal`: the principal row's active group, or
-/// none when no row carries that PrincipalID.
-async fn active_group(sqlite: &sqlx::SqlitePool, agent: &str) -> Result<Option<String>, GridError> {
-    within_column_bytes(
-        sqlite,
-        &["ActiveGroupID"],
-        "FROM os_groups_principals WHERE PrincipalID = ?",
-        &[agent],
-    )
-    .await?;
-    let rows = sqlx::query_as::<_, (String,)>(
-        "SELECT ActiveGroupID FROM os_groups_principals WHERE PrincipalID = ? LIMIT 2",
-    )
-    .bind(agent)
-    .fetch_all(sqlite)
-    .await
-    .map_err(store_error)?;
-    Ok(rows.into_iter().next().map(|(id,)| id))
-}
-
-/// `SQLiteGroupsData.RetrieveGroup`: the group's name and its owners role, or
-/// none when no row carries that GroupID.
-async fn active_group_row(
-    sqlite: &sqlx::SqlitePool,
-    group: &str,
-) -> Result<Option<(String, String)>, GridError> {
-    within_column_bytes(
-        sqlite,
-        &["Name", "CAST(OwnerRoleID AS TEXT)"],
-        "FROM os_groups_groups WHERE GroupID = ?",
-        &[group],
-    )
-    .await?;
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT Name, CAST(OwnerRoleID AS TEXT) FROM os_groups_groups WHERE GroupID = ? LIMIT 2",
-    )
-    .bind(group)
-    .fetch_all(sqlite)
-    .await
-    .map_err(store_error)?;
-    Ok(rows.into_iter().next())
-}
-
-/// `SQLiteGroupsData.RetrieveMember`: the agent's membership row, or none
-/// when the agent holds no membership in the group.
-async fn selected_role(
-    sqlite: &sqlx::SqlitePool,
-    group: &str,
-    agent: &str,
-) -> Result<Option<String>, GridError> {
-    within_column_bytes(
-        sqlite,
-        &["SelectedRoleID"],
-        "FROM os_groups_membership WHERE GroupID = ? AND PrincipalID = ?",
-        &[group, agent],
-    )
-    .await?;
-    let rows = sqlx::query_as::<_, (String,)>(
-        "SELECT SelectedRoleID FROM os_groups_membership WHERE GroupID = ? AND PrincipalID = ? LIMIT 2",
-    )
-    .bind(group)
-    .bind(agent)
-    .fetch_all(sqlite)
-    .await
-    .map_err(store_error)?;
-    Ok(rows.into_iter().next().map(|(role,)| role))
-}
-
-/// `SQLiteGroupsData.RetrieveRoles`: every role of the group, its title and
-/// its stored powers.
-async fn active_role_rows(
-    sqlite: &sqlx::SqlitePool,
-    group: &str,
-) -> Result<Vec<(String, String, String)>, GridError> {
-    within_column_bytes(
-        sqlite,
-        &["RoleID", "Title", "CAST(Powers AS TEXT)"],
-        "FROM os_groups_roles WHERE GroupID = ?",
-        &[group],
-    )
-    .await?;
-    let sql = format!(
-        "SELECT RoleID, Title, CAST(Powers AS TEXT) FROM os_groups_roles WHERE GroupID = ? LIMIT {ROW_FETCH}"
-    );
-    let rows: Vec<(String, String, String)> = sqlx::query_as(&sql)
-        .bind(group)
-        .fetch_all(sqlite)
-        .await
-        .map_err(store_error)?;
-    if rows.len() > MAX_MEMBERSHIP_ROWS {
-        return Err(too_many_rows());
-    }
-    Ok(rows)
-}
-
-/// `SQLiteGroupsData.RetrieveMemberRoles`: the roles this agent holds in the
-/// group, the `held` list `MembershipOf` powers from.
-async fn active_held_rows(
-    sqlite: &sqlx::SqlitePool,
-    group: &str,
-    agent: &str,
-) -> Result<Vec<String>, GridError> {
-    within_column_bytes(
-        sqlite,
-        &["RoleID"],
-        "FROM os_groups_rolemembership WHERE GroupID = ? AND PrincipalID = ?",
-        &[group, agent],
-    )
-    .await?;
-    let sql = format!(
-        "SELECT RoleID FROM os_groups_rolemembership WHERE GroupID = ? AND PrincipalID = ? LIMIT {ROW_FETCH}"
-    );
-    let rows: Vec<(String,)> = sqlx::query_as(&sql)
-        .bind(group)
-        .bind(agent)
-        .fetch_all(sqlite)
-        .await
-        .map_err(store_error)?;
-    if rows.len() > MAX_MEMBERSHIP_ROWS {
-        return Err(too_many_rows());
-    }
-    Ok(rows.into_iter().map(|(role,)| role).collect())
-}
-
-async fn membership_ids(sqlite: &sqlx::SqlitePool, agent: &str) -> Result<Vec<String>, GridError> {
-    within_column_bytes(
-        sqlite,
-        &["GroupID"],
-        "FROM os_groups_membership WHERE PrincipalID = ?",
-        &[agent],
-    )
-    .await?;
-    let sql =
-        format!("SELECT GroupID FROM os_groups_membership WHERE PrincipalID = ? LIMIT {ROW_FETCH}");
-    let rows: Vec<(String,)> = sqlx::query_as(&sql)
-        .bind(agent)
-        .fetch_all(sqlite)
-        .await
-        .map_err(store_error)?;
-    if rows.len() > MAX_MEMBERSHIP_ROWS {
-        return Err(too_many_rows());
-    }
-    Ok(rows.into_iter().map(|(id,)| id).collect())
-}
-
-async fn group_rows(
-    sqlite: &sqlx::SqlitePool,
-    ids: &[String],
-) -> Result<Vec<(String, String)>, GridError> {
-    let mut rows = Vec::new();
-    for chunk in ids.chunks(GROUP_BATCH) {
-        let mut filter = String::from("FROM os_groups_groups WHERE GroupID IN (");
-        push_placeholders(&mut filter, chunk.len());
-        filter.push(')');
-        let binds: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        within_column_bytes(
-            sqlite,
-            &["GroupID", "CAST(OwnerRoleID AS TEXT)"],
-            &filter,
-            &binds,
-        )
-        .await?;
-        let room = ROW_FETCH.saturating_sub(rows.len());
-        let mut sql = String::from(
-            "SELECT GroupID, CAST(OwnerRoleID AS TEXT) FROM os_groups_groups WHERE GroupID IN (",
-        );
-        push_placeholders(&mut sql, chunk.len());
-        sql.push_str(&format!(") LIMIT {room}"));
-        let mut query = sqlx::query_as::<_, (String, String)>(&sql);
-        for id in chunk {
-            query = query.bind(id);
-        }
-        let batch = query.fetch_all(sqlite).await.map_err(store_error)?;
-        if rows.len() + batch.len() > MAX_MEMBERSHIP_ROWS {
-            return Err(too_many_rows());
-        }
-        rows.extend(batch);
-    }
-    Ok(rows)
-}
-
-async fn role_rows(
-    sqlite: &sqlx::SqlitePool,
-    ids: &[String],
-) -> Result<Vec<(String, String, String)>, GridError> {
-    let mut rows = Vec::new();
-    for chunk in ids.chunks(GROUP_BATCH) {
-        let mut filter = String::from("FROM os_groups_roles WHERE GroupID IN (");
-        push_placeholders(&mut filter, chunk.len());
-        filter.push(')');
-        let binds: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        within_column_bytes(
-            sqlite,
-            &["GroupID", "RoleID", "CAST(Powers AS TEXT)"],
-            &filter,
-            &binds,
-        )
-        .await?;
-        let room = ROW_FETCH.saturating_sub(rows.len());
-        let mut sql = String::from(
-            "SELECT GroupID, RoleID, CAST(Powers AS TEXT) FROM os_groups_roles WHERE GroupID IN (",
-        );
-        push_placeholders(&mut sql, chunk.len());
-        sql.push_str(&format!(") LIMIT {room}"));
-        let mut query = sqlx::query_as::<_, (String, String, String)>(&sql);
-        for id in chunk {
-            query = query.bind(id);
-        }
-        let batch = query.fetch_all(sqlite).await.map_err(store_error)?;
-        if rows.len() + batch.len() > MAX_MEMBERSHIP_ROWS {
-            return Err(too_many_rows());
-        }
-        rows.extend(batch);
-    }
-    Ok(rows)
-}
-
-async fn held_rows(
-    sqlite: &sqlx::SqlitePool,
-    agent: &str,
-) -> Result<Vec<(String, String, String)>, GridError> {
-    within_column_bytes(
-        sqlite,
-        &["GroupID", "RoleID", "PrincipalID"],
-        "FROM os_groups_rolemembership WHERE PrincipalID = ?",
-        &[agent],
-    )
-    .await?;
-    let sql = format!(
-        "SELECT GroupID, RoleID, PrincipalID FROM os_groups_rolemembership WHERE PrincipalID = ? LIMIT {ROW_FETCH}"
-    );
-    let rows: Vec<(String, String, String)> = sqlx::query_as(&sql)
-        .bind(agent)
-        .fetch_all(sqlite)
-        .await
-        .map_err(store_error)?;
-    if rows.len() > MAX_MEMBERSHIP_ROWS {
-        return Err(too_many_rows());
-    }
-    Ok(rows)
-}
-
-fn push_placeholders(sql: &mut String, count: usize) {
-    for index in 0..count {
-        if index > 0 {
-            sql.push(',');
-        }
-        sql.push('?');
-    }
-}
-
-fn assemble(
-    memberships: &[String],
-    groups: Vec<(String, String)>,
-    roles: Vec<(String, String, String)>,
-    held: Vec<(String, String, String)>,
-    agent: &str,
-) -> Result<BTreeMap<Uuid, u64>, GridError> {
-    let mut by_group = HashMap::new();
-    for (group_id, owner) in groups {
-        let id = parse_uuid(&group_id);
-        by_group.entry(id).or_insert_with(|| StoredGroup {
-            owner: parse_uuid(&owner),
-            roles: HashMap::new(),
-        });
-    }
-    for (group_id, role_id, powers) in roles {
-        let id = parse_uuid(&group_id);
-        let Some(group) = by_group.get_mut(&id) else {
-            continue;
-        };
-        group
-            .roles
-            .entry(parse_uuid(&role_id))
-            .or_insert(parse_powers(&powers));
-    }
-    let mut held_by_group: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for (group_id, role_id, principal) in held {
-        if !same_principal(&principal, agent) {
-            continue;
-        }
-        held_by_group
-            .entry(parse_uuid(&group_id))
-            .or_default()
-            .push(parse_uuid(&role_id));
-    }
     let mut result = BTreeMap::new();
-    for group_text in memberships {
-        let group = parse_uuid(group_text);
-        let Some(stored) = by_group.get(&group) else {
-            continue;
-        };
-        let held_roles = held_by_group.get(&group).map(Vec::as_slice).unwrap_or(&[]);
-        result.insert(group, powers_of(held_roles, &stored.roles, stored.owner));
+    for record in records {
+        result.insert(record.group_id, record.group_powers);
     }
     Ok(result)
 }
 
-/// `GroupRules.PowersOf`: the owners role is every bit, even when its stored mask is zero.
-fn powers_of(held: &[Uuid], roles: &HashMap<Uuid, Option<u64>>, owner: Uuid) -> u64 {
-    if held.is_empty() {
-        return 0;
-    }
-    let mut powers = 0u64;
-    for role in held {
-        if !owner.is_nil() && *role == owner {
-            return u64::MAX;
-        }
-        if let Some(Some(mask)) = roles.get(role) {
-            powers |= *mask;
-        }
-    }
-    powers
+/// `GroupsService.GetAgentActiveMembership` over the local service: the
+/// principal's active group, then that group's membership of the agent, as
+/// `MembershipOf` builds it. No principal row, no active group, no group row
+/// or no membership row answers `None`, as the pin's does.
+async fn local_active_membership(
+    service: &GroupsService,
+    agent: Uuid,
+) -> Result<Option<ActiveMembership>, GridError> {
+    let Some(record) = service
+        .active_membership(&agent.to_string())
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ActiveMembership {
+        group_id: record.group_id,
+        group_name: record.group_name,
+        group_title: record.group_title,
+        group_powers: record.group_powers,
+    }))
 }
 
-/// OpenMetaverse `UUID.TryParse`. A failure is nil, which drops that
-/// membership when no group row has that id.
-fn parse_uuid(text: &str) -> Uuid {
-    ferroan_scene::omv_uuid(text)
+/// A read that reached a pending local source. The region resolves the
+/// connector during startup
+/// ([`resolve_groups`](crate::config::RegionConfig::resolve_groups)) before
+/// any consumer reads, so this answers only to a caller that skipped that
+/// pass — loudly, never as an empty map that would paint every group cell as
+/// non-member.
+fn not_opened() -> GridError {
+    GridError::Store("the groups service has not opened".to_owned())
 }
 
 /// `UInt64.TryParse` with `NumberStyles.Integer`: surrounding spaces, a leading
@@ -908,64 +550,16 @@ fn parse_uuid_strict(text: &str) -> Option<Uuid> {
     }
 }
 
-fn same_principal(stored: &str, agent: &str) -> bool {
-    stored.eq_ignore_ascii_case(agent)
-}
-
-fn byte_select(columns: &[&str]) -> String {
-    let parts: Vec<String> = columns
-        .iter()
-        .map(|column| format!("coalesce(length(CAST(({column}) AS BLOB)),0)"))
-        .collect();
-    if parts.len() == 1 {
-        format!("coalesce(max({}),0)", parts[0])
-    } else {
-        format!("coalesce(max(max({})),0)", parts.join(", "))
-    }
-}
-
-async fn within_column_bytes(
-    sqlite: &sqlx::SqlitePool,
-    columns: &[&str],
-    from: &str,
-    binds: &[&str],
-) -> Result<(), GridError> {
-    let sql = format!("SELECT {} {from}", byte_select(columns));
-    let mut query = sqlx::query_as::<_, (i64,)>(&sql);
-    for value in binds {
-        query = query.bind(*value);
-    }
-    let (longest,) = query.fetch_one(sqlite).await.map_err(store_error)?;
-    if longest > MAX_COLUMN_BYTES {
-        ferroan_diag::refuse(
-            ferroan_diag::GROUPS_COLUMN_BYTES,
-            ferroan_diag::Kind::Hard,
-            MAX_COLUMN_BYTES as u64,
-            longest as u64,
-            "groups",
-        );
-        return Err(GridError::Store(format!(
-            "a groups value is longer than {MAX_COLUMN_BYTES} bytes"
-        )));
-    }
-    Ok(())
-}
-
-fn too_many_rows() -> GridError {
-    ferroan_diag::refuse(
-        ferroan_diag::GROUPS_MEMBERSHIP_ROWS,
-        ferroan_diag::Kind::Hard,
-        MAX_MEMBERSHIP_ROWS as u64,
-        ROW_FETCH as u64,
-        "groups",
-    );
-    GridError::Store(format!(
-        "the groups read returned more than {MAX_MEMBERSHIP_ROWS} rows"
-    ))
-}
-
-fn store_error(error: impl std::fmt::Display) -> GridError {
-    GridError::Store(error.to_string())
+/// A groups service failure as the region's store error. The service's own
+/// `Store` prefix would double inside `GridError::Store`'s, so its inner
+/// message rides alone; the grid-user and row failures keep theirs, naming a
+/// store or read of their own.
+fn store_error(error: GroupsError) -> GridError {
+    let inner = match error {
+        GroupsError::Store(inner) => inner.to_string(),
+        other => other.to_string(),
+    };
+    GridError::Store(inner)
 }
 
 fn memberships(response: &FieldMap) -> Result<BTreeMap<Uuid, u64>, GridError> {
@@ -1437,6 +1031,15 @@ mod tests {
             dest
         }
 
+        /// A copy of the grid user fixture, as the shipped
+        /// `SQLiteStandalone.ini` names its own `griduser.db`: the local
+        /// service opens the grid user pool beside the groups one.
+        fn griduser(&self) -> std::path::PathBuf {
+            let dest = self.dir.path().join("griduser.db");
+            std::fs::copy(fixture("db/sqlite/GridUserStore.db"), &dest).unwrap();
+            dest
+        }
+
         fn land(&self) -> std::path::PathBuf {
             let dest = self.dir.path().join("OpenSim.db");
             std::fs::copy(fixture("regionstore/objects.db"), &dest).unwrap();
@@ -1454,8 +1057,11 @@ mod tests {
         format!("Data Source={};Version=3", path.display())
     }
 
-    /// Provider from DatabaseService, connection and realm from Groups, as SQLiteStandalone.ini does.
-    fn local_ini(connection: &str) -> Config {
+    /// Provider from DatabaseService, connection and realm from Groups, and
+    /// the grid user pool from `[GridUserService]`, as SQLiteStandalone.ini
+    /// names them: the shipped ini gives the groups store `groups.db` and the
+    /// grid user store `griduser.db`, and the local service opens both pools.
+    fn local_ini(connection: &str, user_connection: &str) -> Config {
         let mut config = Config::parse(
             "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
         )
@@ -1467,6 +1073,7 @@ mod tests {
         );
         config.set("Groups", "ConnectionString", connection);
         config.set("Groups", "Realm", "os_groups");
+        config.set("GridUserService", "ConnectionString", user_connection);
         config
     }
 
@@ -1546,12 +1153,15 @@ mod tests {
     async fn local_group_record_follows_the_seeded_row() {
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
         apply_sql(
             &db,
             include_str!("../../../fixtures/group-memberships/seed.sql"),
         )
         .await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
         let east = Uuid::from_u128(10);
         let west = Uuid::from_u128(11);
         assert!(client.group_exists(east).await);
@@ -1559,6 +1169,8 @@ mod tests {
         assert!(!client.group_exists(Uuid::from_u128(99)).await);
         assert!(!client.group_exists(Uuid::nil()).await);
         assert!(!GroupsClient::default().group_exists(east).await);
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     #[tokio::test]
@@ -1566,12 +1178,15 @@ mod tests {
         let recording = membership_recording();
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
         apply_sql(
             &db,
             include_str!("../../../fixtures/group-memberships/seed.sql"),
         )
         .await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
         let east = Uuid::from_u128(10);
         assert!(client.registered());
         assert!(client.notices_enabled());
@@ -1615,23 +1230,25 @@ mod tests {
             shipped.active_membership(Uuid::from_u128(1)).await.unwrap(),
             None
         );
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
-    #[test]
-    fn notices_enabled_follows_the_config() {
+    #[tokio::test]
+    async fn notices_enabled_follows_the_config() {
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
-        let mut config = local_ini(&connection(&db));
+        let user = scratch.griduser();
+        let mut config = local_ini(&connection(&db), &connection(&user));
         config.set("Groups", "NoticesEnabled", "false");
-        let client = GroupsClient::from_config(&config).unwrap();
+        let client = GroupsClient::open(&config).await.unwrap();
         assert!(client.registered());
         assert!(!client.notices_enabled());
+        client.close().await;
         config.set("Groups", "NoticesEnabled", "true");
-        assert!(
-            GroupsClient::from_config(&config)
-                .unwrap()
-                .notices_enabled()
-        );
+        let client = GroupsClient::open(&config).await.unwrap();
+        assert!(client.notices_enabled());
+        client.close().await;
         // The gates short-circuit before the key is read: a disabled module
         // with junk notices text neither registers nor errors.
         config.set("Groups", "Enabled", "false");
@@ -1640,7 +1257,7 @@ mod tests {
         assert!(!client.registered());
         assert!(client.notices_enabled());
         // Past the gates, junk notices text refuses the region's startup.
-        let mut config = local_ini(&connection(&db));
+        let mut config = local_ini(&connection(&db), &connection(&user));
         config.set("Groups", "NoticesEnabled", "not-a-bool");
         assert!(GroupsClient::from_config(&config).is_err());
     }
@@ -1759,12 +1376,15 @@ mod tests {
     async fn local_memberships_match_the_pin8_store() {
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
         apply_sql(
             &db,
             include_str!("../../../fixtures/group-memberships/seed.sql"),
         )
         .await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
         assert_eq!(
             client.memberships(Uuid::from_u128(1)).await.unwrap(),
             captured_map(MEMBER)
@@ -1777,12 +1397,15 @@ mod tests {
             client.memberships(Uuid::from_u128(3)).await.unwrap(),
             captured_map(NONMEMBER)
         );
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     #[tokio::test]
     async fn local_memberships_paint_the_captured_overlay() {
         let scratch = Scratch::new();
         let groups = scratch.groups("groups.db");
+        let user = scratch.griduser();
         apply_sql(
             &groups,
             include_str!("../../../fixtures/parcel-overlay/membership.sql"),
@@ -1806,7 +1429,9 @@ mod tests {
             ferroan_scene::parcels::open_parcels(Some(&connection(&land)), home, [256, 256], owner)
                 .await
                 .unwrap();
-        let client = GroupsClient::from_config(&local_ini(&connection(&groups))).unwrap();
+        let client = GroupsClient::open(&local_ini(&connection(&groups), &connection(&user)))
+            .await
+            .unwrap();
         let member_groups = client.memberships(member).await.unwrap();
         let owner_groups = client.memberships(owner).await.unwrap();
         let other = client.memberships(Uuid::from_u128(99)).await.unwrap();
@@ -1825,6 +1450,9 @@ mod tests {
             |group| owner_groups.contains_key(&group),
             &std::fs::read(fixture("parcel-overlay/parcel-multi-owner.bin")).unwrap(),
         );
+        // No `assert_removed` here: the parcel map holds the land store's pool
+        // open until this test ends, and the scratch directory outlives it.
+        client.close().await;
     }
 
     fn assert_overlay(
@@ -1850,6 +1478,7 @@ mod tests {
         let scratch = Scratch::new();
         let seeded = scratch.groups("seeded.db");
         let empty = scratch.groups("empty.db");
+        let user = scratch.griduser();
         apply_sql(
             &seeded,
             include_str!("../../../fixtures/group-memberships/seed.sql"),
@@ -1867,13 +1496,20 @@ mod tests {
         config.set("DatabaseService", "ConnectionString", &connection(&empty));
         config.set("Groups", "StorageProvider", "OpenSim.Data.SQLite.dll");
         config.set("Groups", "ConnectionString", &connection(&seeded));
-        let client = GroupsClient::from_config(&config).unwrap();
+        config.set("GridUserService", "ConnectionString", &connection(&user));
+        let client = GroupsClient::open(&config).await.unwrap();
         assert_eq!(
             client.memberships(Uuid::from_u128(1)).await.unwrap(),
             captured_map(MEMBER)
         );
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
+    /// The gates run at `from_config`, before the service opens, and each
+    /// carries its own reason: a missing provider is the pin constructor's
+    /// first throw (`GroupsServiceBase.cs` 74-75), and the region's own
+    /// narrowings name what the local read answers.
     #[tokio::test]
     async fn local_connector_refuses_a_missing_or_non_sqlite_store() {
         let mut config = Config::parse(
@@ -1884,6 +1520,7 @@ mod tests {
             GroupsClient::from_config(&config),
             Err(RegionConfigError::Value {
                 key: "StorageProvider",
+                reason: "No StorageProvider configured",
                 ..
             })
         ));
@@ -1897,6 +1534,7 @@ mod tests {
             GroupsClient::from_config(&config),
             Err(RegionConfigError::Value {
                 key: "StorageProvider",
+                reason: "local memberships read a SQLite os_groups store",
                 ..
             })
         ));
@@ -1906,6 +1544,7 @@ mod tests {
             GroupsClient::from_config(&config),
             Err(RegionConfigError::Value {
                 key: "ConnectionString",
+                reason: "no connection string configured",
                 ..
             })
         ));
@@ -1918,6 +1557,7 @@ mod tests {
             GroupsClient::from_config(&config),
             Err(RegionConfigError::Value {
                 key: "ConnectionString",
+                reason: "not a SQLite connection string",
                 ..
             })
         ));
@@ -1929,7 +1569,11 @@ mod tests {
         config.set("Groups", "Realm", "custom");
         assert!(matches!(
             GroupsClient::from_config(&config),
-            Err(RegionConfigError::Value { key: "Realm", .. })
+            Err(RegionConfigError::Value {
+                key: "Realm",
+                reason: "local memberships read the os_groups tables",
+                ..
+            })
         ));
         config.set(
             "Modules",
@@ -1938,20 +1582,74 @@ mod tests {
         );
         let source = GroupsClient::from_config(&config).unwrap();
         assert!(source.memberships(Uuid::nil()).await.unwrap().is_empty());
-
-        let missing_dir = ferroan_testkit::TempDir::new("ferroan-q86-missing");
-        let missing = missing_dir.path().join("missing.db");
-        let client = GroupsClient::from_config(&local_ini(&connection(&missing))).unwrap();
-        assert!(matches!(
-            client.memberships(Uuid::nil()).await,
-            Err(GridError::Store(_))
-        ));
     }
 
+    /// A store that cannot open stops the region's start, as the pin's
+    /// constructor throwing inside `Initialise` stops it
+    /// (`RegionModulesControllerPlugin.cs` 173-184). The gates pass — the
+    /// connection string is a well-formed SQLite one — and the open fails on
+    /// the missing file, which `resolve_groups` turns into a refused startup.
     #[tokio::test]
-    async fn local_store_skips_a_missing_group_and_an_unparsable_mask() {
+    async fn the_local_connector_stops_startup_when_the_service_cannot_open() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q86-missing");
+        let missing = scratch.path().join("missing.db");
+        let config = local_ini(&connection(&missing), &connection(&missing));
+        let client = GroupsClient::from_config(&config).unwrap();
+        assert!(!client.registered());
+        assert!(matches!(
+            GroupsClient::open(&config).await,
+            Err(RegionConfigError::Groups(_))
+        ));
+        scratch.assert_removed();
+    }
+
+    /// Before the open the local source is pending, and a read that reaches it
+    /// answers loudly: `registered()` false as the pin's `AddRegion` registers
+    /// only an initialised connector (`GroupsServiceLocalConnectorModule.cs`
+    /// 100-108, `m_Enabled` 84-85), the two membership reads refuse, and
+    /// `group_exists` is false. A silent empty map would paint every group
+    /// cell as non-member.
+    #[tokio::test]
+    async fn a_read_before_the_open_answers_loudly() {
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
+        apply_sql(
+            &db,
+            include_str!("../../../fixtures/group-memberships/seed.sql"),
+        )
+        .await;
+        let client =
+            GroupsClient::from_config(&local_ini(&connection(&db), &connection(&user))).unwrap();
+        assert!(!client.registered());
+        let error = client.memberships(Uuid::from_u128(1)).await.unwrap_err();
+        assert!(matches!(error, GridError::Store(_)));
+        assert!(
+            error
+                .to_string()
+                .contains("the groups service has not opened"),
+            "the refusal names the unopened service: {error}"
+        );
+        assert!(matches!(
+            client.active_membership(Uuid::from_u128(1)).await,
+            Err(GridError::Store(_))
+        ));
+        assert!(!client.group_exists(Uuid::from_u128(10)).await);
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
+    /// The service skips a membership whose group row is gone and a role whose
+    /// mask text it cannot parse, and the read still answers the known-good
+    /// pairs. The synthetic groups carry explicit founder and insignia ids:
+    /// what the schema's `''` default would leave is a text the pin's record
+    /// read throws on, so a group row without parseable values refuses the
+    /// whole read, as it does at the pin.
+    #[tokio::test]
+    async fn local_reads_skip_a_missing_group_and_an_unparsable_mask() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
         let agent = Uuid::from_u128(0xbb);
         let masks = Uuid::from_u128(0x100);
         let gone = Uuid::from_u128(0x101);
@@ -1960,10 +1658,11 @@ mod tests {
         let eight = Uuid::from_u128(0x104);
         let junk = Uuid::from_u128(0x105);
         let four = Uuid::from_u128(0x106);
+        let nil = Uuid::nil();
         let sql = format!(
-            "INSERT INTO os_groups_groups(GroupID, Name, OwnerRoleID) VALUES
-                ('{masks}', 'masks', '00000000-0000-0000-0000-000000000000'),
-                ('{titled}', 'titled', 'not-a-uuid');
+            "INSERT INTO os_groups_groups(GroupID, Name, OwnerRoleID, FounderID, InsigniaID) VALUES
+                ('{masks}', 'masks', '00000000-0000-0000-0000-000000000000', '{nil}', '{nil}'),
+                ('{titled}', 'titled', 'not-a-uuid', '{nil}', '{nil}');
              INSERT INTO os_groups_roles(GroupID, RoleID, Name, Powers) VALUES
                 ('{masks}', '{negative}', 'negative', -1),
                 ('{masks}', '{eight}', 'eight', 8),
@@ -1980,11 +1679,15 @@ mod tests {
                 ('{titled}', '{four}', '{agent}');"
         );
         apply_sql(&db, &sql).await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
         assert_eq!(
             client.memberships(agent).await.unwrap(),
             BTreeMap::from([(masks, 8), (titled, 4)])
         );
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     #[tokio::test]
@@ -2006,21 +1709,13 @@ mod tests {
             ),
         )
         .await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let user = scratch.griduser();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
         assert!(client.memberships(agent).await.unwrap().is_empty());
-    }
-
-    #[test]
-    fn uuid_text_follows_try_parse() {
-        let east = Uuid::from_u128(0xa);
-        assert_eq!(parse_uuid(" 00000000-0000-0000-0000-00000000000a"), east);
-        assert_eq!(parse_uuid("00000000-0000-0000-0000-00000000000a "), east);
-        assert_eq!(parse_uuid("0000000000000000000000000000000a"), east);
-        assert_eq!(parse_uuid("00000000-0000-0000-0000-00000000000A"), east);
-        assert!(parse_uuid("junk").is_nil());
-        assert!(parse_uuid("{00000000-0000-0000-0000-00000000000a}").is_nil());
-        assert!(parse_uuid("urn:uuid:00000000-0000-0000-0000-00000000000a").is_nil());
-        assert!(parse_uuid("\t00000000-0000-0000-0000-00000000000a").is_nil());
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     async fn seeded_member(extra: &str) -> BTreeMap<Uuid, u64> {
@@ -2034,8 +1729,14 @@ mod tests {
         if !extra.is_empty() {
             apply_sql(&db, extra).await;
         }
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
-        client.memberships(Uuid::from_u128(1)).await.unwrap()
+        let user = scratch.griduser();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
+        let map = client.memberships(Uuid::from_u128(1)).await.unwrap();
+        client.close().await;
+        scratch.dir.assert_removed();
+        map
     }
 
     fn assert_pin8_member(map: &BTreeMap<Uuid, u64>) {
@@ -2079,7 +1780,10 @@ mod tests {
         let db = scratch.groups("groups.db");
         let agent = Uuid::from_u128(0xaa);
         let count = 501;
-        let mut groups_sql = String::from("INSERT INTO os_groups_groups(GroupID, Name) VALUES ");
+        let nil = Uuid::nil();
+        let mut groups_sql = String::from(
+            "INSERT INTO os_groups_groups(GroupID, Name, FounderID, InsigniaID) VALUES ",
+        );
         let mut members_sql = String::from(
             "INSERT INTO os_groups_membership(GroupID, PrincipalID, SelectedRoleID) VALUES ",
         );
@@ -2089,7 +1793,7 @@ mod tests {
                 groups_sql.push(',');
                 members_sql.push(',');
             }
-            groups_sql.push_str(&format!("('{id}','batch-{n}')"));
+            groups_sql.push_str(&format!("('{id}','batch-{n}','{nil}','{nil}')"));
             members_sql.push_str(&format!(
                 "('{id}','{agent}','00000000-0000-0000-0000-000000000000')"
             ));
@@ -2104,7 +1808,10 @@ mod tests {
         apply_sql(&db, &groups_sql).await;
         apply_sql(&db, &members_sql).await;
         apply_sql(&db, &roles_sql).await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let user = scratch.griduser();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
         let map = client.memberships(agent).await.unwrap();
         let last_id = last.parse::<Uuid>().unwrap();
         assert_eq!(map.len(), count);
@@ -2113,6 +1820,8 @@ mod tests {
             map.iter()
                 .all(|(id, powers)| *id == last_id || *powers == 0)
         );
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     #[tokio::test]
@@ -2132,18 +1841,42 @@ mod tests {
             ));
         }
         apply_sql(&db, &sql).await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let user = scratch.griduser();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
+        // The bound reports through the counter, not the rendered line:
+        // `ferroan_diag` logs at most one line per id per `RATE_INTERVAL`
+        // (60 s, `crates/ferroan-diag/src/lib.rs` 27) and counts the rest as
+        // suppressed, while `count_hit` runs before that check and always
+        // increments. The counter is the monotone witness.
+        let before = limit_hits(ferroan_diag::GROUPS_REPLY_ROWS);
         assert!(matches!(
             client.memberships(agent).await,
             Err(GridError::Store(_))
         ));
-        assert!(ferroan_diag::render().contains("groups.membership-rows"));
+        assert!(
+            limit_hits(ferroan_diag::GROUPS_REPLY_ROWS) > before,
+            "the refusal reports through groups.reply-rows"
+        );
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
+    /// Duplicate group rows fold instead of refusing: the service's group
+    /// read is unbounded and folds first-wins per group id, so the read
+    /// answers the folded map. The duplicates carry the seed's own East
+    /// values — owners role, founder and nil insignia — so the fold's winner
+    /// does not move agent one's powers: the member holds East's Everyone and
+    /// Land roles, not its owners role, and the powers are the seed's either
+    /// way. The region-side row bound this test used to refuse at is gone with
+    /// the hand-written read (Q747); `groups.store-rows` still bounds the
+    /// store's own rows, far above this size.
     #[tokio::test]
-    async fn more_than_4096_group_rows_are_refused() {
+    async fn duplicate_group_rows_fold_instead_of_refusing() {
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
         apply_sql(
             &db,
             include_str!("../../../fixtures/group-memberships/seed.sql"),
@@ -2154,19 +1887,24 @@ mod tests {
             "CREATE TABLE os_groups_groups_open AS SELECT * FROM os_groups_groups;
              DROP TABLE os_groups_groups;
              ALTER TABLE os_groups_groups_open RENAME TO os_groups_groups;
-             INSERT INTO os_groups_groups (GroupID, Name, OwnerRoleID)
-             SELECT '00000000-0000-0000-0000-00000000000a', 'dup-' || n, '00000000-0000-0000-0000-000000000000'
+             INSERT INTO os_groups_groups (GroupID, Name, OwnerRoleID, FounderID, InsigniaID)
+             SELECT '00000000-0000-0000-0000-00000000000a', 'dup-' || n,
+                    '00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000002',
+                    '00000000-0000-0000-0000-000000000000'
              FROM (WITH RECURSIVE seq(n) AS (
                  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 4096
              ) SELECT n FROM seq);",
         )
         .await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
-        assert!(matches!(
-            client.memberships(Uuid::from_u128(1)).await,
-            Err(GridError::Store(_))
-        ));
-        assert!(ferroan_diag::render().contains("groups.membership-rows"));
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
+        assert_eq!(
+            client.memberships(Uuid::from_u128(1)).await.unwrap(),
+            captured_map(MEMBER)
+        );
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     /// How many times a limit id has refused in this process, read from
@@ -2181,65 +1919,6 @@ mod tests {
             .and_then(|line| line.rsplit_once(' '))
             .and_then(|(_, count)| count.parse().ok())
             .unwrap_or(0)
-    }
-
-    /// The two tests below are the only ones in this crate that move the
-    /// `groups.column-bytes` counter, and libtest runs their bodies in parallel
-    /// against one process-global diagnostics state, so they share this mutex:
-    /// a refusal from one landing between another's `before` snapshot and its
-    /// re-read would satisfy the counter delta even when that read never
-    /// reported. Each holds the guard for its whole body.
-    ///
-    /// The rendered ring is not evidence for either: `ferroan_diag` logs at most
-    /// one line per id per `RATE_INTERVAL` (60 s, `crates/ferroan-diag/src/lib.rs`
-    /// 27) and counts the rest as suppressed without logging them (`take_log`,
-    /// 479-505), while `count_hit` (474-477) runs before that check in
-    /// `finish_record` (442-458) and always increments. So the second refusal of
-    /// the pair leaves no line to find, which is why both tests read the counter.
-    static COLUMN_BYTES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-
-    #[tokio::test]
-    async fn a_ten_megabyte_role_id_is_refused() {
-        let _serial = COLUMN_BYTES_SERIAL.lock().await;
-        let scratch = Scratch::new();
-        let db = scratch.groups("groups.db");
-        apply_sql(
-            &db,
-            include_str!("../../../fixtures/group-memberships/seed.sql"),
-        )
-        .await;
-        let mut role_id = String::from("00000000-0000-0000-0000-000000000010");
-        role_id.extend(std::iter::repeat_n('a', 10 * 1024 * 1024));
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(&db)
-                    .create_if_missing(false),
-            )
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE os_groups_roles SET RoleID = ? WHERE GroupID = '00000000-0000-0000-0000-00000000000a' AND Name = 'Land'",
-        )
-        .bind(&role_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        ferroan_db::close_sqlx_pool(&pool).await;
-        drop(role_id);
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
-        let before = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
-        let read = client.memberships(Uuid::from_u128(1)).await;
-        assert!(
-            matches!(read, Err(GridError::Store(_))),
-            "a 10 MiB selected value refuses: {read:?}"
-        );
-        assert!(
-            limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES) > before,
-            "the refusal reports through groups.column-bytes"
-        );
     }
 
     // ------------------------------------------------------------- Q577 fuzz
@@ -2510,10 +2189,12 @@ mod tests {
         let rol = Uuid::from_u128(0x577_3000_0000_0000_0000_0000_0000_0000);
         let nil = Uuid::nil();
         // The known-good set: the agent holds `rol` in `gid`, whose powers
-        // are 8, and the owner role is the nil id, so no owners shortcut.
+        // are 8, and the owner role is the nil id, so no owners shortcut. The
+        // group carries explicit founder and insignia ids: the schema's `''`
+        // default is a text the pin's record read throws on.
         let mut sql = format!(
-            "INSERT INTO os_groups_groups(GroupID,Name,OwnerRoleID) \
-             VALUES ('{gid}','q577-good','{nil}');
+            "INSERT INTO os_groups_groups(GroupID,Name,OwnerRoleID,FounderID,InsigniaID) \
+             VALUES ('{gid}','q577-good','{nil}','{nil}','{nil}');
              INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
              VALUES ('{gid}','{rol}','Land','8');
              INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
@@ -2553,7 +2234,10 @@ mod tests {
         // pool opens, so the pragmas change no answer.
         let sql = format!("PRAGMA synchronous = OFF;\nPRAGMA journal_mode = MEMORY;\n{sql}");
         apply_sql(&db, &sql).await;
-        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let user = scratch.griduser();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
         let map = client
             .memberships(agent)
             .await
@@ -2566,69 +2250,8 @@ mod tests {
         assert!(client.group_exists(gid).await);
         assert!(!client.group_exists(Uuid::from_u128(0x577_9999)).await);
         assert!(!client.group_exists(nil).await);
-    }
-
-    /// The column-byte bound at its edge: a selected value of exactly
-    /// `groups.column-bytes` bytes is read without reporting, one byte more
-    /// refuses the read with a structured store error and moves that id's
-    /// refusal counter. Both halves are attributable to this read: the counter
-    /// delta is taken under `COLUMN_BYTES_SERIAL`, and the ring's rendered line
-    /// is not evidence because the second refusal of an id inside
-    /// `RATE_INTERVAL` is suppressed.
-    #[tokio::test]
-    async fn the_column_byte_bound_admits_1024_and_refuses_1025() {
-        let _serial = COLUMN_BYTES_SERIAL.lock().await;
-        for (size, admitted) in [(1024usize, true), (1025, false)] {
-            let scratch = Scratch::new();
-            let db = scratch.groups("groups.db");
-            let agent = Uuid::from_u128(0x577_4000_0000_0000_0000_0000_0000_0000);
-            let gid = Uuid::from_u128(0x577_5000_0000_0000_0000_0000_0000_0000);
-            let rol = Uuid::from_u128(0x577_6000_0000_0000_0000_0000_0000_0000);
-            let nil = Uuid::nil();
-            let mut wide = rol.to_string();
-            wide.extend(std::iter::repeat_n('a', size - rol.to_string().len()));
-            let sql = format!(
-                "INSERT INTO os_groups_groups(GroupID,Name,OwnerRoleID) \
-                 VALUES ('{gid}','q577-wide','{nil}');
-                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
-                 VALUES ('{gid}','{rol}','Land','8');
-                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
-                 VALUES ('{gid}','{wide}','Unheld','0');
-                 INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
-                 VALUES ('{gid}','{agent}','{rol}');
-                 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
-                 VALUES ('{gid}','{rol}','{agent}');"
-            );
-            apply_sql(&db, &sql).await;
-            let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
-            let before = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
-            let read = client.memberships(agent).await;
-            let after = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
-            if admitted {
-                assert_eq!(
-                    read.expect("a value at the bound is read"),
-                    BTreeMap::from([(gid, 8)])
-                );
-                assert_eq!(
-                    after, before,
-                    "a value at the bound is read without reporting"
-                );
-            } else {
-                assert!(
-                    matches!(read, Err(GridError::Store(_))),
-                    "a value one byte past the bound refuses: {read:?}"
-                );
-                // The delta, not the ring: `a_ten_megabyte_role_id_is_refused`
-                // refuses the same id, and whichever of the two reports second
-                // has its line suppressed, so a rendered-line assertion here
-                // passed or failed on that test's schedule rather than on this
-                // read's behaviour. The counter increments on every refusal.
-                assert!(
-                    after > before,
-                    "the 1,025-byte read reports through groups.column-bytes"
-                );
-            }
-        }
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     /// The powers parser never panics on seeded text, and every seeded text
