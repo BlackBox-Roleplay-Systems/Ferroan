@@ -303,6 +303,80 @@ mod tests {
         assert_eq!(ground.height_at(-1.0, 0.5, 0.0), 4.0);
     }
 
+    /// `from_field`'s two refusals. [`GroundSpan::from_heightmap`] makes the
+    /// finite one through `pad_heightfield` and pins them at
+    /// `tests/target_settings.rs` 88-99; this constructor makes them itself,
+    /// because it takes an already padded field and so has no padding left to
+    /// refuse with. `step_target` swallows both into `GroundSpan::flat()`, so a
+    /// test that drives neither leaves the hover's ground reference unwitnessed.
+    /// The stride test is a checked multiply: a stride whose square does not fit
+    /// a `usize` refuses rather than wrapping into a match on the sample count.
+    #[test]
+    fn a_field_span_refuses_a_stride_that_disagrees_and_a_height_that_is_not_finite() {
+        let four = std::sync::Arc::new(vec![0.0f32; 4]);
+        assert_eq!(
+            super::GroundSpan::from_field(1, std::sync::Arc::clone(&four)),
+            Err(super::GroundMapError::InvalidField),
+            "a stride below the padded minimum"
+        );
+        assert_eq!(
+            super::GroundSpan::from_field(3, std::sync::Arc::clone(&four)),
+            Err(super::GroundMapError::InvalidField),
+            "a stride whose square is not the sample count"
+        );
+        assert_eq!(
+            super::GroundSpan::from_field(2, std::sync::Arc::new(vec![0.0f32; 5])),
+            Err(super::GroundMapError::InvalidField),
+            "more samples than the stride's square holds"
+        );
+        assert_eq!(
+            super::GroundSpan::from_field(usize::MAX, std::sync::Arc::clone(&four)),
+            Err(super::GroundMapError::InvalidField),
+            "a stride whose square overflows"
+        );
+        let mut not_finite = vec![0.0f32; 4];
+        not_finite[2] = f32::NAN;
+        assert_eq!(
+            super::GroundSpan::from_field(2, std::sync::Arc::new(not_finite)),
+            Err(super::GroundMapError::NonFiniteHeight),
+            "one non-finite sample"
+        );
+        let mut infinite = vec![1.0f32; 4];
+        infinite[0] = f32::INFINITY;
+        assert_eq!(
+            super::GroundSpan::from_field(2, std::sync::Arc::new(infinite)),
+            Err(super::GroundMapError::NonFiniteHeight),
+            "an infinite sample"
+        );
+    }
+
+    /// `from_field` takes the samples as they are. Over the field
+    /// [`pad_heightfield`] made from the same input it gives the three heights
+    /// pinned above, and the same ones [`GroundSpan::from_heightmap`] gives —
+    /// padding a second time would grow the far edge another row and move every
+    /// far-corner read, which is what `the_region_edge_is_accepted` below pins.
+    #[test]
+    fn a_field_span_reads_what_its_padded_samples_already_hold() {
+        let heights = [0.0f32, 4.0, 8.0, 8.0, 20.0, 32.0];
+        let from_map = super::GroundSpan::from_heightmap(3, 2, &heights).expect("region heightmap");
+        let padded = pad_heightfield(3, 2, &heights).expect("pad");
+        // `from_heightmap`'s own stride: the longer side plus the pad row.
+        let stride = 3usize.max(2) + 1;
+        assert_eq!(stride * stride, padded.len(), "the padded field is square");
+        let from_field =
+            super::GroundSpan::from_field(stride, std::sync::Arc::new(padded)).expect("field");
+        for (x, y) in [(0.25, 0.5), (1.5, 2.0), (-1.0, 0.5), (2.5, 1.5)] {
+            assert_eq!(
+                from_field.height_at(x, y, 0.0).to_bits(),
+                from_map.height_at(x, y, 0.0).to_bits(),
+                "the two constructors disagree at {x} {y}"
+            );
+        }
+        assert_eq!(from_field.height_at(0.25, 0.5, 0.0), 6.0);
+        assert_eq!(from_field.height_at(1.5, 2.0, 0.0), 26.0);
+        assert_eq!(from_field.height_at(-1.0, 0.5, 0.0), 4.0);
+    }
+
     /// The rest recording's field: the integer-metre map `SetTerrain` stores
     /// is the padded `(N+1)` square bit for bit, far edge included. On the
     /// off-grid cell, `TerrainHeightAt` (bilinear) gives the recorded value,

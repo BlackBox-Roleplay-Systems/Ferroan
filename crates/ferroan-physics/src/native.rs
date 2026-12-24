@@ -48516,6 +48516,75 @@ mod tests {
         });
     }
 
+    /// The retained field's finiteness, witnessed where the walk reads it: a
+    /// heightmap a script wrote can carry a non-finite sample —
+    /// [`Self::set_height_map`] pads and retains whatever it is given and
+    /// checks only the length (2987-2993) — and the walk's span refuses it and
+    /// falls back to flat ground rather than carrying the NaN into the spring.
+    /// The hill under the middle of the region is 60 m up
+    /// (`tests_maps::hill`), so a hover that reads it aims far above one that
+    /// reads flat ground, and the two are far enough apart for a walk over
+    /// either to separate them. The retained field is written directly so the
+    /// witness is the span's own fallback and not the engine's reaction to
+    /// cooking a NaN heightfield; the field it writes is the one
+    /// [`Self::set_height_map`] would have retained, padded by the same call.
+    #[test]
+    fn a_non_finite_retained_field_reads_flat_ground_and_keeps_the_body_finite() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            let hill = crate::terrain::tests_maps::hill();
+            let padded = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, &hill)
+                .expect("pad");
+            let edge = REGION_METRES + 1;
+            assert_eq!(padded.len(), edge * edge, "the padded square");
+            scene.terrain_field = std::sync::Arc::new(padded.clone());
+            scene.terrain_field_m = edge;
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_hover(7701, 5.0, 0, 1.5, false, true),
+                PrimSet::Applied
+            );
+            for _ in 0..60 {
+                scene.activate_more();
+                scene.update(heartbeat, 6).expect("step");
+            }
+            let over_hill = scene.prim_body_state(7701).expect("the prim over the hill");
+            assert!(
+                over_hill.position[2] > 20.0,
+                "the hover did not rise toward the hill's ground: {:?}",
+                over_hill.position
+            );
+            // The poison: one non-finite sample among the hill's, the way a
+            // heightmap a script wrote arrives.
+            let mut poisoned = padded;
+            poisoned[128 * edge + 128] = f32::NAN;
+            scene.terrain_field = std::sync::Arc::new(poisoned);
+            for _ in 0..60 {
+                scene.activate_more();
+                scene.update(heartbeat, 6).expect("step");
+            }
+            let flat = scene
+                .prim_body_state(7701)
+                .expect("the prim over flat ground");
+            assert!(
+                flat.position
+                    .iter()
+                    .chain(flat.velocity.iter())
+                    .all(|value| value.is_finite()),
+                "the non-finite sample reached the body: {:?}",
+                flat
+            );
+            assert!(
+                flat.position[2] < over_hill.position[2],
+                "the refused field still read the hill: {} then {}",
+                flat.position[2],
+                over_hill.position[2]
+            );
+            Ok(())
+        });
+    }
+
     /// The target walk's provider cap: the shared list stops at the box
     /// slots, and a target attach past it reports `physics.step-providers`
     /// and leaves the provider with its host — which attaches it on the
