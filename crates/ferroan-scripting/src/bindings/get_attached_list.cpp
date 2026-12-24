@@ -14,7 +14,8 @@
 // counterpart of the walk is `Scene::attachments_of` (frame.rs), the presence
 // list's own attachment order, and of the private test
 // `crate::attachments::is_private_attachment_point` (attachments.rs 388, the
-// pin's `HasPrivateAttachmentPoint` 31-38). Both engines declare the parameter
+// pin's `HasPrivateAttachmentPoint` at `SceneObjectGroup.cs` 467-473, over the
+// eight private points 31-38). Both engines declare the parameter
 // `key` (builtins.txt 99), and a string argument crosses the desugared
 // `(key)` cast exactly as Q476's list read does: a text the engine's strict
 // parse accepts compresses and crosses as the key it names, and any other text

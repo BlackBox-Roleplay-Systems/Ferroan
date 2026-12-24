@@ -787,7 +787,7 @@ impl Scene {
         //
         // 730–743: `resumeScripts` is false on this path, so the pin fires the
         // `attach` event and not the script instances; the instance half stays
-        // the ground detach's gap (895, D6). The event half is Q478's: 743's
+        // the ground detach's gap (895-900, D6). The event half is Q478's: 743's
         // `TriggerOnAttach(group.LocalId, group.FromItemID, sp.UUID)` reaches
         // `PhloxEngine.OnAttach` (1315–1323), which carries the wearer's key
         // alone and drops the item id, and the event walks to every LSLText

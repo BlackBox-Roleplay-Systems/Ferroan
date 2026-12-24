@@ -80,7 +80,7 @@ use ferroan_diag::{REGION_PERMS_OPEN_QUESTIONS, REGION_PERMS_QUESTION_TEXT, drop
 /// `SlConst.PERMISSION_ATTACH` (`SlConst.cs` 211 at Pin10): one of the bits
 /// [`IMPLICIT_ATTACHMENT`] grants an attachment's wearer. `pub(super)` for
 /// Q478's attach and detach gates, which test the calling item's mask against
-/// it (3916, 3949 and 4019 at Pin10) from the sibling module
+/// it (3917, 3950 and 4018 at Pin10) from the sibling module
 /// `scene_script_attach`.
 pub(super) const PERM_ATTACH: i32 = 32;
 /// `SlConst.PERMISSION_TRACK_CAMERA` (`SlConst.cs` 220 at Pin10): the camera
