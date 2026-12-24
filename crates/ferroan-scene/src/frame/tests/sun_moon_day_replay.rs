@@ -63,7 +63,7 @@ const SUN_REGION: Uuid = Uuid::from_u128(0x4610_0003);
 
 /// The part's placement. The offset is zero and the rotation the identity, so
 /// [`PartPose::world_position`] — the pin's `GetWorldPosition()`
-/// (`SceneObjectPart.cs` 2747-2752) term for term — is the group position and
+/// (`SceneObjectPart.cs` 2747-2753) term for term — is the group position and
 /// the altitude the region forms read is 30.0.
 const SUN_AT: [f32; 3] = [128.0, 128.0, 30.0];
 const SUN_IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];

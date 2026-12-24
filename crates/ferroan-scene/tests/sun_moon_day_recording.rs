@@ -538,7 +538,7 @@ fn the_day_cycle_is_the_pins_field_through_both_overloads() {
     let region = day_environment(recording.region_day_length, recording.region_day_offset);
     let parcel = day_environment(recording.parcel_day_length, recording.parcel_day_offset);
 
-    // `GetDayLength(env)` 1027-1030 and `GetDayOffset(env)` 1032-1035: the field of
+    // `GetDayLength(env)` 1027-1030 and `GetDayOffset(env)` 1033-1036: the field of
     // the environment handed in.
     assert_eq!(
         module.get_day_length(&region),

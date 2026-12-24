@@ -55,7 +55,7 @@
 // and keep their own origins in their own files, so no second origin enters
 // this header: the environment module (Q803's port of EnvironmentModule.cs
 // 987-1132), the part's world position (the stored scene's pose, the pin's
-// GetWorldPosition(), SceneObjectPart.cs 2747-2752) and the epoch read
+// GetWorldPosition(), SceneObjectPart.cs 2747-2753) and the epoch read
 // (ferroan_scripting::wallclock's port of Util.cs 1136-1140).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -102,7 +102,7 @@ impl Scene {
     // 19666-19756 at Pin10 7dbaf74dd6, the module they reach is
     // `EnvironmentModule.cs` 987-1132, and the position they read is the
     // stored scene's own (`StoredScene::part_pose`), whose `world_position` is
-    // the pin's `GetWorldPosition()` (`SceneObjectPart.cs` 2747-2752) term for
+    // the pin's `GetWorldPosition()` (`SceneObjectPart.cs` 2747-2753) term for
     // term: a root's group position, a child's offset turned by the root's
     // rotation and added to it. There is no attachment branch to lose here,
     // which is the one gap Q497's position row had to record.
