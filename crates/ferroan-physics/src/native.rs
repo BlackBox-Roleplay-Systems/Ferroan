@@ -29170,8 +29170,10 @@ mod tests {
             // from the `[Jolt]` section before the first vehicle
             // (`Physics::with_scene` — the only production caller of
             // `with_vehicle_settings`).
-            let mut settings = VehicleSettings::default();
-            settings.behaviour = crate::jolt_config::VehicleBehaviour::InWorldz;
+            let settings = VehicleSettings {
+                behaviour: crate::jolt_config::VehicleBehaviour::InWorldz,
+                ..Default::default()
+            };
             scene.with_vehicle_settings(settings, 1.0);
             let prim = ScenePrim {
                 local: 9401,
