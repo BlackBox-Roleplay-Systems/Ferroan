@@ -1083,6 +1083,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
+                attachments: Vec::new(),
             })),
             SceneCall::Arrive(pose, _) => {
                 let position = *poses.entry(agent).or_insert(pose.position);
@@ -3740,6 +3741,7 @@ async fn a_source_hop_takes_flight_and_pose_from_the_scene_departure() {
                         ..crate::AgentAnimations::standing()
                     },
                 },
+                attachments: Vec::new(),
             }))
             .into(),
             _ => Err(crate::circuit::SceneRefused).into(),
@@ -4578,6 +4580,7 @@ async fn a_return_forwards_the_whole_agent_data_to_the_scene() {
             motion_state: 1,
             ..crate::AgentAnimations::standing()
         },
+        attachments: Vec::new(),
     };
     state
         .finish_return(expect.agent_id, pose.clone())
