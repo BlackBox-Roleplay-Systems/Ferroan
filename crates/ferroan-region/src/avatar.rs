@@ -39,6 +39,7 @@
 
 use ferroan_client::{AvatarWire, StoredAppearance};
 use ferroan_http::{Field, FieldMap};
+use ferroan_scene::attachments::StoredAttachment;
 use uuid::Uuid;
 
 use crate::grid::{GridError, service_fields, service_form};
@@ -55,16 +56,33 @@ pub enum AvatarError {
 
 /// Fetch when `AvatarServerURI` is set. An empty URI is the constructor appearance.
 /// The caller assigns the region local ID after attaching to the frame and before sending.
-pub async fn load(uri: &str, agent_id: Uuid, first_name: &str, last_name: &str) -> AvatarWire {
+///
+/// The answer carries the wire beside the stored `_ap_` rows
+/// (`IAvatarService.ToAvatarAppearance` 397–413), which the wire does not: the
+/// look the viewer packets carry has no attachment half, as at the pin where
+/// the appearance and the presence keep separate lists (`ScenePresence.cs`
+/// 300). Q571e posts the rows to the frame between the viewer's attach and its
+/// arrival, so the caller hands them on. A failed fetch keeps the constructor
+/// appearance and no rows, as C# keeps the appearance a null row leaves.
+pub async fn load(
+    uri: &str,
+    agent_id: Uuid,
+    first_name: &str,
+    last_name: &str,
+) -> (AvatarWire, Vec<StoredAttachment>) {
     let mut wire = AvatarWire::standing(agent_id, 0, first_name, last_name);
+    let mut attachments = Vec::new();
     if uri.is_empty() {
-        return wire;
+        return (wire, attachments);
     }
     match fetch(uri, agent_id).await {
-        Ok(stored) => wire.apply_stored(&stored),
+        Ok(stored) => {
+            wire.apply_stored(&stored);
+            attachments = stored.attachments;
+        }
         Err(error) => tracing::error!("ferroan-region: avatar getavatar: {error}"),
     }
-    wire
+    (wire, attachments)
 }
 
 async fn fetch(uri: &str, agent_id: Uuid) -> Result<StoredAppearance, AvatarError> {
@@ -111,7 +129,74 @@ fn stored_from_map(data: &FieldMap) -> Result<StoredAppearance, AvatarError> {
     Ok(StoredAppearance {
         visual_params,
         height,
+        attachments: parse_attachments(data),
     })
+}
+
+/// `ToAvatarAppearance`'s attachment read (397–413), the half of the stored
+/// appearance beside the two fields above: every `_ap_<point>` key contributes
+/// one row per comma-separated id that parses, in the reply's key order and
+/// each value's id order. A key with no prefix, a suffix that is not a number
+/// and an id that is not a uuid are each skipped where the pin's `TryParse`
+/// guards skip them, and a value the pin's dictionary could not hold (a list
+/// or a map) reads as no ids.
+///
+/// The pin clears the raw point before the appends (399,
+/// `SetAttachment(point, UUID.Zero, UUID.Zero)`). That removal lifts nothing
+/// off the appearance the service is building, so the rows carry the appends
+/// alone and the frame's replay writes them through the model's one write
+/// path (`AppearanceAttachments::load`, Q571e).
+///
+/// What bounds the count is the reply and the service behind it: `getavatar`
+/// reads under `grid`'s 1 MiB service-reply cap, and a service that is
+/// Ferroan's own refuses the read past `avatar.rows` before it answers
+/// (`docs/limits/avatar.rows.md`). The pin bounds neither, and this row adds
+/// no cap of its own (`TASKS.md` P2.13e argues the loop's bound from the
+/// stored rows' own).
+fn parse_attachments(data: &FieldMap) -> Vec<StoredAttachment> {
+    let mut rows = Vec::new();
+    for (key, value) in data {
+        let Some(point) = stored_point(key) else {
+            continue;
+        };
+        let Ok(text) = field_text(value) else {
+            continue;
+        };
+        for id in text.split(',') {
+            if let Some(item) = stored_id(id) {
+                rows.push(StoredAttachment { point, item });
+            }
+        }
+    }
+    rows
+}
+
+/// `Int32.TryParse` (398) over the key suffix. The C# trims whitespace and
+/// takes a sign; this trims the same ASCII whitespace the avatar service's own
+/// read of these keys trims (`ferroan-services`, `numeric_text`) and parses a
+/// sign, so a key the pin reads and a key this reads are the same keys.
+fn stored_point(key: &str) -> Option<i32> {
+    let suffix = key.strip_prefix("_ap_")?;
+    suffix
+        .trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
+        .parse()
+        .ok()
+}
+
+/// OpenMetaverse's `UUID.TryParse` (407): leading ASCII spaces are accepted
+/// and the first uuid is read, 36 characters when the ninth is the hyphen and
+/// 32 when it is not, so text past those takes no part in the parse. The
+/// avatar service's own read of these keys parses them the same way, and a
+/// value that is not a uuid at all is skipped where the pin's `TryParse`
+/// answers false.
+fn stored_id(text: &str) -> Option<Uuid> {
+    let text = text.trim_start_matches(' ');
+    let len = if text.as_bytes().get(8) == Some(&b'-') {
+        36
+    } else {
+        32
+    };
+    Uuid::parse_str(text.get(..len)?).ok()
 }
 
 fn field_text(field: &Field) -> Result<String, AvatarError> {
@@ -179,6 +264,82 @@ mod tests {
         let stored = parse_appearance(&reply).unwrap();
         assert!(stored.visual_params.is_none());
         assert!(stored.height.is_none());
+        assert!(stored.attachments.is_empty());
+    }
+
+    fn stored_item(text: &str) -> Uuid {
+        Uuid::parse_str(text).unwrap()
+    }
+
+    #[test]
+    fn stored_attachment_rows_read_in_reply_order() {
+        let xml = concat!(
+            "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+            "<_ap_4>11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222</_ap_4>",
+            "<_ap_6>33333333-3333-3333-3333-333333333333</_ap_6>",
+            "</result></ServerResponse>"
+        );
+        let reply = ferroan_http::parse_xml_response(xml).unwrap();
+        let stored = parse_appearance(&reply).unwrap();
+        assert_eq!(
+            stored.attachments,
+            vec![
+                StoredAttachment {
+                    point: 4,
+                    item: stored_item("11111111-1111-1111-1111-111111111111"),
+                },
+                StoredAttachment {
+                    point: 4,
+                    item: stored_item("22222222-2222-2222-2222-222222222222"),
+                },
+                StoredAttachment {
+                    point: 6,
+                    item: stored_item("33333333-3333-3333-3333-333333333333"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stored_attachment_key_or_id_that_does_not_parse_is_skipped() {
+        // The pin's guards: a suffix that is not a number skips the whole key
+        // (398), a key of the prefix alone is outside the read (397), and an id
+        // that is not a uuid skips that id and keeps the rest (407).
+        let xml = concat!(
+            "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+            "<_ap_>11111111-1111-1111-1111-111111111111</_ap_>",
+            "<_ap_nope>11111111-1111-1111-1111-111111111111</_ap_nope>",
+            "<_ap_5>11111111-1111-1111-1111-111111111111,not-a-uuid,</_ap_5>",
+            "</result></ServerResponse>"
+        );
+        let reply = ferroan_http::parse_xml_response(xml).unwrap();
+        let stored = parse_appearance(&reply).unwrap();
+        assert_eq!(
+            stored.attachments,
+            vec![StoredAttachment {
+                point: 5,
+                item: stored_item("11111111-1111-1111-1111-111111111111"),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_stored_attachment_id_reads_the_first_uuid_and_ignores_trailing_text() {
+        // OpenMetaverse reads the first uuid of the text and takes no part in
+        // what follows it, which is what `UUID.TryParse` (407) answers.
+        assert_eq!(
+            stored_id("  11111111-1111-1111-1111-111111111111tail"),
+            Some(stored_item("11111111-1111-1111-1111-111111111111"))
+        );
+        assert_eq!(
+            stored_id("11111111111111111111111111111111"),
+            Some(stored_item("11111111-1111-1111-1111-111111111111"))
+        );
+        assert_eq!(stored_id("11111111-1111-1111-1111-11111111111"), None);
+        assert_eq!(stored_point("_ap_ 7"), Some(7));
+        assert_eq!(stored_point("_ap_-2"), Some(-2));
+        assert_eq!(stored_point("_ap_"), None);
+        assert_eq!(stored_point("VisualParams"), None);
     }
 
     #[test]

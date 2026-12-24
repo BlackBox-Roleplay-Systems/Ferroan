@@ -129,10 +129,8 @@ impl AppearanceAttachments {
     /// it, because P2.13c's login replay reads the stored rows' points and
     /// the two forms must agree there.
     ///
-    /// P2.13c (Q571c) is this method's caller — the attach form and the
-    /// login replay — and nothing reaches it at this part, so the gate below
-    /// keeps a non-test build quiet (docs/found/Q571d.md).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Q571e's login replay is this method's caller, through
+    /// [`Self::load`]; the wear write is the pin's other one (Q571d).
     pub(super) fn set_attachment(&mut self, point: i32, item: Uuid, asset: Uuid) -> bool {
         if point == 0 {
             return false;
@@ -159,6 +157,26 @@ impl AppearanceAttachments {
             self.replace(AttachmentRecord::new(point, item, asset));
         }
         true
+    }
+
+    /// `IAvatarService.ToAvatarAppearance`'s `_ap_` read (397–413), the login
+    /// replay Q571e lands: the rows the region parsed off the `getavatar`
+    /// reply go in through [`Self::set_attachment`] in the order they were
+    /// read and each at the append bit, so the model keeps the one write path
+    /// the pin's own reader goes through and the ordering divergence
+    /// [`AppearanceAttachments`] documents is the only one a replay can meet.
+    ///
+    /// The pin clears the raw point before the appends (399,
+    /// `SetAttachment(point, UUID.Zero, UUID.Zero)`). That removal answers
+    /// false and lifts nothing on the empty model a presence is built with,
+    /// which is the only model this reaches, so the appends are replayed alone
+    /// and the answers are dropped. A second replay of the same rows moves a
+    /// record to the end of its point rather than refusing it, because the
+    /// rows carry no asset id (654–668).
+    pub(super) fn load(&mut self, rows: &[crate::attachments::StoredAttachment]) {
+        for row in rows {
+            let _ = self.set_attachment(row.point | 0x80, row.item, Uuid::nil());
+        }
     }
 
     /// `AvatarAppearance.GetAttachmentForItem` (695–708): the record whose
@@ -609,6 +627,91 @@ mod tests {
 
     fn asset(seed: u128) -> Uuid {
         Uuid::from_u128(0x1_0000u128 + seed)
+    }
+
+    /// Q571e's login replay writes the rows at the append bit and in the order
+    /// they were read, so the model holds one record per row and each point
+    /// keeps its value's own id order (`IAvatarService.cs` 397–413).
+    #[test]
+    fn the_login_replay_writes_the_rows_in_order() {
+        use crate::attachments::StoredAttachment;
+        let mut worn = AppearanceAttachments::default();
+        worn.load(&[
+            StoredAttachment {
+                point: 4,
+                item: item(7),
+            },
+            StoredAttachment {
+                point: 4,
+                item: item(8),
+            },
+            StoredAttachment {
+                point: 6,
+                item: item(9),
+            },
+        ]);
+        assert_eq!(
+            worn.get_attachments(),
+            vec![
+                AttachmentRecord {
+                    point: 4,
+                    item: item(7),
+                    asset: Uuid::nil(),
+                },
+                AttachmentRecord {
+                    point: 4,
+                    item: item(8),
+                    asset: Uuid::nil(),
+                },
+                AttachmentRecord {
+                    point: 6,
+                    item: item(9),
+                    asset: Uuid::nil(),
+                },
+            ]
+        );
+    }
+
+    /// A row whose point the key leaves past 127 still lands at the stripped
+    /// point, as the pin's `SetAttachment(point | 0x80, ...)` (408) does, and a
+    /// replay of rows the model already holds moves a record to the end of its
+    /// point instead of refusing it, because the rows carry no asset id.
+    #[test]
+    fn the_login_replay_masks_the_point_and_moves_a_repeated_row() {
+        use crate::attachments::StoredAttachment;
+        let mut worn = AppearanceAttachments::default();
+        worn.load(&[StoredAttachment {
+            point: 200,
+            item: item(7),
+        }]);
+        assert_eq!(worn.get_attachpoint(item(7)), 72);
+
+        worn.load(&[
+            StoredAttachment {
+                point: 4,
+                item: item(8),
+            },
+            StoredAttachment {
+                point: 4,
+                item: item(7),
+            },
+        ]);
+        assert_eq!(
+            worn.get_attachments(),
+            vec![
+                AttachmentRecord {
+                    point: 4,
+                    item: item(8),
+                    asset: Uuid::nil(),
+                },
+                AttachmentRecord {
+                    point: 4,
+                    item: item(7),
+                    asset: Uuid::nil(),
+                },
+            ],
+            "the repeated row moved to the end of its point and left 72"
+        );
     }
 
     /// `SetAttachment` at a point nothing wears creates the record and

@@ -3792,6 +3792,17 @@ pub(crate) enum Request {
         reply: oneshot::Sender<u32>,
     },
     Stop,
+    /// The stored `_ap_` rows one attached viewer's arrival carries (Q571e),
+    /// posted by the region between its attach and its arrival. The
+    /// [`Request::Arrive`] that follows drains them into the presence it
+    /// builds; an entry for an agent that never arrives is taken with its
+    /// departure. No answer: the region posts and moves on, as the pin's
+    /// service connector does, and the row count is the reply's own bound
+    /// (`ferroan_region::avatar::parse_attachments`).
+    StoredAttachments {
+        agent: Uuid,
+        rows: Vec<crate::attachments::StoredAttachment>,
+    },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
     /// `7dbaf74dd6`), the estate half of the live model replaced in place.
@@ -5874,6 +5885,19 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::Attach { agent, link, reply })?;
         Ok(answer)
+    }
+
+    /// The stored `_ap_` rows one viewer's appearance carries, posted between
+    /// this viewer's [`TerrainFrame::attach`] and its [`TerrainFrame::arrive`]
+    /// (Q571e). The arrival drains them into the presence it builds. A second
+    /// post for the agent replaces the first, as the pin holds one appearance
+    /// per presence, and a frame that has stopped refuses it.
+    pub fn stored_attachments(
+        &self,
+        agent: Uuid,
+        rows: Vec<crate::attachments::StoredAttachment>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::StoredAttachments { agent, rows })
     }
 
     /// One `RegionHandshakeReply`. A missing viewer is left alone. One
@@ -9411,6 +9435,17 @@ fn answer(
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
+            // Q571e: the stored `_ap_` rows the region posted for this viewer
+            // land in the presence the pin builds its appearance into, and the
+            // entry leaves either way so the map holds nothing for an agent no
+            // longer in flight. An arrival for an agent the scene already holds
+            // replays the rows rather than replacing the model, which moves
+            // each record to the end of its point instead of duplicating it:
+            // the rows carry no asset id, so the model carries them on rather
+            // than refusing them (`AppearanceAttachments::load`).
+            if let Some(rows) = scene.pending_attachments.remove(&agent) {
+                avatar.appearance_attachments.load(&rows);
+            }
             arrive_at_rest(avatar);
             // `CompleteMovement` turns a non-crossing arrival to the look it
             // sends in `AgentMovementComplete` (`RotateToLookAt`).
@@ -10525,6 +10560,10 @@ fn answer(
                 }
             }
             scene.appearance.remove(&agent);
+            // Q571e: a departure takes the stored rows an arrival never drained
+            // with the viewer and the presence beside it, so the map holds one
+            // entry per attached agent that has not arrived.
+            scene.pending_attachments.remove(&agent);
             // The departure releases the sitter's claim with the presence, as
             // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
             // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
@@ -11037,6 +11076,14 @@ fn answer(
             let _ = reply.send(scene.stats_region_flags);
         }
         Request::Stop => return false,
+        Request::StoredAttachments { agent, rows } => {
+            // Q571e: the region posts the stored `_ap_` rows between the
+            // viewer's attach and its arrival, and the entry waits here until
+            // `Request::Arrive` drains it into the presence the arrival builds.
+            // One posted for an agent that never arrives leaves with its
+            // departure, which takes the viewer and the presence beside it.
+            scene.pending_attachments.insert(agent, rows);
+        }
         Request::SwapEstate { estate, reply } => {
             // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
             // estate half alone; the settings half keeps its live values.
@@ -34757,6 +34804,7 @@ mod tests {
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
+            pending_attachments: HashMap::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),
@@ -58760,6 +58808,7 @@ mod tests {
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
+            pending_attachments: HashMap::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),

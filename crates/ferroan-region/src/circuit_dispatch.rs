@@ -441,7 +441,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
-        let mut avatar = ferroan_region::avatar::load(
+        let (mut avatar, stored_attachments) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,
             &agent.first_name,
@@ -525,6 +525,19 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 Err(_) => None,
             };
             if attached.is_some() {
+                // Q571e: the stored `_ap_` rows the pin's appearance carries
+                // from the presence's construction, posted between the attach
+                // and the arrival the circuit raises inside `serve_login`
+                // below. The frame answers requests in the order they arrive,
+                // so the arrival finds them; a refusal leaves the arriving
+                // presence with the constructor's empty attachment half, as a
+                // failed `getavatar` does. An attach that failed posts nothing,
+                // because there is no viewer for the rows to wait beside.
+                if let Err(error) = frame.stored_attachments(expect.agent_id, stored_attachments) {
+                    tracing::warn!(
+                        "ferroan-region: the stored attachments were not posted: {error}"
+                    );
+                }
                 let events = {
                     let hop = hop.clone();
                     let viewer = expect.agent_id;

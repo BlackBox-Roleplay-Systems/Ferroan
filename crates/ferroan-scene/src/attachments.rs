@@ -88,6 +88,39 @@
 //! the six-subscription shells (`subscribe_to_client_events`,
 //! `unsubscribe_from_client_events`) whose handlers are later rows.
 
+use uuid::Uuid;
+
+/// One stored attachment row, as `IAvatarService.ToAvatarAppearance` reads it
+/// (`Source/OpenSim.Services.Interfaces/IAvatarService.cs` 397–413 at Pin10
+/// `7dbaf74dd6`): the avatar service holds what an agent wears as
+/// `_ap_<attach point>` keys whose value is a comma-separated list of item
+/// ids, and the appearance it builds carries one record per id.
+///
+/// The region parses these off the `getavatar` reply
+/// (`ferroan_region::avatar::stored_from_map`) and posts them to the frame
+/// between the viewer's attach and the arrival that builds the presence, which
+/// replays them into the model (Q571e). The pin's reader clears the raw point
+/// before the appends (399); that removal finds nothing on the appearance a
+/// presence is built with, so a row carries the appends alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredAttachment {
+    /// The point the row's key names, as `Int32.TryParse` reads the key
+    /// suffix (398): the raw value, which the replay masks with the append bit
+    /// the way the pin's `SetAttachment(point | 0x80, ...)` (408) does. A key
+    /// whose suffix does not parse contributes no row, as the pin's failed
+    /// `TryParse` skips the whole key.
+    pub point: i32,
+    /// The worn item. An id that does not parse contributes no row, as the
+    /// pin's inner `UUID.TryParse` (407) skips it and keeps the rest.
+    ///
+    /// The pin's record also carries an asset id, and the service writes
+    /// `UUID.Zero` for it (408): the asset is not stored beside the item, so a
+    /// row read back has none, and `frame/scene_detach.rs`'s `set_attachment`
+    /// carries an existing nil-asset record on rather than refusing it. This
+    /// type does not repeat a field that is the same nil value on every row.
+    pub item: Uuid,
+}
+
 /// `AttachmentsModule.RegionLoaded`'s gate warning (119), verbatim: the typo
 /// "unvailable" is the pin's and is reproduced, not corrected. The gate
 /// (111–121) clears `Enabled`, unregisters the module interface and
