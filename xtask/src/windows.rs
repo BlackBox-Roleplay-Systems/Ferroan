@@ -417,10 +417,11 @@ fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, S
     // both are kept for the report.
     //
     // Both pipes are taken before that thread exists, so an error on either
-    // path returns with nothing spawned. Dropping a `Child` neither kills the
-    // process nor reaps it, so a path that failed after the spawn and left the
-    // child dropped would let the cross compile outlive the task that was told
-    // to fail; `reap_and_fail` is what keeps that from happening.
+    // path returns with no reader thread spawned. Dropping a `Child` neither
+    // kills the process nor reaps it, so a path that failed after the spawn
+    // and left the child dropped would let the cross compile outlive the task
+    // that was told to fail; `reap_and_fail` is what keeps that from happening,
+    // on the two pipe paths and on the wait below.
     let stderr = match child.stderr.take() {
         Some(pipe) => pipe,
         None => return Err(reap_and_fail(&mut child, "cargo gave no stderr pipe")),
@@ -431,9 +432,15 @@ fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, S
     };
     let worker = thread::spawn(move || drain(stderr, true));
     let printed = drain(stdout, false);
-    let status = child
-        .wait()
-        .map_err(|error| format!("could not wait for cargo: {error}"))?;
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            return Err(reap_and_fail(
+                &mut child,
+                &format!("could not wait for cargo: {error}"),
+            ));
+        }
+    };
     let checked = worker
         .join()
         .map_err(|_| "the stderr reader stopped".to_owned())?;
