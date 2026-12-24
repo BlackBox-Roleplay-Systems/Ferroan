@@ -1451,6 +1451,19 @@ pub const SCRIPT_TARGETS_PER_REGION: &str = "script.targets-per-region";
 /// is 0, the bound, and `observed` is 1, the arrival that crossed it; the helper
 /// logs the first in full and counts the rest of the minute.
 pub const SCRIPT_TARGETS_NONFINITE_POST: &str = "script.targets-nonfinite-post";
+/// Posts the target walk could not hand to the script thread because the
+/// thread's command channel is gone (Q466). The bound is **zero** and the id is
+/// not a capacity, in the same family as [`SCRIPT_TARGETS_NONFINITE_POST`]: the
+/// post is dropped, and the walk runs every frame with no rate gate
+/// (`Scene.Update` 1832), so one line per hit would be unbounded and would
+/// carry no id for as long as the region's script worker stays gone while the
+/// scene keeps its handle. The pin answers the same loss with nothing at all:
+/// `PostScriptEvent` returns false once its scheduler is null
+/// (`PhloxEngine.cs` 1779) and the four target handlers discard the answer
+/// (`PhloxEngine.cs` 1560-1580), so the event is dropped in silence.
+/// `configured` is 0, the bound, and `observed` is 1, the arrival that crossed
+/// it; the helper logs the first in full and counts the rest of the minute.
+pub const SCRIPT_TARGETS_UNDELIVERED_POST: &str = "script.targets-undelivered-post";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

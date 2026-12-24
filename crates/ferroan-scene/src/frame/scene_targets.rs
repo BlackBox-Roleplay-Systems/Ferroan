@@ -7,8 +7,8 @@
 //! This module is Q466's own and not a Q795c move, in the shape Q480a's
 //! `scene_camera_constants.rs` and Q483's `scene_agent_information.rs` set:
 //! `frame.rs` is busy, so the row's methods live here from the start and that
-//! file carries only the `mod` line, the four dispatch arms, the one test
-//! request and its arm, the two `Scene` literals and the `mod tests` line
+//! file carries only the `mod` line, the four dispatch arms, the two test
+//! requests and their arms, the two `Scene` literals and the `mod tests` line
 //! beside it. The measurement behind the split and the rest of the map are in
 //! [docs/found/Q795.md](../../../../docs/found/Q795.md).
 //!
@@ -32,7 +32,7 @@ use super::*;
 
 use ferroan_diag::{
     Kind, SCRIPT_TARGETS_NONFINITE_POST, SCRIPT_TARGETS_PER_OBJECT, SCRIPT_TARGETS_PER_REGION,
-    SCRIPT_TARGETS_PER_SCRIPT, drop_bound, observe,
+    SCRIPT_TARGETS_PER_SCRIPT, SCRIPT_TARGETS_UNDELIVERED_POST, drop_bound, observe,
 };
 use ferroan_scripting::{ScheduleError, TargetEvent, TargetPost};
 
@@ -154,6 +154,27 @@ impl Scene {
     fn report_nonfinite_post() {
         drop_bound(
             SCRIPT_TARGETS_NONFINITE_POST,
+            Kind::Hard,
+            0,
+            1,
+            "target-walk",
+        );
+    }
+
+    /// The other loss the walk can make, and the reason it is not a line (Q466):
+    /// a post the script thread's command channel refuses because its worker is
+    /// gone, which `ScriptThread::submit` answers as `ScheduleError::Closed`. The
+    /// bound is zero and the helper is [`Scene::report_nonfinite_post`]'s, for
+    /// the reason that helper's own comment gives and for one on top: the walk
+    /// runs every frame and nothing empties the scene's thread handle once the
+    /// worker has exited, so a line per frame per hit would go on writing for as
+    /// long as the region stands, with no bound and no id. The row under
+    /// `docs/limits/` records what the pin answers the same loss — a `false`
+    /// `PostScriptEvent` gives into a handler that discards it — and that a
+    /// script which left is a different loss this bound does not claim.
+    fn report_undelivered_post() {
+        drop_bound(
+            SCRIPT_TARGETS_UNDELIVERED_POST,
             Kind::Hard,
             0,
             1,
@@ -386,26 +407,27 @@ impl Scene {
                 };
                 // `post_target` refuses a non-finite pair itself and hands every
                 // other outcome to `submit`, which answers only `Backlog` or
-                // `Closed` (4444-4455). Only the first is what
+                // `Closed`. Only the first is what
                 // `script.targets-nonfinite-post` means, so the two are told
-                // apart here and the bound is raised for the refusal alone. The
-                // refusal goes through the bound and not through a line here:
-                // the walk runs every frame, so a line per frame per target
-                // would be unbounded and would carry no id, while `hit` already
-                // suppresses the rest of the minute under the id. A `Backlog` is
-                // the scripting layer's own condition and it reports that there,
-                // under `script.command-queue` (4516), so counting it here
-                // would report one refusal twice. A stopped thread has no bound
-                // of its own, and is named so the loss is not silent.
+                // apart here and the bound is raised for the refusal alone. Both
+                // go through the bound and not through a line here: the walk runs
+                // every frame, so a line per frame per target would be unbounded
+                // and would carry no id, while `hit` already suppresses the rest
+                // of the minute under the id. A `Backlog` is the scripting
+                // layer's own condition and it reports that there, under
+                // `script.command-queue`, so counting it here would report one
+                // refusal twice. A `Closed` is the worker's channel being gone
+                // and reports under `script.targets-undelivered-post`, which is
+                // what keeps the loss visible without a line per frame.
                 if let Err(error) = thread.post_target(script, post) {
                     match error {
                         ScheduleError::Engine(_) => Self::report_nonfinite_post(),
                         ScheduleError::Backlog => {}
-                        other => {
-                            log::warn!(
-                                "ferroan-scene: a target post did not reach {script}: {other}"
-                            )
-                        }
+                        // `submit` maps every other refusal of the command slot
+                        // to `Closed`, so this arm is the gone worker. The catch-all
+                        // stays: a variant added later reports here rather than
+                        // vanishing into the same silence.
+                        _ => Self::report_undelivered_post(),
                     }
                 }
             }
