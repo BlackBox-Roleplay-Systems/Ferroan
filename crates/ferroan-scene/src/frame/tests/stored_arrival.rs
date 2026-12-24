@@ -496,7 +496,7 @@ async fn a_stored_zero_scale_is_sent_as_pin8_bytes() {
                 part.local_id,
                 root.local_id,
                 false,
-                false,
+                None,
             )
             .unwrap()
             .block_for(part.owner_id);

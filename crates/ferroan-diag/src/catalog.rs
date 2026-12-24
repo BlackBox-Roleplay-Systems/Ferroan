@@ -687,15 +687,16 @@ pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// The account lookups one region's queue holds and the region's account worker
 /// has not taken yet (Q484b). The pin blocks on its connector inside the script
 /// engine's own body, so it queues nothing; Ferroan's frame thread does no I/O
-/// (D39), so a lookup the two requests or `llName2Key` fall back to leaves the
+/// (D39), so a lookup the requests or `llName2Key` fall back to leaves the
 /// frame and a full queue answers it the way a missing account is answered —
-/// the query key with no event for the two requests, the zero key for
-/// `llName2Key` — and reports here.
+/// the query key with no event for the requests (Q484b's two and Q485's two),
+/// the zero key for `llName2Key` — and reports here.
 pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
 
 /// The places the frame holds for `llRequestUsername` and
 /// `llRequestDisplayName`'s outstanding account lookups, and the depth of the
-/// queue of requests waiting for one (Q484b). The pin counts every `RunAsync`
+/// queue of requests waiting for one (Q484b; Q485's `llRequestAgentData` and
+/// `llRequestUserKey` share both bounds). The pin counts every `RunAsync`
 /// body against `MAX_ASYNC_WORKERS` and queues the rest without bound; Ferroan's
 /// scene route takes a place when the frame accepts a lookup and gives it back
 /// when the answer lands, and a request past both bounds is answered the way a
@@ -812,6 +813,30 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Attachments one presence wears (`region.attachments`, Q571c). The count is
+/// the pin's `Constants.MaxAgentAttachments` (38,
+/// `Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the
+/// test is `AttachmentsModule.AttachObjectInternal` 703, which refuses when
+/// what would remain already reaches it, so 38 are held and the 39th is
+/// refused. The pin reads the count before it takes `sp.AttachmentsSyncLock`
+/// (677 against 714) and its frame is single-threaded, so the window cannot
+/// open there; Ferroan re-reads the presence list and re-tests inside the
+/// list's lock at the append, because P2.13f's crossing receiver calls the
+/// same writer off the frame loop. A second attach arriving in that window is
+/// refused and reported here, which the pin's pre-lock snapshot would admit.
+pub const REGION_ATTACHMENTS: &str = "region.attachments";
+/// The attachment point one attach may resolve to (`region.attachment-point`,
+/// Q571c). The packet's byte is masked at `AttachmentsModule.cs` 632
+/// (`attachmentPt &= 0x7f`, Pin10 `7dbaf74dd6`), which leaves 0 to 127; the
+/// four fallback steps at 637–669 then run, and 671–675 refuse whatever they
+/// left above `AttachmentPoint.LastValid` (55) with a `LogWarning` and a false.
+/// The refusal is reachable from the wire alone — a packet asking 100 is masked
+/// to 100 and refused — and the stored and saved points the steps fall back to
+/// reach 255, so the bound is not only the packet's. Ferroan keeps the pin's
+/// warning line and reports the refusal here as well, because a bound that
+/// refuses outside input owes a readout whether or not the reference leaves
+/// one, and the pin's `LogWarning` is neither a wire nor a log contract.
+pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -1228,6 +1253,20 @@ pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 /// count answer and EOF marker, so only a segment of a card whose single
 /// line runs past the bound is refused where the pin would carry it whole.
 pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
+/// The agent-data and user-key requests one script may hold open (Q485): the
+/// queries `llRequestAgentData` and `llRequestUserKey` have drawn and no answer
+/// has landed for, per asking script. The pin bounds none of them — every
+/// lookup rides `ThreadPool.QueueUserWorkItem` (`LSLSystemAPI.cs` 16780) or
+/// `Task.Run` (21022) at Pin10 and both pools are unbounded — so this is
+/// Ferroan's own bound, at the depth the region's account queue carries, and a
+/// call past it keeps the query key its 100 ms already owes and raises no event.
+/// The bound is reachable with a stalled reach: a held script asks every 100 ms
+/// its sleep allows and the answers do not land, so the seventeenth open request
+/// is refused here while the pin's pool queues all of them. A reset or a state
+/// change drops the script's open requests, an answer drops its own when it
+/// lands, and the region's stop takes the frame with it; `script.open-agent-requests`
+/// holds the row.
+pub const SCRIPT_OPEN_AGENT_REQUESTS: &str = "script.open-agent-requests";
 /// The bytes a posted `link_message` event's `str` may carry (Q243): the
 /// script-chunk buffer bound, the same number `script.chunk-bytes` uses for
 /// the script-supplied text another boundary copies. Ferroan's own bound —

@@ -482,6 +482,68 @@ pub async fn account_name(
     Ok(Some((text("FirstName"), text("LastName"))))
 }
 
+/// `UserAccountServicesConnector.GetUserAccount(scopeID, agent)` read for the
+/// cells Q485's data codes answer — the two names, `Created`, `UserTitle` and
+/// `UserFlags` — as `Result<Option<AccountFacts>, GridError>`. The same call
+/// and the same failure shape as [`account_name`]: a failed call is `Err`,
+/// the C# connector's catch logs and hands its caller a null account; a
+/// missing service or a reply without a `result` map is `Ok(None)`, the C#
+/// null account too, whose branch in the four codes answers `""`, the epoch,
+/// `""` and `"0"` (16801-16803, 4937-4942, 4945-4946 and 5031-5035 at Pin10).
+/// The reply body is not logged.
+async fn account_facts(
+    uri: &str,
+    scope: Uuid,
+    agent: Uuid,
+) -> Result<Option<ferroan_scene::name_requests::AccountFacts>, GridError> {
+    let Some(result) = get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(account_facts_cells(&result)))
+}
+
+/// The `result` map's cells, read the way the pin's `UserAccount` dictionary
+/// constructor reads them (`IUserAccountService.cs` 126-153 at Pin10) with
+/// Ferroan's discipline: a missing or unreadable cell answers the field's
+/// zero — `""`, `""`, `0`, `None` and `0` — while the pin's `Convert.ToInt32`
+/// throws on a malformed `UserFlags` or `Created` (139-140 and 152-153), and
+/// the throw escapes the connector's own try — `SendAndGetReply`'s `new
+/// UserAccount` sits outside it (`UserAccountServicesConnector.cs` 364-400) —
+/// to the caller's catch: the agent-data body posts the empty answer
+/// (16825-16829) and the user-key body the zero key (21036-21040).
+/// `docs/found/Q485.md` records the divergence, reachable only from a server
+/// that does not write the account service's own integers. The string cells
+/// answer `.ToString()`, which the service's strings always survive, and a
+/// missing key leaves the pin's field at its default — `null` on the two
+/// names, which the name leg's concatenation renders as the empty word (16802)
+/// exactly as this does, and `null` on `UserTitle`, which `AccountTypeOf`'s
+/// `??` answers `""` exactly as the `None` here does.
+fn account_facts_cells(result: &FieldMap) -> ferroan_scene::name_requests::AccountFacts {
+    let text = |key: &str| match result.get(key) {
+        Some(Field::Str(value)) => value.clone(),
+        _ => String::new(),
+    };
+    let int = |key: &str| match result.get(key) {
+        Some(Field::Str(value)) => value.trim().parse::<i32>().ok(),
+        Some(Field::Int(value)) => Some(*value),
+        _ => None,
+    };
+    let created = int("Created").unwrap_or_default();
+    let flags = int("UserFlags").unwrap_or_default();
+    let title = match result.get("UserTitle") {
+        Some(Field::Str(value)) => Some(value.clone()),
+        _ => None,
+    };
+    ferroan_scene::name_requests::AccountFacts {
+        first: text("FirstName"),
+        last: text("LastName"),
+        created,
+        title,
+        flags,
+    }
+}
+
 /// `UserAccountService.GetUserAccount` is not null. An empty service URI, the
 /// zero id, a failed call or a missing account is false. The reply body is
 /// not logged.
@@ -1185,6 +1247,30 @@ impl ferroan_scene::name_requests::AccountNames for LaneAccountNames {
                         first,
                         last,
                         "grid account-by-name lookup failed: {error}"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
+    fn facts_by_key(
+        &self,
+        scope: Uuid,
+        agent: Uuid,
+    ) -> ferroan_scene::name_requests::AccountFuture<
+        '_,
+        Option<ferroan_scene::name_requests::AccountFacts>,
+    > {
+        let uri = self.uri.clone();
+        Box::pin(async move {
+            match account_facts(&uri, scope, agent).await {
+                Ok(facts) => facts,
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        agent = %agent,
+                        "grid account facts lookup failed: {error}"
                     );
                     None
                 }
@@ -2386,6 +2472,83 @@ mod tests {
             account_name(&closed, scope, agent).await,
             Err(GridError::Http(ferroan_http::HttpError::Transport(_)))
         ));
+    }
+
+    /// Q485's facts read: the cells the pin's constructor reads, the field's
+    /// zero for a missing or malformed one, and the failed call still `Err`
+    /// as the name read's is.
+    #[tokio::test]
+    async fn the_account_facts_read_the_cells_and_default_the_unreadable_ones() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        let scope = Uuid::from_u128(7);
+        let agent = Uuid::from_u128(8);
+        let replies = Arc::new(Mutex::new(VecDeque::<(u16, String)>::from([
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName><LastName>Smith</LastName><Created>1000000000</Created><UserTitle>Manager</UserTitle><UserFlags>-8</UserFlags></result></ServerResponse>".into(),
+            ),
+            (200, "<ServerResponse><result type=\"List\"/></ServerResponse>".into()),
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><Created>soon</Created><UserFlags>twelve</UserFlags></result></ServerResponse>".into(),
+            ),
+            (500, "<ServerResponse><result type=\"List\"/></ServerResponse>".into()),
+        ])));
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move || {
+                let (status, reply) = replies.lock().unwrap().pop_front().unwrap();
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let facts = |value: ferroan_scene::name_requests::AccountFacts| Some(value);
+        assert_eq!(
+            account_facts(&base, scope, agent).await.ok().flatten(),
+            facts(ferroan_scene::name_requests::AccountFacts {
+                first: "Ann".to_owned(),
+                last: "Smith".to_owned(),
+                created: 1_000_000_000,
+                title: Some("Manager".to_owned()),
+                flags: -8,
+            })
+        );
+        // A result map without cells: the fields at their defaults, the keys
+        // the constructor's `ContainsKey` guards never run for (126-153).
+        assert_eq!(
+            account_facts(&base, scope, agent).await.ok().flatten(),
+            facts(ferroan_scene::name_requests::AccountFacts {
+                first: String::new(),
+                last: String::new(),
+                created: 0,
+                title: None,
+                flags: 0,
+            })
+        );
+        // A malformed integer: the pin's `Convert.ToInt32` throws (139-140,
+        // 152-153) and the throw escapes the connector's try; Ferroan
+        // defaults the cell, which `docs/found/Q485.md` records.
+        assert_eq!(
+            account_facts(&base, scope, agent).await.ok().flatten(),
+            facts(ferroan_scene::name_requests::AccountFacts {
+                first: String::new(),
+                last: String::new(),
+                created: 0,
+                title: None,
+                flags: 0,
+            })
+        );
+        // A non-2xx status is the failed call for the facts read too.
+        assert!(matches!(
+            account_facts(&base, scope, agent).await,
+            Err(GridError::Http(ferroan_http::HttpError::Status {
+                status: 500
+            }))
+        ));
+        serving.abort();
     }
 
     #[tokio::test]

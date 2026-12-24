@@ -192,6 +192,16 @@ impl Scene {
     /// the script thread ask for no release. `None` is the pin's null item and
     /// releases nothing, as `RemoveAllOf`'s empty-map guard is
     /// (`PhloxListenManager.cs` 369–374).
+    ///
+    /// The release also drops the script's open Q485 requests: the pin's
+    /// `ReleaseScriptResources` clears `m_PendingDataserver` beside the listens
+    /// (`LSLSystemAPI.cs` 813), so a reset or a state change leaves the owed
+    /// answers unowed and an answer that lands for one finds its asker skipped
+    /// by the fan-out while the prim's other scripts still hear it marked
+    /// (19538-19546). The pin also clears on a stop (723) and a crossing hold
+    /// (739); Ferroan's drive runs no hook on either end — a held session's
+    /// stop drops its listens the same way — and `docs/found/Q485.md` records
+    /// the two ends the pin clears that this hook does not reach.
     pub(super) fn scene_listen_release(&mut self, item: Option<Uuid>, forget: bool) {
         let Some(item) = item else {
             return;
@@ -201,6 +211,7 @@ impl Scene {
         } else {
             self.listens.remove_all(item);
         }
+        self.open_agent_drop_item(item);
     }
 
     /// `osListenRegex` (Q366): the pin's body at `LSLSystemAPI.cs`
