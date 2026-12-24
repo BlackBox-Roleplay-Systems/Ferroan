@@ -22,9 +22,12 @@ use crate::redact::{self, MAX_RECORD_BYTES, OMISSION};
 /// dispatcher cannot be released: a region that starts again in the same
 /// process re-points the slot at its own hub instead of installing a second
 /// subscriber, and a hub that has been replaced stops receiving events the
-/// moment the swap lands. [`HubSlot::current`] answers `None` only while a
-/// hub is being swapped in, so every entry point below reads it once and
-/// returns when there is none.
+/// moment the swap lands. [`HubSlot::current`] answers `None` only when the
+/// slot's lock is poisoned, and waits out a swap rather than answering `None`
+/// through it, so every entry point below reads it once and returns when there
+/// is none. That wait is why [`HubSlot::replace`] drops the replaced hub after
+/// releasing the guard: a hub that holds a frame whose drop joins its thread
+/// must not hold the lock every event needs.
 pub(crate) struct LogLayer {
     pub(crate) hub: Arc<HubSlot>,
 }

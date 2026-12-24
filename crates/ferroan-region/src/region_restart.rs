@@ -91,7 +91,8 @@
 //!   slot's reference is what keeps that frame alive past the `serve` that made
 //!   it, and the swap is what releases it.
 //!   [docs/found/Q819.md](../../../docs/found/Q819.md) carries that and the join
-//!   it moves into the next start's `stage_config`.
+//!   it moves into the next start's `stage_config`, and the deadlock that join
+//!   first ran under and the release of the lock that took it out of it.
 //! - `crates/ferroan-log/src/otlp.rs` 531, `static WORKER: OnceLock<Sender>` —
 //!   the one `ferroan-otlp-dns` resolver thread, and 46, `static LOOKUP_HELD:
 //!   AtomicBool` — the one-lookup-at-a-time flag. Both exist only with

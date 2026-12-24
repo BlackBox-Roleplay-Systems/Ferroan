@@ -324,13 +324,40 @@ impl HubSlot {
     }
 
     /// Point the registry at `hub` from now on.
+    ///
+    /// The replaced hub is taken out and dropped **after** the write guard is
+    /// released, and that order is the point and not a style. The hub holds the
+    /// console's command table, and a configured region's eleven registration
+    /// sites put an `Arc<TerrainFrame>` clone into it (`docs/found/Q819.md`);
+    /// `impl Drop for TerrainFrame` sends the stop and then joins its thread
+    /// with no bound. Every event in the process reaches the registry through
+    /// `current()`, which takes the read lock, so a blocking drop under the
+    /// write lock would stop the frame thread emitting the event that lets it
+    /// exit, and the join would then wait for a thread that waits for the lock.
+    /// Released first, the same drop can only be slow: a frame thread that
+    /// never exits hangs the start doing the swapping and not the process's
+    /// logging. The slot's own mutex is still held across it, so the whole
+    /// first-install decision stays one critical section.
+    ///
+    /// The lock is taken through `into_inner` as `SLOT` and the secret list
+    /// already are. An `if let Ok` here would skip the swap silently on a
+    /// poisoned lock while `install` went on to answer `Ok` with a `Guard`
+    /// whose hub the registry never reads, and `current()` would answer `None`
+    /// for the life of the process.
     fn replace(&self, hub: Arc<Hub>) {
-        if let Ok(mut current) = self.hub.write() {
-            *current = hub;
-        }
+        let replaced = {
+            let mut current = self
+                .hub
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner());
+            std::mem::replace(&mut *current, hub)
+        };
+        drop(replaced);
     }
 
-    /// The hub events go to now, or `None` while a swap holds the write lock.
+    /// The hub events go to now, or `None` if the lock is poisoned. A swap
+    /// holds the write lock only for the assignment, so this waits for it and
+    /// does not answer `None` while it runs.
     fn current(&self) -> Option<Arc<Hub>> {
         self.hub.read().ok().as_deref().map(Arc::clone)
     }
@@ -350,7 +377,10 @@ impl HubSlot {
 /// it, and everything the replaced console's command table holds — goes a step
 /// later, at the next swap that takes the slot's reference off it, because the
 /// slot holds one until then. In a restart loop that is the next start's
-/// [`install`], which is still before that start binds a listener.
+/// [`install`], which is still before that start binds a listener. The drop
+/// runs once the slot's write lock is released, so a command table holding a
+/// frame whose drop joins its thread cannot stop the process's logging while it
+/// runs, and an event emitted from inside that drop reaches the new hub.
 ///
 /// Everything per run therefore travels with the hub: the daily file, the
 /// format, the level and its categories, the remote console and its command
