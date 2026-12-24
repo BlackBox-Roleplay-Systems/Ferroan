@@ -76443,6 +76443,7 @@ mod tests {
         };
         let asset = to_original_xml(&group).into_bytes();
         let rez = |asset: RezAsset, current: u32| RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: item_id,
                 asset_id,
@@ -76475,6 +76476,7 @@ mod tests {
         // The packet's post fills one queue slot, its fields untouched.
         frame
             .rez_object(RezObjectRequest {
+                attachment: None,
                 agent: owner,
                 item_id,
                 group: Uuid::from_u128(0x99),
@@ -76651,6 +76653,7 @@ mod tests {
         };
         let linked_asset = to_original_xml(&linked).into_bytes();
         let rez = |item: RezItem, asset: RezAsset| RezFromInventory {
+            attachment: None,
             item,
             asset,
             ray_start: [128.0, 128.0, 40.0],
@@ -76793,6 +76796,7 @@ mod tests {
         )
         .unwrap();
         let request = |item: u128| RezObjectRequest {
+            attachment: None,
             agent: Uuid::from_u128(1),
             item_id: Uuid::from_u128(item),
             group: Uuid::nil(),
@@ -78466,6 +78470,7 @@ mod tests {
         };
         let asset = to_original_xml(&group).into_bytes();
         let rez = |with: Uuid| RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: item_id,
                 asset_id,
@@ -78666,6 +78671,7 @@ mod tests {
         // A lone rez renames the root to the item's, so the parts are found
         // by their item names.
         let rez = |name: &str, asset: Vec<u8>| RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x51),
                 asset_id: Uuid::from_u128(0x52),
@@ -89060,6 +89066,7 @@ mod tests {
             .rez_from_inventory(
                 owner,
                 RezFromInventory {
+                    attachment: None,
                     item: RezItem {
                         id: Uuid::from_u128(0x516),
                         asset_id: Uuid::from_u128(0x517),
@@ -89261,6 +89268,7 @@ mod tests {
             .rez_from_inventory(
                 owner,
                 RezFromInventory {
+                    attachment: None,
                     item: RezItem {
                         id: Uuid::from_u128(0x517),
                         asset_id: Uuid::from_u128(0x518),

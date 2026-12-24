@@ -109,6 +109,22 @@ impl RezItem {
     }
 }
 
+/// The attachment half of a `RezObject` the pin rezzes from an inventory
+/// item: the point and the append bit, split at `AttachmentsModule.cs`
+/// 796–797 (`append = (AttachmentPt & 0x80) != 0`, then `AttachmentPt &=
+/// 0x7f`) before `RezSingleAttachmentFromInventoryInternal` is called, and
+/// handed on to `AttachObjectInternal` at 1359 with the masked point. The
+/// rez reads neither: what the core form does with the flag is `IsAttachment`
+/// on the group and the skipped position, script and update writes, so the
+/// point rides to the frame's apply and not to the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachmentRez {
+    /// The point the mask leaves, `0..=0x7f`.
+    pub point: u8,
+    /// The append, which the pin passes to the attach and not to the rez.
+    pub append: bool,
+}
+
 /// One `RezObject` packet (`HandlerRezObject`, `LLClientView.cs` 9197–9208)
 /// for the region's rez worker. `RemoveItem` is not read by the pin's rez.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +138,10 @@ pub struct RezObjectRequest {
     pub ray_target: Uuid,
     pub ray_end_is_intersection: bool,
     pub rez_selected: bool,
+    /// Q571e's attachment rez. `None` is the packet's own rez and the
+    /// `llRezObject` door, neither of which is one of the pin's two
+    /// `attachment` true calls (1303, 1307).
+    pub attachment: Option<AttachmentRez>,
 }
 
 /// The asset the worker fetched. `Missing` is `AssetService.Get` returning
@@ -151,6 +171,12 @@ pub struct RezFromInventory {
     pub bypass: bool,
     /// `m_Scene.Name`, for the per-object refusal alert.
     pub region_name: String,
+    /// Q571e's attachment rez, carried from the request the worker read so
+    /// the frame's apply can attach what it added. The worker does not read
+    /// it: the pin's `RezObject` overloads pass `attachment` down to the core
+    /// form (902 → 944), which uses it for the group's flag and the writes it
+    /// skips, and `GetObjectsToRez`'s `isAttachment` is the plan's own.
+    pub attachment: Option<AttachmentRez>,
 }
 
 /// What `GetObjectsToRez` returned. `single` is its return value; `broken`
@@ -1127,6 +1153,7 @@ mod tests {
                 Uuid::nil()
             };
             let rez = RezFromInventory {
+                attachment: None,
                 item: item_of(&want["item"]),
                 asset: asset_of(assets, &want["asset"]),
                 ray_start: vector(&ray["rayStart"]),
@@ -1332,6 +1359,7 @@ mod tests {
         );
 
         let rez = RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x51),
                 asset_id: Uuid::from_u128(0x52),
@@ -1408,6 +1436,7 @@ mod tests {
         assert!(objects.groups.is_empty(), "nothing was read");
 
         let rez = RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x51),
                 asset_id: Uuid::from_u128(0x52),
@@ -1850,6 +1879,7 @@ mod tests {
         let bbox = objects.bbox;
 
         let rez = RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x101),
                 asset_id: Uuid::from_u128(0x202),
