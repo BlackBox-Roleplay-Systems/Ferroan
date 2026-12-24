@@ -57,7 +57,7 @@
 //! The name lookups parse their `NAME` with [`RegionUri`] and then answer as
 //! the pin answers. A host-bearing URI is resolved through [`DnsResolver`] and
 //! the host is asked of the hypergrid linker whether it is this grid's
-//! (`GridService.cs` 541–547, 596–604 and 638–650). With no linker attached, or
+//! (`GridService.cs` 541–547, 599–605 and 640–650). With no linker attached, or
 //! with `[GridService] AllowHypergridMapSearch` off, it answers as C# answers a
 //! non-local host: null from `GetRegionByURI` and `GetLocalRegionByURI`, an
 //! empty list from `GetRegionsByURI`. `AllowHypergridMapSearch` is read at open
@@ -2745,7 +2745,7 @@ mod tests {
         /// The pin's `return null`: an empty name, an address that is `Any`, or
         /// a host nothing resolves (1799–1800).
         Null,
-        /// The pin's `catch` at 1793–1797, and the deadline behind it.
+        /// The pin's `catch` at 1796–1799, and the deadline behind it.
         Refused,
     }
 
@@ -2964,7 +2964,7 @@ mod tests {
         }
     }
 
-    /// `GridService.cs` 543–544, 597 and 641: a host nothing resolves answers
+    /// `GridService.cs` 543–544, 601–602 and 642–643: a host nothing resolves answers
     /// null and the empty list, and the linker is never asked. The URI here is
     /// this grid's own address, so a rewrite that dropped the test would answer
     /// the row the store holds under that name rather than refusing.

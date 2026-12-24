@@ -24,7 +24,7 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from
-//   Source/OpenSim.Services.GridService/HypergridLinker.cs (49, 65-161, 163-241, 243-287, 289-416, 493-510)
+//   Source/OpenSim.Services.GridService/HypergridLinker.cs (63, 65-161, 162-241, 243-287, 289-416, 493-500, 507-510)
 //   Source/OpenSim.Services.GridService/GridService.cs (505-525, 745-758; read, not copied)
 //   Source/OpenSim.Framework/Util.cs (528-641; read, not copied)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
@@ -53,7 +53,7 @@
 //! 253–274). Both land in one of the two `TryCreateLinkImpl` bodies (163–241
 //! and 289–416), which differ in how they fill the row before the call and are
 //! the same afterwards: [`HypergridLinker::finish_link`]. The row is stored by
-//! [`HypergridLinker::add_hyperlink_region`] (493–499) with the flags
+//! [`HypergridLinker::add_hyperlink_region`] (493–500) with the flags
 //! `Hyperlink + NoDirectLogin + RegionOnline`, 512 + 8 + 4 = 524.
 //!
 //! Three things the pin does are not ported, each because the dependency is not
@@ -325,9 +325,9 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     /// descriptor to [`HypergridLinker::link_region_coords`].
     ///
     /// The two `LinkRegion` overloads draw the coordinate by different
-    /// expressions and to the same value: 140 writes
+    /// expressions and to the same value: 141 writes
     /// `Util.RegionToWorldLoc((uint)Random.Shared.Next(0, Int16.MaxValue))`,
-    /// which is `Util.cs` 450's `<< 8` on a `uint`, and 159 writes
+    /// which is `Util.cs` 450's `<< 8` on a `uint`, and 156 writes
     /// `Random.Shared.Next(0, short.MaxValue) << 8` in `int`. Both draw below
     /// `short.MaxValue`, so neither wraps and [`map_xloc`] serves both.
     pub async fn link_region_descriptor(
@@ -685,7 +685,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         }
     }
 
-    /// `AddHyperlinkRegion(GridRegion, ulong)` (493–499):
+    /// `AddHyperlinkRegion(GridRegion, ulong)` (493–500):
     /// `RegionInfo2RegionData` (`GridService.cs` 745–758) with the flags cell
     /// overwritten, then `Store`. The handle the pin takes as its second
     /// argument is the one already written into `region_secret` at 403, so the

@@ -888,7 +888,7 @@ pub const GRID_NAME_SEARCH_ROWS: &str = "grid.name-search-rows";
 /// Aliases one `GatekeeperURIAlias` value may name (Q37a2a;
 /// `crates/ferroan-config/src/grid_info.rs`, behind `GridInfo::is_local_grid`).
 /// The pin splits the value on `,` and keeps every valid host with no cap
-/// (`GridInfo.cs` 411-425 at Pin10), so a long value builds one `OSHHTPHost`
+/// (`GridInfo.cs` 411-423 at Pin10), so a long value builds one `OSHHTPHost`
 /// per comma. Ferroan keeps the first 64 and drops the rest, reporting the
 /// drop; the ini file's own byte bound (`config.ini-bytes`) is what caps the
 /// text being split, so the count is the only bound this list needs.
@@ -1789,8 +1789,8 @@ pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
 
 /// Seconds one outbound hypergrid DNS lookup may take — the `ResolveDNS` a
 /// host-bearing `RegionURI` runs before `GridService` asks the hypergrid linker
-/// whether that host is this grid's (`GridService.cs` 542, 597 and 641;
-/// `RegionURI.cs` 474–487). The pin gives `Dns.GetHostEntry` no deadline of its
+/// whether that host is this grid's (`GridService.cs` 543, 601 and 642;
+/// `RegionURI.cs` 476–489). The pin gives `Dns.GetHostEntry` no deadline of its
 /// own (`Util.cs` 1794), so a resolver that never answers holds the
 /// grid-service request open for as long as the operating system's resolver
 /// takes; Ferroan bounds the lookup at the same ten seconds the gatekeeper call
@@ -1799,7 +1799,7 @@ pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
 /// readout's observed value is the elapsed milliseconds. A refusal answers what
 /// a failed resolution answers: `ResolveDNS` returns false and all three
 /// callers answer null or the empty list, which is the pin's own answer when
-/// `GetHostFromDNS` catches the socket exception at 1795–1797. The figure is the
+/// `GetHostFromDNS` catches the socket exception at 1796–1799. The figure is the
 /// pin's own 10 s and not a Ferroan choice, but unlike that deadline it bounds
 /// work the pin leaves unbounded, so it carries an id here.
 pub const HYPERGRID_DNS_SECONDS: &str = "hypergrid.dns-seconds";

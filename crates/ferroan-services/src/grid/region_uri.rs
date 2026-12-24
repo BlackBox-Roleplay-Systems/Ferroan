@@ -1071,7 +1071,7 @@ impl RegionUri {
         }
     }
 
-    /// `ResolveDNS()` (474–487): with a host, look it up and store the address;
+    /// `ResolveDNS()` (476–489): with a host, look it up and store the address;
     /// the answer is the pin's `bool`, which every caller in `GridService.cs`
     /// (541, 597, 641) tests before it goes on. `false` when there is no host,
     /// when the host is not a valid address text and the lookup fails, or when
@@ -1102,8 +1102,8 @@ impl RegionUri {
 /// The lookup [`RegionUri::resolve_dns`] goes through, so a test can answer it
 /// without a resolver on the host. [`SystemDns`] is the production one.
 pub trait DnsResolver: Send + Sync {
-    /// `Util.GetHostFromDNS` (`Util.cs` 1774–1817): the address, or `None`
-    /// where the pin returns null. `Err(())` is the pin's `catch` at 1793–1797
+    /// `Util.GetHostFromDNS` (`Util.cs` 1774–1818): the address, or `None`
+    /// where the pin returns null. `Err(())` is the pin's `catch` at 1796–1799
     /// and the deadline behind it, both of which the callers read as `false`.
     fn lookup<'a>(&'a self, host: &'a str) -> DnsFuture<'a, Option<IpAddr>>;
 }

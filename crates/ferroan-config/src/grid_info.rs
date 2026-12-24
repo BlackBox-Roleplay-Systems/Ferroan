@@ -113,7 +113,7 @@ pub struct GridInfo {
     /// [`GridInfo::is_local_grid`] compares against this, so it keeps the
     /// scheme-independent host and port and not the formatted text.
     gatekeeper: Parsed,
-    /// `m_gateKeeperAlias` (`GridInfo.cs` 411-425): every valid host
+    /// `m_gateKeeperAlias` (`GridInfo.cs` 411-423): every valid host
     /// `GatekeeperURIAlias` names, comma-separated, each trimmed and parsed
     /// without DNS. The pin holds it in a `HashSet<OSHHTPHost>` keyed on
     /// `Host.GetHashCode() + Port`; membership is what [`GridInfo::is_local_grid`]
@@ -445,7 +445,7 @@ impl GridInfo {
 
     /// `GridInfo.GateKeeperURL`: the gatekeeper's own `URI` with a trailing
     /// slash, or the empty string where the parse failed (`GridInfo.cs` 539-542
-    /// and `URIwEndSlash` 316-319 at Pin10). `GatekeeperServer` builds the
+    /// and `URIwEndSlash` 319-322 at Pin10). `GatekeeperServer` builds the
     /// `external_name` a refused link answers from it
     /// (`GatekeeperService.LinkLocalRegion`, `GatekeeperService.cs` 234-240),
     /// so this is the value the gatekeeper hands a remote grid back.
@@ -885,7 +885,7 @@ mod tests {
         assert_eq!(grid.gatekeeper_uri, "");
     }
 
-    /// `GateKeeperURL` (`GridInfo.cs` 539-542 over `URIwEndSlash` 316-319): the
+    /// `GateKeeperURL` (`GridInfo.cs` 539-542 over `URIwEndSlash` 319-322): the
     /// gatekeeper's own URI with one trailing slash, the empty string where the
     /// parse failed. This is the `external_name` the pin's `LinkLocalRegion`
     /// builds a refused link's answer from (`GatekeeperService.cs` 234-240).

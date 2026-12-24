@@ -639,7 +639,7 @@ fn run() -> Result<(), String> {
             // so the table's later-registration rule is not exercised here.
             //
             // The pin's gatekeeper loads `GridService` as a plugin of its own
-            // (`GatekeeperService.cs` 78-104) and can serve with the grid
+            // (`GatekeeperService.cs` 100 and 145) and can serve with the grid
             // connector unselected, so the service is opened here over the same
             // store when the block above did not run, and the opener's own
             // refusal is the answer when `[GridService]` names no module this
