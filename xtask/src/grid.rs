@@ -1889,8 +1889,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             // build: Q80b made that row's neighbour Ferroan and suppressed the
             // selection for it in the same commit, and the child-mirror policy
             // keeps the home region C# and refuses `--region ferroan`
-            // (`live_args.rs` 977-985). The Pin8 capture the row compares
-            // against is the C# region's; the neighbour is not it.
+            // (the ChildMirror arm of `enforce_flags`). The Pin8 capture the
+            // row compares against is the C# region's; the neighbour is not it.
             // `physics = basicphysics` is that C# module's key, and the
             // Ferroan reader takes `[Startup] physics` and warns for anything
             // that is not exactly `Jolt` (`jolt_config.rs` 358-366), so a
