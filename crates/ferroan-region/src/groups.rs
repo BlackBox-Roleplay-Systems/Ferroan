@@ -4035,15 +4035,17 @@ mod tests {
         local.close().await;
     }
 
-    /// PUTGROUP on both sides. The refusal carries the reason
-    /// `HandleAddOrUpdateGroup`'s `NullResult` wrote (288, 931-935), the
-    /// success answers the created id, and a group with no row answers false
+    /// PUTGROUP on both sides. The create's refusal carries the reason
+    /// `HandleAddOrUpdateGroup`'s `NullResult` wrote (288, 931-935) and its
+    /// success answers the created id; a group with no row answers false
     /// because the handler re-reads the record and writes
-    /// `NullResult("Internal Error")` (279-288). The create step's own reply is
-    /// not replayable — its three random ids are normalized to the
-    /// placeholders `<group>` and `<owner-role>` (`fixtures/groups/README.md`)
-    /// — so the success path reads the update step's record, which is the same
-    /// fifteen-key form the connector parses at 109.
+    /// `NullResult("Internal Error")` (279-288); the update's success answers
+    /// true. The create step's own reply is not replayable — its three random
+    /// ids are normalized to the placeholders `<group>` and `<owner-role>`
+    /// (`fixtures/groups/README.md`) — so the success round is answered with
+    /// the update step's recorded record, the same fifteen-key form the
+    /// connector parses at 109, and must return that record's `GroupID` with
+    /// an empty reason.
     #[tokio::test]
     async fn the_create_and_update_replies_answer_the_id_and_the_bool() {
         let east = pin_id(10);
@@ -4055,7 +4057,11 @@ mod tests {
         let gone = recorded("putgroup update missing group");
         let (client, posts, task) = stub_robust(move |body| {
             if body.contains("OP=ADD") {
-                duplicate.clone()
+                if body.contains("GroupName=Created+Group") {
+                    updated.clone()
+                } else {
+                    duplicate.clone()
+                }
             } else if body.contains(&format!("GroupID={missing}&")) {
                 gone.clone()
             } else {
@@ -4083,6 +4089,28 @@ mod tests {
                 Uuid::nil(),
                 "A group with that name already exists".to_owned()
             )
+        );
+        // The create's success round. The create step's own reply is not
+        // replayable, so this `OP=ADD` body is answered with the update step's
+        // recorded record, and the connector returns that record's `GroupID`
+        // — East's — with an empty reason.
+        assert_eq!(
+            client
+                .create_group(
+                    founder,
+                    "Created Group",
+                    "The new charter",
+                    true,
+                    insignia,
+                    250,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await
+                .unwrap(),
+            (east, String::new())
         );
         assert!(
             !client
@@ -4121,7 +4149,7 @@ mod tests {
         // only the two strings the connector leaves null render bare.
         let zero = nil.to_string();
         let posts = posts.lock().unwrap();
-        assert_eq!(posts.len(), 3);
+        assert_eq!(posts.len(), 4);
         assert_eq!(
             posts[0],
             format!(
@@ -4131,11 +4159,17 @@ mod tests {
         assert_eq!(
             posts[1],
             format!(
-                "AllowPublish=True&Charter=x&FounderID={nil}&FounderUUI&GroupID={missing}&GroupName&InsigniaID={nil}&MaturePublish=True&MembershipFee=0&OpenEnrollment=True&OwnerRoleID={nil}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP"
+                "AllowPublish=False&Charter=The+new+charter&FounderID={founder}&FounderUUI&GroupID={zero}&GroupName=Created+Group&InsigniaID={insignia}&MaturePublish=False&MembershipFee=250&OpenEnrollment=True&OwnerRoleID={zero}&ServiceLocation&ShownInList=True&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=ADD&METHOD=PUTGROUP"
             )
         );
         assert_eq!(
             posts[2],
+            format!(
+                "AllowPublish=True&Charter=x&FounderID={nil}&FounderUUI&GroupID={missing}&GroupName&InsigniaID={nil}&MaturePublish=True&MembershipFee=0&OpenEnrollment=True&OwnerRoleID={nil}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP"
+            )
+        );
+        assert_eq!(
+            posts[3],
             format!(
                 "AllowPublish=True&Charter=East+charter+v2&FounderID={nil}&FounderUUI&GroupID={east}&GroupName&InsigniaID={}&MaturePublish=True&MembershipFee=750&OpenEnrollment=False&OwnerRoleID={nil}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP",
                 pin_id(0xb3)
