@@ -619,14 +619,14 @@ fn the_refusals_send_nothing_but_the_take_alert() {
 
 /// 1479–1483's gate answering false, which the already-worn case above cannot
 /// reach: the pin reads `IsAttachment` at 1973–1975 inside `CanTakeObject`, ahead
-/// of the owner arm at 1977, and Ferroan mirrors that read at
-/// `scene_attachments.rs` 550, so a worn group returns before `can_take` is
+/// of the owner arm at 1977, and Ferroan mirrors that read in
+/// `client_on_object_attach`, so a worn group returns before `can_take` is
 /// called. What answers false here is the requester. The pin's `CanTakeObject`
 /// (1964–2003) gives the owner 1977–1978 and a god 1980–1981 unconditionally, and
 /// past those the first test the stranger meets is the transfer test at
-/// 1983–1984, which `object_permissions.rs` 247 mirrors: the fixture group is a
+/// 1983–1984, which `ActionPermissions::allows` mirrors: the fixture group is a
 /// `blank_part`, whose `owner_mask` and `base_mask` are both zero, so
-/// `LinksetPermissions::from_parts` (`client_flags.rs` 133–137) forces `Transfer`
+/// `LinksetPermissions::from_parts` (`client_flags.rs`) forces `Transfer`
 /// and then strips it against `base_mask & PERM_ALL_EFFECTIVE`, leaving
 /// `effective_owner` 0 and no transfer right to pass. 1984 returns, so the
 /// friend arm at 1986–1987 and the group arm at 1989–2001 are never reached,
@@ -1316,7 +1316,7 @@ fn an_attach_offers_a_full_update_for_the_root_and_every_child() {
 /// cannot witness is a duplicate root offer — the pin schedules `RootPart` and
 /// then every part that is not it (`SceneObjectGroup.cs` 4107–4114), so the
 /// filter excludes the root, and were it not, the update word would swallow the
-/// repeat: `ViewerFeed::offer_full` (`terse.rs` 1169) enqueues into a bitmask
+/// repeat: `ViewerFeed::offer_full` enqueues into a bitmask
 /// and answers false for a part already scheduled. A repeated offer is
 /// therefore not observable on the wire in either shape, and the mutation that
 /// reverses the filter reddens the two-prim test below by losing the child, not

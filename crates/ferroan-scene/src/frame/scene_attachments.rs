@@ -513,8 +513,12 @@ impl Scene {
         if !self.attachments.enabled() {
             return;
         }
-        // 1459–1461: the first debug line. The pin's `silent` is the literal
-        // `false` its own caller passes at 1489, so the line names it.
+        // 1459–1461: the first debug line. The pin interpolates the handler's own
+        // `silent` parameter there, and the handler's only caller is
+        // `HandleObjectAttach`'s invoke at `LLClientView.cs` 9421, which passes
+        // `false`. Ferroan takes no parameter because it has that one caller, so
+        // the line names the value. The `false` at 1489 is a different argument:
+        // the one this handler passes down to `AttachObject`.
         if self.attachments.debug_level() > 0 {
             tracing::debug!(
                 "[ATTACHMENTS MODULE]: Attaching object with localid {local_id} to {agent} point {point} from ground (silent = false)"
@@ -869,8 +873,8 @@ impl Scene {
     /// `AttachmentsModule.UpdateUserInventoryWithAttachment` (748–756).
     ///
     /// 751–753's copy is Q212's take-copy, which Ferroan runs on the region's
-    /// take worker and not on this thread: `TakeJob`
-    /// (`crates/ferroan-scene/src/take.rs` 222–238) carries no reply channel,
+    /// take worker and not on this thread: `TakeJob` in
+    /// `crates/ferroan-scene/src/take.rs` carries no reply channel,
     /// so the new item's id — which 1205 writes into `FromItemID` and 1414 puts
     /// in the appearance record — does not come back to the frame. An object
     /// that already carries one (it came out of the wearer's inventory) needs
