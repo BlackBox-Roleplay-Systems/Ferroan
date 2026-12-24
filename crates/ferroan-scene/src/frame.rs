@@ -11940,6 +11940,25 @@ fn shape_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::SceneP
         })
 }
 
+/// Whether `now` is `was` with only parts' buoyancy changed — the one field
+/// a `llSetBuoyancy` stores (`SceneObjectPart.cs` 1730-1758's `m_buoyancy`,
+/// which the placement reads for every member's dynamics at creation,
+/// `5076`). Such a root keeps its bodies and gives them the new value in
+/// place, as the pin's `JoltPrim.Buoyancy` (2000-2027) does: the stored
+/// `_buoyancy` and the gravity factor the body rewrites with a wake. A pose,
+/// a material, a shape or a part count takes the path it has, and a part
+/// whose dynamics appear or disappear is not a buoyancy change.
+fn buoyancy_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::ScenePrim]) -> bool {
+    was.len() == now.len()
+        && was.iter().zip(now).all(|(was, now)| {
+            let mut was = *was;
+            if let (Some(was_dyn), Some(now_dyn)) = (&mut was.dynamics, &now.dynamics) {
+                was_dyn.buoyancy = now_dyn.buoyancy;
+            }
+            was == *now
+        })
+}
+
 /// Push the inertia overrides a `SetInertiaData` post stored to the worker,
 /// as the group's `pa?.SetInertiaData` does (`SceneObjectGroup.cs` 6589). The
 /// Jolt module does not override the actor's empty virtual
@@ -38612,6 +38631,211 @@ mod tests {
         assert_eq!(top.id, root);
     }
 
+    /// Q466a: a buoyancy-only edit does not put the body back. `llSetBuoyancy`
+    /// stores the root's `m_buoyancy` (`SceneObjectPart.cs` 1730–1758), which
+    /// the placement reads for every member's dynamics (`5076`); twelve
+    /// heartbeats into the Q156 drop, the stored overlay and a description
+    /// edit leave the parts differing from the placed ones in buoyancy alone,
+    /// and the sync keeps the bodies and gives them the new value in place
+    /// (`JoltPrim.cs` 2000–2027). A remove and a place would put a new body
+    /// back at the pose the stored part still carries — the restore height,
+    /// because the scene never learns the body fell — where the fixture's
+    /// `restore` ray meets it (`fixtures/jolt-record/camera-fall.txt`). The
+    /// kept body is the falling one: its pose is twelve heartbeats down the
+    /// drop and its velocity is that fall's speed, not a new body's rest.
+    #[test]
+    fn a_buoyancy_edit_does_not_put_the_falling_body_back() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5180, Uuid::from_u128(0x5181), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        let local = scene.objects.physics_prims(root)[0].local;
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        // The overlay a `llSetBuoyancy` stores, and the description edit that
+        // stamps the root: the sync finds the parts differing in buoyancy.
+        scene.objects.set_buoyancy(root, 1.0);
+        assert!(
+            scene
+                .objects
+                .set_text(root, None, Some("edited".to_owned()))
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        // The record the sync wrote carries the overlay: a sync that found the
+        // parts equal would have left the placed record at the 0.0 it was
+        // written with, and this test would witness nothing.
+        let placed = scene.physics_placed.get(&root).expect("the sync recorded the root");
+        assert_eq!(
+            placed[0]
+                .dynamics
+                .as_ref()
+                .map(|dynamics| dynamics.buoyancy),
+            Some(1.0),
+            "the kept record does not carry the overlay"
+        );
+        // The resize recording's filter, with the terrain out of it, so a ray
+        // answers on the box and not on the ground under it.
+        let resize = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let filter: u32 = resize
+            .lines()
+            .find_map(|line| line.strip_prefix("filter "))
+            .and_then(|value| value.trim().parse().ok())
+            .expect("the resize recording carries its filter");
+        // `ray <name> origin <x y z> dir <x y z> len <d>`: the origin is words
+        // 3 to 5, the direction 7 to 9 and the length word 11.
+        let cast = |name: &str| {
+            let words: Vec<&str> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("ray {name} ")))
+                .unwrap()
+                .split(' ')
+                .collect();
+            let bit = |at: usize| f32::from_bits(u32::from_str_radix(words[at], 16).unwrap());
+            physics
+                .scene_rays(
+                    [bit(3), bit(4), bit(5)],
+                    [bit(7), bit(8), bit(9)],
+                    bit(11),
+                    filter,
+                    4,
+                )
+                .expect("the closest-hit query")
+        };
+        assert!(
+            cast("restore").is_empty(),
+            "the body was placed again at its restore height"
+        );
+        // The kept body is the falling one, not a new body at rest at the pose
+        // the stored part carries.
+        let kept = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the falling box");
+        assert!(
+            kept.position[2] < 36.0,
+            "the body was placed again at its restore height: {:?}",
+            kept.position
+        );
+        assert!(
+            kept.velocity[2] < -1.0,
+            "the kept body lost the fall's speed: {:?}",
+            kept.velocity
+        );
+    }
+
+    /// Q466a: the sync forwards the stored buoyancy, and the body answers it.
+    /// A box placed at the restore height and given `llSetBuoyancy` 1.0 before
+    /// its first heartbeat has never moved: the sync keeps its body — the keep
+    /// is the test above's own witness, not repeated here — and the forward
+    /// gives the body the new value, whose gravity factor is `(1 - buoyancy)`
+    /// of the region's gravity (`JoltPrim.cs` 2000–2027). Twelve heartbeats
+    /// later the box floats at its restore height and the fixture's `restore`
+    /// ray meets it. A sync that kept the body but did not forward the value
+    /// would leave the gravity on, and twelve heartbeats would drop the box
+    /// five metres out of the ray.
+    #[test]
+    fn a_buoyancy_forwarded_by_the_sync_leaves_the_box_afloat() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5190, Uuid::from_u128(0x5191), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        let local = scene.objects.physics_prims(root)[0].local;
+        // The overlay and the stamp before the first heartbeat: nothing steps
+        // between the placement and the edit, and the box has never moved.
+        scene.objects.set_buoyancy(root, 1.0);
+        assert!(
+            scene
+                .objects
+                .set_text(root, None, Some("edited".to_owned()))
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let floats = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the box");
+        assert!(
+            floats.position[2] > 39.0,
+            "the forwarded buoyancy did not reach the body: {:?}",
+            floats.position
+        );
+        // The resize recording's filter, with the terrain out of it, so a ray
+        // answers on the box and not on the ground under it.
+        let resize = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let filter: u32 = resize
+            .lines()
+            .find_map(|line| line.strip_prefix("filter "))
+            .and_then(|value| value.trim().parse().ok())
+            .expect("the resize recording carries its filter");
+        // `ray <name> origin <x y z> dir <x y z> len <d>`: the origin is words
+        // 3 to 5, the direction 7 to 9 and the length word 11.
+        let cast = |name: &str| {
+            let words: Vec<&str> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("ray {name} ")))
+                .unwrap()
+                .split(' ')
+                .collect();
+            let bit = |at: usize| f32::from_bits(u32::from_str_radix(words[at], 16).unwrap());
+            physics
+                .scene_rays(
+                    [bit(3), bit(4), bit(5)],
+                    [bit(7), bit(8), bit(9)],
+                    bit(11),
+                    filter,
+                    4,
+                )
+                .expect("the closest-hit query")
+        };
+        assert!(
+            !cast("restore").is_empty(),
+            "the floating box is out of the fixture's ray"
+        );
+    }
+
     /// Q137: the frame's routing decision. `sync_prim_bodies` compares each root
     /// against the parts it placed last and sends a root whose parts changed only
     /// their size or shape to `Physics::recook_scene_prims`, so the body the worker
@@ -38686,6 +38910,100 @@ mod tests {
         assert!(
             !super::shape_only(&was, &both),
             "a move and a resize are shape-only"
+        );
+    }
+
+    /// Q466a: the sync's keep-in-place comparison for buoyancy.
+    /// `buoyancy_only` is the branch a `llSetBuoyancy`'s stored overlay
+    /// reaches: the parts differ from the placed ones in the dynamics'
+    /// buoyancy and in nothing else, so the root keeps its bodies and gives
+    /// them the new value in place (`JoltPrim.cs` 2000–2027) instead of
+    /// losing them to a remove and a place. A pose, a material, a shape,
+    /// another dynamics field, a part whose dynamics disappear and a part
+    /// count each take the path they have.
+    #[test]
+    fn only_a_buoyancy_change_is_the_one_the_worker_keeps_in_place() {
+        let mut group = box_group(0x5172, Uuid::from_u128(0x5173), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let root = scene.objects.physics_roots()[0];
+        let was = scene.objects.physics_prims(root);
+        assert_eq!(was.len(), 1, "the group is one part");
+
+        // The same part with only the buoyancy changed: the overlay a
+        // `llSetBuoyancy` stores, read at the placement.
+        let mut floated = was.clone();
+        floated[0]
+            .dynamics
+            .as_mut()
+            .expect("a physical part carries dynamics")
+            .buoyancy = 0.42;
+        assert!(
+            super::buoyancy_only(&was, &floated),
+            "a buoyancy change keeps the bodies"
+        );
+
+        // Nothing changed answers true, as `material_only` does: the sync's
+        // own equality check answers that case before the comparison is
+        // reached, and the branch is never asked about it.
+        assert!(
+            super::buoyancy_only(&was, &was),
+            "an unchanged part is the equal case the sync answers first"
+        );
+
+        // A pose, a material, a shape, another dynamics field, a part whose
+        // dynamics disappear and a part count all take their own paths.
+        let mut moved = was.clone();
+        moved[0].position = [129.5, 64.5, 40.0];
+        assert!(
+            !super::buoyancy_only(&was, &moved),
+            "a move takes the remove-and-place path"
+        );
+        let mut rubbed = was.clone();
+        rubbed[0].friction = 0.9;
+        assert!(
+            !super::buoyancy_only(&was, &rubbed),
+            "a material takes the material path"
+        );
+        let mut reshaped = was.clone();
+        reshaped[0].shape = ferroan_physics::ScenePrimShape::Bounds {
+            half: [0.5, 0.5, 0.25],
+        };
+        assert!(
+            !super::buoyancy_only(&was, &reshaped),
+            "a shape takes the re-cook path"
+        );
+        let mut denser = was.clone();
+        denser[0]
+            .dynamics
+            .as_mut()
+            .expect("a physical part carries dynamics")
+            .density = 20.0;
+        assert!(
+            !super::buoyancy_only(&was, &denser),
+            "another dynamics field takes the remove-and-place path"
+        );
+        let mut stripped = was.clone();
+        stripped[0].dynamics = None;
+        assert!(
+            !super::buoyancy_only(&was, &stripped),
+            "a part without dynamics takes the remove-and-place path"
+        );
+        let mut dropped = was.clone();
+        dropped.pop();
+        assert!(
+            !super::buoyancy_only(&was, &dropped),
+            "a lost part takes the remove-and-place path"
         );
     }
 
