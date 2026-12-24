@@ -366,7 +366,9 @@ fn build(region: &Value, label: &str) -> World {
 /// the object door before it closes, and a close does not; the recording's own
 /// instrumentation names that call, so the pair of lines is compared and not
 /// read off a count, because every recorded region holds no scene objects and a
-/// count would compare 0 with 0.
+/// count would compare 0 with 0. That comparison is a claim about the pin and
+/// not about this port; [`only_the_delete_reaches_the_object_door_a_stopped_frame_refuses`]
+/// carries the port's half.
 #[tokio::test]
 async fn the_recorded_region_cases_answer_what_the_pin_answered() {
     let recorded = fixture();
@@ -932,4 +934,95 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
     assert_eq!(skipped, 1, "one recorded region is not persistent");
     assert_eq!(refused, 6, "six recorded modify cases refuse");
     assert_eq!(stored, 18, "eighteen recorded modify cases store");
+}
+
+/// One recorded case, by its label.
+fn case_by_label(recorded: &Value, label: &str) -> Value {
+    recorded["cases"]
+        .as_array()
+        .expect("the cases")
+        .iter()
+        .find(|case| case["label"].as_str() == Some(label))
+        .unwrap_or_else(|| panic!("the fixture carries no case {label:?}"))
+        .clone()
+}
+
+/// Only the delete reaches the object door: a stopped frame refuses it, and the
+/// refusal is the reply delete gives.
+///
+/// The recording cannot carry this, and the first test above says why. The pin's
+/// scene holds no objects and is running when every case fires, so
+/// `objects_before` and `objects_after` are 0 in all 59 and the door leaves no
+/// trace in a reply — its only trace is the pin's own instrumentation in
+/// `state.application`, which that test reads as a fact about the pin. What no
+/// test then witnessed was that this port's delete runs the door
+/// (`OpenSimBase.cs` 705) and its close does not (`CloseRegion`, 757–769): a
+/// delete body that dropped the call would answer the very `success` the pin
+/// answered on every recorded case.
+///
+/// A stopped frame is the state in which the call is visible from outside, and
+/// `tests/remote_admin.rs`'s `the_alert_to_a_stopped_frame_rides_the_catch_shape`
+/// is the precedent for reading it this way — the request is either refused at
+/// the send or queued and dropped unanswered, and delete's two arms answer the
+/// one throw, so the reply does not depend on how the worker's exit interleaves.
+/// Close never asks the frame, so on the same stopped frame it answers the
+/// recording's own bytes, and the pair is what says the door belongs to delete
+/// alone.
+#[tokio::test]
+async fn only_the_delete_reaches_the_object_door_a_stopped_frame_refuses() {
+    let recorded = fixture();
+    let region = &recorded["region"];
+    let caller = "127.0.0.1".parse().expect("the recorded caller");
+
+    let world = build(region, "the object door's delete");
+    world.frame.stop();
+    let request = case_by_label(&recorded, "admin_delete_region by name")["request"]
+        .as_str()
+        .expect("a request")
+        .to_owned();
+    let Reply::Xml { body, .. } = world
+        .admin
+        .handle(request.as_bytes(), caller, false)
+        .await
+    else {
+        panic!("a stopped frame still answers the dispatch");
+    };
+    let text = String::from_utf8(body).expect("the reply is utf-8");
+    assert!(
+        text.contains("the region's scene is not running"),
+        "the door's refusal rides the pin's catch at 232–239: {text}"
+    );
+    assert!(
+        text.contains("<name>success</name><value><boolean>0</boolean>"),
+        "the refusal answers success 0 and not the pin's success 1: {text}"
+    );
+    assert!(
+        !text.contains("region_name"),
+        "the throw carries no members of its own, so the reply names no region: {text}"
+    );
+    drop(world);
+
+    let world = build(region, "the object door's close");
+    world.frame.stop();
+    let request = case_by_label(&recorded, "admin_close_region by name")["request"]
+        .as_str()
+        .expect("a request")
+        .to_owned();
+    let Reply::Xml { body, .. } = world
+        .admin
+        .handle(request.as_bytes(), caller, false)
+        .await
+    else {
+        panic!("a stopped frame still answers the dispatch");
+    };
+    assert_eq!(
+        body,
+        hex(
+            case_by_label(&recorded, "admin_close_region by name")["reply_hex"]
+                .as_str()
+                .expect("hex")
+        ),
+        "the same stopped frame answers close the recording's bytes, which is what \
+         says close never asked the door"
+    );
 }

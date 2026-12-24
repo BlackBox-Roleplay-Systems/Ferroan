@@ -7473,9 +7473,23 @@ mod tests {
         let install = driver
             .find("stop_slot.install(")
             .expect("the driver installs the handle");
+        // `stage_http` is the bound that makes `STOP_NOT_ATTACHED` unreachable in
+        // production, and the reason is where the sockets are read rather than
+        // where they are bound: `stage_listeners` binds them and spawns nothing
+        // but the shutdown signal, and the `axum::serve` tasks that accept are
+        // spawned inside `stage_http`, so a request arriving earlier waits in the
+        // kernel's backlog. The two bounds above do not reach that far: an install
+        // moved past `stage_estate` and still before `stage_http` satisfies them,
+        // compiles — the mutable borrow `stage_estate` takes has ended by then —
+        // and would leave a delete served in that window destroying every scene
+        // object before answering a refusal the pin cannot produce.
+        let http = driver
+            .find("stage_http(")
+            .expect("the driver calls stage_http");
         assert!(
-            workers < install && install < estate,
-            "the handle is installed after `stage_workers` and before `stage_estate`"
+            workers < install && install < estate && install < http,
+            "the handle is installed after `stage_workers`, before `stage_estate` and \
+             before `stage_http`, whose stage spawns the tasks that accept"
         );
         assert_eq!(
             squashed_driver.matches("stop_slot.install(").count(),
