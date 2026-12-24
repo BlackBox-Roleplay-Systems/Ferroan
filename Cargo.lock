@@ -658,6 +658,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroan-money"
+version = "0.1.0"
+dependencies = [
+ "ferroan-db",
+ "ferroan-diag",
+ "ferroan-testkit",
+ "futures-util",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ferroan-outbound"
 version = "0.1.0"
 dependencies = [
