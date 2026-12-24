@@ -5265,6 +5265,17 @@ static class Program
     static readonly UUID LifecycleChild = UUID.Parse("00000690-0000-4000-8000-0000000000c1");
     static readonly uint LifecycleEstateId = 690;
     static readonly UUID LifecycleEstateOwner = UUID.Parse("00000690-0000-4000-8000-0000000000e1");
+    // The pin's test helper draws a fresh session id for every circuit it generates
+    // (`SceneHelpers.GenerateCommonAgentData` 458-473, whose `acd.SessionID =
+    // UUID.Random()` at 463 carries the comment asking for uniqueness so one
+    // presence cannot overwrite another in the null presence data), and the close
+    // hands a seated presence's own id to `PresenceService.LogoutAgent`, which logs
+    // it at 102-108. The destructive cases seat avatars, so the draw lands in a
+    // recorded log line and the next run cannot reproduce the fixture. The oracle
+    // fixes the two ids instead, distinct from each other and from the agent ids,
+    // which is the uniqueness the pin's own comment asks for.
+    static readonly UUID LifecycleRootSession = UUID.Parse("00000690-0000-4000-8000-0000000000b1");
+    static readonly UUID LifecycleChildSession = UUID.Parse("00000690-0000-4000-8000-0000000000b2");
 
     /// <summary>
     /// The region lifecycle's recording: one world per case, because delete and close
@@ -5468,6 +5479,9 @@ static class Program
             var circuit = SceneHelpers.GenerateAgentData(agent);
             circuit.firstname = first;
             circuit.lastname = last;
+            // The one input here the recording cannot reproduce: the helper drew a
+            // fresh session id, and the close logs the seated presence's own.
+            circuit.SessionID = root ? LifecycleRootSession : LifecycleChildSession;
             if (root)
             {
                 var client = new KickingClient(circuit, scene);
