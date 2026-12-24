@@ -930,11 +930,37 @@ mod tests {
         fn exists(&self, path: &str) -> bool {
             self.dir.path().join(path).exists()
         }
+
+        /// Every file under the fixture, as a slash-separated path from its
+        /// root, sorted. A stand-in that wrote a file no command line named
+        /// would show up here and nowhere else, so the test that drives six
+        /// command lines can say what the run left behind and not only that
+        /// the six objects are there.
+        fn files(&self) -> Vec<String> {
+            fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) {
+                for entry in fs::read_dir(dir).expect("read the fixture folder") {
+                    let path = entry.expect("read a fixture entry").path();
+                    if path.is_dir() {
+                        walk(&path, root, found);
+                    } else {
+                        let relative = path.strip_prefix(root).expect("under the fixture");
+                        found.push(relative.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+            let mut found = Vec::new();
+            walk(self.dir.path(), self.dir.path(), &mut found);
+            found.sort();
+            found
+        }
     }
 
     #[test]
     fn the_standin_creates_what_a_compile_asks_for() {
         let fixture = Fixture::new();
+        // What the fixture holds before a single stand-in run: the source it
+        // was compiled from and the two names the stand-in is installed under.
+        let before = fixture.files();
         for args in [
             vec!["-c", "src/a.c", "-o", "obj/a.o"],
             vec!["/c", "/Foobj/b.obj", "src/b.cpp"],
@@ -979,6 +1005,29 @@ mod tests {
         assert!(fixture.exists("obj/d.obj"));
         assert!(fixture.exists("obj/e.obj"));
         assert!(fixture.exists("obj/f.obj"));
+        // And nothing beyond those six objects, which the assertions above
+        // already name one by one.
+        // `-nologo`, `-MD`, `-O2`, `-Iinc` and `/std:c++17` name no file, and a
+        // stand-in that read one of them as an output would write a stray into
+        // the folder the build script runs in — for a C build script the
+        // package's own source tree and not this check's target folder, where
+        // the module doc says every artifact lands. Measured against the list
+        // above no stray appears: `-nologo` does not start with `-o`, its
+        // second character being `n`, and the same holds for every other flag
+        // on these six lines.
+        let mut expected = before;
+        for name in [
+            "obj/a.o",
+            "obj/b.obj",
+            "obj/c.o",
+            "obj/d.obj",
+            "obj/e.obj",
+            "obj/f.obj",
+        ] {
+            expected.push(name.to_owned());
+        }
+        expected.sort();
+        assert_eq!(fixture.files(), expected);
     }
 
     #[test]
