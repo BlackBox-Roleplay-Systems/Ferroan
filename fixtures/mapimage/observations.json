@@ -1,4 +1,6 @@
 {
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "suite": "mapimage",
   "inputs": {
     "tile-a.jpg": {
       "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",

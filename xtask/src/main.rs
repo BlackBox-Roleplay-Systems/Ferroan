@@ -1456,8 +1456,12 @@ fn main() -> ExitCode {
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
-        ["mapimage", "generate"] => access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", true),
-        ["mapimage", "verify"] => access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", false),
+        ["mapimage", "generate"] => {
+            access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", true)
+        }
+        ["mapimage", "verify"] => {
+            access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", false)
+        }
         ["sculpt-j2k", "generate"] => sculpt_j2k::generate(),
         ["sculpt-j2k", "verify"] => sculpt_j2k::verify(),
         ["terrain-image", "generate"] => {

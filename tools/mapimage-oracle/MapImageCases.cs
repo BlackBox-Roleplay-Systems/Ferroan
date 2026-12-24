@@ -67,7 +67,7 @@ static class MapImageCases
     const string GridConnectionString = "q30-mapimage-oracle";
     const string GridPort = "19600";
 
-    public static int Run(string action, ushort port, string directory)
+    public static int Run(string action, string revision, ushort port, string directory)
     {
         string inputsDir = Path.Combine(directory, "inputs");
         Directory.CreateDirectory(inputsDir);
@@ -108,6 +108,11 @@ static class MapImageCases
 
         var document = new JsonObject
         {
+            // The house fixture convention the grid recording follows: the
+            // pin the run recorded against and the suite name, so a replay
+            // loader can assert both before it trusts a byte.
+            ["pin"] = revision,
+            ["suite"] = "mapimage",
             ["inputs"] = new JsonObject
             {
                 ["tile-a.jpg"] = HashNode(tileA),

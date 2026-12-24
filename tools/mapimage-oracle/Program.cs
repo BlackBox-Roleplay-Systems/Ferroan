@@ -38,7 +38,7 @@ if (revision != Pin)
 
 try
 {
-    return MapImageCases.Run(action, port, directory);
+    return MapImageCases.Run(action, revision, port, directory);
 }
 catch (Exception error)
 {
