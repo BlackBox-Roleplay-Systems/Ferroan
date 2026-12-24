@@ -47,7 +47,7 @@ The gate's other arm is `CanTakeObject`'s own false answer, and what drives it i
 a seated stranger. The method gives the owner 1977–1978 and a god 1980–1981 with
 no mask test, so past those the fixture group meets the transfer test at
 1983–1984: a `blank_part` carries `owner_mask` and `base_mask` both zero, and
-`LinksetPermissions::from_parts` (`client_flags.rs` 133–137) forces `Transfer`
+`LinksetPermissions::from_parts` (`client_flags.rs`) forces `Transfer`
 and then strips it against `base_mask & PERM_ALL_EFFECTIVE`, leaving
 `effective_owner` 0. `a_stranger_is_refused_at_the_gate_and_the_owner_is_told_nothing`
 is that case — the group stays unworn, the requester alone is told, and the
@@ -136,6 +136,32 @@ divergence from the pin and Q571d's to settle; `frame/tests/attach.rs` reads the
 attach's offers and vouches for nothing there. 1130's
 `DeleteFromStorage` is the scene's own storage-delete queue and 1131's parcel
 prim-count taint keeps Q649's "not fired" stance.
+
+What the scheduled update then carries is the pin's attachment facts and not the
+store's. `CreatePrimUpdateBlock` (`LLClientView.cs` 7571–7888) reads
+`part.ParentGroup.IsAttachment` at 7680 and inside it gives the root an
+`AttachItemID` name-value of `AttachItemID STRING RW SV <uuid>`, taking
+`FromItemID` when the group carries one and the part's own uuid when it does not
+(7682–7688), and swaps the group's point into the state byte as
+`(st >> 4) | (st << 4)` (7690–7691). The same method sends the root's
+`RelativePosition` (`SceneObjectPart.cs` 973–989), which for a worn root is
+`AttachedPos` (302) and not its `GroupPosition`, and writes `part.ParentID` at
+7731, which for a worn root is the wearer's local id that 1144 gave and not zero.
+`IsRoot` (144–148) stays true for the worn object, so none of the four reads the
+parent word. The terse builder swaps the same point for its own attachment byte
+(`CreatePartImprovedTerseBlock` 7169–7226, at 7178–7183) and sends the same
+`RelativePosition` for its position (7190). `AttachmentPoint`'s getter reads
+`m_rootPart.Shape.State` (`SceneObjectGroup.cs` 445–458) and its setter stores the
+point raw, so the stored byte is never the wire byte. The compressed builder is
+not a second place for the change: the pin's live one does carry both facts
+(`CreateCompressedUpdateBlockZC` 8133–8440, its leg at 8195–8207), but a worn
+group is never `IsViewerCachable` (`SceneObjectGroup.cs` 199–211 requires
+`!IsAttachmentCheckFull()`, 816–820, which is true for an attachment) and the pin
+sets `useCompressUpdate` from that flag and nowhere else (5029, 5063,
+5206–5207), so 5295 never admits a worn group to the compressed list. Ferroan
+re-reads the same guard at the drain in `compressed_update::viewer_cachable_root`,
+and its compressed parent word is the rootness selector for `relative_position`
+and not the full block's parent.
 
 What the appearance write can carry is limited by where Ferroan's inventory copy
 runs. `UpdateUserInventoryWithAttachment` (751–753) copies only a group whose
