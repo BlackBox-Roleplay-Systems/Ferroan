@@ -204,11 +204,11 @@
 
 use super::{
     INVALID_BODY, JOLT_COLLISION_TOLERANCE, JOLT_PENETRATION_TOLERANCE, LAYER_AVATAR,
-    LAYER_DYNAMIC, LAYER_QUERY, NativeError, QUERY_AVATAR, QUERY_DYNAMIC, QUERY_STATIC,
-    QUERY_TERRAIN, RegionScene, SWEEP_HIT_CAP, convex_radius, identity_quat, native_vec,
-    open_query_filter, quarter_turn_x, system_lock, zero_vec,
+    LAYER_DYNAMIC, LAYER_QUERY, MAX_LINEAR_SPEED, NativeError, QUERY_AVATAR, QUERY_DYNAMIC,
+    QUERY_STATIC, QUERY_TERRAIN, RegionScene, SWEEP_HIT_CAP, convex_radius, identity_quat,
+    native_vec, open_query_filter, quarter_turn_x, system_lock, zero_vec,
 };
-use crate::character::{MarkerDesc, at_least, lesser};
+use crate::character::{HoverRequest, MarkerDesc, at_least, hover_height_at, lesser};
 use oxijolt_sys::*;
 use std::os::raw::c_void;
 use std::sync::Once;
@@ -267,6 +267,16 @@ const ARRIVAL_CARRY_FADE_SECONDS: f32 = 0.1;
 /// the air it keeps it.
 const PUSH_FADE_ON_GROUND_SECONDS: f32 = 0.25;
 const PUSH_FADE_FLYING_SECONDS: f32 = 1.0;
+
+/// `MinHoverTau` (4383): the smallest tau a hover acts on, two physics frames
+/// (2/45 s). `HoverVelocity`'s spring reads the larger of the stored tau and
+/// this (4407), so a smaller tau acts as this one, as on a prim.
+const MIN_HOVER_TAU: f32 = 2.0 / 45.0;
+
+/// `MaxHoverSpeed` (4386): the most vertical speed (m/s) a hover gives an
+/// avatar, ubODE's limit. `HoverVelocity` caps it and drops the spring's carry
+/// when it does (4420-4424).
+const MAX_HOVER_SPEED: f32 = 50.0;
 
 /// `CarriedSpeedSlack` (4346): how much faster (m/s) than the bodies that
 /// pushed it carry it an avatar may move before the rest counts as set out.
@@ -1277,6 +1287,36 @@ pub(crate) struct CharacterEntry {
     /// `set_character_buoyancy`, and the gravity scale at 4118 reads it. Zero
     /// until a worn attachment sets one (Q145).
     pub(crate) buoyancy: f32,
+    /// `rec.HoverAt` (5568): where hover holds the capsule centre over (x, y),
+    /// the pin's `HoverAt` delegate. `None` is hover off, and is what makes
+    /// `StepCharacter`'s `hovering` false (4122). `SetCharacterHover` (4436)
+    /// writes it through `set_character_hover`. A closure cannot cross the thread
+    /// seam, so the delegate's height and base are kept as a [`HoverRequest`] and
+    /// [`RegionScene::hover_velocity`] computes the height from the terrain, the
+    /// water and this entry's `stand_half` each step, as the pin's delegate reads
+    /// them live (`HoverHeightAt`, `JoltCharacter.cs` 569-581).
+    pub(crate) hover: Option<HoverRequest>,
+    /// `rec.HoverTau` (5569): the spring's timescale, in seconds.
+    /// `SetCharacterHover` writes it; [`RegionScene::hover_velocity`] reads the
+    /// larger of it and [`MIN_HOVER_TAU`] (4407).
+    pub(crate) hover_tau: f32,
+    /// `rec.HoverCarry` (5570): the spring's velocity this step's move did not
+    /// use, for the next. `HoverVelocity` (4418, 4423), `SetCharacterHover`'s null
+    /// transition (4445) and the held-up reset (4300) write it.
+    pub(crate) hover_carry: f32,
+    /// `rec.HoverRise` (5571): the ground's rise under the avatar's path in its
+    /// last hovering step (m/s). `HoverVelocity` (4419) and the same two resets
+    /// (4301, 4446) write it.
+    pub(crate) hover_rise: f32,
+    /// `rec.ForceAcceleration` (5574): an attachment's `llSetForce` acceleration
+    /// on the wearer, in region axes. `SetCharacterConstantForce` (4453) writes it
+    /// through `set_character_constant_force`; `StepCharacter` reads it (4130).
+    pub(crate) force_acceleration: [f32; 3],
+    /// `rec.ForceCarry` (5575): the velocity the constant force has given that the
+    /// controller does not keep itself. `FinishForceCarry` (4503) and the step's
+    /// own zeroing (4145, 4175) write it; `StepCharacter` (4131, 4223) and
+    /// `FinishForceCarry` (4484) read it.
+    pub(crate) force_carry: [f32; 3],
     /// `JoltCharacter.StandHalf` (90): the descriptor's capsule half-height
     /// plus its radius, the seat geometry the terrain-edit lift reads
     /// (`ReGroundAvatarsOnTerrainChange`, `JoltScene.cs` 3672-3689). The
@@ -1675,6 +1715,12 @@ impl RegionScene {
                 loose_at_side: false,
                 allow_outside: false,
                 buoyancy: 0.0,
+                hover: None,
+                hover_tau: 0.0,
+                hover_carry: 0.0,
+                hover_rise: 0.0,
+                force_acceleration: [0.0; 3],
+                force_carry: [0.0; 3],
                 stand_half: desc.half_height + desc.radius,
                 capsule_half_height: desc.half_height,
                 capsule_radius: desc.radius,
@@ -1768,8 +1814,9 @@ impl RegionScene {
     /// position before the table and counts a non-finite one; this port
     /// refuses it and leaves the character, and does not move that counter,
     /// as the character setters' refusals do not either (docs/found/Q145.md).
-    /// The hover carry and rise C# zeroes here have no writer in this port
-    /// (Q145), so there is nothing to zero.
+    /// The hover carry and rise C# zeroes here (3833-3834) are zeroed too, so a
+    /// just-lifted hovering avatar does not bring the spring's accumulated
+    /// velocity into the next step (Q174).
     pub(crate) fn re_ground_character(
         &mut self,
         handle: u32,
@@ -1807,6 +1854,10 @@ impl RegionScene {
             (*entry.slot).placed = true;
         }
         entry.moved_velocity = [0.0; 3];
+        // `ReGroundCharacter` 3833-3834: the hover spring starts again from
+        // rest, as the linear velocity does.
+        entry.hover_carry = 0.0;
+        entry.hover_rise = 0.0;
         Ok(())
     }
 
@@ -2732,31 +2783,88 @@ impl RegionScene {
             }
         }
         // Buoyancy scales gravity as it does on a prim (4118); with none
-        // stored, `gz * 1` is `gz`.
-        let gz = self.settings.gravity_z * (1.0 - self.characters[index].buoyancy);
+        // stored, `gz * 1` is `gz`. A constant force's vertical acceleration
+        // adds to it while walking or in the air, and not while flying or
+        // hovering (4134-4135).
+        let mut gz = self.settings.gravity_z * (1.0 - self.characters[index].buoyancy);
         let push_cap = self.settings.avatar_push_max_speed;
         let push_recovery = self.settings.avatar_push_recovery;
-        let entry = &mut self.characters[index];
-        let ch = entry.character;
+        let ch = self.characters[index].character;
+        let flying = self.characters[index].flying;
+        let desired = self.characters[index].desired;
+        let hover = self.characters[index].hover;
 
         let mut falling = false;
         let mut new_vel;
-        if entry.flying {
+        // `hovering` is the pin's `rec.HoverAt != null` (4122). A hover is
+        // driven by its controls, so the arrival velocity is for a walk or a
+        // flight and the carry is cleared (4123-4124).
+        let hovering = hover.is_some();
+        if hovering {
+            self.characters[index].carry = [0.0; 3];
+        }
+        // A constant force (an attachment's `llSetForce`): its acceleration and
+        // the velocity it has given (4130-4135). The acceleration is the whole
+        // request; the carry is what [`Self::finish_force_carry`] keeps of the
+        // velocity the force gave that the controller does not hold itself.
+        let force = self.characters[index].force_acceleration;
+        let forced = force != [0.0; 3] || self.characters[index].force_carry != [0.0; 3];
+        let mut force_step = [0.0; 3];
+        let mut force_tau = 0.0;
+        if forced && !hovering && !flying && force[2] != 0.0 {
+            gz += force[2];
+        }
+
+        if let Some(request) = hover {
+            // Hover from an attachment: the walk or flight across, the spring
+            // up and down; no gravity, no jump (4137-4147).
+            new_vel = self.hover_velocity(
+                index,
+                ch,
+                request,
+                desired,
+                dt,
+                if forced { force[2] } else { 0.0 },
+            );
+            if forced {
+                // SAFETY: `ch` is this entry's controller, alive until
+                // `remove_character` or `Drop`; the read copies one enum. The
+                // caller holds `system_lock`, and `hover_velocity`'s own
+                // `UpdateGroundVelocity` has just refreshed the ground state.
+                let on_ground = unsafe {
+                    JPH_CharacterBase_GetGroundState(base(ch)) == JPH_GroundState_OnGround
+                };
+                // A vertical force the spring took is across only, and its
+                // carry's vertical part is not kept (4143-4145).
+                force_step = [force[0], force[1], 0.0];
+                force_tau = if on_ground {
+                    PUSH_FADE_ON_GROUND_SECONDS
+                } else {
+                    0.0
+                };
+                self.characters[index].force_carry[2] = 0.0;
+            }
+        } else if flying {
             // Flying: full 3D control, ground gravity disabled (4148-4164).
             // The horizontal velocity the avatar arrived with fades to what
             // its controls ask for as it does on the ground (4153-4159), so a
             // flight that crossed a border alone with no key held comes to
             // rest where a flight stops when the key is let go. The climb and
-            // descent are the controls' alone. `forced` stays false: the force
-            // fields have no writer here.
+            // descent are the controls' alone. A constant force is carried in
+            // all three axes here and fades as a flight's push does.
+            let entry = &mut self.characters[index];
             if entry.carry != [0.0; 3] {
-                let across =
-                    relax_arrival_carry(entry, [entry.desired[0], entry.desired[1], 0.0], true, dt);
-                new_vel = [across[0], across[1], entry.desired[2]];
+                let across = relax_arrival_carry(entry, [desired[0], desired[1], 0.0], true, dt);
+                new_vel = [across[0], across[1], desired[2]];
             } else {
-                new_vel = entry.desired;
+                new_vel = desired;
+            }
+            if forced {
+                force_step = force;
+                force_tau = PUSH_FADE_FLYING_SECONDS;
             }
         } else {
+            let entry = &mut self.characters[index];
             let mut ground_velocity = zero_vec();
             let on_walkable;
             let mut vz;
@@ -2774,6 +2882,20 @@ impl RegionScene {
                 let mut linear = zero_vec();
                 JPH_CharacterVirtual_GetLinearVelocity(ch, &mut linear);
                 vz = linear.z;
+                // A vertical velocity the force gave while flying is already in
+                // the controller's own (the flying step set it to the force's
+                // carry), so when the avatar stops flying it is not added again
+                // (4171-4178): the force is across only from here, and its
+                // carry's vertical part is dropped.
+                if forced {
+                    entry.force_carry[2] = 0.0;
+                    force_step = [force[0], force[1], 0.0];
+                    force_tau = if on_walkable {
+                        PUSH_FADE_ON_GROUND_SECONDS
+                    } else {
+                        0.0
+                    };
+                }
                 // On walkable ground and not moving up: adopt the ground's
                 // vertical velocity (moving platform) rather than the
                 // accumulated fall speed (4182-4183).
@@ -2799,7 +2921,7 @@ impl RegionScene {
             // velocity the avatar arrived with gives way to the intent first
             // (4213-4214), on the ground the fast way and in the air not at
             // all.
-            let mut horiz = [entry.desired[0], entry.desired[1], 0.0];
+            let mut horiz = [desired[0], desired[1], 0.0];
             if entry.carry != [0.0; 3] {
                 horiz = relax_arrival_carry(entry, horiz, on_walkable, dt);
             }
@@ -2809,14 +2931,39 @@ impl RegionScene {
             }
             new_vel = [horiz[0], horiz[1], vz];
         }
+        // The force's velocity half way through the step, which is how far it
+        // moves the avatar over the step (4221-4223). The carry is read again:
+        // the hover and walk branches zeroed its vertical part.
+        if forced {
+            let carry = self.characters[index].force_carry;
+            let half = advance_force_carry(carry, force_step, force_tau, dt * 0.5);
+            new_vel = [
+                new_vel[0] + half[0],
+                new_vel[1] + half[1],
+                new_vel[2] + half[2],
+            ];
+        }
         // The pushes this step folds in are the ones the record already held
-        // before the fold (4229): `pushed` is what `FadePush` later reads, and
+        // before the fold (4225): `pushed` is what `FadePush` later reads, and
         // it is not the fold's own answer.
-        let pushed = entry.push != [0.0; 3] || entry.pending_push != [0.0; 3];
-        new_vel = apply_pushes(entry, new_vel, push_cap, push_recovery, dt);
+        let pushed = self.characters[index].push != [0.0; 3]
+            || self.characters[index].pending_push != [0.0; 3];
+        new_vel = apply_pushes(
+            &mut self.characters[index],
+            new_vel,
+            push_cap,
+            push_recovery,
+            dt,
+        );
+        // A constant force is capped to the engine's body speed cap, as a prim
+        // under `llSetForce` meets (4227-4228).
+        if forced {
+            new_vel = cap_length(new_vel, self.force_speed_cap());
+        }
         // Pushed up off the ground: from now it flies as a jump does, half a
-        // step of gravity before the move (4231-4233).
-        if !entry.flying && !falling && new_vel[2] > 0.0 {
+        // step of gravity before the move (4229-4233). A hovering avatar is
+        // held at its own height, so it is not pushed up as a jump is.
+        if !flying && !hovering && !falling && new_vel[2] > 0.0 {
             new_vel[2] += gz * dt * 0.5;
             falling = true;
         }
@@ -2830,8 +2977,8 @@ impl RegionScene {
         unsafe {
             JPH_CharacterVirtual_SetLinearVelocity(ch, &vec3(new_vel));
         }
-        entry.step_velocity = new_vel;
-        entry.jump_requested = false;
+        self.characters[index].step_velocity = new_vel;
+        self.characters[index].jump_requested = false;
         // `rec.Contacts.Clear()` (4236): the move starts from no contacts, so
         // the notes the listener collects during `ExtendedUpdate` below are
         // this update's alone.
@@ -2867,22 +3014,21 @@ impl RegionScene {
         // box in the feet path turns the step-up off and the avatar pushes it
         // instead — the push being `FinishCharacterContacts`'s loose-object
         // half and `MoveOutOfCapsule` (P3.14c, Q149). The pin hands the flying
-        // avatar the stick-to-floor sweep too (4249: `rec.Flying || gz < 0f`;
-        // `hovering` has no writer here, so the pin's `!hovering` term is
-        // always true). Jolt runs the sweep only when the character leaves
-        // support without moving up (its `ExtendedUpdate`'s `ground_to_air`
-        // gate), so a flyer that never touched the ground is unaffected by
-        // it: a flyer 0.30 m above flat ground, inside the 0.45 m step-down,
-        // does not move. The flying-side term's *pull* has no observable
-        // effect in this port; its value is the one the test read-out below
-        // returns, so a term wrong in any of the three ways the battery names
-        // fails the recordings rather than passing beside them.
+        // avatar the stick-to-floor sweep too, and nothing pulls a hovering one
+        // down (4247-4249: `!hovering && (rec.Flying || gz < 0f)`). Jolt runs
+        // the sweep only when the character leaves support without moving up (its
+        // `ExtendedUpdate`'s `ground_to_air` gate), so a flyer that never touched
+        // the ground is unaffected by it: a flyer 0.30 m above flat ground,
+        // inside the 0.45 m step-down, does not move. The flying-side term's
+        // *pull* has no observable effect in this port; its value is the one the
+        // test read-out below returns, so a term wrong in any of the three ways
+        // the battery names fails the recordings rather than passing beside them.
         //
         // The gate reads the record through the scene's own tables, so it
         // runs on the index while the entry borrow above has ended.
         let step_up =
             !self.characters[index].loose_at_side && !self.loose_object_in_step(index, new_vel, dt);
-        let stick = self.characters[index].flying || gz < 0.0;
+        let stick = !hovering && (self.characters[index].flying || gz < 0.0);
         let ext = extended_update(self.characters[index].step_height, step_up, stick);
         // What the controller is about to be handed, kept for the test
         // read-out: the very binding the call below passes. The pin builds
@@ -2986,11 +3132,26 @@ impl RegionScene {
             // SAFETY: as the clear above; this is the step's one write of the
             // flag, and the callback that reads it is not running.
             (*slot).placed = false;
+            // Held up or down by something while hovering: the spring starts
+            // again from how it moved, not from the velocity it asked for
+            // (4298-4302).
+            if hovering {
+                let error = displacement[2] / dt - new_vel[2];
+                if error.abs() > 0.01 + 0.1 * new_vel[2].abs() {
+                    self.characters[index].hover_carry = 0.0;
+                    self.characters[index].hover_rise = 0.0;
+                }
+            }
             // After the move: what blocked the avatar takes the push speed it
             // blocked (4305). `SweepCharacterAgainstSensors` (4309) is the
             // sensor rows' and the scene holds no character sensor.
             if pushed {
                 fade_push(&mut self.characters[index], ch, new_vel, start_pos, dt);
+            }
+            // After the move: the force's velocity on to the end of the step,
+            // less what blocked the avatar took, as a push's is (4306-4307).
+            if forced {
+                self.finish_force_carry(index, ch, force_step, force_tau, new_vel, start_pos, dt);
             }
             // After the contacts (4311).
             self.finish_character_contacts(index, ch, dt);
@@ -3069,6 +3230,226 @@ impl RegionScene {
         };
         entry.carry = [velocity[0], velocity[1], 0.0];
         Ok(())
+    }
+
+    /// `SetCharacterConstantForce` (`JoltPhysicsBackend.cs` 4453-4459): an
+    /// attachment's `llSetForce` acceleration on the wearer, in region axes
+    /// (`JoltCharacter.cs` 483-497 stores it and forwards `force / mass`). The
+    /// pin checks the acceleration finite and counts a refused one
+    /// (`CountRejectedNonFinite` 4455); this port refuses it with `Bounds` and
+    /// leaves the record, moving the counter as the character setters' refusals
+    /// do (docs/found/Q174.md). A handle the scene does not hold answers `Ok`, as
+    /// the pin's `TryGet` miss does. The acceleration is the whole request:
+    /// [`Self::step_character`] reads `force_acceleration` each step, and the
+    /// velocity it has given is [`Self::finish_force_carry`]'s.
+    pub(crate) fn set_character_constant_force(
+        &mut self,
+        handle: u32,
+        acceleration: [f32; 3],
+    ) -> Result<(), NativeError> {
+        if !acceleration.iter().all(|v| v.is_finite()) {
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            return Err(NativeError::Bounds);
+        }
+        let Some(entry) = self
+            .characters
+            .iter_mut()
+            .find(|entry| entry.handle == handle)
+        else {
+            return Ok(());
+        };
+        entry.force_acceleration = acceleration;
+        Ok(())
+    }
+
+    /// `SetCharacterHover` (`JoltPhysicsBackend.cs` 4436-4451): where a worn
+    /// attachment's hover holds the capsule centre over (x, y), as the height and
+    /// base the pin's `HoverAt` delegate closes over (`JoltCharacter.cs`
+    /// 556-581), and the spring's timescale. A closure cannot cross the thread
+    /// seam, so the delegate is kept as a [`HoverRequest`] and the height is
+    /// computed from the terrain, the water and the entry's stand half each step
+    /// ([`Self::hover_velocity`]), as the pin's delegate reads them live. The pin
+    /// checks `tau` finite and counts a refused one (4438); this port refuses it
+    /// with `Bounds`. On a hover and no-hover transition — either side null
+    /// (4443) — the spring's carry and rise are cleared, so a hover that ends
+    /// does not bring its accumulated velocity into the next step. A handle the
+    /// scene does not hold answers `Ok`, as the pin's `TryGet` miss does.
+    pub(crate) fn set_character_hover(
+        &mut self,
+        handle: u32,
+        request: Option<HoverRequest>,
+        tau: f32,
+    ) -> Result<(), NativeError> {
+        if !tau.is_finite() {
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            return Err(NativeError::Bounds);
+        }
+        let Some(entry) = self
+            .characters
+            .iter_mut()
+            .find(|entry| entry.handle == handle)
+        else {
+            return Ok(());
+        };
+        if entry.hover.is_none() || request.is_none() {
+            entry.hover_carry = 0.0;
+            entry.hover_rise = 0.0;
+        }
+        entry.hover = request;
+        entry.hover_tau = tau;
+        Ok(())
+    }
+
+    /// `ForceSpeedCap` (4472): the most speed a constant force may give an
+    /// avatar — the engine's body speed cap, which a prim under `llSetForce`
+    /// meets. The configured cap when it is positive, else the engine's own
+    /// [`MAX_LINEAR_SPEED`], as the pin falls back to
+    /// `PhysicsBackendSettings.JoltMaxLinearSpeed`. A NaN or zero cap takes the
+    /// fallback, as `> 0f` is false for both.
+    fn force_speed_cap(&self) -> f32 {
+        if self.settings.body_max_linear_speed > 0.0 {
+            self.settings.body_max_linear_speed
+        } else {
+            MAX_LINEAR_SPEED
+        }
+    }
+
+    /// `HoverVelocity` (`JoltPhysicsBackend.cs` 4396-4426): the velocity a
+    /// hovering avatar moves with this step. Across: what it is asked for,
+    /// walking or flying, plus the ground's velocity on ground it can walk on.
+    /// Up and down: the critically damped spring the SL wiki describes for
+    /// `llSetHoverHeight`, reaching the height over `tau` seconds, with the
+    /// height following the ground along the avatar's path so it rises with the
+    /// ground as the avatar moves on. A constant force's vertical acceleration
+    /// acts on the spring too, settling it at the height moved by that much.
+    ///
+    /// The spring is solved in double, as the pin solves it: `Math.Exp` is the
+    /// double exponential, and `w`, `e0`, `v0`, `c`, `x`, `e1`, `v1` and `move`
+    /// are double. The height, the rise, `vz`, the carry and the stored rise are
+    /// float, and `v0` is the float `MovedVelocity.Z + HoverCarry - HoverRise`
+    /// widened, so the carry's arithmetic is the pin's to the last bit.
+    fn hover_velocity(
+        &mut self,
+        index: usize,
+        ch: *mut JPH_CharacterVirtual,
+        request: HoverRequest,
+        desired: [f32; 3],
+        dt: f32,
+        force_z: f32,
+    ) -> [f32; 3] {
+        // SAFETY: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the calls copy one velocity and one
+        // enum each. The caller holds `system_lock`.
+        let across = unsafe {
+            JPH_CharacterVirtual_UpdateGroundVelocity(ch);
+            let mut across = [desired[0], desired[1], 0.0];
+            if JPH_CharacterBase_GetGroundState(base(ch)) == JPH_GroundState_OnGround {
+                let mut ground_velocity = zero_vec();
+                JPH_CharacterBase_GetGroundVelocity(base(ch), &mut ground_velocity);
+                across[0] += ground_velocity.x;
+                across[1] += ground_velocity.y;
+            }
+            across
+        };
+        let pos = position_of(ch);
+        // The height delegate (`HoverHeightAt`, `JoltCharacter.cs` 569-581)
+        // reads the terrain at the point and the region's water level, then the
+        // entry's stand half. `now` is the height under the avatar, `next` the
+        // height under where this step's across moves it, and the rise is the
+        // difference over `dt`.
+        let water = self.water_height();
+        let stand_half = self.characters[index].stand_half;
+        let now = hover_height_at(
+            self.terrain_height_at(pos[0], pos[1]),
+            water,
+            request.height,
+            request.kind,
+            stand_half,
+        );
+        let next = hover_height_at(
+            self.terrain_height_at(pos[0] + across[0] * dt, pos[1] + across[1] * dt),
+            water,
+            request.height,
+            request.kind,
+            stand_half,
+        );
+        let rise = (next - now) / dt;
+        // The spring, in the pin's double arithmetic (4407-4419).
+        let tau = self.characters[index].hover_tau;
+        let moved_z = self.characters[index].moved_velocity[2];
+        let hover_carry = self.characters[index].hover_carry;
+        let hover_rise = self.characters[index].hover_rise;
+        let w = 1.0_f64 / f64::from(at_least(tau, MIN_HOVER_TAU));
+        let mut e0 = f64::from(pos[2] - now);
+        if force_z != 0.0 {
+            e0 -= f64::from(force_z) / (w * w);
+        }
+        let v0 = f64::from(moved_z + hover_carry - hover_rise);
+        let c = v0 + w * e0;
+        let x = (-w * f64::from(dt)).exp();
+        let e1 = (e0 + c * f64::from(dt)) * x;
+        let v1 = (v0 - w * c * f64::from(dt)) * x;
+        let move_ = (e1 - e0) / f64::from(dt);
+        let mut vz = rise + move_ as f32;
+        let mut new_carry = (v1 - move_) as f32;
+        if vz.abs() > MAX_HOVER_SPEED {
+            vz = MAX_HOVER_SPEED.copysign(vz);
+            new_carry = 0.0;
+        }
+        self.characters[index].hover_carry = new_carry;
+        self.characters[index].hover_rise = rise;
+        [across[0], across[1], vz]
+    }
+
+    /// `FinishForceCarry` (4482-4504): after the move, the force's velocity on
+    /// to the end of the step, less what blocked the avatar took, as a push's is
+    /// ([`fade_push`]): across by the share of its level speed the move made,
+    /// and up or down likewise. Then capped to [`Self::force_speed_cap`], and
+    /// with the force ended a velocity faded to nothing is none, as a push's is.
+    // The pin's `FinishForceCarry` takes seven (4482); this takes the scene and
+    // the record's index in place of its one `rec`, which is the eighth.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_force_carry(
+        &mut self,
+        index: usize,
+        ch: *mut JPH_CharacterVirtual,
+        accel: [f32; 3],
+        tau: f32,
+        commanded: [f32; 3],
+        start_pos: [f32; 3],
+        dt: f32,
+    ) {
+        let carry_in = self.characters[index].force_carry;
+        let mut carry = advance_force_carry(carry_in, accel, tau, dt);
+        let end = position_of(ch);
+        let moved = [
+            (end[0] - start_pos[0]) / dt,
+            (end[1] - start_pos[1]) / dt,
+            (end[2] - start_pos[2]) / dt,
+        ];
+        // `new Vector2(commanded.X, commanded.Y).Length()`: the level speeds.
+        let wanted = (commanded[0] * commanded[0] + commanded[1] * commanded[1]).sqrt();
+        let made = (moved[0] * moved[0] + moved[1] * moved[1]).sqrt();
+        if wanted > 0.01 && made < wanted {
+            let share = made / wanted;
+            carry = [carry[0] * share, carry[1] * share, carry[2]];
+        }
+        if commanded[2].abs() > 0.01 && carry[2] != 0.0 {
+            let share = moved[2] / commanded[2];
+            if share < 1.0 {
+                // `MathF.Max(0f, share)`: a blocked climb takes none of the
+                // force's vertical carry, and a fall past what was asked keeps
+                // the share it made.
+                carry[2] *= at_least(0.0, share);
+            }
+        }
+        carry = cap_length(carry, self.force_speed_cap());
+        // With the force ended, a velocity faded to nothing is none (as a
+        // push's is), and the avatar is as one never pushed.
+        if accel == [0.0; 3] && length_sq(carry) < PUSH_SETTLED_LENGTH_SQ {
+            carry = [0.0; 3];
+        }
+        self.characters[index].force_carry = carry;
     }
 
     /// `AddCharacterImpulse` (3968-3987): a push — `llPushObject` on this
@@ -4233,6 +4614,38 @@ unsafe fn fade_push(
     }
 }
 
+/// `AdvanceForceCarry` (4463-4469): the velocity a constant force has given,
+/// `h` seconds on: `v' = a - v / tau`, solved exactly, so it is the same at any
+/// step rate. With no fade (`tau` 0) it is `v + a h`; with one it settles at
+/// `a tau`. The exponential is the float `MathF.Exp`, as the pin's is.
+fn advance_force_carry(v: [f32; 3], a: [f32; 3], tau: f32, h: f32) -> [f32; 3] {
+    // C# writes `!(tau > 0f)` (4465): a NaN tau takes this branch too, as the
+    // negated form is the one that lets a NaN through.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    if !(tau > 0.0) {
+        return [v[0] + a[0] * h, v[1] + a[1] * h, v[2] + a[2] * h];
+    }
+    let steady = [a[0] * tau, a[1] * tau, a[2] * tau];
+    let k = (-h / tau).exp();
+    [
+        steady[0] + (v[0] - steady[0]) * k,
+        steady[1] + (v[1] - steady[1]) * k,
+        steady[2] + (v[2] - steady[2]) * k,
+    ]
+}
+
+/// `CapLength` (4474-4478): scale `v` to at most `cap`, leaving it alone at or
+/// under. `v.Length()` is the float length, and the scale is `cap / len`.
+fn cap_length(v: [f32; 3], cap: f32) -> [f32; 3] {
+    let len = length(v);
+    if len > cap {
+        let share = cap / len;
+        [v[0] * share, v[1] * share, v[2] * share]
+    } else {
+        v
+    }
+}
+
 /// `DefaultCastSettings` (4746-4755): the same tolerances Jolt seeds, the cast's
 /// all-edges mode, both back-face modes and the two false switches. The sensor
 /// sweep writes the same seven fields inline (`native.rs` 3478-3484).
@@ -5065,6 +5478,12 @@ mod tests {
                     loose_at_side: false,
                     allow_outside: false,
                     buoyancy: 0.0,
+                    hover: None,
+                    hover_tau: 0.0,
+                    hover_carry: 0.0,
+                    hover_rise: 0.0,
+                    force_acceleration: [0.0; 3],
+                    force_carry: [0.0; 3],
                     stand_half: 0.0,
                     capsule_half_height: 0.0,
                     capsule_radius: 0.0,
@@ -5131,6 +5550,12 @@ mod tests {
             loose_at_side: false,
             allow_outside: false,
             buoyancy: 0.0,
+            hover: None,
+            hover_tau: 0.0,
+            hover_carry: 0.0,
+            hover_rise: 0.0,
+            force_acceleration: [0.0; 3],
+            force_carry: [0.0; 3],
             stand_half: 0.0,
             capsule_half_height: 0.0,
             capsule_radius: 0.0,

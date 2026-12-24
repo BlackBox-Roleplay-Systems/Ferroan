@@ -219,9 +219,9 @@ pub use camera_ray::{
 };
 pub use character::{
     Capsule, ConstantForce, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags,
-    HoverKind, HoverPush, HoverState, Intent, MAX_HOVER_HEIGHT, MarkerDesc, MarkerRequest,
-    PlaceBack, RegionClamp, Reground, ShapeState, SpeedFactors, TERRAIN_UNBURY_EPS, add_force,
-    capsule_from_size, clamp_hover_height, contact_wanted_after_subscribe,
+    HoverKind, HoverPush, HoverRequest, HoverState, Intent, MAX_HOVER_HEIGHT, MarkerDesc,
+    MarkerRequest, PlaceBack, RegionClamp, Reground, ShapeState, SpeedFactors, TERRAIN_UNBURY_EPS,
+    add_force, capsule_from_size, clamp_hover_height, contact_wanted_after_subscribe,
     contact_wanted_after_unsubscribe, desired_velocity, ground_flags, hover_height_at,
     jump_latch_after_drain, jump_latch_on_press, keep_in_region, marker_body_user_data,
     marker_descriptor, mass_for, movement_sends_latch, place_back_on_ground, reground,

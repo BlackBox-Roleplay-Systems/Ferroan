@@ -592,6 +592,10 @@ pub fn rotate_by_quaternion(value: [f32; 3], q: [f32; 4]) -> [f32; 3] {
 /// division is correctly rounded, so it is the same in Rust and in .NET.
 #[must_use]
 pub fn add_force(force: [f32; 3], mass: f32, character_valid: bool) -> Option<[f32; 3]> {
+    // C# guards `if (_character.IsValid && _mass > 0f)` (`JoltCharacter.cs`
+    // 468). The negated `_mass > 0f` is the form that rejects a NaN mass, as a
+    // NaN fails that guard there too (`NaN > 0f` is false).
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !finite3(force) || !character_valid || !(mass > 0.0) {
         None
     } else {
@@ -635,6 +639,9 @@ impl ConstantForce {
         }
         self.force = force;
         self.local = local;
+        // As `add_force`: the negated `_mass > 0f` (`JoltCharacter.cs` 494)
+        // rejects a NaN mass, which fails that guard there too.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !character_valid || !(mass > 0.0) {
             return None;
         }
@@ -692,6 +699,20 @@ pub struct HoverPush {
     pub on: bool,
     /// The tau the backend stores, finite even when hover is off.
     pub tau: f32,
+}
+
+/// What `PushHover` (`JoltCharacter.cs` 556-562) forwards when hover is on: the
+/// height and base the pin's `HoverAt` delegate (`HoverHeightAt`, 569-581)
+/// closes over. The delegate reads the terrain, the water and the stand half
+/// live at each call, and a closure cannot cross the thread seam, so the backend
+/// stores this request and computes the height from them each step; `None` is the
+/// pin's null delegate, hover off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoverRequest {
+    /// The clamped height above the base, in metres — [`HoverState`]'s height.
+    pub height: f32,
+    /// Which base the height reads — [`HoverState`]'s kind.
+    pub kind: HoverKind,
 }
 
 /// The hover state an attachment's `llSetHoverHeight` leaves on the wearer

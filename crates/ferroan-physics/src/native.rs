@@ -678,6 +678,13 @@ pub(crate) struct SceneSettings {
     /// settings (`JoltPhysicsBackend.cs` 2102–2103) — a field Jolt 5.6 does
     /// not enforce while stepping, so the cut is the only enforcement.
     pub(crate) body_max_angular_speed: f32,
+    /// `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs` 154–155): the speed cap a
+    /// constant force (an attachment's `llSetForce` on its wearer) is limited
+    /// to, as a prim under `llSetForce` meets the engine's body cap
+    /// (`JoltPhysicsBackend.cs` 4472, `ForceSpeedCap`). The shipped value is
+    /// [`MAX_LINEAR_SPEED`], the same 500 m/s `JoltMaxLinearSpeed` carries and
+    /// the config defaults to; a non-positive or NaN cap falls back to it.
+    pub(crate) body_max_linear_speed: f32,
     /// `[Jolt] KeyframedMotionCarriesRiders` (`JoltConfig.cs` 141, default
     /// true): the hint arm of `KinematicWanted`
     /// (`JoltPrim.Kinematic.cs` 137–139) — a prim keyframed motion moves has a
@@ -702,6 +709,7 @@ impl SceneSettings {
         avatar_object_push_per_momentum: 100.0,
         avatar_object_push_max_force: 2000.0,
         body_max_angular_speed: max_angular_speed(),
+        body_max_linear_speed: MAX_LINEAR_SPEED,
         keyframed_motion_carries_riders: true,
     };
 
@@ -728,6 +736,7 @@ impl SceneSettings {
             avatar_object_push_per_momentum: 100.0,
             avatar_object_push_max_force: 2000.0,
             body_max_angular_speed: max_angular_speed(),
+            body_max_linear_speed: MAX_LINEAR_SPEED,
             keyframed_motion_carries_riders: true,
         })
     }
@@ -783,6 +792,15 @@ impl SceneSettings {
     pub(crate) fn with_body_max_angular_speed(self, body_max_angular_speed: f32) -> Self {
         Self {
             body_max_angular_speed,
+            ..self
+        }
+    }
+
+    /// The same settings with `[Jolt] BodyMaxLinearSpeed` as given
+    /// (`JoltConfig.cs` 154–155), the speed cap a constant force is limited to.
+    pub(crate) fn with_body_max_linear_speed(self, body_max_linear_speed: f32) -> Self {
+        Self {
+            body_max_linear_speed,
             ..self
         }
     }
