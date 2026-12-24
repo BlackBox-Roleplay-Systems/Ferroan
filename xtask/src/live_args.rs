@@ -85,8 +85,8 @@ impl Physics {
         self == Self::Basic
     }
 
-    /// True when the run selected Jolt, which is the selection that overlays
-    /// the rebuilt library and writes the two keys.
+    /// True when the run selected Jolt; only the Linux harness and the tests call it.
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn is_jolt(self) -> bool {
         self == Self::Jolt
     }
