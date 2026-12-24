@@ -2980,25 +2980,28 @@ fn write_value(out: &mut String, value: &Value) {
 
 /// A thread-local sink subscriber, held by a test that dispatches a request.
 ///
-/// `tracing-core` caches each callsite's `Interest` and recomputes it when a
-/// dispatch registers, so a callsite two tests share can be answered from a
-/// registration made on a thread holding none, and a capture test then loses
-/// its line. The callsite this protects is this file's own
+/// The callsite this used to protect is this file's own
 /// `Method {name} failed.` `tracing::error!` at 576, which every thrown or
-/// refused body reaches. A capture test needs one guard of its own and keeps
-/// its writer; the tests that only dispatch need a sink, so that no request in
-/// this crate is dispatched on a thread holding no dispatcher however the
-/// harness orders them.
+/// refused body reaches. `tracing-core` cached each callsite's `Interest` and
+/// recomputed it when a dispatch registered, so a callsite two tests shared
+/// could be answered from a registration made on a thread holding none, and a
+/// capture test then lost its line. That race is fixed once, in
+/// `ferroan_testkit::log_capture` (Q817), which registers two always-interested
+/// dispatchers for the life of the process. This guard is the thread-local sink
+/// Q693 landed in front of the race; what it costs now is the formatting of the
+/// dispatching tests' own lines, which no assertion reads.
 ///
-/// This is thread-local and deliberately not a process-wide default. A global
-/// one was built and measured: `cargo xtask check` reddened on
-/// `status::tests::the_monitor_report_command_answers_through_the_console_router`,
-/// because `ferroan_log::install` there answers `AlreadyInstalled` once any
-/// global default stands and the two cannot share one test binary.
-/// docs/found/Q693.md records that measurement.
+/// It stays thread-local and installs no process-wide default. A global one
+/// collides with `ferroan_log::install`'s `try_init`, which answers
+/// `AlreadyInstalled` once any global default stands and the two cannot share
+/// one test binary: `cargo xtask check` reddened on
+/// `status::tests::the_monitor_report_command_answers_through_the_console_router`
+/// when one was installed, at 912 passed and 1 failed. docs/found/Q693.md
+/// records that measurement, and it is why Q817's helper registers dispatchers
+/// instead of a default.
 #[cfg(test)]
 fn sink_guard() -> tracing::subscriber::DefaultGuard {
-    tracing::subscriber::set_default(
+    ferroan_testkit::log_capture::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(std::io::sink)
@@ -3325,7 +3328,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{label}: the recorded line carries the pin's prefix"))
             .to_owned();
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        let _guard = tracing::subscriber::set_default(
+        let _guard = ferroan_testkit::log_capture::set_default(
             tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_writer(CapturedLines(std::sync::Arc::clone(&lines)))

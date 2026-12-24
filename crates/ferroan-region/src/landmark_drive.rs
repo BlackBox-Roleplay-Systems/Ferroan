@@ -381,7 +381,7 @@ mod tests {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         // A callsite's interest is cached process-wide on its first hit, and
         // the two null-arm tests above hit this one on threads carrying no
         // subscriber of their own; recomputing it against this thread's

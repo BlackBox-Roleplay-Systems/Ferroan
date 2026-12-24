@@ -1882,7 +1882,7 @@ mod tests {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
 
         let (inventory, assets) = mock_clients(&base);
         let frame = rez_frame(AGENT);

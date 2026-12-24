@@ -99,9 +99,9 @@ cargo xtask live up grid --region ferroan --rust login
 ```
 
 This leaves C# Robust, the C# neighbour and the Ferroan home region running, and
-one `ferroan-robust` serving the login and the seven services the login
-subsumes: accounts, auth, grid user, grid, avatar, inventory and presence. Its
-report says which server answers which service:
+one `ferroan-robust` serving the login, the seven services the login subsumes —
+accounts, auth, grid user, grid, avatar, inventory and presence — and, from Q816,
+the grid-info surface. Its report says which server answers which service:
 
 | Line | What it carries |
 | --- | --- |
@@ -118,7 +118,7 @@ same machine.
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 1 | Preferences > OpenSim > Grid Manager, add the printed `login_uri`, press Apply | Record what Firestorm says. Step 1 is the one this section expects to fail: the Grid Manager asks the login URL for `/get_grid_info`, and the login port does not answer it (below) |
+| 1 | Preferences > OpenSim > Grid Manager, add the printed `login_uri`, press Apply | Record what Firestorm says. The Grid Manager asks the login URL for `/get_grid_info`, and from Q816 `ferroan-robust` answers it on that port, so this step is expected to work (below) |
 | 2 | Clear the cache (Preferences > Network & Files > Directories > Clear Cache) and restart Firestorm | A fresh cache, so a warm one hides texture and inventory faults |
 | 3 | Pick the grid and log in as the printed account, using the password read from the printed file path | Login completes and the viewer arrives standing on Ferroan Test |
 | 4 | Stay connected for two minutes | The session stays up, with no timeout dialog |
@@ -133,40 +133,43 @@ with the viewer log.
 
 ### What is not expected to work yet
 
-**The Grid Manager's `/get_grid_info` fetch against the ferroan-robust login
-port.** At Pin10 `7dbaf74dd6` the pin registers `/get_grid_info`,
-`/json_grid_info` and the XML-RPC `get_grid_info` in
+Everything this section lists is untested with a viewer: inventory and texture
+loading, terrain, and whether the avatar renders as a body rather than a cloud.
+A blank scene is not evidence the later items have passed.
+
+**The Grid Manager's `/get_grid_info` fetch is answered now, from Q816.** At
+Pin10 `7dbaf74dd6` the pin registers `/get_grid_info`, `/json_grid_info` and the
+XML-RPC `get_grid_info` in
 `Source/OpenSim.Server.Handlers/Grid/GridInfoServerInConnector.cs` 47–55, on the
 server its connector is built with, and the bodies come from
 `GridInfoHandlers.cs`, 363 lines: `RestGetGridInfoMethod` 206,
 `JsonGetGridInfoMethod` 250, `RestGridStatsHandler` 330 and
-`XmlRpcGridInfoMethod` 190. In this harness that is C# Robust's public port,
-because `grid.rs`'s `robust_ini` templates the connector and its
-`[GridInfoService]` section unconditionally. `ferroan-robust` answers the same
-three surfaces — `/get_grid_info` and `/json_grid_info` as routes and the
-XML-RPC method on the root dispatch (`crates/ferroan-robust/src/status.rs`
-438–439 and 457, all behind `grid_info_enabled` at 340, read at 430) — but only
-from an ini carrying `[GridInfoService]`, which `assets.rs`'s `services_ini` never
-writes, and it refuses that section beside `[LoginService]`
-(`crates/ferroan-robust/src/main.rs` 238–251): axum gives a path one owner, and
-the pin answers the root by content type. So the login port answers neither the
-REST route nor the root dispatch, and **no row owns the port that would**:
+`XmlRpcGridInfoMethod` 190. In this harness C# Robust templates that connector
+and its `[GridInfoService]` section unconditionally (`grid.rs`'s `robust_ini`),
+so it answers the surface on its own public port in both forms. Q816 gave
+`ferroan-robust` the same section — `assets.rs`'s `services_ini` writes it for
+the `--rust login` form with the three values `robust_ini` uses and its `login`
+value naming that process's own listener — and removed the two startup refusals
+that kept the section away from `[LoginService]` and `[UserProfilesService]`.
+`crates/ferroan-robust/src/status.rs` mounts the three simple-stream routes
+behind `grid_info_enabled`, and the merged root dispatch
+(`crates/ferroan-services/src/root.rs`, built from
+`Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs` 659–693) owns
+`POST /` and answers the XML-RPC method on it, so the printed login URL answers
+all three surfaces.
 [D-Q34f](decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md)
-records the merged root router that would close this as a row of its own, and it
-has no row. P1.6e (Q29e) owns the grid-info surface's content, not this port.
-[docs/found/Q815.md](found/Q815.md) records the reading, the measurements and
-why the harness forwards nothing here.
+records the refusal that stood in the way and the merged root router it named as
+a row of its own; P1.13i (Q816) is that row. P1.6e (Q29e) owns the grid-info
+surface's content, not this port.
+[docs/found/Q815.md](found/Q815.md) records the reading and the measurements
+that found the gap.
 
 `cargo xtask live persistent-grid-check --rust login` is the automated witness:
-it starts this grid, fetches `/get_grid_info` from the printed URL, logs the bot
-in over it twice with a logout between, then brings the grid down and proves no
-owned process and no listener remains. Its grid-info step goes red when the
-merged root router lands, and that row then updates the assertion rather than
-deleting it.
-
-Everything else this section lists is untested with a viewer: inventory and
-texture loading, terrain, and whether the avatar renders as a body rather than a
-cloud. A blank scene is not evidence the later items have passed.
+it starts this grid, fetches `/get_grid_info` from the printed URL and requires
+both the pin's body and a `<login>` entry naming that same listener — the one
+part of the reply that tells `ferroan-robust`'s surface from C# Robust's — then
+logs the bot in over it twice with a logout between, brings the grid down and
+proves no owned process and no listener remains.
 
 ## G2: first login
 

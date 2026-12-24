@@ -27,6 +27,119 @@ enum AssetBackend {
     Fsassets,
 }
 
+/// The physics selection `--physics` makes (Q153a).
+///
+/// The default writes no key at all, so the C# region keeps the shipped
+/// `ubODE` default and no existing run changes. `basicphysics` is the
+/// selection the Pin8 captures were taken on. `jolt` selects the Jolt module
+/// on the C# region - which needs the two keys below and the rebuilt library
+/// Q153b overlays - and hands the Ferroan region the same `[Startup] physics`
+/// key for Q153c to read.
+///
+/// The three literals are the pin's, read at Pin10 `7dbaf74dd6` and compared
+/// ordinally there: `JoltModule.EngineName` at `JoltModule.cs` 31 is `"Jolt"`,
+/// `JoltScene.Initialise` reads `physics` against it at `JoltScene.cs` 424-425,
+/// and `meshing` must equal `"Meshmerizer"` at `JoltScene.cs` 427-432 or the
+/// module logs `[JOLT SCENE] [Startup] meshing must be set to "Meshmerizer" for
+/// the Jolt physics module.` at 430 and throws `Invalid physics meshing option
+/// for Jolt` at 431. The two are not the same text and only the first reaches
+/// the log: `live.rs`'s `JOLT_MESHING_REFUSAL` greps for the logged line, so an
+/// operator looking for the exception's own words finds nothing. A
+/// lowercase `jolt` is not the module's name and selects nothing, and the
+/// Ferroan side warns on it too (`jolt_config.rs` 363), so neither writer
+/// lowercases what it writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Physics {
+    /// No `--physics` flag. Every key stays out of the ini.
+    #[default]
+    Shipped,
+    /// `--physics basicphysics`.
+    Basic,
+    /// `--physics jolt`.
+    Jolt,
+}
+
+impl Physics {
+    /// The value `--physics` takes, for a report line and a refusal.
+    pub(crate) fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Shipped => None,
+            Self::Basic => Some("basicphysics"),
+            Self::Jolt => Some("jolt"),
+        }
+    }
+
+    /// Parse a `--physics` value.
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "basicphysics" => Some(Self::Basic),
+            "jolt" => Some(Self::Jolt),
+            _ => None,
+        }
+    }
+
+    /// True when the run selected BasicPhysics, which is the selection the
+    /// Pin8 captures, their expected landing heights and the harness's own
+    /// evidence check were taken on.
+    pub(crate) fn is_basic(self) -> bool {
+        self == Self::Basic
+    }
+
+    /// True when the run selected Jolt; only the Linux harness and the tests call it.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn is_jolt(self) -> bool {
+        self == Self::Jolt
+    }
+
+    /// The `[Startup]` lines a C# region's ini carries for this selection:
+    /// each on its own line, each indented four spaces, the shape both ini
+    /// writers already use, and empty for the shipped default so that no key
+    /// appears where none appeared before.
+    pub(crate) fn csharp_startup_lines(self) -> &'static str {
+        match self {
+            Self::Shipped => "",
+            Self::Basic => "\n    physics = basicphysics",
+            Self::Jolt => "\n    physics = Jolt\n    meshing = Meshmerizer",
+        }
+    }
+
+    /// The `[Jolt]` section a C# region's ini carries, and only for Jolt: the
+    /// rebuilt library is not a build the module has a record of, and
+    /// `AllowUnrecordedNative = true` is the key the module's own refusal
+    /// names for one (`JoltConfig.cs` 107 carries the field with its comment,
+    /// 238 the parse and 510 the write, `JoltScene.cs` 453 the
+    /// `NativeLoader` call). Without it the loader refuses the overlaid file's
+    /// hash and the region does not start. A Ferroan region never carries it:
+    /// Ferroan links its own Jolt through `oxijolt-sys` and reads no native
+    /// hash record, and writing a key into its config that its own physics
+    /// reader would answer is a behaviour change this row does not make.
+    pub(crate) fn csharp_jolt_section(self) -> &'static str {
+        match self {
+            Self::Jolt => "\n[Jolt]\n    AllowUnrecordedNative = true\n",
+            _ => "",
+        }
+    }
+
+    /// The `[Startup]` line a Ferroan region's ini carries (Q153a).
+    ///
+    /// This is the pass-through Q153c reads: `[Startup] physics`, the key
+    /// `ferroan_physics::jolt_config::load` already reads at
+    /// `crates/ferroan-physics/src/jolt_config.rs` 380, whose warning at 363
+    /// fires on any value that is not exactly `Jolt`. Nothing reads it on the
+    /// Ferroan side until Q153c wires the character, the collision plane and
+    /// the feet, and Ferroan has no mesher choice to set - it always uses its
+    /// own Rust port (D109) - so `meshing` is deliberately not written here:
+    /// a Ferroan refusal of that key would be a new behaviour needing a
+    /// decision of its own, where D110 already makes a non-`Jolt` `physics`
+    /// value a warning that still runs Jolt.
+    pub(crate) fn ferroan_startup_lines(self) -> &'static str {
+        match self {
+            Self::Jolt => "\n    physics = Jolt",
+            _ => "",
+        }
+    }
+}
+
 impl Database {
     pub(crate) fn require_ready(self) -> Result<(), String> {
         match self {
@@ -48,9 +161,11 @@ pub(crate) struct RunSpec {
     pub ferroan_region: bool,
     pub rust_services: Vec<String>,
     pub db: Database,
-    /// When set, each C# region ini selects BasicPhysics. The default omits
-    /// the key, so the shipped default stays ubODE. Ferroan has no switch.
-    pub basic_physics: bool,
+    /// The physics selection `--physics` makes. The default omits every key,
+    /// so the shipped default stays ubODE on the C# region and the Ferroan
+    /// region carries nothing; `Physics::Jolt` writes the two keys the C#
+    /// module needs and the one Ferroan reads (Q153a).
+    pub physics: Physics,
     /// When set, the run brings the harness's second grid up beside the
     /// first (Q37a1a): `--hg` on a grid run. Grid mode only; the default
     /// run starts one grid and costs exactly what it cost before.
@@ -74,7 +189,7 @@ impl RunSpec {
             ferroan_region: true,
             rust_services: vec!["login".to_string()],
             db: Database::Sqlite,
-            basic_physics: false,
+            physics: Physics::Shipped,
             hg: false,
         }
     }
@@ -495,7 +610,7 @@ fn run_spec(spec: RunSpec) -> ExitCode {
         if spec.hg {
             return live::finish(Err("--hg is used with grid mode".to_string()));
         }
-        return live::run(&spec.scenario, spec.basic_physics);
+        return live::run(&spec.scenario, spec.physics);
     }
     if let Err(error) = require_known_services(&spec.rust_services) {
         return live::finish(Err(error));
@@ -613,7 +728,7 @@ fn compare_alias(service: &str, rest: &[&str]) -> Result<Command, ParseFail> {
         || flags.bind.is_some()
         || flags.rust_services.is_some()
         || flags.backend.is_some()
-        || flags.basic_physics
+        || flags.physics != Physics::Shipped
         || flags.hg
     {
         return Err(if flags.backend.is_some() {
@@ -645,7 +760,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             if flags.running
                 || flags.db_set
                 || flags.backend.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(ParseFail::Usage);
@@ -668,7 +783,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.db_set
                 || flags.backend.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(ParseFail::Usage);
@@ -692,7 +807,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(ParseFail::Usage);
@@ -721,7 +836,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.region_ferroan
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(ParseFail::Usage);
@@ -746,7 +861,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.region_ferroan
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(ParseFail::Usage);
@@ -764,7 +879,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(if flags.backend.is_some() {
@@ -791,7 +906,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
-                || flags.basic_physics
+                || flags.physics != Physics::Shipped
                 || flags.hg
             {
                 return Err(if flags.backend.is_some() {
@@ -850,7 +965,7 @@ fn parse_run(args: &[&str]) -> Result<Command, ParseFail> {
         ferroan_region: flags.region_ferroan,
         rust_services: flags.rust_services.unwrap_or_default(),
         db: flags.db,
-        basic_physics: flags.basic_physics,
+        physics: flags.physics,
         hg: flags.hg,
     }))
 }
@@ -863,7 +978,7 @@ struct Flags {
     db_set: bool,
     running: bool,
     backend: Option<AssetBackend>,
-    basic_physics: bool,
+    physics: Physics,
     hg: bool,
 }
 
@@ -879,12 +994,38 @@ fn enforce_flags(
             || grid
             || flags.region_ferroan
             || flags.rust_services.is_some()
-            || flags.basic_physics
+            || flags.physics != Physics::Shipped
             || flags.hg
         {
             return Err(ParseFail::Usage);
         }
         return Ok(());
+    }
+    // Q153a: the second grid's region carries no selection - `grid_hg.rs`'s
+    // `start_hg_region` builds its `RegionStart` with `Physics::Shipped`, whose
+    // ini fragment is empty, so that region starts ubODE whatever the run asked
+    // for. A run that selects an engine for the first grid therefore cannot
+    // honour it on both, and the report's `--physics` line would name a
+    // selection the second grid never took. Refuse the combination at parse
+    // time, before any process starts.
+    //
+    // The check sits ahead of the policy arms below on purpose: four of them
+    // (`ChildView`, `CrossOut`, `ChildMirror` and `ParcelTiming`) return `Ok`
+    // once their own shape holds, so a check placed after them would not see
+    // `object-cross grid --physics basicphysics --hg` at all - the combination
+    // the sweep caught. Where a scenario's policy also has something to say,
+    // this message wins; the policy's own message is still there for the same
+    // run without `--hg`. Outside grid mode `--hg` is refused by `run_spec` and
+    // no second grid exists to diverge from, so the gate keeps that message.
+    // `flag()` is `None` for the shipped default alone, so this arm is exactly
+    // "a selection was made", with no unwrap.
+    if grid
+        && flags.hg
+        && let Some(selection) = flags.physics.flag()
+    {
+        return Err(ParseFail::Message(format!(
+            "--physics {selection} is used with --hg: the second grid's region carries no physics selection and would start on the shipped default"
+        )));
     }
     if matches!(policy, Policy::Pin8OrFerroan) && flags.region_ferroan && !grid {
         return Err(ParseFail::Usage);
@@ -893,7 +1034,7 @@ fn enforce_flags(
     // scenario on the Ferroan home region and does not select that engine.
     // Child view keeps basicphysics when Ferroan is home. The neighbour stays C#.
     if matches!(policy, Policy::ChildView) {
-        if !grid || !flags.basic_physics {
+        if !grid || !flags.physics.is_basic() {
             return Err(ParseFail::Message(format!(
                 "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
             )));
@@ -903,7 +1044,7 @@ fn enforce_flags(
     // Object cross: the Pin8 capture, or a Ferroan home that sends the linkset
     // to the C# neighbour (Q77). The neighbour stays C# with basicphysics.
     if matches!(policy, Policy::CrossOut) {
-        if !grid || !flags.basic_physics {
+        if !grid || !flags.physics.is_basic() {
             return Err(ParseFail::Message(format!(
                 "use live run {scenario} grid --physics basicphysics for the Pin8 capture, or add --region ferroan to cross from Ferroan"
             )));
@@ -913,7 +1054,7 @@ fn enforce_flags(
     // Child mirror compares the Ferroan neighbour with the Pin8 capture.
     // The home region stays C#. This form does not make that capture.
     if matches!(policy, Policy::ChildMirror) {
-        if !grid || !flags.basic_physics || flags.region_ferroan {
+        if !grid || !flags.physics.is_basic() || flags.region_ferroan {
             return Err(ParseFail::Message(
                 "use live run child-mirror grid --physics basicphysics to compare the Ferroan neighbour with the Pin8 capture"
                     .to_string(),
@@ -922,8 +1063,8 @@ fn enforce_flags(
         return Ok(());
     }
     if matches!(policy, Policy::ParcelTiming) {
-        let pin8 = grid && flags.basic_physics && !flags.region_ferroan;
-        let ferroan = grid && flags.region_ferroan && !flags.basic_physics;
+        let pin8 = grid && flags.physics.is_basic() && !flags.region_ferroan;
+        let ferroan = grid && flags.region_ferroan && !flags.physics.is_basic();
         if !pin8 && !ferroan {
             return Err(ParseFail::Message(format!(
                 "use live run {scenario} grid --physics basicphysics for the Pin8 capture, or --region ferroan to compare it"
@@ -933,7 +1074,7 @@ fn enforce_flags(
     }
     let restricted = matches!(policy, Policy::Pin8)
         || (matches!(policy, Policy::Pin8OrFerroan) && !flags.region_ferroan);
-    if restricted && (!grid || flags.region_ferroan || !flags.basic_physics) {
+    if restricted && (!grid || flags.region_ferroan || !flags.physics.is_basic()) {
         return Err(ParseFail::Message(format!(
             "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
         )));
@@ -950,7 +1091,7 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
         db_set: false,
         running: false,
         backend: None,
-        basic_physics: false,
+        physics: Physics::Shipped,
         hg: false,
     };
     let mut index = 0;
@@ -992,12 +1133,12 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
             }
             "--physics" => {
                 let value = args.get(index + 1).ok_or(ParseFail::Usage)?;
-                if *value != "basicphysics" {
-                    return Err(ParseFail::Message(
-                        "--physics expects basicphysics".to_string(),
-                    ));
-                }
-                parsed.basic_physics = true;
+                let Some(physics) = Physics::parse(value) else {
+                    return Err(ParseFail::Message(format!(
+                        "--physics expects basicphysics or jolt; {value} is not a physics engine this harness selects"
+                    )));
+                };
+                parsed.physics = physics;
                 index += 1;
             }
             // The harness's second grid (Q37a1a): a switch, not a value.
@@ -1417,9 +1558,10 @@ mod tests {
     }
 
     #[test]
-    fn basicphysics_is_opt_in_on_a_run() {
+    fn physics_is_opt_in_on_a_run_and_takes_two_values() {
         let spec = run(&["run", "walk", "--physics", "basicphysics"]);
-        assert!(spec.basic_physics);
+        assert_eq!(spec.physics, Physics::Basic);
+        assert!(spec.physics.is_basic());
         assert!(!spec.grid);
         let grid = run(&[
             "run",
@@ -1430,11 +1572,27 @@ mod tests {
             "--physics",
             "basicphysics",
         ]);
-        assert!(grid.basic_physics);
+        assert_eq!(grid.physics, Physics::Basic);
         assert!(grid.ferroan_region);
-        assert!(!run(&["run", "login", "grid"]).basic_physics);
-        assert!(parse(&["run", "walk", "--physics", "ubode"]).is_err());
+        assert_eq!(run(&["run", "login", "grid"]).physics, Physics::Shipped);
+        // Q153a: the second value, on the same scenario and the same shape.
+        let jolt = run(&["run", "walk", "grid", "--physics", "jolt"]);
+        assert_eq!(jolt.physics, Physics::Jolt);
+        assert!(jolt.physics.is_jolt());
+        assert!(!jolt.physics.is_basic());
+        assert_eq!(jolt.physics.flag(), Some("jolt"));
+        // The pin's own casing is the only casing that selects the module, so
+        // the lower-case form is refused rather than accepted and written.
+        for value in ["ubode", "jolt ", "Jolt", "JOLT", "basicPhysics", ""] {
+            assert!(
+                parse(&["run", "walk", "--physics", value]).is_err(),
+                "--physics {value:?} must be refused"
+            );
+        }
+        assert!(parse(&["run", "walk", "--physics", "basicphysics"]).is_ok());
+        assert!(parse(&["run", "walk", "--physics", "jolt"]).is_ok());
         assert!(parse(&["compare", "region", "--physics", "basicphysics"]).is_err());
+        assert!(parse(&["compare", "region", "--physics", "jolt"]).is_err());
         assert!(
             parse(&[
                 "up",
@@ -1446,6 +1604,41 @@ mod tests {
             ])
             .is_err()
         );
+        assert!(parse(&["up", "grid", "--region", "ferroan", "--physics", "jolt"]).is_err());
+    }
+
+    /// The three ini fragments the selection produces, which is what both
+    /// writers emit and what the evidence is read from.
+    #[test]
+    fn the_selection_writes_the_pins_own_literals_and_nothing_else() {
+        assert_eq!(Physics::Shipped.csharp_startup_lines(), "");
+        assert_eq!(Physics::Shipped.ferroan_startup_lines(), "");
+        assert_eq!(Physics::Shipped.csharp_jolt_section(), "");
+        assert_eq!(
+            Physics::Basic.csharp_startup_lines(),
+            "\n    physics = basicphysics"
+        );
+        // Ferroan carries no basicphysics key today and gains none here.
+        assert_eq!(Physics::Basic.ferroan_startup_lines(), "");
+        assert_eq!(Physics::Basic.csharp_jolt_section(), "");
+        assert_eq!(
+            Physics::Jolt.csharp_startup_lines(),
+            "\n    physics = Jolt\n    meshing = Meshmerizer"
+        );
+        assert_eq!(
+            Physics::Jolt.csharp_jolt_section(),
+            "\n[Jolt]\n    AllowUnrecordedNative = true\n"
+        );
+        // The pass-through Q153c reads, and no meshing key: Ferroan has no
+        // mesher choice (D109) and a refusal of one would need its own
+        // decision, where D110 already makes a non-`Jolt` physics value a
+        // warning that still runs Jolt.
+        assert_eq!(
+            Physics::Jolt.ferroan_startup_lines(),
+            "\n    physics = Jolt"
+        );
+        assert_eq!(Physics::Jolt.flag(), Some("jolt"));
+        assert_eq!(Physics::Shipped.flag(), None);
     }
 
     #[test]
@@ -1488,6 +1681,73 @@ mod tests {
             parse(&["run", "assets", "--running"]),
             Ok(Command::RunningAssets { .. })
         ));
+    }
+
+    /// Q153a: the second grid's region carries no physics selection - its
+    /// `RegionStart` is built with `Physics::Shipped`, whose ini fragment is
+    /// empty - so a run that selects an engine for the first grid is refused at
+    /// parse time instead of starting two grids on two engines, witnessing one
+    /// of them and reporting a selection the other never took.
+    #[test]
+    fn a_physics_selection_with_hg_is_refused_on_a_grid_run() {
+        // Every policy shape, including the four whose own arm returns `Ok`
+        // once its shape holds - `child-view` and `child-teleport` (ChildView),
+        // `object-cross` (CrossOut), `child-mirror` (ChildMirror) and
+        // `parcel-timing` and `parcel-properties` (ParcelTiming) - because those
+        // are exactly the combinations a check placed after the policy arms
+        // never sees. A `Flags::Any` scenario and a `Pin8OrFerroan` one are
+        // here beside them.
+        for scenario in [
+            "login",
+            "walk",
+            "prim-arrival",
+            "child-view",
+            "child-teleport",
+            "object-cross",
+            "child-mirror",
+            "parcel-timing",
+            "parcel-properties",
+        ] {
+            for flag in ["basicphysics", "jolt"] {
+                let args = ["run", scenario, "grid", "--physics", flag, "--hg"];
+                match parse(&args) {
+                    Err(ParseFail::Message(text)) => assert_eq!(
+                        text,
+                        format!(
+                            "--physics {flag} is used with --hg: the second grid's region carries no physics selection and would start on the shipped default"
+                        ),
+                        "{}",
+                        args.join(" ")
+                    ),
+                    other => panic!("{} should be refused, got {other:?}", args.join(" ")),
+                }
+            }
+        }
+        // The refusal is the combination and not either flag: without `--hg` a
+        // scenario whose policy has something to say still answers with its own
+        // message, and a grid run still takes `--hg` alone and a selection alone.
+        match parse(&["run", "child-view", "grid", "--physics", "jolt"]) {
+            Err(ParseFail::Message(text)) => assert_eq!(
+                text,
+                "use live run child-view grid --physics basicphysics for the Pin8 capture"
+            ),
+            other => panic!("the policy's own message should still answer, got {other:?}"),
+        }
+        assert!(run(&["run", "login", "grid", "--hg"]).hg);
+        assert_eq!(
+            run(&["run", "login", "grid", "--physics", "jolt"]).physics,
+            Physics::Jolt
+        );
+        assert_eq!(
+            run(&["run", "login", "grid", "--physics", "basicphysics"]).physics,
+            Physics::Basic
+        );
+        // Outside grid mode there is no second grid to diverge from, so the
+        // combination still parses here and `run_spec` refuses `--hg` itself.
+        let standalone = run(&["run", "login", "--physics", "jolt", "--hg"]);
+        assert!(standalone.hg);
+        assert!(!standalone.grid);
+        assert_eq!(standalone.physics, Physics::Jolt);
     }
 
     #[test]
@@ -1548,29 +1808,37 @@ mod tests {
                         | "prim-probes"
                 )
             );
-            assert!(run(&["run", scenario, "grid", "--physics", "basicphysics"]).basic_physics);
+            assert!(
+                run(&["run", scenario, "grid", "--physics", "basicphysics"])
+                    .physics
+                    .is_basic()
+            );
         }
         let ferroan = run(&["run", "parcel-timing", "grid", "--region", "ferroan"]);
         assert!(ferroan.ferroan_region);
-        assert!(!ferroan.basic_physics);
+        assert!(!ferroan.physics.is_basic());
         assert!(parse(&["run", "parcel-timing", "grid", "--region", "ferroan"]).is_ok());
         let properties = run(&["run", "parcel-properties", "grid", "--region", "ferroan"]);
         assert!(properties.ferroan_region);
-        assert!(!properties.basic_physics);
+        assert!(!properties.physics.is_basic());
         assert!(parse(&["run", "parcel-properties", "grid", "--region", "ferroan"]).is_ok());
         let compressed = run(&["run", "prim-compressed", "grid", "--region", "ferroan"]);
         assert!(compressed.ferroan_region);
-        assert!(!compressed.basic_physics);
+        assert!(!compressed.physics.is_basic());
         assert!(parse(&["run", "prim-compressed", "grid", "--region", "ferroan"]).is_ok());
         let probes = run(&["run", "prim-probes", "grid", "--region", "ferroan"]);
         assert!(probes.ferroan_region);
-        assert!(!probes.basic_physics);
+        assert!(!probes.physics.is_basic());
         assert!(parse(&["run", "prim-probes", "grid", "--region", "ferroan"]).is_ok());
         assert!(parse(&["run", "parcel-hide", "grid"]).is_err());
-        assert!(run(&["run", "parcel-hide", "grid", "--physics", "basicphysics"]).basic_physics);
+        assert!(
+            run(&["run", "parcel-hide", "grid", "--physics", "basicphysics"])
+                .physics
+                .is_basic()
+        );
         let hide = run(&["run", "parcel-hide", "grid", "--region", "ferroan"]);
         assert!(hide.ferroan_region);
-        assert!(!hide.basic_physics);
+        assert!(!hide.physics.is_basic());
         let both = run(&[
             "run",
             "parcel-hide",
@@ -1581,7 +1849,7 @@ mod tests {
             "basicphysics",
         ]);
         assert!(both.ferroan_region);
-        assert!(both.basic_physics);
+        assert!(both.physics.is_basic());
     }
 
     #[test]
@@ -1926,9 +2194,16 @@ mod tests {
         assert!(require_known_services(&["assets".into(), "inventory".into()]).is_ok());
     }
 
-    /// Every scenario's grid / `--region ferroan` / `--physics basicphysics` /
-    /// `--hg` / `--running` combinations, recorded before the registration
-    /// table.
+    /// Every scenario's grid / `--region ferroan` / `--physics` / `--hg` /
+    /// `--running` combinations over all three physics selections, recorded
+    /// before the registration table. The `--physics jolt` leg is Q153a's:
+    /// the scenarios whose policy demands the Pin8 capture refuse it with the
+    /// message that names basicphysics, and the ones whose policy is `Any`
+    /// take it and carry the selection through. The product runs over the
+    /// hand-kept `KNOWN` list rather than the table itself, so the assertions
+    /// at the end of this test tie that list to `ferroan_bot::register::
+    /// SCENARIOS` in both directions: a row registered after the list was
+    /// written fails here instead of going unreached.
     #[test]
     fn every_scenario_keeps_its_accepted_flags() {
         const KNOWN: &[&str] = &[
@@ -1978,12 +2253,22 @@ mod tests {
             "parcel-multi",
             "parcel-lone",
             "parcel-legacy",
+            // The four this list was missing when Q153a added the third
+            // selection to the sweep: every registered scenario is in
+            // `tools/bot/src/register_rows.snap`, and these four were not
+            // here, so the product below never reached them. The tie-out at
+            // the end of this test is what stops the next added row going the
+            // same way.
+            "animations",
+            "bakes",
+            "parcel-hide",
+            "set-appearance",
             "not-a-scenario",
         ];
         for scenario in KNOWN {
             for grid in [false, true] {
                 for region in [false, true] {
-                    for physics in [false, true] {
+                    for physics in [Physics::Shipped, Physics::Basic, Physics::Jolt] {
                         for running in [false, true] {
                             for hg in [false, true] {
                                 expect_flags(scenario, grid, region, physics, running, hg);
@@ -1993,13 +2278,42 @@ mod tests {
                 }
             }
         }
+        // The list above is hand-kept, which is how it fell behind: the product
+        // is only as wide as the list, so a row registered after it was written
+        // is swept by nothing and says nothing. Tie it to the table
+        // `tools/bot/src/register_rows.snap` renders (`register.rs` 1232-1245),
+        // in both directions - every registered name is swept, and every swept
+        // name is either registered or the deliberate unknown-name sentinel -
+        // so a missing row and a stale entry both fail here.
+        let registered: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .map(|row| row.name)
+            .collect();
+        assert!(
+            !registered.is_empty(),
+            "the registration table rendered no rows, so the tie-out below \
+             would compare the sweep against nothing"
+        );
+        for name in &registered {
+            assert!(
+                KNOWN.contains(name),
+                "the flag sweep does not reach the registered scenario {name}"
+            );
+        }
+        for name in KNOWN {
+            assert!(
+                registered.contains(name) || *name == "not-a-scenario",
+                "the flag sweep lists {name}, which the registration table \
+                 does not carry"
+            );
+        }
     }
 
     fn expect_flags(
         scenario: &str,
         grid: bool,
         region: bool,
-        physics: bool,
+        physics: Physics,
         running: bool,
         hg: bool,
     ) {
@@ -2010,8 +2324,8 @@ mod tests {
         if region {
             args.extend_from_slice(&["--region", "ferroan"]);
         }
-        if physics {
-            args.extend_from_slice(&["--physics", "basicphysics"]);
+        if let Some(flag) = physics.flag() {
+            args.extend_from_slice(&["--physics", flag]);
         }
         if hg {
             args.push("--hg");
@@ -2022,7 +2336,7 @@ mod tests {
         let parsed = parse(&args);
         let label = args.join(" ");
         if running {
-            if scenario == "assets" && !grid && !region && !physics && !hg {
+            if scenario == "assets" && !grid && !region && physics == Physics::Shipped && !hg {
                 match parsed {
                     Ok(Command::RunningAssets { db }) => {
                         assert_eq!(db, Database::Sqlite, "{label}")
@@ -2036,6 +2350,25 @@ mod tests {
                     matches!(parsed, Err(ParseFail::Usage)),
                     "{label} should be usage, got {parsed:?}"
                 );
+            }
+            return;
+        }
+        // Q153a: a selection with `--hg` on a grid run is refused, and ahead of
+        // the policy arms below in the same order `enforce_flags` tests them,
+        // because four of those arms return `Ok` once their shape holds.
+        if grid && hg && physics != Physics::Shipped {
+            let Some(selection) = physics.flag() else {
+                panic!("{label} reached the refusal with no selection");
+            };
+            match parsed {
+                Err(ParseFail::Message(text)) => assert_eq!(
+                    text,
+                    format!(
+                        "--physics {selection} is used with --hg: the second grid's region carries no physics selection and would start on the shipped default"
+                    ),
+                    "{label}"
+                ),
+                other => panic!("{label} should refuse the selection with --hg, got {other:?}"),
             }
             return;
         }
@@ -2053,6 +2386,10 @@ mod tests {
                 | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
+                | "animations"
+                | "bakes"
+                | "parcel-hide"
+                | "set-appearance"
         ) && region
             && !grid
         {
@@ -2063,7 +2400,7 @@ mod tests {
             return;
         }
         if matches!(scenario, "child-view" | "child-teleport") {
-            if !grid || !physics {
+            if !grid || !physics.is_basic() {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
                         text,
@@ -2079,7 +2416,7 @@ mod tests {
                 return;
             }
         } else if scenario == "object-cross" {
-            if !grid || !physics {
+            if !grid || !physics.is_basic() {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
                         text,
@@ -2093,7 +2430,7 @@ mod tests {
                 return;
             }
         } else if scenario == "child-mirror" {
-            if !grid || !physics || region {
+            if !grid || !physics.is_basic() || region {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
                         text,
@@ -2107,8 +2444,8 @@ mod tests {
                 return;
             }
         } else if matches!(scenario, "parcel-timing" | "parcel-properties") {
-            let pin8 = grid && physics && !region;
-            let ferroan = grid && region && !physics;
+            let pin8 = grid && physics.is_basic() && !region;
+            let ferroan = grid && region && !physics.is_basic();
             if !pin8 && !ferroan {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
@@ -2139,8 +2476,12 @@ mod tests {
                 | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
+                | "animations"
+                | "bakes"
+                | "parcel-hide"
+                | "set-appearance"
         ) && !region))
-            && (!grid || region || !physics)
+            && (!grid || region || !physics.is_basic())
         {
             match parsed {
                 Err(ParseFail::Message(text)) => assert_eq!(
@@ -2159,7 +2500,7 @@ mod tests {
                 assert_eq!(spec.scenario, scenario, "{label}");
                 assert_eq!(spec.grid, grid, "{label}");
                 assert_eq!(spec.ferroan_region, region, "{label}");
-                assert_eq!(spec.basic_physics, physics, "{label}");
+                assert_eq!(spec.physics, physics, "{label}");
                 assert_eq!(spec.hg, hg, "{label}");
                 assert!(spec.rust_services.is_empty(), "{label}");
                 assert_eq!(spec.db, Database::Sqlite, "{label}");

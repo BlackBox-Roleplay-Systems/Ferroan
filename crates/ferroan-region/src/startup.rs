@@ -86,6 +86,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut remote_load_drive,
         mut response_drive,
         mut notecard_drive,
+        mut account_drive,
         mut landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -162,6 +163,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut remote_load_drive,
         &mut response_drive,
         &mut notecard_drive,
+        &mut account_drive,
         &mut landmark_drive,
         &mut http,
         stop_http,
@@ -205,6 +207,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut region_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
+        &mut account_drive,
         &mut landmark_drive,
         &mut start_chat,
         &mut http,
@@ -811,6 +814,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -864,6 +868,7 @@ async fn stage_workers(
     let mut remote_load_drive = None;
     let mut response_drive = None;
     let mut notecard_drive = None;
+    let mut account_drive = None;
     let mut landmark_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
@@ -1343,6 +1348,45 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the notecard queue was already taken");
             }
         }
+        // Q484b: the region's user-account reach, and the one worker that runs
+        // the lookups the frame thread may not (D39). `llRequestUsername` and
+        // `llName2Key` fall back to `World.UserAccountService.GetUserAccount`
+        // (`LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10) and the pin blocks on
+        // it inside the script engine's own body, so the lookup leaves the frame
+        // as a job and comes back through `account_resolved`. A region with no
+        // `[UserAccountService] UserAccountServerURI` installs no reach at all
+        // and answers the pin's null service — the two requests keep the query
+        // key their 100 ms `SysReturn` owes them and raise no event, and
+        // `llName2Key` answers the zero key.
+        if !config.user_account_server_uri.is_empty() {
+            let accounts: Arc<dyn ferroan_scene::name_requests::AccountNames> = Arc::new(
+                ferroan_region::grid::LaneAccountNames::new(&config.user_account_server_uri),
+            );
+            match frame.set_account_names(Some(Arc::clone(&accounts))) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the account reach was not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: the account reach was not installed: {error}");
+                }
+            }
+            match frame.account_inbox() {
+                Some(inbox) => {
+                    account_drive = Some(ferroan_region::account_drive::spawn(
+                        Arc::clone(frame),
+                        inbox,
+                        accounts,
+                    ));
+                }
+                None => {
+                    tracing::warn!("ferroan-region: the account queue was already taken");
+                }
+            }
+        }
         // The landmark fetch worker (Q448). `llRequestInventoryData`'s hits
         // queue their asset read here, as the pin queues every one on the
         // thread pool (`LSLSystemAPI.cs` 5912), and the worker runs the asset
@@ -1457,6 +1501,7 @@ async fn stage_workers(
         remote_load_drive,
         response_drive,
         notecard_drive,
+        account_drive,
         landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -1915,6 +1960,7 @@ async fn stage_register(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -2015,6 +2061,13 @@ async fn stage_register(
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The account lookup worker goes with it (Q484b): a lookup in flight is
+        // abandoned the same way, and the request it owed keeps the key its
+        // 100 ms `SysReturn` already gave it and raises no event.
+        if let Some(task) = account_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -2153,6 +2206,7 @@ async fn stage_shutdown(
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
@@ -2243,6 +2297,11 @@ async fn stage_shutdown(
     // abandoned the way the buy worker's is, and the reads it owed are left
     // without their events as the pin leaves them.
     if let Some(task) = notecard_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The account lookup worker goes with it (Q484b), as the notecard one does.
+    if let Some(task) = account_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

@@ -1,0 +1,5 @@
+# `live.jolt-cache-root`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.jolt-cache-root` | one absolute UTF-8 path, measured 1 and broken 0 or 1 | `xtask/src/jolt_library.rs` | hard | `FERROAN_JOLT_NATIVE_CACHE`, else `CARGO_TARGET_DIR`'s parent plus `jolt-native`, else `$XDG_CACHE_HOME` - or `$HOME` when XDG is unset - plus `ferroan/jolt-native` | No C# counterpart. The rule is a rule rather than a capacity, so the readout reports the one root the harness resolved as the configured value and the one that broke it as the observed value. A value that is set but empty counts as unset and falls through to the next source; a value that is set and not absolute is refused instead of resolved against the run's working directory, because the recipe writes a 2,709,968-byte library and its build tree into that root and a relative root would put them wherever the harness was started. The recipe refuses a scratch directory inside this repository's working tree on its own side, so a root the two disagree about stops at the recipe rather than at a `.so` in a commit. |
