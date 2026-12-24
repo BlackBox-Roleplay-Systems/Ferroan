@@ -242,9 +242,17 @@ impl AppearanceAttachments {
     }
 
     /// `AvatarAppearance.ClearAttachments` (770–773): every record leaves.
-    /// The pin's caller is the logout derez and the outfit rebuild; this
-    /// part's is the presence's own teardown, and no caller reaches it yet,
-    /// so the gate keeps a non-test build quiet.
+    ///
+    /// The pin's one caller is `UserAccountService.cs` 1146, the account
+    /// service's wearable and attachment transfer, and not the region. In
+    /// particular it is not the logout derez: `ScenePresence.ClearAttachments`
+    /// (6002–6008), which `AttachmentsModule.DeRezAttachments` 572 and
+    /// `DeleteAttachmentsFromScene` 591 call, clears the presence's own list and
+    /// ends the attachment physics, and never reaches the appearance. The two
+    /// are separate clears in the pin and stay separate here — this one is
+    /// `avatar.appearance_attachments`, and the presence's list is
+    /// [`Scene::clear_attachments`], which Q571h's three exits reach. No
+    /// Ferroan caller yet, so the gate keeps a non-test build quiet.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn clear(&mut self) {
         self.points.clear();
