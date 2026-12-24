@@ -1802,6 +1802,16 @@ struct ContactLaw {
     /// carried at create (`AddBody`'s record, 2157) and cleared at every
     /// destroy that retires the id (`RemoveBody`, 2241).
     wants: RwLock<std::collections::BTreeMap<u32, bool>>,
+    /// `JoltBodyRecord.FrictionMin` by Jolt body id
+    /// (`JoltPhysicsBackend.cs` 5509, Pin9): a body carrying the flag
+    /// combines friction with the smaller of the two touching surfaces
+    /// (1455). Written at a vehicle registration while the type is a sled
+    /// and the behaviour is InWorldz (`JoltPrim.cs` 2788–2791) and reset
+    /// false when the registration unwinds (2801). Bounded by the scene's
+    /// body cap: one entry per registered vehicle part, carried at the
+    /// registration and cleared at every destroy that retires the id, as
+    /// `RemoveBody` removes the record (2241).
+    friction_min: RwLock<std::collections::BTreeMap<u32, bool>>,
     /// The backend's `_contactStep` (`JoltPhysicsBackend.cs` 2971, Pin9):
     /// advanced at the start of every step, under the scene's lock, and
     /// stamped onto each body a contact callback reports touching during
@@ -1928,6 +1938,7 @@ impl ContactLaw {
             step_seconds: AtomicU32::new(0),
             parts: RwLock::new(std::collections::BTreeMap::new()),
             wants: RwLock::new(std::collections::BTreeMap::new()),
+            friction_min: RwLock::new(std::collections::BTreeMap::new()),
             contact_step: AtomicU64::new(0),
             stamps: RwLock::new(std::collections::BTreeMap::new()),
             activations: Mutex::new(Vec::new()),
@@ -1972,6 +1983,41 @@ impl ContactLaw {
     /// that retires an id; a callback reads.
     fn clear_wants(&self, body: u32) {
         self.wants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&body);
+    }
+
+    /// `SetBodyFrictionMin` (`JoltPhysicsBackend.cs` 2651–2657, Pin9): the
+    /// body's flag in the record `CombineMaterials` reads (1455). The pin's
+    /// setter writes it under the simulation lock; here the physics thread
+    /// writes it outside `Update2` and a callback reads it inside. An absent
+    /// body does not carry the flag, as a record `AddBody` makes starts
+    /// without one (2157–2168).
+    fn set_friction_min(&self, body: u32, min: bool) {
+        self.friction_min
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(body, min);
+    }
+
+    /// Whether one body's contacts combine friction with the smaller value.
+    /// An absent body does not.
+    fn friction_min(&self, body: u32) -> bool {
+        self.friction_min
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&body)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// `RemoveBody` removes the body's record, the flag with it
+    /// (`JoltPhysicsBackend.cs` 2241, Pin9): an id Jolt recycles never
+    /// inherits a set flag. The physics thread calls this at every destroy
+    /// that retires an id; a callback reads.
+    fn clear_friction_min(&self, body: u32) {
+        self.friction_min
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&body);
@@ -10299,11 +10345,12 @@ impl RegionScene {
     /// removes it (`JoltPhysicsBackend.cs` 2241, Pin9), and so does every
     /// destroy here that retires a body id — `remove_prim`, the weld sync
     /// and the compound rebuild — so a recycled id never inherits a stale
-    /// flag, the wants flag or Q162's stamp alike.
+    /// flag, the wants flag, Q162's stamp or Q166's friction-min flag alike.
     fn retire_wants(&self, body: u32) {
         if let Some(law) = self.sink.law() {
             law.clear_wants(body);
             law.retire_stamp(body);
+            law.clear_friction_min(body);
         }
     }
 
@@ -13105,23 +13152,36 @@ unsafe fn combine_materials(
     // manifold are the ones Jolt passed, and are not taken.
     // Lifetime: the callback runs only inside `Update2` on that scene, which
     // destroys the listener before the box.
-    // Threading: the law fields are atomics, and its part table is read
-    // under its lock, which the physics thread writes only outside `Update2`.
-    // The writes are the two combined material fields Jolt asked the
-    // listener to fill.
+    // Threading: the law fields are atomics, and its part table and its
+    // friction-min flag table are read under their locks, which the physics
+    // thread writes only outside `Update2`. The writes are the two combined
+    // material fields Jolt asked the listener to fill.
     // Bounds: a point is read only when the manifold says its count is at
     // least 1, and the index is 0. A part index is checked against its table.
+    let id1 = JPH_Body_GetID(body1);
+    let id2 = JPH_Body_GetID(body2);
     let (f1, r1) = law.part_material(
-        JPH_Body_GetID(body1),
+        id1,
         JPH_ContactManifold_GetSubShapeID1(manifold),
         (JPH_Body_GetFriction(body1), JPH_Body_GetRestitution(body1)),
     );
     let (f2, r2) = law.part_material(
-        JPH_Body_GetID(body2),
+        id2,
         JPH_ContactManifold_GetSubShapeID2(manifold),
         (JPH_Body_GetFriction(body2), JPH_Body_GetRestitution(body2)),
     );
-    (*settings).combinedFriction = (f1 + f2) * 0.5;
+    // 1455: a body whose record carries the friction-min flag — a sled
+    // registered under the InWorldz behaviour, `JoltPrim.cs` 2791 — combines
+    // friction with the smaller of the two surfaces, so its 0 stays 0 against
+    // the terrain's 0.4 instead of averaging into a 0.2 that holds a sled on
+    // a 15 degree ramp (2788–2790); every other pair takes the section's
+    // rule, `FrictionCombine = Average` in the shipped ini (1633), which is
+    // this write.
+    (*settings).combinedFriction = if law.friction_min(id1) || law.friction_min(id2) {
+        f1.min(f2)
+    } else {
+        (f1 + f2) * 0.5
+    };
     let combined = (r1 + r2) * 0.5;
     (*settings).combinedRestitution = bounce_restitution(law, body1, body2, manifold, combined);
 }
@@ -16074,22 +16134,22 @@ impl RegionScene {
     /// give the body its material back, and the pin's own comment names the
     /// case — "Called again whenever the type or a part's material changes, so
     /// a vehicle changed from a sled to another type gets its material friction
-    /// back" (2769-2776). Two parts of the contact material are **not**
-    /// ported, and docs/found/Q162.md records each: the body's restitution and
-    /// the per-child part materials (2780-2783) have one writer between the
-    /// create and a registration, the material setter (5598-5613), and it
-    /// writes the prim's own current pair — into the law's part table for a
-    /// welded body (2250-2262, the part material this crate keeps, joltc's
-    /// symbol never being called here) and into the body itself for one that
-    /// is not welded — so a re-write answers what the body already carries;
-    /// `SetBodyFrictionMin` (2791) has no
-    /// home here, joltc 1.6.0 carrying no friction-min symbol and the pin's
-    /// flag being consumed only by its own `CombineMaterials`
-    /// (`JoltPhysicsBackend.cs` 1455, record field 5509) where this crate's
-    /// combine writes the average rule and holds no per-body flag; and the
-    /// re-apply a part's material change triggers (1413-1427) is not here
-    /// either, so a material change on an active vehicle's part reverts the
-    /// override to that part's material.
+    /// back" (2769-2776). `SetBodyFrictionMin` (2791) **is** ported too, by
+    /// Q166 (P3.22b): the flag lives in the law's friction-min table and
+    /// `combine_materials` reads it there, so a sled registered under the
+    /// InWorldz behaviour combines its contacts with the smaller of the two
+    /// surfaces and its 0 stays 0 on the terrain's 0.4 (`JoltPhysicsBackend.cs`
+    /// 1455, record field 5509; 2788–2790; docs/found/Q166.md). Two parts of
+    /// the contact material remain **not** ported, and docs/found/Q162.md
+    /// records each: the body's restitution and the per-child part materials
+    /// (2780-2783) have one writer between the create and a registration, the
+    /// material setter (5598-5613), and it writes the prim's own current pair —
+    /// into the law's part table for a welded body (2250-2262, the part
+    /// material this crate keeps, joltc's symbol never being called here) and
+    /// into the body itself for one that is not welded — so a re-write answers
+    /// what the body already carries; and the re-apply a part's material change
+    /// triggers (1413-1427) is not here either, so a material change on an
+    /// active vehicle's part reverts the override to that part's material.
     ///
     /// `SetBodyAllowSleeping(false)` (2762) is written by Q164 (P3.21b), with
     /// the mirror `_vehicleMaySleep = false` (2764) beside it; the pin's
@@ -16121,12 +16181,21 @@ impl RegionScene {
         // 826-844, `try_f` 1181-1188) — so this write carries no unbounded
         // or non-finite outside value, and the sled's default 0 is what makes
         // a sled hold a ramp (2788-2791).
-        let override_friction =
-            if crate::vehicle_params::kind_of(code) == crate::vehicle_params::Kind::Sled {
-                Some(self.vehicle_settings.sled_contact_friction)
-            } else {
-                self.vehicle_settings.contact_friction
-            };
+        let sled = crate::vehicle_params::kind_of(code) == crate::vehicle_params::Kind::Sled;
+        let override_friction = if sled {
+            Some(self.vehicle_settings.sled_contact_friction)
+        } else {
+            self.vehicle_settings.contact_friction
+        };
+        // 2784 and 2791: the pin's `bool sled = _vehicle!.Type ==
+        // Vehicles.Vehicle.TYPE_SLED;` and the flag it writes from it — a sled
+        // under the InWorldz behaviour takes the smaller friction of the two
+        // surfaces, so its 0 stays 0 on a prim or the land (2788–2790). The
+        // behaviour is the section's, which the controller was built from a
+        // clone of at registration (14884), as the friction override above
+        // reads the same clone.
+        let friction_min =
+            sled && self.vehicle_settings.behaviour == crate::jolt_config::VehicleBehaviour::InWorldz;
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the calls take no ownership of the body or the interface.
@@ -16164,6 +16233,16 @@ impl RegionScene {
             // where it is; a resting one wakes so the drive steps with it.
             JPH_BodyInterface_ActivateBody(self.bodies, body);
         }
+        // 2791: the pin's `SetBodyFrictionMin(_body, sled && Behaviour ==
+        // InWorldz)`, the record's flag written through the law. The pin
+        // takes its own simulation lock inside the setter (2651–2657); this
+        // one takes the law's table lock inside the `system_lock` guard above,
+        // and no path holds the table lock across a `system_lock` request, so
+        // the two locks never cross. `CombineMaterials` reads the flag on the
+        // next contact (1455).
+        if let Some(law) = self.sink.law() {
+            law.set_friction_min(body, friction_min);
+        }
         // 2764: the mirror of the write above, inside the guard as the pin
         // keeps it. 2757 is `if (_vehicle == null || !_vehicle.IsActive ||
         // !_isPhysical || !_body.IsValid) return;`: its first two arms are
@@ -16191,8 +16270,9 @@ impl RegionScene {
     /// 1813-1820). The restitution, the per-child part materials and the
     /// damping it restores (2802-2806) are the values the body was created
     /// with and nothing between here and there changed them;
-    /// `SetBodyFrictionMin(false)` (2801) has nothing to reset, the flag never
-    /// being set here for the reason `apply_vehicle_body_params` gives; the
+    /// `SetBodyFrictionMin(false)` (2801) is ported by Q166 (P3.22b): the
+    /// law's friction-min flag goes back to false here, between the friction
+    /// write and the rest of the record, as the pin resets the field; the
     /// sleeping allowance it restores (2808) is written by Q164 (P3.21b), the
     /// mirror untouched as the C# leaves it.
     fn restore_vehicle_body_params(&mut self, local: u32) {
@@ -16238,6 +16318,14 @@ impl RegionScene {
             // re-registration rewrites it false at apply, and a cleared prim
             // has no drive left to read it. Q164 (P3.21b) ports the write.
             self.set_body_allow_sleeping(body, true);
+        }
+        // 2801: the pin resets the record's flag false between the friction
+        // write (2800) and the restitution (2802), so a body that leaves the
+        // controller combines by the section's rule again. The law write is
+        // the record's counterpart and stands for the same pair; the entry
+        // stays until a destroy retires the id, as the record does (2241).
+        if let Some(law) = self.sink.law() {
+            law.set_friction_min(body, false);
         }
     }
 
@@ -29053,6 +29141,102 @@ mod tests {
             let mut held = vec![terrain, wood];
             held.sort_unstable();
             assert_eq!(keys(scene), held, "the record died with the body");
+            Ok(())
+        })
+    }
+
+    /// The friction-min flag's lifecycle on the ends C# keeps (Q166, P3.22b):
+    /// a sled registered under the InWorldz behaviour flags its body
+    /// (`JoltPrim.cs` 2791), the flag goes false when the type changes away
+    /// from the sled — the apply re-runs and writes 2791's own `sled &&` arm —
+    /// and when the registration unwinds through the restore (2801), and it
+    /// dies with the body at the destroy that retires the id, as the wants
+    /// record's does (`JoltPhysicsBackend.cs` 2241). The pin's setter writes
+    /// the record under the simulation lock (2651–2657); this crate's law
+    /// table is the record's counterpart, and `combine_materials` (1455) is
+    /// the reader the sled recording's slide witnesses end to end.
+    #[test]
+    fn the_friction_min_flag_lives_with_its_registration() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            // The shipped region's behaviour: the scene's own default carries
+            // SecondLife, and the row's mode is InWorldz, which the host sets
+            // from the `[Jolt]` section before the first vehicle
+            // (`Physics::with_scene` — the only production caller of
+            // `with_vehicle_settings`).
+            let mut settings = VehicleSettings::default();
+            settings.behaviour = crate::jolt_config::VehicleBehaviour::InWorldz;
+            scene.with_vehicle_settings(settings, 1.0);
+            let prim = ScenePrim {
+                local: 9401,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [1.0, 0.5, 0.25],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9401,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+            let body = scene.prims[&9401].id;
+            assert!(
+                !scene.sink.law().expect("law").friction_min(body),
+                "a placed prim carries no flag"
+            );
+            // The sled registers (code 1, `VEHICLE_TYPE_SLED`) under the
+            // shipped InWorldz behaviour: the apply flags the body (2791).
+            assert!(scene.set_prim_vehicle_type(9401, 1));
+            assert!(
+                scene.sink.law().expect("law").friction_min(body),
+                "a sled under InWorldz carries the flag"
+            );
+            // The car type re-runs the apply, which writes 2791's false arm:
+            // the flag does not outlive the type.
+            assert!(scene.set_prim_vehicle_type(9401, 2));
+            assert!(
+                !scene.sink.law().expect("law").friction_min(body),
+                "a car does not carry the flag"
+            );
+            // The sled again, so the next leg witnesses the restore's own
+            // write: the code-0 change deactivates the controller and the
+            // restore resets the flag false (2801), flipping it from true.
+            assert!(scene.set_prim_vehicle_type(9401, 1));
+            assert!(
+                scene.sink.law().expect("law").friction_min(body),
+                "the sled carries it again"
+            );
+            assert!(scene.set_prim_vehicle_type(9401, 0));
+            assert!(
+                !scene.sink.law().expect("law").friction_min(body),
+                "the restore resets it false"
+            );
+            // A sled registered one more time loses the flag with its body
+            // when the prim leaves (2241): a recycled id never inherits a
+            // set one.
+            assert!(scene.set_prim_vehicle_type(9401, 1));
+            assert!(
+                scene.sink.law().expect("law").friction_min(body),
+                "the sled carries it once more"
+            );
+            // The return counts the batch's placements, so a removal batch
+            // answers 0, as the wants record's removal does.
+            scene.sync_prims(&[9401], &[]);
+            assert!(
+                !scene.sink.law().expect("law").friction_min(body),
+                "the flag died with the body"
+            );
             Ok(())
         })
     }
