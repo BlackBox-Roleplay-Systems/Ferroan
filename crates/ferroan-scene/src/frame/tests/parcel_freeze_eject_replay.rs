@@ -1134,3 +1134,136 @@ fn a_frozen_avatar_that_sits_or_goes_away_leaves_no_timer() {
         );
     }
 }
+
+/// The west parcel's row count, read off the scene each time: the ban path
+/// replaces the map, so a handle taken before the packet would answer for the
+/// parcel the packet never wrote.
+fn west_rows(scene: &Scene) -> usize {
+    scene
+        .parcels
+        .as_ref()
+        .expect("the region's land")
+        .by_local_id(1)
+        .expect("the west parcel the fixture seeds")
+        .access
+        .len()
+}
+
+/// The refusal count of `region.parcel-access-eject`, read off the diag
+/// metrics. The counter is process global and libtest runs these tests in
+/// parallel, so a delta is exact only while one test moves the id: the
+/// reporting site is the eject's ban path and nothing else in the crate
+/// refuses it, and only the test below fills a parcel to its cap.
+/// `parcels/access.rs` reads its own id's delta the same way.
+fn ban_refusals() -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+        ferroan_diag::REGION_PARCEL_ACCESS_EJECT
+    );
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// `region.parcel-access-eject` (Q658a): 2618-2627 appends one row per packet
+/// with no find and no replace, so a parcel already at `MAX_PARCEL_ACCESS`
+/// takes no more — and the move at 2614 and the two alerts at 2615-2616 stand,
+/// because the pin runs all three before the ban. The readout is counted too,
+/// because a bound that refuses without reporting reads as zero.
+///
+/// The other side of the bound is the recorded ban case, whose appended row
+/// `check_case` compares against the pin's own access list. This is the side
+/// no case reaches: 65,536 rows filled by hand, since an oracle case carrying
+/// that many would be a dump rather than a record.
+#[test]
+fn the_ban_bound_refuses_the_row_past_the_cap_and_leaves_the_move() {
+    let fixture = fixture();
+    let case = fixture
+        .cases
+        .iter()
+        .find(|case| case.input.id == "eject-with-the-lowest-bit-set-bans-the-target")
+        .expect("the fixture's ban case");
+    let mut world = World::build(&fixture, case);
+
+    // The stand-in rows count against the bound and nothing here reads one,
+    // and their agents sit far above every id the fixture carries, so no row
+    // below could answer for the target.
+    let parcels = world.scene.parcels.as_ref().expect("the region's land");
+    let mut parcel = parcels
+        .by_local_id(1)
+        .expect("the west parcel the fixture seeds")
+        .clone();
+    parcel.access = (0..crate::parcels::access::MAX_PARCEL_ACCESS)
+        .map(|index| LandAccess {
+            agent: Uuid::from_u128((1u128 << 100) | index as u128),
+            flags: crate::parcels::access::BAN,
+            expires: 0,
+        })
+        .collect();
+    world.scene.parcels = Some(Arc::new(
+        parcels
+            .replaced(parcel.local_id, parcel)
+            .expect("the parcel just read out of it"),
+    ));
+    let installed = Arc::clone(world.scene.parcels.as_ref().expect("the region's land"));
+    assert_eq!(
+        west_rows(&world.scene),
+        crate::parcels::access::MAX_PARCEL_ACCESS,
+        "the parcel stands at the cap before the packet"
+    );
+
+    let from = world.position().expect("the target's presence");
+    let hits = ban_refusals();
+    world.post(case.input.flags);
+
+    // 2614: the move stands, to the point the recorded case answers.
+    let to = world.position().expect("the target's presence");
+    for index in 0..3 {
+        close(
+            to[index],
+            case.observed.position_after[index],
+            "the refused ban's destination",
+        );
+    }
+    assert_ne!(from, to, "the target still moved out of its parcel");
+
+    // 2615-2616: both alerts stand, text for text as the pin sent them.
+    for client in ["target", "caller"] {
+        let expected: Vec<String> = case
+            .observed
+            .sends
+            .iter()
+            .filter(|sent| sent.client == client)
+            .map(|sent| sent.text.clone())
+            .collect();
+        let sent: Vec<String> = world
+            .sends(client)
+            .iter()
+            .map(|sent| sent.text.clone())
+            .collect();
+        assert_eq!(sent, expected, "the {client}'s alert stands");
+    }
+
+    // The refusal: nothing stored, the map the handler found left in place,
+    // and the readout counting the one packet.
+    assert_eq!(
+        west_rows(&world.scene),
+        crate::parcels::access::MAX_PARCEL_ACCESS,
+        "the refused ban stored nothing"
+    );
+    assert!(
+        Arc::ptr_eq(
+            world.scene.parcels.as_ref().expect("the region's land"),
+            &installed
+        ),
+        "the refusal left the map alone rather than replacing it with one row \
+         more"
+    );
+    assert_eq!(
+        ban_refusals() - hits,
+        1,
+        "the refusal reported region.parcel-access-eject"
+    );
+}

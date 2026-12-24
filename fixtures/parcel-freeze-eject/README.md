@@ -115,9 +115,11 @@ parcel_freeze_eject` runs `every_freeze_and_eject_case_matches_the_pin` over
 every case, comparing the two permission readings, the timer count, the movement
 flag, the position, the alerts and their channel, the access list and the
 recorded exception, and checks `numbers`' `landEjectAndFreeze` against
-`LAND_EJECT_AND_FREEZE`. Three more drive the timer's ends over a real presence
+`LAND_EJECT_AND_FREEZE`. The timer's ends are driven over a real presence
 and a real movement half — `a_frozen_avatar_does_not_move_and_moves_when_the_timer_ends`,
 `a_frozen_avatar_that_logs_out_leaves_no_timer` and
-`a_frozen_avatar_that_sits_or_goes_away_leaves_no_timer` — and
-`circuit_tests::the_parcel_freeze_and_eject_packets_forward` forwards both
+`a_frozen_avatar_that_sits_or_goes_away_leaves_no_timer` — the ban bound's
+refusal side, which no recorded case reaches, is one parcel filled to its cap
+by hand in `the_ban_bound_refuses_the_row_past_the_cap_and_leaves_the_move`,
+and `circuit_tests::the_parcel_freeze_and_eject_packets_forward` forwards both
 packets and drops a mismatched session at the generic check.
