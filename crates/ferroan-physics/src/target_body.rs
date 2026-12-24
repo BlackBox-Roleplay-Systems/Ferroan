@@ -458,6 +458,28 @@ impl TargetDrive {
         self.apid_target
     }
 
+    /// The stored linear move request — the target and the tau — as the
+    /// setter stored it (Q466a). A test seam, as [`Self::stored_rot_target`]
+    /// is: no write carries the stored request back, and the plan flags say
+    /// only whether a request acted.
+    #[cfg(test)]
+    pub(crate) fn stored_move(&self) -> ([f32; 3], f32) {
+        (self.move_target, self.move_tau)
+    }
+
+    /// The stored hover request — the height, the tau, the repel flag and the
+    /// surface the water flag picked (Q466a). A test seam, as
+    /// [`Self::stored_move`] is.
+    #[cfg(test)]
+    pub(crate) fn stored_hover(&self) -> (f32, f32, bool, HoverMeasure) {
+        (
+            self.hover_height,
+            self.hover_tau,
+            self.repel,
+            self.settings.measure,
+        )
+    }
+
     /// Mark a spin written since the last step (`_apidSpunByScript`,
     /// `JoltPrim.AngularTarget.cs` 97, written by the `RotationalVelocity` setter
     /// at 1602). The rotation target takes such a spin as the speed it starts

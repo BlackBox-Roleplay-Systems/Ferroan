@@ -46720,6 +46720,609 @@ mod tests {
         );
     }
 
+    // The host-level rows for the three Q466a seams — `set_prim_move`,
+    // `set_prim_hover` and `set_prim_buoyancy` — and the Update-rate walk
+    // that steps them: what each stores and answers, what the drive keeps
+    // across a stop, a refusal, a toggle and the provider cap, and what
+    // the weld's child route writes. The pin followed is Pin10 7dbaf74dd6.
+
+    /// The arm and the first walk: `set_prim_move` stores the request on
+    /// the drive and registers the host, and the provider starts with the
+    /// host — the walk is what puts it on the body. One Update prepares
+    /// the move, writes it to the body and attaches the provider for that
+    /// body (`JoltPrim.Targets.cs` 182-207's `StepTargets`, the pin's
+    /// comment that a move "works on physical objects only, yet the
+    /// request is kept").
+    #[test]
+    fn a_move_request_stores_on_the_drive_and_the_walk_arms_its_provider() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            let host = scene.targets.get(&7701).expect("the host registered");
+            assert_eq!(host.attachment, None, "the provider starts with the host");
+            assert!(host.detached.is_some());
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.targeted())
+                }),
+                Some((([130.0, 128.0, 40.0], 1.5), true)),
+                "the request stored on the drive and joined the target set"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            let host = scene.targets.get(&7701).expect("the host stands");
+            let body = scene.prim_body_id(7701).expect("the body");
+            assert!(host.attachment.is_some(), "the walk attached the provider");
+            assert_eq!(host.attached_body, body, "attached for the prim's body");
+            assert!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .flags()
+                    .move_on)
+                .expect("the drive"),
+                "the plan acts the move"
+            );
+            Ok(())
+        });
+    }
+
+    /// The stop and the deregistration: the pin's `PIDActive = false`
+    /// leaves the remembered target and tau (`JoltPrim.Targets.cs` 89-118),
+    /// and the next walk — the drive has nothing left — detaches the
+    /// provider, notes the end and deregisters the host, as `StepTargets`'
+    /// remove does (`JoltScene.cs` 2753-2766).
+    #[test]
+    fn a_stop_keeps_the_remember_and_the_walk_deregisters_the_host() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert_eq!(
+                scene.set_prim_move(7701, [0.0; 3], 0.0, false),
+                PrimSet::Applied,
+                "a stop on a hosted prim"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_move()),
+                Some(([130.0, 128.0, 40.0], 1.5)),
+                "the stop left the remembered target and tau"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                !scene.targets.contains_key(&7701),
+                "the walk deregistered the drive with nothing left"
+            );
+            assert!(
+                scene
+                    .calls
+                    .iter()
+                    .any(|call| call == "StepTargets end local=1E15"),
+                "the deregistration's note: {:?}",
+                scene.calls
+            );
+            Ok(())
+        });
+    }
+
+    /// The drive's own finiteness guard through the seams: a refused
+    /// request stores nothing, leaves the previous request standing and
+    /// reports `physics.prim-finite` once per call, counted by delta under
+    /// the crate-wide lock. The admissible write after the refusals is the
+    /// control: without it a setter that reported every call would pass.
+    #[test]
+    fn a_refused_request_keeps_the_previous_one_and_reports() {
+        let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+            let before = hit();
+            assert_eq!(
+                scene.set_prim_move(7701, [f32::NAN, 128.0, 40.0], 1.5, true),
+                PrimSet::Rejected,
+                "a NaN component in the target"
+            );
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], f32::NAN, true),
+                PrimSet::Rejected,
+                "a non-finite tau"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, f32::NAN, 0, 1.5, false, true),
+                PrimSet::Rejected,
+                "a non-finite hover height"
+            );
+            assert_eq!(
+                hit() - before,
+                3,
+                "each refusal drew one report from physics.prim-finite"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.stored_hover())
+                }),
+                Some((
+                    ([130.0, 128.0, 40.0], 1.5),
+                    (0.0, 0.0, false, crate::targets::HoverMeasure::Ground)
+                )),
+                "the refusals stored nothing and left the previous request"
+            );
+            let before = hit();
+            assert_eq!(
+                scene.set_prim_hover(7701, 5.0, 0, 1.5, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(hit(), before, "the admissible hover drew a report");
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((5.0, 1.5, false, crate::targets::HoverMeasure::Ground))
+            );
+            Ok(())
+        });
+    }
+
+    /// The unplaced route: a request for a part the scene does not hold is
+    /// Missing, registers no host and runs nothing — the pin's setters on
+    /// an actor that was never placed store nothing either.
+    #[test]
+    fn a_request_for_an_unplaced_part_is_missing() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(9999, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Missing
+            );
+            assert_eq!(
+                scene.set_prim_hover(9999, 5.0, 0, 1.5, false, true),
+                PrimSet::Missing
+            );
+            assert!(
+                scene.targets.is_empty(),
+                "an unplaced request registered no host"
+            );
+            Ok(())
+        });
+    }
+
+    /// The toggle off and the guard that keeps the request: destroying the
+    /// dynamic body hands the target provider back to its host
+    /// (`drop_providers_of_body`), and the walk's not-physical guard — a
+    /// static body runs nothing — leaves the host registered and the
+    /// request standing, as the pin keeps the request across the toggle
+    /// (`JoltPrim.Targets.cs` 224-245).
+    #[test]
+    fn a_toggle_off_keeps_the_request_and_hands_the_provider_back() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets[&7701].attachment.is_some(),
+                "the walk attached the provider for the body"
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7701, false, None)
+                    .expect("toggle off")
+                    .applied,
+                "the toggle off applied"
+            );
+            let host = &scene.targets[&7701];
+            assert_eq!(host.attachment, None, "the destroy took the attachment");
+            assert!(
+                host.detached.is_some(),
+                "the provider came back to its host"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets.contains_key(&7701),
+                "the not-physical guard left the host registered"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.targeted())
+                }),
+                Some((([130.0, 128.0, 40.0], 1.5), true)),
+                "the request and the drive's standing survived the toggle"
+            );
+            Ok(())
+        });
+    }
+
+    /// The recreate and the re-attach: toggling back to physical builds a
+    /// dynamic body at the actor's stored material, and the next walk —
+    /// the attached body changed — attaches the provider for the new body.
+    /// The request rode through both recreates, as the pin's kept request
+    /// does.
+    #[test]
+    fn the_request_survives_the_recreates_and_steps_again() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene
+                    .set_prim_physical(7701, false, None)
+                    .expect("toggle off")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7701, true, None)
+                    .expect("toggle on")
+                    .applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            let host = &scene.targets[&7701];
+            let body = scene.prim_body_id(7701).expect("the recreated body");
+            assert!(host.attachment.is_some(), "the walk attached again");
+            assert_eq!(host.attached_body, body, "for the recreated body");
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.targeted(), drive.flags().move_on)
+                }),
+                Some((([130.0, 128.0, 40.0], 1.5), true, true)),
+                "the request rode through the recreates and the plan runs it"
+            );
+            Ok(())
+        });
+    }
+
+    /// The target walk's provider cap: the shared list stops at the box
+    /// slots, and a target attach past it reports `physics.step-providers`
+    /// and leaves the provider with its host — which attaches it on the
+    /// next walk, as C#'s `_vehicleStepProvider` outlives the attachment
+    /// (`JoltPrim.cs` 2683, 2711-2713). The terrain holds a slot, so the
+    /// placed prims alone can never reach the cap: the test fills one
+    /// slot with an opaque provider and leaves the two target moves the
+    /// rest, three bodies leaving two slots.
+    #[test]
+    fn the_target_attach_at_the_cap_reports_and_retries() {
+        let _hold = hold_jolt();
+        let settings = SceneSettings::new(GRAVITY_Z, 3).expect("the small settings");
+        assert_eq!(settings.box_slots(), 2, "three bodies leave two box slots");
+        let _refusals = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_STEP_PROVIDERS);
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene_with(settings, move |scene| {
+            target_box(scene, 7701);
+            target_box(scene, 7702);
+            let body = scene.prim_body_id(7701).expect("the body");
+            let calls = Arc::new(AtomicU64::new(0));
+            let filler = scene
+                .attach_step_force_provider(
+                    body,
+                    Box::new(BoostProvider {
+                        calls: calls.clone(),
+                        delta: 0.0,
+                    }),
+                )
+                .expect("the filler attaches");
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                scene.set_prim_move(7702, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            // The first target's attach filled the list to the cap; the
+            // second was refused and its provider stayed with its host.
+            assert!(
+                scene.targets[&7701].attachment.is_some(),
+                "the first attach filled the list"
+            );
+            assert_eq!(
+                scene.targets[&7702].attachment, None,
+                "the refused attach left the host"
+            );
+            assert!(
+                scene.targets[&7702].detached.is_some(),
+                "the box stayed with the host"
+            );
+            assert!(
+                scene.calls.iter().any(|call| {
+                    call == "target attach refused local=1E16: at the provider cap"
+                }),
+                "the refusal's note: {:?}",
+                scene.calls
+            );
+            // The filler leaves; the next walk attaches the refused
+            // provider, and the retry draws no further report.
+            assert!(
+                scene.detach_step_force_provider(filler),
+                "the filler detached"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets[&7702].attachment.is_some(),
+                "the next walk attached the refused provider"
+            );
+            Ok(())
+        });
+        let after = crate::terrain::test_refusals(ferroan_diag::PHYSICS_STEP_PROVIDERS);
+        assert_eq!(
+            after - before,
+            1,
+            "the refused attach reported physics.step-providers once"
+        );
+    }
+
+    /// The water flag and the stop's remember: the hover's measure follows
+    /// `hover_type` — zero measures the ground, non-zero the ground and
+    /// the water (`JoltPrim.Targets.cs` 120-172) — and the zero height's
+    /// clear leaves the remembered height, tau, repel and measure, as the
+    /// pin's `PIDHoverActive = false` does.
+    #[test]
+    fn the_water_flag_picks_the_surface_and_the_stop_keeps_the_remember() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_hover(7701, 5.0, 0, 1.5, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((5.0, 1.5, false, crate::targets::HoverMeasure::Ground)),
+                "the dry hover measures the ground"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, 6.0, 1, 2.0, true, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((6.0, 2.0, true, crate::targets::HoverMeasure::GroundAndWater)),
+                "the water flag's hover measures the ground and the water"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, 0.0, 0, 0.0, false, false),
+                PrimSet::Applied,
+                "the zero height's stop"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((6.0, 2.0, true, crate::targets::HoverMeasure::GroundAndWater)),
+                "the stop left the remembered fields"
+            );
+            Ok(())
+        });
+    }
+
+    /// The height clamp: ±`MaxHoverHeight` as the pin's setter clamps
+    /// (`JoltPrim.Targets.cs` 62, 128). A non-finite height passes the
+    /// clamp — the drive's guard refuses it, as the refusal row above
+    /// pins — and this carries the finite clamp only.
+    #[test]
+    fn the_hover_height_clamps_to_the_pins_range() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_hover(7701, 10_000.0, 0, 1.0, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()
+                    .0),
+                Some(MAX_HOVER_HEIGHT),
+                "the height clamps to the pin's maximum"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, -10_000.0, 0, 1.0, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()
+                    .0),
+                Some(-MAX_HOVER_HEIGHT),
+                "and to the pin's minimum"
+            );
+            Ok(())
+        });
+    }
+
+    /// The buoyancy seam through both laws: the shipped default (InWorldz)
+    /// folds the legacy 0.977-to-1 range to 1 and skips an unchanged
+    /// write; a SecondLife scene takes the value as it came. The weld's
+    /// gravity factor follows the stored pair
+    /// (`JoltPrim.Buoyancy` 2003-2036).
+    #[test]
+    fn buoyancy_folds_the_legacy_range_and_the_second_life_law_takes_it_as_it_came() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.98), PrimSet::Applied);
+            assert_eq!(
+                scene.prims[&7701].actor.buoyancy, 1.0,
+                "the InWorldz fold takes the legacy range as 1"
+            );
+            assert_eq!(
+                scene.set_prim_buoyancy(7701, 1.0),
+                PrimSet::Unchanged,
+                "the stored value equalled the write"
+            );
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.5), PrimSet::Applied);
+            assert_eq!(
+                scene.prims[&7701].actor.buoyancy, 0.5,
+                "below the fold's range the value stands as it came"
+            );
+            let scale = crate::gravity::GravityScale {
+                max_linear: MAX_LINEAR_SPEED,
+                step_rate: MAX_PHYSICS_STEP_RATE,
+                gravity_length: scene.settings.gravity_z.abs(),
+            };
+            let factor = crate::gravity::script_gravity_factor(
+                0.5,
+                scene.prims[&7701].actor.gravity_modifier,
+                scale,
+            );
+            assert_eq!(
+                scene.prims[&7701].weld.expect("the weld").gravity_factor,
+                factor,
+                "the weld's gravity factor follows the stored buoyancy"
+            );
+            Ok(())
+        });
+        run_scene_with(
+            SceneSettings::SHIPPED.with_basic_forces(BasicForces::SecondLife),
+            |scene| {
+                target_box(scene, 7701);
+                assert_eq!(scene.set_prim_buoyancy(7701, 0.98), PrimSet::Applied);
+                assert_eq!(
+                    scene.prims[&7701].actor.buoyancy, 0.98,
+                    "SecondLife takes the value as it came"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    /// The buoyancy guard: a non-finite value reports `physics.prim-finite`
+    /// on the script route and leaves the stored one
+    /// (`JoltPrim.Buoyancy` 2003), and an unplaced part is Missing — the
+    /// guard runs after the actor lookup, so the unplaced call reports
+    /// nothing. The admissible write after the refusals is the control.
+    #[test]
+    fn a_refused_buoyancy_reports_and_leaves_the_stored_one() {
+        let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
+        run_scene(|scene| {
+            assert_eq!(
+                scene.set_prim_buoyancy(9999, 0.5),
+                PrimSet::Missing,
+                "an unplaced part"
+            );
+            target_box(scene, 7701);
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.5), PrimSet::Applied);
+            let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+            let before = hit();
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    scene.set_prim_buoyancy(7701, bad),
+                    PrimSet::Rejected,
+                    "{bad} is not a number"
+                );
+            }
+            assert_eq!(
+                hit() - before,
+                3,
+                "each refusal drew one report from physics.prim-finite"
+            );
+            assert_eq!(
+                scene.prims[&7701].actor.buoyancy, 0.5,
+                "the refused values left the stored one"
+            );
+            assert!(
+                scene
+                    .calls
+                    .iter()
+                    .any(|call| call.starts_with("Buoyancy refused user=1E15")),
+                "the guard's note: {:?}",
+                scene.calls
+            );
+            let before = hit();
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.25), PrimSet::Applied);
+            assert_eq!(hit(), before, "the admissible write drew a report");
+            Ok(())
+        });
+    }
+
+    /// The child route: a welded child's buoyancy writes the child's entry
+    /// under the root and answers Applied — the root's applies to the
+    /// linkset, and the child's own set writes nothing to its body
+    /// (`JoltPrim.cs` 2006-2007, the note beside the modifier's).
+    #[test]
+    fn a_welded_childs_buoyancy_writes_the_child_under_its_root() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7711);
+            let child = ScenePrim {
+                local: 7712,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [129.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 7711,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&child)), 1);
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&7712),
+                "the welded child kept an entry of its own"
+            );
+            assert_eq!(scene.set_prim_buoyancy(7712, 0.5), PrimSet::Applied);
+            let root = &scene.prims[&7711];
+            let welded = root
+                .children
+                .iter()
+                .find(|held| held.local == 7712)
+                .expect("the child under its root");
+            assert_eq!(welded.actor.buoyancy, 0.5, "the child's entry stores");
+            assert_eq!(
+                welded.part.gravity_factor,
+                crate::gravity::script_gravity_factor(
+                    0.5,
+                    welded.actor.gravity_modifier,
+                    crate::gravity::GravityScale {
+                        max_linear: MAX_LINEAR_SPEED,
+                        step_rate: MAX_PHYSICS_STEP_RATE,
+                        gravity_length: scene.settings.gravity_z.abs(),
+                    }
+                ),
+                "the child's derived factor follows the stored pair"
+            );
+            assert_eq!(root.actor.buoyancy, 0.0, "the root's own value stands");
+            Ok(())
+        });
+    }
+
     /// The review's second half: a toggle the frame supplies material to
     /// stores it on the actor under the setters' own rules, so a later
     /// setter's equality guard compares against the value the body holds and
