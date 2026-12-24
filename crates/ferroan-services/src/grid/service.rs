@@ -3225,6 +3225,61 @@ mod tests {
         );
     }
 
+    /// 566–567 and 688–689: with a linker attached and the map search off, a
+    /// remote host answers the gate's null and empty list before the stored-row
+    /// search and before the linker is asked. The planted row is the one the
+    /// map search answers when the gate stands open, so deleting either gate
+    /// answers it here, and the probe witnesses the linker was never reached in
+    /// either reader. `GridSettings::default()` carries the key off, as the
+    /// shipped `GridServer.HG.ini.example` leaves it until the operator sets it.
+    #[tokio::test]
+    async fn the_map_search_gate_answers_the_null_and_the_empty_before_the_linker() {
+        let store = MapStore::new();
+        // The row the map search would answer, under the name the pin recorded.
+        store
+            .store(Arc::new(named(
+                2,
+                "http://127.0.0.1:9013/ Ferroan HG Partner",
+                256000,
+                256000,
+                "524",
+            )))
+            .await
+            .expect("the bounds hold");
+        let dns = DnsProbe::new(DnsAnswer::Literal("127.0.0.1".parse().expect("a literal")));
+        let gate = GateProbe::new(Vec::new());
+        let service = linking(
+            Arc::clone(&store),
+            Arc::clone(&dns),
+            gate.clone(),
+            GridSettings::default(),
+        );
+
+        let mut uri = RegionUri::parse(REMOTE_URI).expect("the pin parses it");
+        assert_eq!(
+            service
+                .get_region_by_uri(Uuid::nil(), &mut uri)
+                .await
+                .expect("the gate answers, not an error"),
+            None,
+            "566: the map search off answers null before the stored row at 569"
+        );
+        let mut uri = RegionUri::parse(REMOTE_URI).expect("the pin parses it");
+        assert!(
+            service
+                .get_regions_by_uri(Uuid::nil(), &mut uri, 10)
+                .await
+                .expect("the gate answers, not an error")
+                .is_empty(),
+            "688: the map search off answers the empty list before the row at 691"
+        );
+        assert_eq!(
+            gate.sent_to(),
+            Vec::<String>::new(),
+            "the linker was never asked in either reader"
+        );
+    }
+
     /// 672–682, the bookkeeping both loops do. A match is inserted at the front
     /// and the last row dropped when the list already holds `maxNumber` of them;
     /// a miss is added only while `count` is below `maxNumber`, and `count++`
