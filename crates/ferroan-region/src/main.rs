@@ -7403,6 +7403,104 @@ mod tests {
         );
     }
 
+    /// `serve` attaches the region's runtime stop to the slot the listener
+    /// carries (Q690). `admin_delete_region` and `admin_close_region` run the
+    /// region's stop through that slot and answer `the region has no runtime
+    /// stop attached` when it holds nothing, so with the install deleted a
+    /// production region answers the pin's `success` true reply and stops
+    /// nothing — and every behavioural test of those two bodies builds its own
+    /// `AdminRegion` over its own slot, so each stays green. A second
+    /// `StopSlot` handed to the stage that builds the listener is the same hole
+    /// from the other side: the handle installs, the reply is identical, and no
+    /// listener reads the slot it went into. The arrangement is
+    /// `serve_hands_the_loaded_frame_to_the_remote_admin`'s, for the same
+    /// reason: `serve`'s body is the subject, so the argument is asserted in it.
+    /// A test that built its own slot and drove a delete would pass with
+    /// `serve`'s install deleted, which is the mutation this one exists to
+    /// refuse.
+    #[test]
+    fn serve_attaches_the_runtime_stop_to_the_listeners_slot() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // The driver's own text and the stage that builds the listener, sliced
+        // the way the test above slices them: the install is in the driver and
+        // the closure that reads the slot is in the stage.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let open = below
+            .find("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let after = &below[open..];
+        let close = after.find("\n}\n").expect("the stage's close");
+        let squashed_driver: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
+        let squashed_stage: String = after[..close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        // One slot, built in the driver and handed on. `AdminRegion::stop` is a
+        // required field, so a closure that drops it does not compile; these
+        // two are what name the lines a reader has to keep together.
+        assert_eq!(
+            squashed_driver.matches("StopSlot::new()").count(),
+            1,
+            "serve builds the region's stop slot once, and the listener reads that \
+             one"
+        );
+        assert!(
+            squashed_driver.contains("stage_listeners(&config,&terrain,&start_chat,&stop_slot)"),
+            "serve hands the slot it built to `stage_listeners`; a fresh slot at the \
+             call installs the handle where no listener reads it"
+        );
+        assert!(
+            squashed_stage.contains("stop_slot:&Arc<ferroan_region::remote_admin::StopSlot>"),
+            "`stage_listeners` takes the slot as a parameter"
+        );
+        assert_eq!(
+            squashed_stage.matches("stop:Arc::clone(stop_slot)").count(),
+            1,
+            "the region closure hands the slot to `AdminRegion`, once, for both binds"
+        );
+        // The install sits in the gap between the two stages that bracket it:
+        // `stage_workers` yields the simulation the handle stops and
+        // `stage_estate` takes that simulation mutably, so the code as written
+        // compiles in neither other order — and the assertion is what says so,
+        // in the words a reader needs when the gap moves.
+        let workers = driver
+            .find("stage_workers(")
+            .expect("the driver calls stage_workers");
+        let estate = driver
+            .find("stage_estate(")
+            .expect("the driver calls stage_estate");
+        let install = driver
+            .find("stop_slot.install(")
+            .expect("the driver installs the handle");
+        assert!(
+            workers < install && install < estate,
+            "the handle is installed after `stage_workers` and before `stage_estate`"
+        );
+        assert_eq!(
+            squashed_driver.matches("stop_slot.install(").count(),
+            1,
+            "serve installs one handle into the slot"
+        );
+        // The handle's eight arguments, and the two this row leaves out. `kick`
+        // is the sender that flips the circuits watch, which ends the dispatch
+        // task that answers the very call the stop runs for, and `save` cannot
+        // be shared because `LiveBackup` owns the writer's task handle; both
+        // seats are `None` here and docs/found/Q690.md records why. A `Some` in
+        // either seat, or a ninth argument, reddens this.
+        assert!(
+            squashed_driver.contains(concat!(
+                "stop_slot.install(Arc::new(",
+                "ferroan_region::region_stop::RegionStop::new(",
+                "config.id,config.name.clone(),terrain.clone(),simulation.clone(),",
+                "None,start_chat.clone(),None,",
+                "ferroan_region::region_stop::STOP_BOUND,)))"
+            )),
+            "the handle takes the region's id, name, frame, simulation and chat \
+             route with the stop bound, and leaves `kick` and `save` `None`"
+        );
+    }
+
     /// `serve` binds the experience write caps' two handles (Q669's review
     /// round's FIX): the acquire gate in `stage_estate`, after the estate load
     /// and the sibling gate, the way `region_info_gate` is bound, and the
