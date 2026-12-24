@@ -412,11 +412,11 @@ mod scene_detach;
 // Q571h's (P2.13f1) own module, not a Q795 move and the row's own ask: the
 // three ways a worn attachment leaves an avatar — `DeRezAttachments` 546,
 // `DeleteAttachmentsFromScene` 576 and `DetachSingleAttachmentToInv` 916 —
-// with `UpdateDetachedObject` 1242 between the first two, and the two
-// client-event handlers that reach the inventory form, live here. This file
-// carries the declaration, the save channel's sender field, the two public
-// doors beside `object_drop`, the two `Inbound` apply arms and the two call
-// sites in `moved_away` and the `Request::Remove` arm.
+// with `UpdateDetachedObject` 1242 the one helper the first and the third
+// reach, and the two client-event handlers that reach the inventory form,
+// live here. This file carries the declaration, the save channel's sender
+// field, the two public doors beside `object_drop`, the two `Inbound` apply
+// arms and the two call sites in `moved_away` and the `Request::Remove` arm.
 mod scene_attachment_save;
 // Q484a's own module, not a Q795 move and not a Q495 extension: the three
 // names the frame can answer — `llKey2Name`, `llGetUsername` and
