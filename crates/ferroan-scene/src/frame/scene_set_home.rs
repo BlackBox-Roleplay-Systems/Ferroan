@@ -153,13 +153,16 @@ impl Scene {
                     &job.agent,
                     AvatarPacket::AgentAlert(SET_HOME_FAILED.to_owned()),
                 );
-                drop(job);
+                // No `drop(job)` here or in the arm below: `SetHomeJob`
+                // implements no `Drop`, so the call would only extend its
+                // contained lifetimes, which `clippy::drop_non_drop` refuses.
+                // The job ends with the arm and the slot with the function,
+                // as the note above says.
             }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
                 tracing::error!(
                     "ferroan-scene: the set-home queue is closed; the admitted request was dropped without a set-home worker"
                 );
-                drop(job);
             }
         }
     }

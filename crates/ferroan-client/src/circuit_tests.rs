@@ -8246,17 +8246,19 @@ async fn the_set_home_request_posts_the_pair_the_packet_carried() {
         .handle(&io, peer(), &expect, &packet, bytes.len())
         .await
         .unwrap();
-    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(calls.len(), 2, "the sentinel posted a second call");
-    match &calls[1].1 {
-        SceneCall::SetHome { position, .. } => {
-            assert_eq!(
-                *position,
-                [255.5, 255.5, 0.0],
-                "the sentinel reaches the frame for it to substitute"
-            );
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2, "the sentinel posted a second call");
+        match &calls[1].1 {
+            SceneCall::SetHome { position, .. } => {
+                assert_eq!(
+                    *position,
+                    [255.5, 255.5, 0.0],
+                    "the sentinel reaches the frame for it to substitute"
+                );
+            }
+            other => panic!("expected a set-home post, got {other:?}"),
         }
-        other => panic!("expected a set-home post, got {other:?}"),
     }
 
     let mut foreign = ferroan_protocol::msgs::SetStartLocationRequest::default();

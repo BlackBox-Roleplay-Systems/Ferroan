@@ -521,10 +521,10 @@ mod tests {
                                 telehub_here: arm == 5,
                                 identifier,
                             };
-                            if let SetHomeStep::Alert(text) = set_home_step(&facts) {
-                                if !seen.contains(&text) {
-                                    seen.push(text);
-                                }
+                            if let SetHomeStep::Alert(text) = set_home_step(&facts)
+                                && !seen.contains(&text)
+                            {
+                                seen.push(text);
                             }
                         }
                     }

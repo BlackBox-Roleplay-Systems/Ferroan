@@ -892,7 +892,7 @@ mod tests {
         // so this is `PermissionsModule.IsAdministrator` (617-631) — the
         // estate owner, an estate manager, or `IsGridAdministrator` (640-660)
         // at a level of 200 and above (652, 656).
-        let mut gate = sample(true, false, false, false);
+        let gate = sample(true, false, false, false);
         assert!(gate.is_scene_administrator(owner), "the estate owner");
         assert!(gate.is_scene_administrator(manager), "an estate manager");
         assert!(!gate.is_scene_administrator(stranger), "a stranger");
