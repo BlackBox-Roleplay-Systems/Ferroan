@@ -61,7 +61,7 @@ use super::hg::{HgGroupsHttp, HgGroupsService, HttpNoticeOrigin, NoticeOrigin};
 use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
-use crate::account::{AccountError, AccountService, AccountStore, SystemClock};
+use crate::account::{AccountError, AccountPlugins, AccountService, AccountStore, SystemClock};
 use crate::connector;
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
 use crate::offlineim::OfflineImService;
@@ -327,7 +327,13 @@ async fn open_user_accounts(
             return Err(GroupsOpenError::from(AccountError::Store(error)));
         }
     };
-    match AccountService::open(store, Arc::new(SystemClock)).await {
+    // The hypergrid service reads account rows to convert an id into a
+    // universal identifier — its one call is `get_by_principal`
+    // (`groups/hg.rs` 1070-1074) — and never creates one, so it holds no
+    // plugins, as the profiles account lookup does. `CreateDefaultAvatarEntries`
+    // is not read from here either: its only reader is `create_user`
+    // (`account/service.rs` 330), which this path cannot reach.
+    match AccountService::open(store, Arc::new(SystemClock), AccountPlugins::none()).await {
         Ok(service) => Ok((service, closer)),
         // `open` writes the god row before it answers, so a store that refuses
         // it has been opened already and its handle is closed here rather than

@@ -36,7 +36,9 @@ use axum::http::{Request, StatusCode, header};
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 use ferroan_http::{Field, FieldMap, parse_query_string};
-use ferroan_services::account::{Account, AccountService, AccountStore, SystemClock};
+use ferroan_services::account::{
+    Account, AccountPlugins, AccountService, AccountStore, SystemClock,
+};
 use ferroan_services::griduser::{GridUser, GridUserStore};
 use ferroan_services::groups::{
     BanData, ChangeNotifier, GATHER, GroupData, GroupsCache, GroupsChangeNotifier,
@@ -3928,7 +3930,7 @@ async fn seed_accounts(path: &Path) {
         .expect("the account pool");
     let closer = pool.closer();
     let store = AccountStore::new(pool, "UserAccounts").expect("the account store");
-    let service = AccountService::open(store, Arc::new(SystemClock))
+    let service = AccountService::open(store, Arc::new(SystemClock), AccountPlugins::none())
         .await
         .expect("the account service");
     for (agent, first, last) in ACCOUNTS {
