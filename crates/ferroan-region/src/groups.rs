@@ -1336,15 +1336,16 @@ async fn remote_group_role_members(
 }
 
 /// `GroupsServiceRemoteConnector.GetGroupBans` (365-386): the two-key form and
-/// `METHOD=GETBANS` last. Nothing below the `RESULT` test throws, so this
-/// refuses only on a transport failure and answers the pin's null with the same
-/// null: 373 takes any `RESULT` that is not the text `OK` — including an absent
-/// key, which `TryGetValue` answers false for — as no answer, and 377's `is`
-/// guard makes an absent or non-dictionary `BANS` an empty list rather than a
-/// refusal. Each entry is skipped, not refused, unless it is a dictionary that
-/// carries an `AgentID` (379); a shape that is not text answers the C# type
-/// name, which is not an agent id, so it refuses as the three list readers
-/// below refuse one.
+/// `METHOD=GETBANS` last. Nothing below the `RESULT` test throws in the pin,
+/// and this answers the two shapes it answers there the same: 373 takes any
+/// `RESULT` that is not the text `OK` — including an absent key, which
+/// `TryGetValue` answers false for — as no answer, and 377's `is` guard makes
+/// an absent or non-dictionary `BANS` an empty list rather than a refusal.
+/// Each entry is skipped, not refused, unless it is a dictionary that carries
+/// an `AgentID` (379). Two shapes refuse instead of answering: a transport
+/// failure, and an `AgentID` whose shape is not text, which the pin answers at
+/// 382 with `.ToString()` — the C# type name, not an agent id — and which
+/// `guarded_text` refuses as the list readers below refuse one.
 async fn remote_group_bans(
     remote: &Remote,
     requesting: Uuid,
@@ -5408,7 +5409,7 @@ mod tests {
 
     /// An entry that is not a dictionary is skipped and not refused, as 379's
     /// `is` guard skips it; an `AgentID` whose shape is not text refuses, as
-    /// `guarded_text` refuses one and the three list readers below do. Both
+    /// `guarded_text` refuses one and the list readers below do. Both
     /// replies are synthetic: no recorded step carries either shape, because
     /// `BuildXmlResponse` never writes one.
     #[tokio::test]
