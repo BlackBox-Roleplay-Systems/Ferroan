@@ -355,10 +355,16 @@ async fn twenty_restarts_leave_no_thread_no_descriptor_no_secret_and_the_same_po
     // The baseline is the level the process is at with no region running, and
     // every generation is held to it.
     let (baseline, baseline_rss) = take();
+    // Against zero and not against a second reading of the same count. `take()`
+    // filled `baseline.secrets` from `ferroan_log::secret_count()`, so comparing
+    // it with another call to that function compares one reading with itself
+    // and cannot fail however full the list already was. The zero is what makes
+    // the level comparison below a comparison against nothing, and so what makes
+    // the per-generation release witnessed rather than assumed.
     assert_eq!(
-        baseline.secrets,
-        ferroan_log::secret_count(),
-        "the redaction list is not empty before the first start"
+        baseline.secrets, 0,
+        "the redaction list holds {} secrets before the first start",
+        baseline.secrets
     );
 
     let baseline_threads = baseline.threads;

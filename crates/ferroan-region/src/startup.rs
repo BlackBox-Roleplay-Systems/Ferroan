@@ -2130,6 +2130,53 @@ async fn stage_register(
     Ok((grid, terrain, stop_http, stop_metrics, stop_remote_admin))
 }
 
+/// The two ways this start is asked to end without a failure — a shutdown
+/// signal and a restart request — waited on in one branch and biased (Q819).
+///
+/// `biased` and not a bare `select`, because a bare one picks among ready
+/// branches at random and left to it the two would be a coin flip: an
+/// operator's Ctrl-C answered by the region coming back up. A restart that wins
+/// means the region comes back with the signal already consumed, because
+/// `tokio::signal::unix::signal` registers a new handler per start and the OS
+/// signal is not pending, so the restarted region would ignore it and the
+/// operator would have to press again.
+///
+/// The pair is the outer select's branch value: `Some(outcome)` when the signal
+/// ended the wait and carries what its handler answered, `None` when the region
+/// was asked to start again, and the second half of the pair is whether that
+/// ask reached this start.
+///
+/// A function and not an `async` block inside `stage_circuits` so that
+/// `a_signal_that_stands_with_a_restart_request_wins_it` drives the select the
+/// region runs, and not a copy of it.
+async fn wait_for_an_end(
+    mut shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    restart: &mut tokio::sync::watch::Receiver<bool>,
+) -> (Option<Result<(), RunError>>, bool) {
+    tokio::select! {
+        biased;
+        signal = &mut shutdown => (
+            Some(
+                signal
+                    .map_err(RunError::Task)
+                    .and_then(|result| result.map_err(RunError::Io)),
+            ),
+            false,
+        ),
+        asked = restart.changed() => {
+            // The caller of the restart has its answer already:
+            // `region_restart::request` answered when it sent, the way the
+            // pin's restart timer is armed and fires later
+            // (`RestartModule.cs` 222–258). The region runs the same stop
+            // either way; only the answer the binary acts on differs. A
+            // closed channel is this start's own sender going away with it,
+            // which cannot happen while `serve` holds the channel, and reads
+            // as no request.
+            (None, asked.is_ok())
+        },
+    }
+}
+
 /// The circuit dispatch's spawn, the wait for the first of the
 /// shutdown signal, the HTTP server, a restart request or the
 /// dispatcher to end, and the logout drain.
@@ -2150,7 +2197,7 @@ async fn stage_circuits(
     simulation: &mut SimulationState,
     caps: &CapsRegistry,
     region_info_jobs: &mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
-    mut shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
     restart: &mut tokio::sync::watch::Receiver<bool>,
@@ -2189,32 +2236,14 @@ async fn stage_circuits(
         // Q819: the two ways this start is asked to end without a failure, a
         // shutdown signal and a restart request, are waited on in one branch
         // and biased, so a signal that stands with a request wins it and the
-        // process ends instead of starting the region again. A bare `select`
-        // picks among ready branches at random, and left to it the two would
-        // be a coin flip — an operator's Ctrl-C answered by the region coming
-        // back up.
-        end = async {
-            tokio::select! {
-                biased;
-                signal = &mut shutdown => Some(
-                    signal.map_err(RunError::Task).and_then(|result| result.map_err(RunError::Io)),
-                ),
-                asked = restart.changed() => {
-                    // The caller of the restart has its answer already:
-                    // `region_restart::request` answered when it sent, the way
-                    // the pin's restart timer is armed and fires later
-                    // (`RestartModule.cs` 222–258). The region runs the same
-                    // stop either way; only the answer the binary acts on
-                    // differs. A closed channel is this start's own sender
-                    // going away with it, which cannot happen while `serve`
-                    // holds the channel, and reads as no request.
-                    restart_requested = asked.is_ok();
-                    None
-                },
+        // process ends instead of starting the region again.
+        end = wait_for_an_end(shutdown, restart) => {
+            let (ended, requested) = end;
+            restart_requested = requested;
+            match ended {
+                Some(outcome) => outcome,
+                None => Ok(()),
             }
-        } => match end {
-            Some(outcome) => outcome,
-            None => Ok(()),
         },
     };
     shutdown.abort();
@@ -2436,4 +2465,90 @@ async fn stage_shutdown(
     } else {
         RegionEnd::ShutDown
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_for_an_end;
+    use tokio::sync::watch;
+
+    /// A shutdown task that has run to completion, so its arm of the nested
+    /// select is ready when the select is entered and the pick below is the
+    /// bias and not an unready arm.
+    async fn finished_shutdown() -> tokio::task::JoinHandle<std::io::Result<()>> {
+        let handle = tokio::spawn(async { Ok::<(), std::io::Error>(()) });
+        finished(&handle).await;
+        handle
+    }
+
+    /// Yield until `handle`'s task has completed, and say so if it has not.
+    ///
+    /// A bounded loop and not a fixed number of yields, because the number a
+    /// current-thread runtime needs is a scheduler detail and not a property of
+    /// this test.
+    async fn finished(handle: &tokio::task::JoinHandle<std::io::Result<()>>) {
+        for _ in 0..1000 {
+            if handle.is_finished() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!(
+            "the shutdown task never ran, so the arm below would not be ready \
+             and the test would not be witnessing the bias"
+        );
+    }
+
+    /// Q819: an operator's Ctrl-C that stands with a restart request ends the
+    /// region and does not start it again.
+    ///
+    /// Both waits are armed before the select is entered, so the two arms are
+    /// ready together and the pick is the thing under test. `biased` makes it
+    /// the signal's every round; without it `tokio::select!` picks among ready
+    /// branches at random and this passes about half the runs. The rounds are
+    /// what turns a coin flip into a witness: over `ROUNDS` of them, the
+    /// restart arm winning once is `1/2^ROUNDS` under the bias and close to
+    /// certain without it.
+    #[tokio::test]
+    async fn a_signal_that_stands_with_a_restart_request_wins_it() {
+        const ROUNDS: usize = 64;
+        for round in 0..ROUNDS {
+            let (sender, mut restart) = watch::channel(false);
+            let mut shutdown = finished_shutdown().await;
+            // The request stands: the watch is already changed when the select
+            // is entered, so `restart.changed()` is ready without a poll.
+            sender.send_modify(|asked| *asked = true);
+
+            let (outcome, requested) = wait_for_an_end(&mut shutdown, &mut restart).await;
+            assert!(
+                outcome.is_some(),
+                "round {round} took the restart arm while a shutdown signal \
+                 stood, so the nested select is no longer biased"
+            );
+            assert!(
+                !requested,
+                "round {round} recorded a restart the biased select should not \
+                 have polled"
+            );
+        }
+
+        // The other direction, so the rounds above are not witnessed by an arm
+        // that never fires: a request with no signal standing is a restart.
+        let (sender, mut restart) = watch::channel(false);
+        let mut shutdown = tokio::spawn(async {
+            std::future::pending::<()>().await;
+            Ok::<(), std::io::Error>(())
+        });
+        sender.send_modify(|asked| *asked = true);
+        let (outcome, requested) = wait_for_an_end(&mut shutdown, &mut restart).await;
+        assert!(
+            outcome.is_none(),
+            "a request with no signal standing ended the region instead of \
+             asking for a restart: {outcome:?}"
+        );
+        assert!(
+            requested,
+            "a request with no signal standing was not recorded as one"
+        );
+    }
 }
