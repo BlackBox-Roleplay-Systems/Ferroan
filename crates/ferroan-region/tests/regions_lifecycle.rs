@@ -1027,9 +1027,23 @@ async fn the_public_member_reaches_the_estate_store_the_recording_writes() {
                 refused += 1;
             }
         }
+        // `admin` holds an `Arc` clone of the context, so dropping the local
+        // drops one reference and leaves the context, and the pool inside it,
+        // alive; and a plain drop of a sqlx pool does not wait for its
+        // connection tasks either. The closer closes every holder, the drops
+        // then release the context itself, and the removal's own result
+        // reddens the test if the folder survives them.
+        let closer = store.closer();
         drop(world);
+        drop(admin);
         drop(context);
-        let _cleaned = std::fs::remove_dir_all(&root);
+        closer.close().await;
+        std::fs::remove_dir_all(&root).unwrap_or_else(|error| {
+            panic!(
+                "{label}: the temp root {} is removed: {error}",
+                root.display()
+            )
+        });
     }
     // The census: every modify case is stored, refused or the one non-persistent
     // skip, and the skip and the refusals are the counts this file claims, so a
