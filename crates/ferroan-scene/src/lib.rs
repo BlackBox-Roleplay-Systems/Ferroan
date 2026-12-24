@@ -123,7 +123,6 @@ pub mod fixed6;
 mod frame;
 pub mod frame_health;
 mod gltf;
-pub mod grid_info;
 pub mod health;
 mod height;
 pub mod http_request;
@@ -258,6 +257,12 @@ pub use estate_store::{
     EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
     load_estate, load_estate_by_id, write_estate,
 };
+// The grid identity, re-exported where it now lives: `GridInfo` and its
+// `OSHHTPHost` parse moved down into `ferroan-config` with Q37a2a, because the
+// grid service's hypergrid linker has to reach it and `ferroan-services` sits
+// below `ferroan-scene`. Every caller here and the frame's recorded replay keep
+// the path they already read (`crate::grid_info::GridInfo`).
+pub use ferroan_config::grid_info;
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
     EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,

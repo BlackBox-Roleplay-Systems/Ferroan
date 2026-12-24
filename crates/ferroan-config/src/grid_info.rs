@@ -67,7 +67,7 @@
 //! belongs to the rows that read them (the economy URL is Q709's
 //! `RegionConfig.grid_economy_url`) and is not ported here.
 
-use ferroan_config::Config;
+use crate::Config;
 
 /// The four grid answers `osGetGridName`, `osGetGridNick`,
 /// `osGetGridHomeURI` and `osGetGridGatekeeperURI` read (`GridInfo.cs`

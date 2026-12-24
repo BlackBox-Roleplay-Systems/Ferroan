@@ -561,6 +561,7 @@ version = "0.1.0"
 dependencies = [
  "ferroan-diag",
  "ferroan-testkit",
+ "sha2",
 ]
 
 [[package]]
