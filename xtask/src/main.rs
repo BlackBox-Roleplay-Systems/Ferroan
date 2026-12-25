@@ -461,8 +461,11 @@
 //!
 //! `ci scope` classifies a pull request as documentation-only. `ci gate` is
 //! the required live check: every parallel live job succeeded, or, on a
-//! documentation-only pull request, every one was skipped. `ci ensure-sqlite`
-//! installs the `sqlite3` command with `apt-get` only when it is missing.
+//! documentation-only pull request, every one was skipped. `ci checks-gate`
+//! is the required Linux check (Q831): the workspace check and the
+//! container-image build both succeeded, or the images job was skipped
+//! because the change is documentation-only. `ci ensure-sqlite` installs the
+//! `sqlite3` command with `apt-get` only when it is missing.
 //! `ci ensure-db-clients` does the same for the `mysql` and `psql` commands.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -837,6 +840,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask console-forms
        cargo xtask ci scope
        cargo xtask ci gate
+       cargo xtask ci checks-gate
        cargo xtask ci ensure-sqlite
        cargo xtask ci ensure-db-clients";
     format!("{HEAD}{}{TAIL}", ferroan_bot::register::live_run_help())
@@ -1576,6 +1580,7 @@ fn main() -> ExitCode {
         ["console-forms"] => console_forms::run(),
         ["ci", "scope"] => ci::scope(),
         ["ci", "gate"] => ci::gate(),
+        ["ci", "checks-gate"] => ci::checks_gate(),
         ["ci", "ensure-sqlite"] => ci::ensure_sqlite(),
         ["ci", "ensure-db-clients"] => ci::ensure_db_clients(),
         _ => {
