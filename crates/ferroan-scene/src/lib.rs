@@ -199,6 +199,7 @@ pub mod terrain_terragen;
 mod vehicle;
 mod viewer_cache;
 mod viewer_environment;
+pub mod viewer_time;
 pub use stored_scene::{
     MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, MediaFacts, PhysicsScaleLimits, PrimScaleLimits,
 };

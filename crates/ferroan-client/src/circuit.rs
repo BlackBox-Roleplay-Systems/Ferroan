@@ -2215,6 +2215,27 @@ impl State {
                 // it: `OutPacket` on the `Task` category (13127), 160 marked
                 // `Trusted Unencoded` (3646).
                 AvatarPacket::SetFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
+                // `SendViewerTime` (Q569e) sets both header fields by hand over
+                // a packet class the template marks `Trusted Unencoded`
+                // (`message_template.msg` 3404): `Header.Reliable = false`
+                // (`LLClientView.cs` 3362) and `Header.Zerocoded = true`
+                // (3363), then `OutPacket(viewertime,
+                // ThrottleOutPacketType.Task)` (3364). So this arm overrides
+                // both of `encode_payload`'s two rules — the template's
+                // `Unencoded` would answer plain coding and its `Trusted` a
+                // reliable packet — and the override is the pin's own and not a
+                // guess: the flag byte carries `MSG_RELIABLE` and the zero-code
+                // bit and nothing else decides either. An unreliable packet
+                // takes no retry slot, so `send_payload` skips both the
+                // reliable-room check and the unacked insert, and the task
+                // bucket drips it as the pin's `Task` category does. The packet
+                // carries no AgentData, so there is no session to stamp.
+                AvatarPacket::ViewerTime(packet) => {
+                    let mut payload = encode_payload(packet.as_ref())?;
+                    payload.coding = Coding::Zero;
+                    payload.reliable = false;
+                    payload
+                }
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,

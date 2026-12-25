@@ -743,6 +743,15 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // subscribes to: the rate gate, the prune, the generation and the packet
     // every open viewer gets.
     scene.send_wind();
+    // Q569e: the frame's second `OnFrame` subscriber, `EnvironmentModule.
+    // UpdateEnvTime` (`EnvironmentModule.cs` 931-939, attached at 208), which
+    // the 2.5 s gate lets through and which walks the viewers when it does.
+    // Its own gate is the whole cost on the frames it refuses — the empty-region
+    // return comes first, so a region with no viewer takes no guard and parses no
+    // cell at all. The wind packet and this one are independent: neither reads
+    // what the other wrote, and the pin's two subscribers are registered by two
+    // modules whose relative order no viewer can observe.
+    scene.update_env_time();
     scene.note_occupancy();
     // Q219b: one frame's share of an OAR object load the region admitted. The
     // pin has no counterpart here — `DearchiveRegion` runs its clear and its
