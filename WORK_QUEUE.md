@@ -472,8 +472,9 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q153 | P3.15: Jolt live selection before the stand-in is removed (split 20 Dec 2026: the second half — the harness's Jolt switch and the two meshing keys, the `AllowUnrecordedNative` overlay and the overlaid file's hash check, the production wiring and the two-session compare — moves to Q153a to Q153d) | READY after Q145 and Q118 and Q152 |
 | Q153a | P3.15a: the live harness's Jolt switch and the two meshing keys | BLOCKED (the build half must land first, from `feat/q153-r3`); then READY after Q145, Q118 and Q152 |
 | Q153b | P3.15b: the `AllowUnrecordedNative` overlay and the overlaid file's hash check | BLOCKED (the build half must land first, from `feat/q153-r3`); then READY after Q145, Q118 and Q152 |
-| Q153c | P3.15c: the Ferroan production wiring — character, collision plane, feet and writer exclusivity | READY after Q145, Q118 and Q152 |
+| Q153c | P3.15c: the Ferroan production wiring — character and writer exclusivity (re-scoped 23 Dec 2026: the collision plane and the feet both read the character's contact reports Q814 produces, which are not on main, so they move to Q153e and the plane stays the `UNIT_W` constant as a recorded open divergence) | READY after Q145, Q118 and Q152 |
 | Q153d | P3.15d: the two-session compare (the 5.7-against-5.6 version question is the manager's) | READY after Q153a and Q153c |
+| Q153e | P3.15e: the collision plane and the feet for a character-driven avatar — reads Q814's character contact reports onto the terse update and retires `terse_of`'s `UNIT_W` constant (Q153c's open divergence, written 23 Dec 2026). P3.15d's compare names the plane and the feet as two of its three comparanda, so whether Q153d's gate gains Q153e is the manager's call and is not taken here | BLOCKED (waits on Q814, the character's contact reports, which are not on main); then READY after Q153c and P3.14c2 |
 | Q196 | P3.76: Remove the walking stand-in | READY after Q153 |
 | Q154 | P3.16: Arrival landing ray | DONE (#533) |
 | Q155 | P3.16b: Rez ray | DONE (#582) |
