@@ -37,7 +37,7 @@
 //! The store needs no bound of its own: an entry exists only when a save
 //! carried it, at most one per held script (`script.region-held`, 64), each
 //! payload at most `STATE_BYTES` (8 MiB, `script.state-bytes`), and the
-//! restart's walk prunes the entries whose items it no longer starts, so the
+//! restart's walk prunes the entries for items the region no longer holds, so
 //! count cannot grow past the sessions the thread holds.
 
 use std::collections::{HashMap, HashSet};
@@ -84,10 +84,12 @@ impl ScriptStore {
     }
 
     /// Drop every entry whose item is not in `keep`, and answer how many went.
-    /// The walk calls this with the item ids the start begins — fresh or
-    /// restored — so an item the region no longer holds, holds stopped or
-    /// failed to fetch does not keep its payload past the restart that passed
-    /// over it.
+    /// The walk calls this with the item id of every LSL item the stored groups
+    /// hold, whether the start begins it fresh or restores it or answers it
+    /// `Stopped`, `FetchFailed` or `MissingAsset`, so the only entry that goes
+    /// is one for an item the region no longer holds; a stopped item's, a
+    /// failed fetch's and a missing asset's payload stands for the restart that
+    /// can read it.
     pub fn prune(&self, keep: &HashSet<Uuid>) -> usize {
         let mut guard = match self.saved.lock() {
             Ok(guard) => guard,
