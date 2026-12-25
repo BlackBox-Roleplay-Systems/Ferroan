@@ -401,39 +401,106 @@ mod tests {
         );
     }
 
-    /// `GetLocation` 60-63 with an identity rotation is the direction and the
-    /// distance and nothing else, which is what `SendTelehubInfo` 2426 sends.
+    /// `GetLocation` 58-69 with the identity rotation is the direction and the
+    /// distance and nothing else, which is what `SendTelehubInfo` 2426 sends: 63
+    /// and 64 make the offset the direction scaled by the distance, 66's
+    /// `offset *= rot` is the identity, and 68 adds the position. Every row is
+    /// the fixture's own — all six `get-*` rows the recording took with an
+    /// identity rotation, each with the position the pin answered — so no
+    /// direction is computed here and no row is skipped. The five `get-*` rows
+    /// left out carry a rotation, which 66 applies and this row is not about.
+    // The lint fires on `3.141_592_7`, which is the recording's own
+    // seven-decimal `atan2` answer for `get-minus-x` and `set-minus-x` and not
+    // `f32::consts::PI`: the constant is 3.14159274101… and the row's whole
+    // claim is the recorded decimal expanded, so the lint's suggestion would
+    // substitute a number the pin never produced. The allow is this function's
+    // own and the reason is this paragraph, the shape
+    // `scene_sun_moon_day.rs`'s light direction takes.
+    #[allow(clippy::approx_constant)]
     #[test]
     fn an_identity_rotation_sends_the_direction_and_the_distance_alone() {
+        // One recorded `get-*` row: the fixture's name, the position it started
+        // from, the stored yaw, pitch and distance, and the position the pin
+        // answered.
+        struct Row {
+            name: &'static str,
+            pos: [f32; 3],
+            yaw: f32,
+            pitch: f32,
+            distance: f32,
+            answer: [f32; 3],
+        }
+
         let identity = [0.0, 0.0, 0.0, 1.0];
-        for &(yaw, pitch, distance) in &[
-            (0.0_f32, 0.0_f32, 2.0_f32),
-            (1.250_865_6, 0.098_000_18, 2.0),
-            (-3.051_577, -0.279_466_78, 2.449_489_8),
-            (0.0, -1.570_796_4, 5.0),
-            (3.141_592_7, 0.0, 1.0),
-        ] {
+        let rows = [
+            Row {
+                name: "get-plus-x",
+                pos: [64.0, 96.0, 30.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 10.0,
+                answer: [74.0, 96.0, 30.0],
+            },
+            Row {
+                name: "get-plus-y",
+                pos: [64.0, 96.0, 30.0],
+                yaw: 1.570_796_4,
+                pitch: 0.0,
+                distance: 10.0,
+                answer: [64.0, 106.0, 30.0],
+            },
+            Row {
+                name: "get-minus-x",
+                pos: [64.0, 96.0, 30.0],
+                yaw: 3.141_592_7,
+                pitch: 0.0,
+                distance: 10.0,
+                answer: [54.0, 96.0, 30.0],
+            },
+            Row {
+                name: "get-up",
+                pos: [64.0, 96.0, 30.0],
+                yaw: 0.0,
+                pitch: -1.570_796_4,
+                distance: 10.0,
+                answer: [64.0, 96.0, 40.0],
+            },
+            Row {
+                name: "get-down",
+                pos: [64.0, 96.0, 30.0],
+                yaw: 0.0,
+                pitch: 0.785_398_2,
+                distance: 10.0,
+                answer: [71.071_07, 96.0, 22.928_932],
+            },
+            Row {
+                name: "get-negative-distance",
+                pos: [64.0, 96.0, 30.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: -10.0,
+                answer: [54.0, 96.0, 30.0],
+            },
+        ];
+        for row in &rows {
             let spawn = SpawnPoint {
-                yaw,
-                pitch,
-                distance,
+                yaw: row.yaw,
+                pitch: row.pitch,
+                distance: row.distance,
             };
-            let got = get_location(&spawn, [0.0, 0.0, 0.0], identity);
-            // A yaw of 0 and a pitch of 0 point along +X; a pitch of -π/2 points
-            // along +Z, since 55 stores the elevation negated.
-            let expected = if distance == 0.0 {
-                [0.0, 0.0, 0.0]
-            } else if yaw == 0.0 && pitch == 0.0 {
-                [distance, 0.0, 0.0]
-            } else if yaw == 0.0 && (pitch + 1.570_796_4).abs() < 1e-6 {
-                [0.0, 0.0, distance]
-            } else {
-                continue;
-            };
+            let got = get_location(&spawn, row.pos, identity);
+            // The recording's decimals carry seven significant digits, so the
+            // comparison is loose by 1e-4 — four orders below the ten-metre
+            // distance these rows carry and one above that rounding.
             for axis in 0..3 {
                 assert!(
-                    (got[axis] - expected[axis]).abs() < 1e-5,
-                    "yaw {yaw} pitch {pitch} gave {got:?}, expected {expected:?}"
+                    (got[axis] - row.answer[axis]).abs() < 1e-4,
+                    "{}: yaw {} pitch {} distance {} gave {got:?}, the recording answers {:?}",
+                    row.name,
+                    row.yaw,
+                    row.pitch,
+                    row.distance,
+                    row.answer
                 );
             }
         }
