@@ -309,3 +309,73 @@ pub(super) fn restore_at_restart(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frame admits both halves of a restore before it copies either, so an
+    /// over-cap payload is refused by the frame itself and never reaches the
+    /// item lookup. The item is one the frame does not hold, and that is what
+    /// decides between the two answers: with the admission in place the reply
+    /// is the cap's own refusal, and without it the payload is copied and
+    /// queued, the lookup answers `Stopped`, and this reddens. Both halves are
+    /// witnessed because they carry different caps — `script.chunk-bytes` for
+    /// the source and `script.state-bytes` for the state — and the state half
+    /// is the one the save already bounds before the entry lands
+    /// (`executor.rs` 4018, 4067-4087), so no production payload reaches it and
+    /// nothing else in the tree can witness it.
+    #[test]
+    fn an_over_cap_restore_is_refused_by_the_frame_before_the_item_lookup() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let layout = || EngineLayout::from_region("InWorldz.Phlox", true, true);
+        let item = |id: u128| RegionScriptItem {
+            item_id: Uuid::from_u128(id),
+            part_id: Uuid::from_u128(id + 1),
+            asset_id: Uuid::from_u128(id + 2),
+        };
+
+        let long_source = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
+        let refused = frame
+            .restore_region_script(
+                item(80201),
+                &long_source,
+                b"",
+                true,
+                Box::new(|_| {}),
+                layout(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            refused,
+            RegionScriptOutcome::Refused(format!(
+                "script chunk is longer than {} bytes",
+                ferroan_scripting::CHUNK_BYTES
+            )),
+            "the frame refuses the over-cap source itself"
+        );
+
+        let long_state = vec![0u8; ferroan_scripting::STATE_BYTES as usize + 1];
+        let refused = frame
+            .restore_region_script(
+                item(80204),
+                b"default {}",
+                &long_state,
+                true,
+                Box::new(|_| {}),
+                layout(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            refused,
+            RegionScriptOutcome::Refused(
+                "saved script state or asset is past its byte cap".to_owned()
+            ),
+            "the frame refuses the over-cap state itself"
+        );
+    }
+}
