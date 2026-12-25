@@ -682,6 +682,17 @@ pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
 /// or asset services (a Copy or a Contents buy); an Original buy never queues.
 pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
+/// Set-home requests the frame's queue holds (`region.set-home-jobs`, Q658b).
+/// One request is one admitted `SetStartLocationRequest` (packet 324) whose
+/// parcel and telehub the frame has frozen and whose remaining service calls
+/// the region's worker still owes. The pin runs `ClientOnSetHome`
+/// (`LandManagementModule.cs` 2646-2696) on the viewer's own thread and caps
+/// nothing; Ferroan's frame thread does no I/O (D6), so the hand-off is bounded
+/// and a request past the bound is refused and reported. A refusal is the one
+/// path in that handler the pin has no counterpart for, and it answers the
+/// string the pin answers when a request cannot be honoured (2691) rather than
+/// leaving the viewer with nothing, as the buy pass's refused send does.
+pub const REGION_SET_HOME_JOBS: &str = "region.set-home-jobs";
 /// Notecard assets the frame's queue holds (`region.notecard-assets`, Q537).
 /// One job is one admitted `osMakeNotecard` whose asset is on its way to the
 /// asset service's `Store`. The pin stores synchronously inside the deferred
@@ -1085,6 +1096,15 @@ pub const GRID_RANGE_AREA: &str = "grid.range-area";
 /// recorded 25-row over-cap case, so a grid service that answers more than the
 /// cap does not make the region do unbounded work per viewer search.
 pub const GRID_NAME_SEARCH_ROWS: &str = "grid.name-search-rows";
+
+/// Aliases one `GatekeeperURIAlias` value may name (Q37a2a;
+/// `crates/ferroan-config/src/grid_info.rs`, behind `GridInfo::is_local_grid`).
+/// The pin splits the value on `,` and keeps every valid host with no cap
+/// (`GridInfo.cs` 411-423 at Pin10), so a long value builds one `OSHHTPHost`
+/// per comma. Ferroan keeps the first 64 and drops the rest, reporting the
+/// drop; the ini file's own byte bound (`config.ini-bytes`) is what caps the
+/// text being split, so the count is the only bound this list needs.
+pub const GRID_GATEKEEPER_ALIASES: &str = "grid.gatekeeper-aliases";
 
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
@@ -2112,6 +2132,36 @@ pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
 /// what the build writes and only what the harness reads back to report a
 /// failure; 1 MiB is several times the 146-object compile's own output.
 pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
+
+/// Bytes one outbound hypergrid reply may hold — the `link_region` answer a
+/// remote grid's gatekeeper returns (`GatekeeperServiceConnector.cs` 73–159 at
+/// Pin10) or its `get_region` answer (218–347). The pin parses both at any size
+/// within its client's `MaxResponseContentBufferSize` of 250 MiB (`WebUtil.cs`
+/// 298); Ferroan bounds each reply's body read at 64 KiB and reports the refusal
+/// under this id, so a remote grid cannot make this server buffer an unbounded
+/// reply. A refusal answers the contact failure the pin's own buffer overflow
+/// answers, the throw `XmlRpcRequest.Send` makes landing in the connector's
+/// catch at 101–106 and 243–248. The largest reply `fixtures/hg-baseline/
+/// baselines.json` records is 807 bytes, so every captured case is far under the
+/// bound. [D249](../../../docs/DECISIONS.md).
+pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
+
+/// Seconds one outbound hypergrid DNS lookup may take — the `ResolveDNS` a
+/// host-bearing `RegionURI` runs before `GridService` asks the hypergrid linker
+/// whether that host is this grid's (`GridService.cs` 543, 601 and 642;
+/// `RegionURI.cs` 476–489). The pin gives `Dns.GetHostEntry` no deadline of its
+/// own (`Util.cs` 1794), so a resolver that never answers holds the
+/// grid-service request open for as long as the operating system's resolver
+/// takes; Ferroan bounds the lookup at the same ten seconds the gatekeeper call
+/// is bounded at and reports the refusal under this id, so a host a remote grid
+/// names cannot hold a request open longer than a link that one starts. The
+/// readout's observed value is the elapsed milliseconds. A refusal answers what
+/// a failed resolution answers: `ResolveDNS` returns false and all three
+/// callers answer null or the empty list, which is the pin's own answer when
+/// `GetHostFromDNS` catches the socket exception at 1796–1799. The figure is the
+/// pin's own 10 s and not a Ferroan choice, but unlike that deadline it bounds
+/// work the pin leaves unbounded, so it carries an id here.
+pub const HYPERGRID_DNS_SECONDS: &str = "hypergrid.dns-seconds";
 
 /// Characters a money-store id may hold, one `varchar(36)` cell
 /// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
