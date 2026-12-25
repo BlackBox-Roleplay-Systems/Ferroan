@@ -535,6 +535,7 @@ mod raw32;
 mod region_report;
 mod region_split;
 mod regionstore;
+mod remote_admin;
 mod schema;
 mod sculpt_j2k;
 mod session_zone;
@@ -1189,12 +1190,7 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/remote-admin"),
             "generate",
         ),
-        ["remote-admin", "verify"] => fixture_oracle::run(
-            "remote-admin",
-            "RemoteAdminOracle.csproj",
-            &repo_root().join("fixtures/remote-admin"),
-            "verify",
-        ),
+        ["remote-admin", "verify"] => remote_admin::verify(),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
