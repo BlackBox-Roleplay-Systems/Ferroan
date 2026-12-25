@@ -166,7 +166,7 @@ impl AppearanceAttachments {
     /// the pin's own reader goes through and the ordering divergence
     /// [`AppearanceAttachments`] documents is the only one a replay can meet.
     ///
-    /// The pin clears the raw point before the appends (399,
+    /// The pin clears the raw point before the appends (406,
     /// `SetAttachment(point, UUID.Zero, UUID.Zero)`). That removal answers
     /// false and lifts nothing on the empty model a presence is built with,
     /// which is the only model this reaches, so the appends are replayed alone

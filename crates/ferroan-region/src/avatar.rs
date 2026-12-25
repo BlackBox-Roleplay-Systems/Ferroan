@@ -141,7 +141,7 @@ fn stored_from_map(data: &FieldMap) -> Result<StoredAppearance, AvatarError> {
 /// guards skip them, and a value the pin's dictionary could not hold (a list
 /// or a map) reads as no ids.
 ///
-/// The pin clears the raw point before the appends (399,
+/// The pin clears the raw point before the appends (406,
 /// `SetAttachment(point, UUID.Zero, UUID.Zero)`). That removal lifts nothing
 /// off the appearance the service is building, so the rows carry the appends
 /// alone and the frame's replay writes them through the model's one write
@@ -171,7 +171,7 @@ fn parse_attachments(data: &FieldMap) -> Vec<StoredAttachment> {
     rows
 }
 
-/// `Int32.TryParse` (398) over the key suffix. The C# trims whitespace and
+/// `Int32.TryParse` (402) over the key suffix. The C# trims whitespace and
 /// takes a sign; this trims the same ASCII whitespace the avatar service's own
 /// read of these keys trims (`ferroan-services`, `numeric_text`) and parses a
 /// sign, so a key the pin reads and a key this reads are the same keys.
@@ -183,7 +183,7 @@ fn stored_point(key: &str) -> Option<i32> {
         .ok()
 }
 
-/// OpenMetaverse's `UUID.TryParse` (407): leading ASCII spaces are accepted
+/// OpenMetaverse's `UUID.TryParse` (410): leading ASCII spaces are accepted
 /// and the first uuid is read, 36 characters when the ninth is the hyphen and
 /// 32 when it is not, so text past those takes no part in the parse. The
 /// avatar service's own read of these keys parses them the same way, and a
@@ -303,8 +303,8 @@ mod tests {
     #[test]
     fn a_stored_attachment_key_or_id_that_does_not_parse_is_skipped() {
         // The pin's guards: a suffix that is not a number skips the whole key
-        // (398), a key of the prefix alone is outside the read (397), and an id
-        // that is not a uuid skips that id and keeps the rest (407).
+        // (402), a key of the prefix alone is outside the read (398), and an id
+        // that is not a uuid skips that id and keeps the rest (410).
         let xml = concat!(
             "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
             "<_ap_>11111111-1111-1111-1111-111111111111</_ap_>",
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn a_stored_attachment_id_reads_the_first_uuid_and_ignores_trailing_text() {
         // OpenMetaverse reads the first uuid of the text and takes no part in
-        // what follows it, which is what `UUID.TryParse` (407) answers.
+        // what follows it, which is what `UUID.TryParse` (410) answers.
         assert_eq!(
             stored_id("  11111111-1111-1111-1111-111111111111tail"),
             Some(stored_item("11111111-1111-1111-1111-111111111111"))

@@ -1981,7 +1981,7 @@ fn the_attach_outcomes_match_the_attach_oracle() {
 // --- the stored rows an arrival drains (Q571e) -------------------------------
 
 /// An item id a stored `_ap_` row carries. The service's own record also holds
-/// an asset id and writes `UUID.Zero` for it (`AttachmentsModule.cs` 408),
+/// an asset id and writes `UUID.Zero` for it (`IAvatarService.cs` 411),
 /// which is why [`crate::attachments::StoredAttachment`] repeats no such field
 /// and why every record below reads back with a nil asset.
 fn stored_row_item(tail: u128) -> Uuid {

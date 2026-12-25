@@ -100,21 +100,21 @@ use uuid::Uuid;
 /// (`ferroan_region::avatar::stored_from_map`) and posts them to the frame
 /// between the viewer's attach and the arrival that builds the presence, which
 /// replays them into the model (Q571e). The pin's reader clears the raw point
-/// before the appends (399); that removal finds nothing on the appearance a
+/// before the appends (406); that removal finds nothing on the appearance a
 /// presence is built with, so a row carries the appends alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredAttachment {
     /// The point the row's key names, as `Int32.TryParse` reads the key
-    /// suffix (398): the raw value, which the replay masks with the append bit
-    /// the way the pin's `SetAttachment(point | 0x80, ...)` (408) does. A key
+    /// suffix (402): the raw value, which the replay masks with the append bit
+    /// the way the pin's `SetAttachment(point | 0x80, ...)` (411) does. A key
     /// whose suffix does not parse contributes no row, as the pin's failed
     /// `TryParse` skips the whole key.
     pub point: i32,
     /// The worn item. An id that does not parse contributes no row, as the
-    /// pin's inner `UUID.TryParse` (407) skips it and keeps the rest.
+    /// pin's inner `UUID.TryParse` (410) skips it and keeps the rest.
     ///
     /// The pin's record also carries an asset id, and the service writes
-    /// `UUID.Zero` for it (408): the asset is not stored beside the item, so a
+    /// `UUID.Zero` for it (411): the asset is not stored beside the item, so a
     /// row read back has none, and `frame/scene_detach.rs`'s `set_attachment`
     /// carries an existing nil-asset record on rather than refusing it. This
     /// type does not repeat a field that is the same nil value on every row.
