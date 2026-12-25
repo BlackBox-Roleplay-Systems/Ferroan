@@ -25,8 +25,11 @@ static class MapCases
     // only three a JPEG's base64 can hold. `Unpadded` is three, so the padding
     // is absent and the other two escapes still appear. `Sweep` is every byte
     // value from 0 to 255, which reaches all four base64 alphabet groups and
-    // every escape the encoder can produce, and it is the case a Rust test
-    // compares a real 256x256 JPEG's DATA term against.
+    // every escape the encoder can produce over a 256-byte payload. It is not
+    // the committed tile the Rust side compares a real 256x256 JPEG against;
+    // that is `fixtures/map-upload/tiles/ferroan-prim-256.jpg`, posted by
+    // `the_worker_posts_the_tile_the_fixture_commits`, while this case is
+    // replayed over its own payload by `every_recorded_case_matches_the_pinned_connector`.
     static readonly byte[] Padded = [0xFB, 0xFF, 0xBF, 0x00];
     static readonly byte[] Unpadded = [0xFB, 0xFF, 0xBF];
     static readonly byte[] Sweep = Enumerable.Range(0, 256).Select(value => (byte)value).ToArray();
