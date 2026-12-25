@@ -1391,11 +1391,13 @@ impl Physics {
     /// reads the state.
     ///
     /// No frame path calls it yet. Ferroan's region frame has no per-frame
-    /// character pass — every caller of this and of `scene_character_states` is
-    /// inside `mod tests` in `crates/ferroan-physics/src/native.rs` — and a
-    /// running region clamps nothing because it puts no avatar on a Jolt
-    /// character, so avatars stay on the walking stand-in (P3.76). P3.15c
-    /// (Q153c) is the row that wires the character to the production frame.
+    /// character pass — every caller of this is inside `mod tests` in
+    /// `crates/ferroan-physics/src/native.rs`, as is every caller of
+    /// `scene_character_states` save Q468's push replay, which reads one from
+    /// another crate's test to measure a delivered push — and a running region
+    /// clamps nothing because it puts no avatar on a Jolt character, so avatars
+    /// stay on the walking stand-in (P3.76). P3.15c (Q153c) is the row that
+    /// wires the character to the production frame.
     pub fn scene_character_drain(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
         self.with_scene(|scene| scene.drain_characters())
     }
@@ -1421,19 +1423,43 @@ impl Physics {
     /// `AddCharacterImpulse` (3968-3987): a push as a velocity change, spent
     /// against the avatar's push allowance and folded into its next step by
     /// `ApplyPushes` (4031). `JoltCharacter.AddForce` (`JoltCharacter.cs`
-    /// 466-472) is the pin's caller, dividing the force by the avatar's mass
-    /// first. A non-finite change is counted and refused; a zero-length one and
+    /// 477-482) is the pin's caller, dividing the force by the avatar's mass
+    /// first; [`Self::add_scene_character_force`] is that division on this
+    /// side. A non-finite change is counted and refused; a zero-length one and
     /// no allowance left are no-ops, as they are there.
-    ///
-    /// Ferroan has no caller yet, for the same reason as
-    /// `set_scene_character_carry`: P3.15c (Q153c) wires the character to the
-    /// production frame.
     pub fn add_scene_character_impulse(
         &self,
         handle: u32,
         velocity_change: [f32; 3],
     ) -> Result<(), NativeError> {
         self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
+    }
+
+    /// `AddForce` (`JoltCharacter.cs` 477-482): a push as a force —
+    /// `llPushObject` on this avatar, or an attachment's `llApplyImpulse` on
+    /// its wearer (`ScenePresence.PushForce`, `ScenePresence.cs`
+    /// 6298-6301) — divided by the avatar's mass before it reaches
+    /// [`Self::add_scene_character_impulse`], as the pin does. The
+    /// `pushforce` parameter is ignored in the pin's body and here; Second
+    /// Life ignores the angular part on an avatar and its attachments, so the
+    /// pin's inert `AddAngularForce` (483) has no counterpart. A non-finite
+    /// force is counted and refused, as the pin's `NonFiniteGuard` (479)
+    /// counts it; a zero or negative mass, which the descriptor may carry, is
+    /// a no-op as the pin's `_mass > 0f` (480) leaves it; an unknown handle is
+    /// a no-op as its `_character.IsValid` arm is.
+    ///
+    /// Q468 (P4.G8.5) is the caller: the frame's `llPushObject` handler
+    /// (`crates/ferroan-scene/src/frame/scene_push.rs`) reaches an avatar's
+    /// handle through `Avatar::character`. No production avatar carries one
+    /// yet — P3.15c (Q153c) is the row that wires the character to the
+    /// production frame — so the handler finds `None` on a running region and
+    /// refuses, as the pin's `PhysicsActor == null` branch does.
+    pub fn add_scene_character_force(
+        &self,
+        handle: u32,
+        force: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.add_character_force(handle, force))
     }
 
     /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the

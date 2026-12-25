@@ -34974,7 +34974,7 @@ mod tests {
         /// beat, in ScenePresence's request units. `None` keeps the channel's
         /// own intent for the whole run.
         /// Q149 (P3.14c): the push the scenario's Input applies, as
-        /// `JoltCharacter.AddForce` receives it (`JoltCharacter.cs` 466-472) —
+        /// `JoltCharacter.AddForce` receives it (`JoltCharacter.cs` 477-482) —
         /// the driver divides it by the descriptor's own mass, which is what
         /// the backend does (`AddCharacterImpulse`, 3968-3987). `from` is the
         /// scenario's `ReleaseAt` in seconds and `until` the last second it
@@ -35003,7 +35003,7 @@ mod tests {
     }
 
     /// What one push channel hands `JoltCharacter.AddForce`
-    /// (`JoltCharacter.cs` 466-472), which divides it by the avatar's mass and
+    /// (`JoltCharacter.cs` 477-482), which divides it by the avatar's mass and
     /// gives the backend `AddCharacterImpulse`
     /// (`JoltPhysicsBackend.cs` 3968-3987).
     #[derive(Clone, Copy)]
@@ -35011,7 +35011,7 @@ mod tests {
         /// The speed the harness multiplies its actor's mass by before it asks
         /// (`PushAvatarSpeed * r.Actor.Mass`, `Harness.cs` 786 and 1275), so the
         /// driver hands the backend that product and `JoltCharacter.AddForce`
-        /// (470) divides by the actor's own mass. The two steps are not the
+        /// (481) divides by the actor's own mass. The two steps are not the
         /// same float as the speed: at this descriptor's 1.9549219608306885 kg
         /// `6.0 * mass / mass` is 6.000000476837158, one bit above 6.0, and the
         /// launch step's asked velocity carries that bit.
@@ -35357,7 +35357,7 @@ mod tests {
                 // The harness's Input asks on `r.Now = k * r.Dt` before each
                 // heartbeat (Harness.cs 1908-1916), and `AddForce` reaches the
                 // actor as an impulse the backend divides by the avatar's mass
-                // (`JoltCharacter.cs` 466-472, `JoltPhysicsBackend.cs`
+                // (`JoltCharacter.cs` 477-482, `JoltPhysicsBackend.cs`
                 // 3968-3987). The descriptor carries that mass.
                 let now = (beat as f64) * (1.0 / HEARTBEAT_HZ);
                 let asking = now >= push.from && push.until.is_none_or(|until| now < until);

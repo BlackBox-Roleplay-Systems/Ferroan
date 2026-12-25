@@ -2974,8 +2974,9 @@ impl RegionScene {
     }
 
     /// `AddCharacterImpulse` (3968-3987): a push — `llPushObject` on this
-    /// avatar, or an attachment's `llApplyImpulse` on its wearer
-    /// (`JoltCharacter.cs` 466-472) — as a velocity change. Direction and size
+    /// avatar, or an attachment's `llApplyImpulse` on its wearer, reaching
+    /// here through [`Self::add_character_force`] (`JoltCharacter.cs`
+    /// 477-482) — as a velocity change. Direction and size
     /// are taken separately so a push whose length is beyond a float cannot
     /// overflow: the whole allowance is then spent. A non-finite change is
     /// refused and counted; a zero-length one is a no-op; so is no allowance
@@ -3034,6 +3035,56 @@ impl RegionScene {
             ];
         }
         Ok(())
+    }
+
+    /// `AddForce` (`JoltCharacter.cs` 477-482, Pin10): a push as a force —
+    /// `llPushObject` on this avatar, or an attachment's `llApplyImpulse` on
+    /// its wearer (`ScenePresence.PushForce`, `ScenePresence.cs` 6298-6301) —
+    /// divided by the avatar's mass before it reaches
+    /// [`Self::add_character_impulse`], as the pin's
+    /// `_backend.AddCharacterImpulse(_character, ToS(force / _mass))` does at
+    /// 481. The pin's `_character.IsValid` arm (480) is the entry lookup: an
+    /// unknown handle is a no-op here, as it is there. The `pushforce`
+    /// parameter is ignored in the pin's body and so is it here, and Second
+    /// Life ignores the angular part on an avatar and its attachments (the
+    /// pin's doc at 472-476), so the inert `AddAngularForce` (483) has no
+    /// counterpart. A non-finite force is counted and refused before the
+    /// lookup, as the pin's `NonFiniteGuard` (479) precedes its `IsValid`
+    /// arm; `_mass > 0f` is read in the positive form, so a zero or negative
+    /// mass — which the descriptor may carry — is a no-op, and so is a NaN
+    /// mass, exactly as `if (_character.IsValid && _mass > 0f)` leaves them.
+    /// A finite force over a tiny mass can divide to an infinity: that is not
+    /// counted here, and reaches [`Self::add_character_impulse`]'s own guard,
+    /// which counts it where the pin's backend guard would.
+    ///
+    /// Q468 (P4.G8.5) is the caller: the frame's `llPushObject` handler
+    /// (`crates/ferroan-scene/src/frame/scene_push.rs`) reaches an avatar's
+    /// handle through `Avatar::character`, which P3.15c (Q153c) is the row
+    /// that wires to the production frame.
+    pub(crate) fn add_character_force(
+        &mut self,
+        handle: u32,
+        force: [f32; 3],
+    ) -> Result<(), NativeError> {
+        if !force.iter().all(|v| v.is_finite()) {
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            return Err(NativeError::Bounds);
+        }
+        let mass = self
+            .characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map_or(0.0, |entry| entry.mass);
+        // The pin's guard reads the stored mass in the positive form at 480,
+        // so this no-ops on a zero, a negative and a NaN alike; an unknown
+        // handle answers the same 0.0 and takes the same no-op, as the
+        // `IsValid` arm does.
+        if mass > 0.0 {
+            let divided = [force[0] / mass, force[1] / mass, force[2] / mass];
+            self.add_character_impulse(handle, divided)
+        } else {
+            Ok(())
+        }
     }
 
     /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the
