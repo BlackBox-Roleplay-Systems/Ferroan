@@ -125,7 +125,7 @@ from the sizes 355-356 read — and that constructor overwrites `OwnerID`,
 wiring the cases exist to vary. The oracle builds each parcel with the first
 and installs the bitmap through `SetLandBitmap` (1342-1346), the setter the
 pin's own land module uses at `LandManagementModule.cs` 316-318.
-[docs/found/Q728.md](../../docs/found/Q728.md) carries both findings, and
+[docs/found/Q728.md](../../docs/found/Q728.md) carries both bitmap findings, and
 with them the second's consequence: the bitmap-bounds `break`s at 1502-1503
 and 1507-1508 are carried and fired by no recorded row, because every parcel
 here has the region's own grid.
