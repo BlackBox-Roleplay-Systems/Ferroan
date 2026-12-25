@@ -1627,7 +1627,7 @@ mod tests {
         drop(frame1);
         drop(chat1);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while store.len() == 0 {
+        while store.is_empty() {
             assert!(
                 std::time::Instant::now() < until,
                 "the stop's save wrote no entry into the store"
