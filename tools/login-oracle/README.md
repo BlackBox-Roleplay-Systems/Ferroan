@@ -248,8 +248,8 @@ the check at 1846–1847 refuses. The rows are the six any-address spellings,
 the address texts D206 keeps at Rust's stricter parse with the values the
 22 December 2026 measurement in
 [docs/found/Q36g1.md](../../docs/found/Q36g1.md) recorded, a literal the
-`IPEndPoint` constructor refuses at the port (1820–1833), and a real name no
-host answers.
+`IPEndPoint` constructor answers at the port and one it refuses (1820–1833),
+and a real name no host answers.
 
 `address_list`, the list `Dns.GetHostEntry` (1857) answered, is null in every
 row the mode writes. The row that fills it is the one whose name resolves, and

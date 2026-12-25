@@ -1351,21 +1351,26 @@ mod tests {
                 case["id"].as_str().expect("the row's id")
             );
         }
-        // Both arms the loop compares are exercised: a row the pin answered
-        // with an endpoint, so the equality is not null against null
-        // everywhere, and a row the runtime read as an address Rust refuses, so
-        // the divergence is not vacuous.
+        // Both arms the loop compares are exercised. The rows D206 keeps at
+        // Rust's stricter parse answer null on both sides whatever the pin
+        // recorded, so the row that keeps the equality from being null against
+        // null everywhere is one the pin answered and that is not one of them:
+        // a literal arm that stopped answering reddens here, and not only on an
+        // ask count.
+        let strict_parse_refuses = |case: &serde_json::Value| {
+            case["try_parse"].as_bool().unwrap_or(false)
+                && case["host"]
+                    .as_str()
+                    .is_some_and(|host| host.parse::<IpAddr>().is_err())
+        };
         assert!(
-            cases.iter().any(|case| case["endpoint"].as_str().is_some()),
-            "the recording carries a row the pin answered"
+            cases
+                .iter()
+                .any(|case| !strict_parse_refuses(case) && case["endpoint"].as_str().is_some()),
+            "the recording carries a row the loop compares with an answer"
         );
         assert!(
-            cases.iter().any(|case| {
-                case["try_parse"].as_bool().unwrap_or(false)
-                    && case["host"]
-                        .as_str()
-                        .is_some_and(|host| host.parse::<IpAddr>().is_err())
-            }),
+            cases.iter().any(strict_parse_refuses),
             "the recording carries a row D206 keeps at Rust's parse"
         );
 

@@ -68,7 +68,8 @@
 //! `login endpoint generate` and `login endpoint verify` record what the
 //! pinned `Util.getEndPoint` answers for the host texts the login's region
 //! endpoint carries — the any-addresses, the address spellings D206 keeps at
-//! Rust's stricter parse and the two names — into `fixtures/login/endpoint`.
+//! Rust's stricter parse, the two literals and the two names — into
+//! `fixtures/login/endpoint`.
 //! Neither starts a server.
 //!
 //! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over

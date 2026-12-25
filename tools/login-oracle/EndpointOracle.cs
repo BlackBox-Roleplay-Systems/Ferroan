@@ -157,10 +157,11 @@ static class EndpointOracle
 
     /// <summary>
     /// Every row: the six any-address spellings the pin's literal arm refuses,
-    /// the seven address texts D206 keeps at Rust's stricter parse, the two
+    /// the eight address texts D206 keeps at Rust's stricter parse, the two
     /// rows that reach the resolver — one of which is logged and compared by
-    /// nothing — and the literal the port refuses. No row repeats a host, so
-    /// the pin's static cache carries no row into another.
+    /// nothing — and the two literals, the one the port answers and the one it
+    /// refuses. No row repeats a host, so the pin's static cache carries no
+    /// row into another.
     /// </summary>
     static IEnumerable<(string Id, string Rule, string Host, int Port)> Definitions()
     {
@@ -207,6 +208,10 @@ static class EndpointOracle
         yield return ("hex-whole",
             "one hex part carrying the whole 32-bit value, which the runtime reads as 127.0.0.1",
             "0x7f000001", Port);
+
+        yield return ("literal-answered",
+            "a literal the port answers: the runtime's parse reads it at 1844, it is neither any-address, and the pin caches it at 1849 and returns the endpoint at 1850, so the row records the same bytes on every host and asks the resolver nothing",
+            "192.0.2.21", Port);
 
         yield return ("literal-refused-port",
             "a literal the port refuses: new IPEndPoint(ia, 70000) throws at 1827 and the catch at 1829-1832 answers null, after the literal was cached at 1849",

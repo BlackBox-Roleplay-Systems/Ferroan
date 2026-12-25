@@ -171,6 +171,18 @@
       "endpoint": "127.0.0.1:9001"
     },
     {
+      "id": "literal-answered",
+      "rule": "a literal the port answers: the runtime\u0027s parse reads it at 1844, it is neither any-address, and the pin caches it at 1849 and returns the endpoint at 1850, so the row records the same bytes on every host and asks the resolver nothing",
+      "host": "192.0.2.21",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "192.0.2.21",
+      "any": false,
+      "address_list": null,
+      "endpoint": "192.0.2.21:9001"
+    },
+    {
       "id": "literal-refused-port",
       "rule": "a literal the port refuses: new IPEndPoint(ia, 70000) throws at 1827 and the catch at 1829-1832 answers null, after the literal was cached at 1849",
       "host": "192.0.2.20",

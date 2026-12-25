@@ -179,7 +179,8 @@ It records the pin's `Util.getEndPoint` (Util.cs 1835–1883), the source of the
 launch's `sim_ip` and `sim_port`, over the host texts a region's registered
 name can carry: the any-address spellings the pin's any-check nulls, the
 address spellings D206 keeps at Rust's stricter parse, a literal the
-`IPEndPoint` constructor refuses at the port, and a real name no host answers.
+`IPEndPoint` constructor answers at the port and one it refuses, and a real
+name no host answers.
 Every row carries the pin's answer beside the facts its own arms read: the
 blank guard, `IPAddress.TryParse` and the literal it produced, and the
 any-check. No row carries the resolver's address list, and `address_list` is

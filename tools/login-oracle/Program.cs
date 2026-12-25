@@ -61,9 +61,10 @@ static class Program
 
         // Q825's endpoint mode records what Util.getEndPoint answers for the host
         // texts the login's region endpoint carries — the any-addresses, the
-        // address spellings D206 keeps at Rust's stricter parse, and the two
-        // names the resolver arm has to answer — and writes to
-        // fixtures/login/endpoint instead of to the wire layer's fixtures.
+        // address spellings D206 keeps at Rust's stricter parse, the two
+        // literals and the two names the resolver arm has to answer — and
+        // writes to fixtures/login/endpoint instead of to the wire layer's
+        // fixtures.
         if (args.Length > 0 && (args[0] == "endpoint-generate" || args[0] == "endpoint-verify"))
             return EndpointOracle.Run(args);
 
