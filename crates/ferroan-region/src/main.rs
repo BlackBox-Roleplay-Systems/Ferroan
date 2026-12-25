@@ -848,7 +848,11 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         }
     };
     let objects = load_stored_objects(config).await?;
-    let frame = TerrainFrame::with_object_settings(
+    // Q153c: the region's own ini, so `[Startup] physics = Jolt` selects the Jolt
+    // characters as an avatar's position writer. Every other door keeps D38's
+    // stand-in whatever config it is handed, because the rigs' default config
+    // already carries the production default for that key.
+    let frame = TerrainFrame::with_region_ini(
         map,
         parcels,
         objects,
