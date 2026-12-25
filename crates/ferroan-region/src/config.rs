@@ -218,11 +218,11 @@ pub struct RegionConfig {
     /// `AuthenticationServicesConnector.Initialise` reads (61-81) and the one
     /// `GridCommon.ini.example` 176-180 ships pointed at
     /// `${Const|PrivURL}:${Const|PrivatePort}` — the grid's private port, never
-    /// the public login port. Empty skips the authentication client, which is
-    /// what a standalone region gets: the shipped `Standalone.ini` 63-64 names
-    /// `LocalServiceModule` in the same section and no URI, and the pin's own
-    /// module returns without enabling rather than refusing the region
-    /// (`RemoteAuthenticationServiceConnector.cs` 66-71). P5.76a2, Q694b.
+    /// the public login port. Empty skips the authentication client rather than
+    /// refusing the start, which is what a standalone region gets: its
+    /// `Standalone.ini` 63-64 names `LocalServiceModule` here and no URI, and
+    /// line 11 names the local connector, so the remote module never runs.
+    /// P5.76a2, Q694b.
     pub authentication_server_uri: String,
     /// This grid's gatekeeper, which tells a GridUser visitor's name from a
     /// resident's for `UUIDNameRequest`.
@@ -893,13 +893,13 @@ impl RegionConfig {
         );
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
-        // The pin's remote connector throws on a missing section or an empty URI
-        // (AuthenticationServicesConnector.cs 63-68 and 73-77), but the module
-        // that loads it returns instead and leaves the scene with no
-        // authentication service (RemoteAuthenticationServiceConnector.cs
-        // 66-71), and a region's other service URIs are optional here too. An
-        // absent section is therefore no authentication client rather than a
-        // refused start.
+        // The pin's base connector throws on a missing section or on an absent
+        // or empty URI (AuthenticationServicesConnector.cs 63-68 and 73-77),
+        // and the module that loads it answers only the first itself: it logs
+        // at 69 and returns at 70 with m_Enabled still false
+        // (RemoteAuthenticationServiceConnector.cs 66-71), and delegates the
+        // second at 75, where the base throws. Ferroan refuses neither, reading
+        // the key through optional_uri like the region's other service URIs.
         let authentication_server_uri =
             optional_uri(server, "AuthenticationService", "AuthenticationServerURI")?;
         let grid_home = crate::names::GridHome::from_config(server, &server_uri);

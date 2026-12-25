@@ -57,20 +57,23 @@
 //! `RegionServer.ini.example` 70, 56 and 77 expand that to
 //! `http://<host>:8003`. The value carries its own scheme. Nothing here reads
 //! the public login port, and nothing here falls back to one when the key is
-//! absent: an absent key means no client, which is what a standalone region
-//! gets, because the shipped `config-include/Standalone.ini` 63-64 fills the
-//! same section with `LocalServiceModule` and no URI, and the pin's own module
-//! logs and returns rather than refusing the region
-//! (`RemoteAuthenticationServiceConnector.cs` 66-71).
+//! absent: an absent or empty key means no client, which is what a standalone
+//! region gets, because the shipped `config-include/Standalone.ini` 63-64
+//! fills the section with `LocalServiceModule` and no URI, and line 11 names
+//! the local connector, so the remote one never runs on that grid.
 //!
-//! The pin's connector itself throws on both faces — a missing section at
-//! 63-68 and an empty URI at 73-77 — but it only runs once
-//! `[Modules] AuthenticationServices` has named it (58-65), and the module that
-//! loads it is the thing that returns. Ferroan reads the key the way it reads
-//! the region's other optional service URIs, through `crate::config`'s
-//! `optional_uri`, and refuses nothing at startup: a stock standalone ini
-//! carries no URI, and refusing there would break the one configuration the
-//! shipped files actually ship.
+//! The pin's base connector throws on both faces — a missing section at
+//! 63-68 and an absent or empty URI at 73-77 — but it only runs once
+//! `[Modules] AuthenticationServices` has named it (58-65), and the module
+//! that loads it answers one face of the two itself: a missing section is
+//! logged at 69 and returned from at 70 with `m_Enabled` still false, while an
+//! empty URI is not answered there, because the module sets `m_Enabled` at 73
+//! and delegates at 75 and the base throws at 76. Ferroan refuses nothing on
+//! either face, reading the key the way it reads the region's other optional
+//! service URIs through `crate::config`'s `optional_uri`, which answers an
+//! empty string for an absent or empty cell and refuses only a malformed one:
+//! a stock standalone ini carries no URI, and refusing there would break the
+//! one configuration the shipped files actually ship.
 //!
 //! # The two calls
 //!
@@ -1186,9 +1189,12 @@ mod tests {
     }
 
     /// The three ways the pin refuses, and what Ferroan does instead: it carries
-    /// no client and starts the region, because the module that would have
-    /// loaded the connector logs and returns rather than refusing
-    /// (`RemoteAuthenticationServiceConnector.cs` 66-71).
+    /// no client and starts the region. Only one of the three is the region's
+    /// own — the missing section, which the module that would have loaded the
+    /// connector logs at 69 and returns from at 70 rather than throwing
+    /// (`RemoteAuthenticationServiceConnector.cs` 66-71); the absent key and
+    /// the empty one reach the base, which throws at 76. Ferroan refuses
+    /// neither, so all three answers are the same here.
     #[test]
     fn a_region_the_pin_refuses_gets_no_client_and_still_starts() {
         let recorded = recording();
