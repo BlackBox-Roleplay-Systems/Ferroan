@@ -14,16 +14,17 @@
 //! a number the recording carries, and the only arithmetic this file does is the
 //! pin's, run through the two functions under test.
 //!
-//! **Two halves, and the second one is not about bytes.** Twelve of the fifteen
+//! **Two halves, and the second one is not about bytes.** Twelve of the sixteen
 //! tests below replay the recording through `viewer_time`'s arithmetic and
-//! `light_share`'s caps word. The last three run the recording's own presences
+//! `light_share`'s caps word. The last four run the recording's own presences
 //! through the production doors — `EnvironmentModule::advance_framets`,
-//! `Scene::update_env_time` and `Scene::avatar_entering_new_parcel` — over a
-//! hand-built scene, and what they witness is reach and refusal, not bytes: the
+//! `Scene::update_env_time`, `Scene::avatar_entering_new_parcel` and
+//! `note_parcel_crossings` — over a hand-built scene, and what they witness is
+//! reach and refusal, not bytes: the
 //! packet's content is already compared against the recording's bytes by
 //! [`the_bytes_the_pin_recorded_are_the_bytes_ferroan_builds`], and running it
 //! through a door as well would only add a second copy of the same expectation.
-//! They are here because before them no test named any of the three: a census
+//! They are here because before them no test named any of them: a census
 //! of every tracked `.rs` file at the commit preceding these finds no test
 //! touching `ViewerDelivery`, `set_viewer_delivery`, `update_env_time` or
 //! `advance_framets`, and this file's own `framets` reads were the recording's
@@ -31,7 +32,7 @@
 //! the tick's call site, but with no delivery installed the call returns
 //! before the guard, so deleting it or the comparison in `advance_framets`
 //! changed no assertion - a census witness rather than a run. What none of the
-//! fifteen runs is the tick's own call site at `frame/run.rs` 754 and
+//! sixteen runs is the tick's own call site at `frame/run.rs` 754 and
 //! `TerrainFrame::set_viewer_delivery`, both of which need a frame loop or a
 //! frame thread, 950's `IsDeleted` and `IsInTransit`, for which this frame
 //! holds no state, and 918's two halves.
@@ -1447,6 +1448,46 @@ fn covered(environment: Option<&str>) -> Arc<crate::parcels::ParcelMap> {
     Arc::new(map)
 }
 
+/// A 256 m region split by a parcel line at x = 128: west is local id 1, east
+/// local id 2. `note_parcel_crossings` raises the pin's
+/// `TriggerAvatarEnteringNewParcel` only when the parcel a presence stands on
+/// changes, so the wiring below needs two parcels and not the one-parcel cover
+/// [`covered`] builds.
+fn split_region() -> Arc<crate::parcels::ParcelMap> {
+    let rect = |min_x: i32, name: &str| crate::parcels::ParcelRect {
+        min_x,
+        min_y: 0,
+        max_x: min_x + 128,
+        max_y: 256,
+        owner: Uuid::nil(),
+        group: Uuid::nil(),
+        group_owned: false,
+        name: name.to_owned(),
+    };
+    let mut map = crate::parcels::test_parcel_rects(&[rect(0, "West"), rect(128, "East")]);
+    map.update_geometry(None);
+    Arc::new(map)
+}
+
+/// The `(agent, interpolate)` pairs a step's `refresh` list carries, in the
+/// order the pin's walk queued them: 928's call and its two arguments.
+fn refresh_pairs(step: &Value, where_: &str) -> Vec<(Uuid, i32)> {
+    array(step, "refresh", where_)
+        .into_iter()
+        .map(|row| {
+            let recorded = text(row, "agent", where_);
+            let agent = Uuid::parse_str(recorded).unwrap_or_else(|error| {
+                panic!("{where_}: the recorded agent id {recorded}: {error}")
+            });
+            let interpolate = integer(row, "interpolate", where_);
+            (
+                agent,
+                i32::try_from(interpolate).expect("the rig's interpolate flag"),
+            )
+        })
+        .collect()
+}
+
 /// The viewer-time packets a feed holds, draining the rest of its queue. A
 /// packet carries no agent id, so a count per feed is what reach can be
 /// witnessed by; the content belongs to the tests above.
@@ -1802,22 +1843,8 @@ fn the_parcel_entry_handler_queues_the_event_the_entry_rig_recorded() {
         }
 
         // The expectation is the step's own `refresh` list, read as the pairs
-        // 928's call carries: the agent id and the interpolate flag, in the
-        // order the pin's walk queued them.
-        let want: Vec<(Uuid, i32)> = array(step, "refresh", &where_)
-            .into_iter()
-            .map(|row| {
-                let recorded = text(row, "agent", &where_);
-                let agent = Uuid::parse_str(recorded).unwrap_or_else(|error| {
-                    panic!("{where_}: the recorded agent id {recorded}: {error}")
-                });
-                let interpolate = integer(row, "interpolate", &where_);
-                (
-                    agent,
-                    i32::try_from(interpolate).expect("the rig's interpolate flag"),
-                )
-            })
-            .collect();
+        // 928's call carries, which the wiring's test below reads the same way.
+        let want = refresh_pairs(step, &where_);
         let got = queued
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1826,6 +1853,71 @@ fn the_parcel_entry_handler_queues_the_event_the_entry_rig_recorded() {
             got, want,
             "{where_}: 921's estate test and 926's advanced-form refusal decide \
              which of the rig's four presences the handler queues"
+        );
+    }
+}
+
+/// `frame.rs` 35426, run: the crossing the pin raises
+/// `TriggerAvatarEnteringNewParcel` on (`LandManagementModule.cs` 550, in
+/// `EventManagerOnClientMovement` 536 and reached from `ScenePresence.cs`
+/// 4744, the pin's only production raiser) and the environment module's
+/// subscription at `EnvironmentModule.cs` 209 turns into 928's queue. Every
+/// other test here calls `Scene::avatar_entering_new_parcel` directly, so this
+/// wiring is the one link between the row's two halves that no run witnesses;
+/// it is this one's subject. Both seatable viewers walk 64 m west across the
+/// line at x = 128 and each step installs its own estate flag, so the queue is
+/// compared against the step's own `refresh` list exactly as the test above
+/// compares the handler's.
+///
+/// `arm_initial` runs the viewer's frames before the walk: `InitialData`
+/// defaults to `NeedInitialData = 1` (`ScenePresence.cs` 319), 35368's gate
+/// refuses a viewer still waiting for its initial data, and the rig's handshake
+/// flags are written after that reply so the word 926 reads is the recorded one
+/// and not the reply's.
+#[test]
+fn the_parcel_crossing_reaches_the_handler_through_the_wiring() {
+    let fixture = fixture();
+    let entry = rig(&fixture, "entry");
+    for step_name in ["estate-off", "estate-on"] {
+        let step = step(&fixture, "entry", step_name);
+        let where_ = format!("entry/{step_name}");
+        let queued = queue();
+        let mut scene = bare_scene();
+        // 921 reads the estate row, and the rig's two steps disagree on it.
+        scene.region_info.estate.allow_environment_override =
+            flag(step, "estate_override", &where_);
+        scene.parcels = Some(split_region());
+        install_delivery(&mut scene, Arc::clone(&queued));
+        for name in SEATABLE {
+            let agent = agent_of(&fixture, "entry", name);
+            let spec = spec_of(entry, name);
+            let (feed, _open) = open_viewer_flags(&mut scene, agent, true, 0);
+            arrive_in(
+                &mut scene,
+                agent,
+                position_of(spec, &format!("rig entry viewer {name}")),
+            );
+            arm_initial(&mut scene, agent);
+            let handshake = integer(spec, "handshake", &format!("rig entry viewer {name}"));
+            feed.set_handshake_flags(
+                u32::try_from(handshake).expect("the rig's handshake flags are a u32"),
+            );
+            // 64 m west of the rig's own 128: past `MOVEMENT_SQ`'s half metre
+            // and across the line into the parcel of local id 1.
+            scene.presences.get_mut(&agent).unwrap().pose.position = [64.0, 128.0, 25.0];
+        }
+        crate::frame::note_parcel_crossings(&mut scene);
+
+        let want = refresh_pairs(step, &where_);
+        let got = queued
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(
+            got, want,
+            "{where_}: 35426 is the only wiring from a crossing to the handler, \
+             and 921's estate test and 926's advanced-form refusal decide which \
+             of the two walkers it queues"
         );
     }
 }
