@@ -671,6 +671,77 @@ fn get_environment_reads_a_null_element_as_zero() {
     );
 }
 
+/// `Convert.ToInt32(string)` trims `NumberStyles.Integer`'s white space, and
+/// that set is **six** code points — U+0009 through U+000D and U+0020. It is not
+/// the five Rust's `char::is_ascii_whitespace` carries, which drops U+000B and
+/// so refuses a string the pin parses, and it is not the whole Unicode set
+/// `char::is_whitespace` takes, which accepts the eleven Unicode spaces the pin
+/// throws `FormatException` on. All seventeen were measured on the toolchain's
+/// own runtime (SDK 10.0.114, runtime 10.0.15, en-US) by calling
+/// `Convert.ToInt32` itself: the six answer `200` padded either side, and each
+/// of the eleven throws, which 20822's `catch { continue; }` turns into a
+/// skipped element and no shout.
+///
+/// **Where these expectations come from, and what the recording carries.** A
+/// compiled .NET probe of `Convert.ToInt32`, not an oracle under `tools/`. The
+/// recording carries three of the seventeen — `conv-string-vertical-tab`,
+/// `conv-string-vertical-tab-trail` and `conv-string-nel` in `convert-shapes`,
+/// reached through `llBase64ToString` because `LSL.g4`'s `ESC_SEQ` (267-270)
+/// offers no escape for a vertical tab — and those three are the pin's answers
+/// and the row's pass criterion. This sweep is the other fourteen, so that a
+/// predicate widened to `char::is_whitespace` reddens on ten code points the
+/// recording never reaches instead of on the one it does. docs/found/Q462.md
+/// bullet 17 carries the sweep as measured, and `frame.rs`'s `parse_detail_int`
+/// (Q496) and `xmlrpc.rs`'s `trim_pin_whitespace` (Q568) are the two in-repo
+/// precedents: Q568's five-point set is right for the XML-RPC deserializer's own
+/// route, which throws on U+000B, and wrong for this one, which does not.
+#[test]
+fn the_conversion_trims_the_pins_six_and_no_more() {
+    let frame = env_frame(Some(env_parcels()));
+    install(&frame, loaded_module());
+    // The six the pin trims: U+0009 through U+000D, then U+0020.
+    let trimmed = [0x09u32, 0x0A, 0x0B, 0x0C, 0x0D, 0x20];
+    // The eleven Unicode spaces it refuses, which is also every code point
+    // `char::is_whitespace` adds to the six.
+    let refused = [
+        0x85, 0xA0, 0x1680, 0x2000, 0x2007, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+    ];
+    let sweep = trimmed
+        .iter()
+        .map(|code| (*code, true))
+        .chain(refused.iter().map(|code| (*code, false)));
+    for (code, taken) in sweep {
+        let pad = char::from_u32(code).expect("a code point in this file's own table");
+        let text: String = format!("{pad}200{pad}");
+        let answer = env_ask(
+            &frame,
+            env_call(
+                SCENE_GET_ENVIRONMENT,
+                ENV_ROOT,
+                SceneArgs {
+                    vectors: vec![ENV_AT],
+                    lists: vec![vec![ListValue::Text(text.into_bytes())]],
+                    ..SceneArgs::default()
+                },
+            ),
+        );
+        // Neither arm shouts: 200 is a parameter the switch answers, and a
+        // skipped element never reaches the `default` at 20890.
+        want_silent(&answer, "llGetEnvironment");
+        let expected: Vec<ListValue> = if taken {
+            vec![ListValue::Int(PIN_DAY_LENGTH)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            want_list(&answer, "llGetEnvironment"),
+            expected.as_slice(),
+            "U+{code:04X} padded either side of 200 is {}the pin's white space",
+            if taken { "" } else { "not " }
+        );
+    }
+}
+
 /// 20888-20891: the unknown parameter shouts and adds nothing, and the shout names
 /// the parameter the walk met. Two unknowns in one list answer **one** shout and not
 /// two, because [`SceneAnswer::ValueDelayed`] carries one `shout` and no more — the

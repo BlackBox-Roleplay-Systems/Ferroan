@@ -176,12 +176,23 @@ fn float_to_int32(value: f32) -> Option<i32> {
 }
 
 /// `Convert.ToInt32(string)`: `int.Parse` under `NumberStyles.Integer`, which
-/// allows leading and trailing white and a leading sign and nothing else — no
-/// thousands separator, no radix prefix, no decimal point. An empty or
-/// unparseable string throws `FormatException`, which the caller's `catch`
-/// takes; a null string is `0`, and the empty string is not null.
+/// trims the six code points U+0009 through U+000D and U+0020 from both ends,
+/// allows a leading sign and nothing else — no thousands separator, no radix
+/// prefix, no decimal point. An empty or unparseable string throws
+/// `FormatException`, which the caller's `catch` takes; a null string is `0`,
+/// and the empty string is not null.
 fn text_to_int32(text: &str) -> Option<i32> {
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    // The trimmed set is written out rather than named, because neither of
+    // Rust's two whitespace predicates is the pin's: `is_ascii_whitespace`
+    // drops U+000B, which `NumberStyles.Integer` takes, and `is_whitespace` is
+    // the Unicode set, which adds the eleven spaces below U+0085 that the pin
+    // refuses. Measured on .NET 10.0.15 through `Convert.ToInt32` over all
+    // seventeen, and carried by the three `conv-*` cases the `environment`
+    // recording records; the walk that refuses the eleven is
+    // `the_conversion_trims_the_pins_six_and_no_more`, and `xmlrpc.rs`'s
+    // `trim_pin_whitespace` keeps the narrower five on purpose because that
+    // route's own deserializer throws on U+000B first (`docs/found/Q462.md`).
+    let trimmed = text.trim_matches(|c: char| matches!(c, '\t'..='\r' | ' '));
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
