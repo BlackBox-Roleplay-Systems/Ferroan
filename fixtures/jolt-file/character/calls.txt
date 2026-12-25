@@ -57,3 +57,19 @@ force 00000000 00000000 00000000 0
 force FFC00000 00000000 00000000 0
 angular 3F800000 40000000 40400000
 push 40000000 00000000 00000000
+hover_set 40400000
+hover_set 00000000
+hover_set 45800000
+hover_set C5800000
+hover_set 45800400
+hover_set 459C4000
+hover_set C59C4000
+hover_at Ground 42C80000
+hover_at GroundAndWater 42C80000
+hover_at Water 42C80000
+hover_at Absolute 42C80000
+hover_at Ground 42C80000
+hover_at GroundAndWater 42C80000
+hover_at Water 42C80000
+hover_at Absolute 42C80000
+hover_at Ground BF800000

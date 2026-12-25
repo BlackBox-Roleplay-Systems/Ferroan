@@ -14,6 +14,9 @@ using System.Reflection;
 using System.Text;
 using OpenSim.Region.PhysicsModules.Jolt;
 using OpenSim.Region.PhysicsModules.Jolt.Backend;
+// An alias, so the hover kind the PIDHoverType setter takes is named without a
+// using that could put another SharedBase type in scope beside System.Numerics.
+using HoverType = OpenSim.Region.PhysicsModules.SharedBase.PIDHoverType;
 
 namespace Ferroan.JoltConfigOracle;
 
@@ -35,6 +38,7 @@ static class CharacterOracle
         run.RejectTarget();
         run.KeepCases();
         run.ForceCases();
+        run.HoverCases();
         return new Texts(run.Calls.ToString(), run.Result.ToString());
     }
 
@@ -60,7 +64,7 @@ static class CharacterOracle
             Calls.Append(FormatLine).Append('\n');
             Result.Append(FormatLine).Append('\n');
             Result.Append("method JoltCharacter\n");
-            Result.Append("source JoltCharacter.cs 115-145 183-211 221-234 236-265 364-407 499-518\n");
+            Result.Append("source JoltCharacter.cs 115-145 183-211 221-234 236-265 364-407 499-518 522-581\n");
             Result.Append("access internal\n");
             Result.Append("native not_started\n");
             Result.Append("marker_query not_recorded\n");
@@ -495,6 +499,127 @@ static class CharacterOracle
             if (field != null)
                 return (float)field.GetValue(value);
             return (float)type.GetProperty(name).GetValue(value);
+        }
+
+        // Q174: the wearer's attachment hover at the command seam. Each case drives the
+        // actor's own PIDHover* setters and then invokes the delegate PushHover forwarded
+        // to the backend, so the port's clamp_hover_height and hover_height_at are
+        // compared to the pin bit for bit. The golden answer is the pin's own delegate
+        // output, not a transcription of it.
+        //
+        // The scene is uninitialised, so it has no cooked terrain field and TerrainHeightAt
+        // answers 0 at every point, which would leave all four kinds reading the same base.
+        // A uniform field and its row width are set so the delegate reads a known ground,
+        // and the water level is set through the scene's own SetWaterLevel, whose backend is
+        // null and so reaches nothing (JoltScene.cs 3691-3694). Two water levels bracket that
+        // ground, so GroundAndWater's max is told apart from answering Ground or Water alike,
+        // and a height below the ground tells the stand-half floor apart from dropping it.
+        // PushHover's on-condition and the actor's non-finite refusals (JoltCharacter.cs
+        // 526, 556-562) belong to the layer Ferroan has not ported; the cases here hold the
+        // condition on so a delegate is forwarded, and drive no refusal.
+        internal void HoverCases()
+        {
+            SetHoverGround();
+            Result.Append("max_hover ").Append(Hex(MaxHoverHeight())).Append('\n');
+
+            // The clamp's cut (JoltCharacter.cs 527): each finite height is stored clamped
+            // to +/- MaxHoverHeight, a value inside it unchanged. Driven before the kinds,
+            // while hover is still off, so no delegate is built for them.
+            HoverClamp(3f);
+            HoverClamp(0f);
+            HoverClamp(MaxHoverHeight());
+            HoverClamp(-MaxHoverHeight());
+            HoverClamp(4096.5f);
+            HoverClamp(5000f);
+            HoverClamp(-5000f);
+
+            // The four kinds at a height well above the ground plus the stand half, under a
+            // water level below the ground and one above it.
+            foreach (float water in new[] { HoverWaterLow, HoverWaterHigh })
+            {
+                HoverKind(HoverType.Ground, HoverAbove, water);
+                HoverKind(HoverType.GroundAndWater, HoverAbove, water);
+                HoverKind(HoverType.Water, HoverAbove, water);
+                HoverKind(HoverType.Absolute, HoverAbove, water);
+            }
+            // One height below the ground, which the floor (ground + stand half) lifts back
+            // whichever kind reads.
+            HoverKind(HoverType.Ground, HoverBelow, HoverWaterLow);
+        }
+
+        // The uniform terrain field's height, its row width and the delegate's sample point.
+        // TerrainHeightAt clamps x and y to [0, m - 1.001] and reads a (m)x(m) neighbourhood,
+        // so a row width of 4 needs 16 cells and any sample point inside the clamp answers
+        // the uniform value.
+        const float HoverGround = 7f;
+        const int HoverRow = 4;
+        const float HoverWaterLow = 2f;
+        const float HoverWaterHigh = 12f;
+        const float HoverAbove = 100f;
+        const float HoverBelow = -1f;
+        const float HoverTau = 0.5f;
+        const float HoverSampleX = 2f;
+        const float HoverSampleY = 2f;
+
+        void SetHoverGround()
+        {
+            typeof(JoltScene).GetField("_terrainField", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(_scene, Enumerable.Repeat(HoverGround, HoverRow * HoverRow).ToArray());
+            typeof(JoltScene).GetField("_terrainFieldM", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(_scene, HoverRow);
+        }
+
+        void HoverClamp(float height)
+        {
+            Set("PIDHoverHeight", height);
+            float stored = (float)Field(_character, "_hoverHeight");
+            Calls.Append("hover_set ").Append(Hex(height)).Append('\n');
+            Result.Append("hover_set ").Append(Hex(height)).Append(' ').Append(Hex(stored)).Append('\n');
+        }
+
+        void HoverKind(HoverType kind, float height, float water)
+        {
+            _scene.SetWaterLevel(water);
+            // Height, type, tau, then active, as the pin's own hover scenario sets them
+            // (AvatarForceScenarios.cs 88-91), so the last setter's PushHover forwards the
+            // delegate built from all four.
+            Set("PIDHoverHeight", height);
+            Set("PIDHoverType", kind);
+            Set("PIDHoverTau", HoverTau);
+            Set("PIDHoverActive", true);
+            if (_backend.Hovers.Count == 0 || _backend.Hovers[^1].HeightAt == null)
+                throw new InvalidOperationException("an active hover with a height and a tau forwards no delegate");
+            Func<float, float, float> heightAt = _backend.Hovers[^1].HeightAt!;
+            float ground = TerrainAt(HoverSampleX, HoverSampleY);
+            float level = (float)typeof(JoltScene)
+                .GetProperty("WaterLevel", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(_scene);
+            float stand = (float)_type.GetProperty("StandHalf", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(_character);
+            float storedHeight = (float)Field(_character, "_hoverHeight");
+            float held = heightAt(HoverSampleX, HoverSampleY);
+            string name = kind.ToString();
+            Calls.Append("hover_at ").Append(name).Append(' ').Append(Hex(height)).Append('\n');
+            Result.Append("hover_at ").Append(name).Append(' ').Append(Hex(height));
+            Result.Append(' ').Append(Hex(ground)).Append(' ').Append(Hex(level)).Append(' ').Append(Hex(stand));
+            Result.Append(' ').Append(Hex(storedHeight)).Append(' ').Append(Hex(held)).Append('\n');
+        }
+
+        float TerrainAt(float x, float y)
+        {
+            MethodInfo method = Require(typeof(JoltScene), "TerrainHeightAt", BindingFlags.Instance | BindingFlags.NonPublic);
+            return (float)Invoke(method, _scene, new object[] { x, y });
+        }
+
+        float MaxHoverHeight()
+        {
+            // JoltPrim is not named elsewhere in this oracle, so it is resolved the
+            // way the character type is, by assembly-qualified name (JoltPrim.Targets.cs
+            // 50, 62: an internal partial class with an internal const MaxHoverHeight).
+            Type prim = typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.JoltPrim", true);
+            FieldInfo field = prim.GetField("MaxHoverHeight", BindingFlags.Static | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("MaxHoverHeight was not found");
+            return (float)field.GetRawConstantValue();
         }
 
         void Subscribe(string method, int ms)

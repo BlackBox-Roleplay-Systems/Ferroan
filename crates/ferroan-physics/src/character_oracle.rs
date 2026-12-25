@@ -9,11 +9,12 @@ use std::path::PathBuf;
 
 use crate::JoltConfig;
 use crate::character::{
-    ConstantForce, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, Intent, MarkerRequest,
-    ShapeState, SpeedFactors, add_force, capsule_from_size, contact_wanted_after_subscribe,
-    contact_wanted_after_unsubscribe, desired_velocity, ground_flags, jump_latch_after_drain,
-    jump_latch_on_press, keep_in_region, marker_body_user_data, marker_descriptor, mass_for,
-    movement_sends_latch, stand_half_for, store_buoyancy, store_target,
+    ConstantForce, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, HoverKind, Intent,
+    MAX_HOVER_HEIGHT, MarkerRequest, ShapeState, SpeedFactors, add_force, capsule_from_size,
+    clamp_hover_height, contact_wanted_after_subscribe, contact_wanted_after_unsubscribe,
+    desired_velocity, ground_flags, hover_height_at, jump_latch_after_drain, jump_latch_on_press,
+    keep_in_region, marker_body_user_data, marker_descriptor, mass_for, movement_sends_latch,
+    stand_half_for, store_buoyancy, store_target,
 };
 
 #[test]
@@ -74,6 +75,9 @@ fn character_fixture_matches_the_pinned_methods() {
             Some("force") => check_force(&f, &mut constant_force),
             Some("push") => check_push(&f),
             Some("angular") => check_angular(&f),
+            Some("max_hover") => assert_eq!(hex(MAX_HOVER_HEIGHT), f[1], "max hover {f:?}"),
+            Some("hover_set") => check_hover_set(&f),
+            Some("hover_at") => check_hover_at(&f),
             _ => {}
         }
     }
@@ -373,6 +377,47 @@ fn check_angular(f: &[&str]) {
     assert_eq!(f[4], "0", "an angular impulse forwards nothing {f:?}");
 }
 
+/// Q174: the `PIDHoverHeight` setter's clamp (`JoltCharacter.cs` 527). Each recorded
+/// height is stored clamped to `±JoltPrim.MaxHoverHeight`, a height inside that bound
+/// unchanged; the port reproduces it through `clamp_hover_height`. The pin's non-finite
+/// refusal one line earlier (526) belongs to the actor layer Ferroan has not ported, so
+/// no non-finite height is driven here.
+fn check_hover_set(f: &[&str]) {
+    assert_eq!(f.len(), 3, "{f:?}");
+    assert_eq!(
+        seen(clamp_hover_height(bits(f[1])), f[2]),
+        f[2],
+        "clamp {f:?}"
+    );
+}
+
+/// Q174: where hover holds the capsule centre, `HoverHeightAt`
+/// (`JoltCharacter.cs` 569-581). The pin's own delegate answered `held` over the
+/// recorded ground, water and stand half; the port reproduces it through
+/// `hover_height_at`. The two water levels bracket the ground, so `GroundAndWater` is
+/// told apart from answering `Ground` or `Water` alike, and the last row, a height
+/// below the ground, is lifted by the stand-half floor.
+fn check_hover_at(f: &[&str]) {
+    assert_eq!(f.len(), 8, "{f:?}");
+    let kind = hover_kind(f[1]);
+    let height = bits(f[2]);
+    assert_eq!(seen(clamp_hover_height(height), f[6]), f[6], "stored {f:?}");
+    let held = hover_height_at(bits(f[3]), bits(f[4]), height, kind, bits(f[5]));
+    assert_eq!(seen(held, f[7]), f[7], "held {f:?}");
+}
+
+/// The pin's `PIDHoverType` (`PhysicsActor.cs` 49-55), which the fixture records by
+/// name; `HoverKind` carries the same four in the same order.
+fn hover_kind(name: &str) -> HoverKind {
+    match name {
+        "Ground" => HoverKind::Ground,
+        "GroundAndWater" => HoverKind::GroundAndWater,
+        "Water" => HoverKind::Water,
+        "Absolute" => HoverKind::Absolute,
+        other => panic!("unknown hover kind {other}"),
+    }
+}
+
 fn replay_calls(calls: &str, result: &str) {
     let paired: Vec<&str> = result
         .lines()
@@ -391,6 +436,8 @@ fn replay_calls(calls: &str, result: &str) {
                         | "force"
                         | "push"
                         | "angular"
+                        | "hover_set"
+                        | "hover_at"
                 )
             )
         })
@@ -418,7 +465,7 @@ fn replay_calls(calls: &str, result: &str) {
             }
             Some(
                 "intent" | "drain" | "size" | "buoyancy" | "subscribe" | "keep" | "force" | "push"
-                | "angular",
+                | "angular" | "hover_set" | "hover_at",
             ) => {
                 assert_eq!(got[0], call[0], "{line}");
                 assert!(got.len() >= call.len(), "{line}");
