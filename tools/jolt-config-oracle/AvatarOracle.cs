@@ -228,6 +228,52 @@ static partial class RecordOracle
         return first;
     }
 
+    // Q174 (P3.26): the constant force a wearer carries and the hover, both
+    // applied through the character. These run the pin harness's own scenarios —
+    // AvatarForceScenarios.cs, registered at Harness.cs 1596 — so no scenario is
+    // added here. avatar-force-across and avatar-force-weight each set one
+    // constant force through JoltCharacter.SetConstantForce once at setup and let
+    // it act for the run; avatar-hover arms, walks under and cancels a PID hover.
+    // As every avatar channel is, each is read twice and the two reads must agree.
+    // The hover scenario declares two slopes, so it is recorded flat and at 15
+    // degrees the way avatar-stand is: the bare name takes the scenario's first
+    // slope and the -15 name asks for the second.
+    static string AvatarForceAcrossText()
+    {
+        string first = CaptureAvatar("avatar-force-across");
+        string second = CaptureAvatar("avatar-force-across");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-force-across recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarForceWeightText()
+    {
+        string first = CaptureAvatar("avatar-force-weight");
+        string second = CaptureAvatar("avatar-force-weight");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-force-weight recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarHoverText()
+    {
+        string first = CaptureAvatar("avatar-hover");
+        string second = CaptureAvatar("avatar-hover");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-hover recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarHoverSlopeText()
+    {
+        string first = CaptureAvatar("avatar-hover", slopeDeg: 15f);
+        string second = CaptureAvatar("avatar-hover", slopeDeg: 15f);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-hover-15 recording differed between two reads");
+        return first;
+    }
+
     /// <summary>Q574's channel recordings: the fixture name, the harness
     /// scenario it runs and the speed modifier under it. The manifest and the
     /// write blocks both read this list, so the two cannot drift apart, and the
@@ -1682,6 +1728,62 @@ static partial class RecordOracle
     const uint StairsTreadBLocal = 1004;
     const uint StairsWallLocal = 1005;
 
+    // Q199c (P3.79c): the wide-top landing sample. The sit channel's wide-top
+    // sentence (PHASE3-PHYSICS.md 343) is written against "the avatar's rest
+    // position" and "the landing sample", and no recording carries it: the
+    // harness's own `avatar-sit` (AvatarHitScenarios.cs 286-311) removes the
+    // avatar's actor at 303 and never adds it again, so a seated avatar's rest
+    // is never sampled. This scenario seats an avatar at the recorded wide-top
+    // offset and keeps it in physics, so the landing and the rest both land in
+    // the recording. The seat is the sit-ray recording's `sphere-wide-top` case
+    // (sit-ray.txt 51-53): a radius-1 m sphere (there part 7705) centred 128.5, 128.5,
+    // 40 whose reply offset is -0.35, 0, 2.04 under an identity rotation. Core
+    // seats the avatar at the part position plus that offset
+    // (ScenePresence.cs 3731) and then removes it from physics (3738); this
+    // scenario instead places the avatar's capsule centre at that seat point and
+    // lets it rest. The capsule centre starts at the seat point, clear of the
+    // sphere under it, so the avatar lands within one heartbeat — the avatar
+    // channel's proposed window (PHASE3-PHYSICS.md 341): the recording's state 0
+    // is the before sample, in air at the seat point, and state 1 the after,
+    // landed on the sphere, held at rest from state 2. The local id continues the harness's (actor 1000,
+    // other 1001, child 1002), as the staircase's do; the scene is this
+    // scenario's own, so it reuses 1003.
+    static string AvatarSitWideTopText()
+    {
+        string first = CaptureAvatarScenario(NewSitWideTopScenario(), false);
+        string second = CaptureAvatarScenario(NewSitWideTopScenario(), false);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-sit-wide-top recording differed between two reads");
+        return first;
+    }
+
+    /// <summary>The oracle's own wide-top seat, with a fresh geometry per run:
+    /// the recorded radius-1 m sphere and the avatar's capsule centre at the recorded
+    /// seat point above it, not flying.</summary>
+    static Scenario NewSitWideTopScenario()
+    {
+        return new Scenario
+        {
+            Name = "avatar-sit-wide-top",
+            Description = "An avatar arrives with its capsule centre at the recorded wide-top seat point of the sit-ray sphere-wide-top case and rests on the radius-1 m sphere under it; the recording samples its rest position before and after the one-heartbeat landing.",
+            DefaultDuration = _ => 2f,
+            Setup = run =>
+            {
+                // The sit-ray `sphere-wide-top` seat: a radius-1 m sphere centred here,
+                // and the recorded reply offset from it to the seat point. Core
+                // seats the avatar at part position plus this offset
+                // (ScenePresence.cs 3731); this scenario puts the capsule centre
+                // there and lets the character rest on the sphere.
+                Vector3 centre = new Vector3(128.5f, 128.5f, 40f);
+                Vector3 seatOffset = new Vector3(-0.35f, 0f, 2.04f);
+                run.AddPart(PrimitiveBaseShape.CreateSphere(), new Vector3(2f, 2f, 2f), centre, Quaternion.Identity, false, SitWideTopLocal);
+                run.AddAvatarAt(centre + seatOffset, false);
+            },
+        };
+    }
+
+    const uint SitWideTopLocal = 1003;
+
     static string AvatarLooseGateText()
     {
         string first = CaptureAvatarLooseGate();
@@ -2220,16 +2322,33 @@ static partial class RecordOracle
             // included; the gate's own verdicts are the loose-gate probe's
             // below. The stick-to-floor sweep takes the pin's own condition
             // at 4249, `!hovering && (rec.Flying || gz < 0f)`, with `gz` the
-            // pin's buoyancy scale at 4118 and no hover set in any scenario
-            // here. Buoyancy 1 scales gravity to zero, `gz < 0f` is false, and
-            // the pin hands the controller no sweep at all — which is what
-            // holds the avatar level as it walks off the ledge, where sticking
-            // would draw it down round the corner (4247-4248).
+            // pin's gravity at 4118 — `Gravity.Z * (1f - rec.Buoyancy)` — plus
+            // a vertical constant force's acceleration the way 4130-4134 adds
+            // it while walking or in the air. The capture is taken at attach,
+            // before the first step, so a hover scenario has not armed its
+            // hover yet (`HoverAt` is null) and no scenario hovers at this
+            // step, but `hovering` is the pin's own term and reads it. Buoyancy
+            // 1 scales gravity to zero, `gz < 0f` is false, and the pin hands
+            // the controller no sweep at all — which is what holds the avatar
+            // level as it walks off the ledge, where sticking would draw it
+            // down round the corner (4247-4248).
             object backendSettings = Member(Backend!, "_settings");
             float stepHeight = (float)Member(record, "StepHeight");
             float buoyancy = (float)Member(record, "Buoyancy");
             Num.Vector3 gravity = (Num.Vector3)Member(backendSettings, "Gravity");
-            bool stick = (bool)Member(record, "Flying") || gravity.Z * (1f - buoyancy) < 0f;
+            bool flying = (bool)Member(record, "Flying");
+            // `HoverAt` is a nullable delegate and `Member` refuses a null value,
+            // so it is read directly, the way 977 reads `MarkerRecord`; the pin's
+            // own test is `rec.HoverAt != null` (4122), and a scenario arms its
+            // hover in Input, after this capture, so it is null here.
+            bool hovering = record.GetType().GetField("HoverAt", Inst)?.GetValue(record) != null;
+            float gz = gravity.Z * (1f - buoyancy);
+            Num.Vector3 force = (Num.Vector3)Member(record, "ForceAcceleration");
+            Num.Vector3 forceCarry = (Num.Vector3)Member(record, "ForceCarry");
+            bool forced = force != Num.Vector3.Zero || forceCarry != Num.Vector3.Zero;
+            if (forced && !hovering && !flying && force.Z != 0f)
+                gz += force.Z;
+            bool stick = !hovering && (flying || gz < 0f);
             var ext = new JoltPhysicsSharp.ExtendedUpdateSettings
             {
                 WalkStairsStepUp = new Num.Vector3(0f, 0f, MathF.Max(0f, stepHeight)),

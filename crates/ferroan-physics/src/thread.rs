@@ -48,6 +48,7 @@ use crate::camera_ray::{
     CAMERA_RAY_BACKLOG, CameraRay, CameraReply, CastLimits, PendingRay, queue_miss,
 };
 
+use crate::character::HoverRequest;
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
@@ -1693,6 +1694,48 @@ impl Physics {
         self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
     }
 
+    /// `SetCharacterConstantForce` (4453-4459): an attachment's `llSetForce`
+    /// acceleration on its wearer, in region axes. `StepCharacter` reads it each
+    /// step and adds its vertical part to gravity while walking or in the air
+    /// (4130-4135), carrying its velocity as a push's is. A non-finite
+    /// acceleration is counted and refused, as the pin's non-finite guard counts
+    /// it; the stored acceleration stays.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is
+    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 483-497), reached
+    /// from an attachment's `llSetForce`, which Ferroan's script layer (Phase 4)
+    /// has not ported. Q174 (P3.26) wires the backend and leaves this seam for
+    /// that caller.
+    pub fn set_scene_character_constant_force(
+        &self,
+        handle: u32,
+        acceleration: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_constant_force(handle, acceleration))
+    }
+
+    /// `SetCharacterHover` (4436-4451): where a worn attachment's hover holds
+    /// the capsule centre, as the height and base the pin's `HoverAt` delegate
+    /// closes over, and the spring's timescale. A closure cannot cross the thread
+    /// seam, so the delegate is kept as a [`HoverRequest`] and the height is
+    /// computed from the terrain, the water and the avatar's stand half each
+    /// step. A non-finite tau is counted and refused; on a hover and no-hover
+    /// transition the spring's carry and rise are cleared, as they are there.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is `JoltCharacter.PushHover`
+    /// (`JoltCharacter.cs` 556-562), reached from an attachment's
+    /// `llSetHoverHeight` and the hover properties, which Ferroan's script layer
+    /// (Phase 4) has not ported. Q174 (P3.26) wires the backend and leaves this
+    /// seam for that caller.
+    pub fn set_scene_character_hover(
+        &self,
+        handle: u32,
+        request: Option<HoverRequest>,
+        tau: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_hover(handle, request, tau))
+    }
+
     /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the
     /// Persist gate. Q814 (P3.14c2) lands its reader,
     /// `PushCharacterBodyContact` (3195-3216), which forwards a `Persist` only
@@ -2560,6 +2603,10 @@ impl Engine {
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
                         // angular request to (`JoltPrim.cs` 1771).
                         .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
+                        // `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs`
+                        // 154–155): the speed cap a constant force on an
+                        // avatar is limited to (`JoltPhysicsBackend.cs` 4472).
+                        .with_body_max_linear_speed(loaded.config.body_max_linear_speed)
                         // `[Jolt] KeyframedMotionCarriesRiders`
                         // (`JoltConfig.cs` 141): the hint arm of
                         // `KinematicWanted` (`JoltPrim.Kinematic.cs`
