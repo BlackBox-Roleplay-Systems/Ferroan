@@ -328,6 +328,7 @@ jobs:
           cargo xtask http status-verify
           cargo xtask http auth-verify
           cargo xtask http estate-verify
+          cargo xtask http map-verify
           cargo xtask avatar appearance-verify
           cargo xtask avatar bakes-verify
           cargo xtask asset verify
