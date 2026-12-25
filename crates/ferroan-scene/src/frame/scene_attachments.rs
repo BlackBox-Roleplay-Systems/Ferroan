@@ -1034,3 +1034,339 @@ impl Scene {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The arrival walk and the two client rezzes (Q571e1)
+// ---------------------------------------------------------------------------
+
+impl TerrainFrame {
+    /// `AttachmentsModule.RezAttachments`'s gates (`AttachmentsModule.cs`
+    /// 399–545) as one answered post, with the caller's real-login test
+    /// (`ScenePresence.cs` 2532) in front of them.
+    ///
+    /// The walk is the port's one part that reads from outside the frame: 495's
+    /// `GetMultipleItems` is a service call and the frame thread does no I/O
+    /// (D39), so the region fetches what this answers and posts the rezzes back.
+    /// Every gate stays here because every gate reads state only the frame
+    /// holds — the module's `Enabled`, the presence's rezzed count and its
+    /// appearance — and 451's rows are the appearance's own.
+    ///
+    /// The answer is a plan and not a started walk: the region runs the fetch
+    /// and the loop, and a plan it cannot use costs it nothing.
+    pub fn attachment_walk(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<crate::attachments::AttachmentWalk>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AttachmentWalk { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// `sp.Appearance.RemoveAttachment(point, item)` (`AvatarAppearance.cs`
+    /// 747–768) as one answered post, the lift 505 and 511 raise for an item the
+    /// fetch did not answer or answered with another owner. The answer is
+    /// whether a record left, which the pin's two call sites both drop.
+    pub fn remove_stored_attachment(
+        &self,
+        agent: Uuid,
+        point: i32,
+        item: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoveStoredAttachment {
+            agent,
+            point,
+            item,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (758–761 and
+    /// 763–800) as one answered post: packet 395's door. The answer is the
+    /// `RezObject` the internal (1279–1382) would call at 1303, or nothing when
+    /// a gate refused — the pin's null, which the handler's caller drops.
+    ///
+    /// The region posts what the answer carries to its own rez worker, which
+    /// reads the item and its asset and calls [`TerrainFrame::rez_from_inventory`];
+    /// that is the pin's own order, `RezObject` being the module that does the
+    /// I/O (`InventoryAccessModule.cs` 902–931) and the seat being the frame's.
+    pub fn rez_attachment_from_inv(
+        &self,
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+    ) -> Result<Pending<Option<inventory_rez::RezObjectRequest>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RezAttachmentFromInv {
+            agent,
+            item_id,
+            point,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816) as one
+    /// answered post: packet 396's door. The answer holds one slot per item the
+    /// packet carried, in the packet's own order, and a refused item is the
+    /// `None` at its index — the pin's per-item null from
+    /// [`TerrainFrame::rez_attachment_from_inv`] inside the `foreach`. The save
+    /// queue at 815 is raised here, on the frame thread, and is not the
+    /// region's: it is debounced (5 s) and the seat lands behind it.
+    pub fn rez_attachments_from_inv(
+        &self,
+        agent: Uuid,
+        items: Vec<(Uuid, u8)>,
+    ) -> Result<Pending<Vec<Option<inventory_rez::RezObjectRequest>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RezAttachmentsFromInv {
+            agent,
+            items,
+            reply,
+        })?;
+        Ok(answer)
+    }
+}
+
+impl Scene {
+    /// `AttachmentsModule.RezAttachments` (399–545) in the pin's order, with
+    /// the three reads that need I/O left to the region.
+    ///
+    /// 403–408's `sp.Appearance is null` has no counterpart: the appearance is
+    /// a field on the presence that exists from its birth, so there is no
+    /// uninitialised one to warn about, and the warning's text is not carried.
+    /// 421–449's `IAttachmentsService` block is the pin's own empty `if` over a
+    /// service that was never donated, so `itemData` is empty on every path,
+    /// `d` at 523 is always null and the walk always takes the item form at
+    /// 1303. The NPC branch at 453–487 is cited and not ported
+    /// ([`crate::npc::NpcAttachments`] names the same gap): it rezzes from
+    /// assets for a presence with no inventory, and an NPC presence holds no
+    /// viewer circuit here, so 2532's NPC arm never raises a walk.
+    pub(super) fn rez_attachments(&mut self, agent: Uuid) -> crate::attachments::AttachmentWalk {
+        // 2532, the caller's own test: `IsNPC || IsRealLogin(m_teleportFlags)`.
+        let npc = self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
+        let real_login = self
+            .viewers
+            .get(&agent)
+            .is_some_and(|viewer| crate::attachments::is_real_login(viewer.link.teleport_flags));
+        if !npc && !real_login {
+            // 2547's else arm resumes the scripts of what the presence already
+            // wears and sends the appearance and the anim pack; Ferroan holds no
+            // script event trigger for the frame thread to call, so there is
+            // nothing for it to resume and no second notion of a wearer to read.
+            return crate::attachments::AttachmentWalk::NotRealLogin;
+        }
+        // 400: `if (!Enabled) return;`. `Enabled` is 111–121's gate, which
+        // already carries 1282's `m_invAccessModule is null` — the region's
+        // verdict on the shipped `[Modules] InventoryAccessModule` key is the
+        // one input the gate reads beside the config (Q571b).
+        if !self.attachments.enabled() {
+            return crate::attachments::AttachmentWalk::Disabled;
+        }
+        // 410–418: the viewer has already rezzed attachments. 414's line names
+        // the reason; the pin interpolates `sp.Name` and `m_scene.Name` there
+        // and Ferroan carries the agent id, as [`Self::client_on_object_attach`]
+        // records for the same two interpolations.
+        if self.attachments_count(agent) > 0 {
+            if self.attachments.debug_level() > 0 {
+                tracing::debug!(
+                    "[ATTACHMENTS MODULE]: Not doing attachment rez for {agent} in {} as their viewer has already rezzed attachments",
+                    self.region_info.sim_name
+                );
+            }
+            return crate::attachments::AttachmentWalk::AlreadyRezzed;
+        }
+        // 420: the debug line every walked arrival raises.
+        if self.attachments.debug_level() > 0 {
+            tracing::debug!(
+                "[ATTACHMENTS MODULE]: Rezzing any attachments for {agent} from simulator-side"
+            );
+        }
+        // 451: `sp.Appearance.GetAttachments()` (`AvatarAppearance.cs` 568–579),
+        // flattened, which the pin's own comment notes may hold duplicate
+        // points. `StoredAttachment` carries the point and the item and not the
+        // asset, because the service writes a nil asset for every row
+        // (`IAvatarService.cs` 408).
+        let attachments: Vec<crate::attachments::StoredAttachment> = self
+            .presences
+            .get(&agent)
+            .map(|avatar| {
+                avatar
+                    .appearance_attachments
+                    .get_attachments()
+                    .into_iter()
+                    .map(|record| crate::attachments::StoredAttachment {
+                        point: record.point,
+                        item: record.item,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // 453–487: the NPC branch, cited and not ported (above).
+        if npc {
+            return crate::attachments::AttachmentWalk::Npc;
+        }
+        // 489–493: the item id list, one per appearance row, in the rows' order.
+        // 495's `GetMultipleItems` is the region's; 497's null answer is a
+        // fetch that failed and the region reads it as nothing walked.
+        crate::attachments::AttachmentWalk::Walk { items: attachments }
+    }
+
+    /// 505 and 511's `sp.Appearance.RemoveAttachment(attachPoint, itemID)`: the
+    /// row leaves the appearance at its exact point, and the point key leaves
+    /// with it when the list empties (`AvatarAppearance.cs` 751–766, which the
+    /// pin reads with `TryGetValue` and not by search). The worn group is not
+    /// touched — an item the fetch did not answer has no group, and an item with
+    /// another owner was never rezzed for this presence.
+    pub(super) fn remove_stored_attachment(&mut self, agent: Uuid, point: i32, item: Uuid) -> bool {
+        self.presences
+            .get_mut(&agent)
+            .is_some_and(|avatar| avatar.appearance_attachments.remove_attachment(point, item))
+    }
+
+    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800), packet
+    /// 395's handler body, in the pin's order.
+    ///
+    /// 766–770's debug line interpolates `(AttachmentPoint)AttachmentPt`, the
+    /// enum's own name for the raw value the packet carried, and
+    /// [`crate::attachments::attachment_point_name`] is that table: an undefined
+    /// value reads as its number, as a C# enum `ToString` does. 777–794 reads
+    /// the appearance and not the presence's list, which is the pin's own reason
+    /// for it — a viewer's startup attach calls are ignored against the
+    /// appearance while the objects are already on the presence.
+    ///
+    /// 1289–1298's `ActiveGroupId` has no counterpart: Ferroan's circuit holds
+    /// no per-client active group, so the group the internal passes to
+    /// `RezObject` at 1303 is nil and the frame's membership rule leaves it nil
+    /// ([docs/found/Q571e1.md](../../../../../docs/found/Q571e1.md) records it).
+    /// The `try`/`catch` around it fails when the client is gone, and Ferroan's
+    /// circuit drops a packet whose agent is not this one, so the refusal it
+    /// answers is the absent-presence refusal below and not a second one.
+    pub(super) fn client_on_rez_single_attachment_from_inv(
+        &mut self,
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+    ) -> Option<inventory_rez::RezObjectRequest> {
+        // 763–764: `if (!Enabled) return null;`.
+        if !self.attachments.enabled() {
+            return None;
+        }
+        // 766–770: the first debug line, with the raw point.
+        if self.attachments.debug_level() > 0 {
+            tracing::debug!(
+                "[ATTACHMENTS MODULE]: RezSingleAttachmentFromInventory to point {} from item {item_id} for {agent} in {}",
+                crate::attachments::attachment_point_name(point),
+                self.region_info.sim_name
+            );
+        }
+        // 777–794: the already-worn test over the appearance's rows.
+        let already_on = self.presences.get(&agent).is_some_and(|avatar| {
+            avatar
+                .appearance_attachments
+                .get_attachments()
+                .iter()
+                .any(|record| record.item == item_id)
+        });
+        if already_on {
+            // 789–793: the refusal's line, still naming the raw point.
+            if self.attachments.debug_level() > 0 {
+                tracing::debug!(
+                    "[ATTACHMENTS MODULE]: Ignoring request by {agent} to wear item {item_id} at {point} since it is already worn"
+                );
+            }
+            return None;
+        }
+        // 796–797: the append split, before the call.
+        let append = point & crate::attachments::APPEND_BIT != 0;
+        let point = point & crate::attachments::POINT_MASK;
+        self.rez_single_attachment_from_inventory_internal(agent, item_id, point, append)
+    }
+
+    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816),
+    /// packet 396's handler body, in the pin's order.
+    ///
+    /// One slot per item the packet carried, in the packet's order, each the
+    /// answer of [`Self::client_on_rez_single_attachment_from_inv`] — which is
+    /// what the `foreach` at 811–814 calls and what it drops. 815's save queue
+    /// is raised here and not by the region: the pin raises it after the loop
+    /// and Ferroan's `queue_appearance_save` arms a five-second deadline the
+    /// frame's tick reads, so the seat the worker answers behind lands inside
+    /// it and the save carries the rows the loop wrote.
+    pub(super) fn client_on_rez_multiple_attachments_from_inv(
+        &mut self,
+        agent: Uuid,
+        items: &[(Uuid, u8)],
+    ) -> Vec<Option<inventory_rez::RezObjectRequest>> {
+        // 802–803: `if (!Enabled) return;`, which answers no slots at all.
+        if !self.attachments.enabled() {
+            return Vec::new();
+        }
+        // 806–808: the debug line, with the packet's own count.
+        if self.attachments.debug_level() > 0 {
+            tracing::debug!(
+                "[ATTACHMENTS MODULE]: Rezzing {} attachments from inventory for {agent} in {}",
+                items.len(),
+                self.region_info.sim_name
+            );
+        }
+        let rezzed = items
+            .iter()
+            .map(|(item_id, point)| {
+                self.client_on_rez_single_attachment_from_inv(agent, *item_id, *point)
+            })
+            .collect();
+        // 815: `m_scene.AvatarFactory?.QueueAppearanceSave(sp.UUID)`.
+        self.queue_appearance_save(agent, Instant::now());
+        rezzed
+    }
+
+    /// `AttachmentsModule.RezSingleAttachmentFromInventoryInternal` (1279–1382)
+    /// as the `RezObject` request its 1303 call builds. The rest of the method —
+    /// the group the call answers, the `FromItemID` a zero item id would need,
+    /// `HasGroupChanged`, `LoadScriptState`, the seat at 1359 and its 1368–1374
+    /// cleanup — is Q571e's, in `fn rez_inventory`'s attachment arm, and the
+    /// worker reaches it through [`TerrainFrame::rez_from_inventory`].
+    ///
+    /// 1300's `ItemIDNotZero` decides between the two `RezObject` calls and
+    /// Ferroan carries only the item form: `RezObjectRequest` has no asset
+    /// field, and every caller of the internal on this path passes a nil asset
+    /// anyway (799 passes `UUID.Zero`, and the walk's rows carry none). A nil
+    /// item id therefore reads as an item the inventory does not hold, which is
+    /// what the pin's asset form answers too — `AssetService.Get` on a nil asset
+    /// returns null (944–975) — so both end at nothing rezzed and at 1315's
+    /// warning, which the worker raises where it learned the item is missing.
+    fn rez_single_attachment_from_inventory_internal(
+        &mut self,
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+        append: bool,
+    ) -> Option<inventory_rez::RezObjectRequest> {
+        // 1282's `m_invAccessModule is null` is 400's gate (above), so a caller
+        // that got here holds the interface.
+        // 1303–1305: `RezObject(sp.ControllingClient, itemID, rezGroupID,
+        // Vector3.Zero, Vector3.Zero, UUID.Zero, (byte)1, true, false, false,
+        // sp.UUID, true)`. The pin's argument order is RayEnd before RayStart
+        // and both are zero, so the request carries no ray. `BypassRayCast` is
+        // `(byte)1` here and the permissions the worker computes elsewhere; the
+        // difference reaches only `DoPreRezWhenFromItem`'s from-user-item arm
+        // (1162–1177), and 511's owner test has already put the wearer on the
+        // item's owner for the walk while 924 overwrites it for the packet.
+        Some(inventory_rez::RezObjectRequest {
+            agent,
+            item_id,
+            group: Uuid::nil(),
+            ray_start: [0.0; 3],
+            ray_end: [0.0; 3],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: true,
+            rez_selected: false,
+            attachment: Some(inventory_rez::AttachmentRez { point, append }),
+        })
+    }
+}

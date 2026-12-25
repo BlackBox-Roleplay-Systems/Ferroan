@@ -241,10 +241,10 @@ impl AppearanceAttachments {
     /// `AvatarAppearance.RemoveAttachment` (747–768): the same lift at one
     /// EXACT point, which the pin reads with `TryGetValue` (751) and not by
     /// search — so a record appended at the stripped point is not lifted by
-    /// a call that names the raw one. No caller reaches it at this part;
-    /// the pin's own is `AvatarFactoryModule`'s outfit rebuild, a row of its
-    /// own, and the gate keeps a non-test build quiet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// a call that names the raw one. Q571e1 gives it the two callers the
+    /// arrival walk has at `AttachmentsModule.cs` 505 and 511, beside the pin's
+    /// own in `AvatarFactoryModule`'s outfit rebuild, which stays a row of its
+    /// own; the no-caller gate is gone.
     pub(super) fn remove_attachment(&mut self, point: i32, item: Uuid) -> bool {
         let Some(list) = self.points.get_mut(&point) else {
             return false;

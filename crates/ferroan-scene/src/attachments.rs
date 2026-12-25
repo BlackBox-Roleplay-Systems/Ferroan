@@ -121,6 +121,68 @@ pub struct StoredAttachment {
     pub item: Uuid,
 }
 
+/// What the gates in front of `AttachmentsModule.RezAttachments` (399–545)
+/// leave for the region to fetch (Q571e1).
+///
+/// The walk is the one part of the port that reads from outside the frame: 495's
+/// `GetMultipleItems` is a service call and the frame thread does no I/O (D39),
+/// so the region runs it and this is the answer the frame gives it first. The
+/// gates stay in the frame's order — the caller's real-login test at
+/// `ScenePresence.cs` 2532, then 400, then 410 — because each one reads state
+/// only the frame holds.
+///
+/// Two of the pin's reads have no counterpart and are named rather than folded
+/// into one of the arms below. 403–408's `sp.Appearance is null` cannot happen
+/// here: the appearance is a field on the presence (`Avatar::appearance_attachments`)
+/// that exists from the presence's birth, so there is no uninitialised one to
+/// warn about. 421–449's `IAttachmentsService` block is the pin's own empty
+/// `if` over an avination service that was never donated, so `itemData` is
+/// empty on every path and the `XmlDocument d` at 523 is always null; the walk
+/// therefore always takes the item form at 1303 and never loads a saved state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttachmentWalk {
+    /// `ScenePresence.cs` 2532's negation: neither an NPC nor [`is_real_login`],
+    /// so the arrival that raised the walk was a teleport or a crossing and the
+    /// pin runs 2547's script-resume arm instead. Ferroan holds no script event
+    /// trigger for the frame thread to call, so that arm has no counterpart
+    /// either and the walk answers this for it.
+    NotRealLogin,
+    /// 400: `if (!Enabled) return;`.
+    Disabled,
+    /// 410–418: the viewer has already rezzed attachments, which the debug line
+    /// names as the reason. The pin returns without touching the appearance.
+    AlreadyRezzed,
+    /// 453–487's NPC branch: rezzes from assets for a presence with no
+    /// inventory, and cited and not ported here
+    /// ([`crate::npc::NpcAttachments`] names the same gap). An NPC presence
+    /// holds no viewer circuit in Ferroan, so 2532's NPC arm never raises a
+    /// walk and the region has nothing to do with this one.
+    Npc,
+    /// 451's `sp.Appearance.GetAttachments()` flattened into 491–493's item id
+    /// list, in the appearance's own order, for the region to fetch in one call.
+    /// An empty set is a walk the fetch answers with nothing, as 495's
+    /// `GetMultipleItems` over a zero-length array does.
+    Walk { items: Vec<StoredAttachment> },
+}
+
+/// `Constants.TeleportFlags.ViaLogin` (`Constants.cs` 128): the bit a plain
+/// login sets.
+const VIA_LOGIN: u32 = 1 << 7;
+/// `Constants.TeleportFlags.ViaHGLogin` (`Constants.cs` 152): the bit a
+/// Hypergrid arrival sets. `ferroan_region::hg_groups::VIA_HG_LOGIN` names the
+/// same bit for that gate; the two are not one const because the scene crate
+/// sits below the region crate and the bit is read here first.
+const VIA_HG_LOGIN: u32 = 1 << 30;
+
+/// `ScenePresence.IsRealLogin` (`ScenePresence.cs` 1694–1697):
+/// `(teleportFlags & (ViaLogin | ViaHGLogin)) == ViaLogin`. A login that also
+/// carries the Hypergrid bit is not a real login, and neither is a teleport, a
+/// lure or a crossing; `CompleteMovement`'s attachment arm (2532) reads it to
+/// decide whether the arrival raises [`AttachmentWalk`].
+pub fn is_real_login(teleport_flags: u32) -> bool {
+    (teleport_flags & (VIA_LOGIN | VIA_HG_LOGIN)) == VIA_LOGIN
+}
+
 /// `AttachmentsModule.RegionLoaded`'s gate warning (119), verbatim: the typo
 /// "unvailable" is the pin's and is reproduced, not corrected. The gate
 /// (111–121) clears `Enabled`, unregisters the module interface and
