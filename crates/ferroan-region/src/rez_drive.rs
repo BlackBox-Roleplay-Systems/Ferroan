@@ -510,6 +510,7 @@ impl InvItem {
             sale_price: item.sale_price,
             sale_type: item.sale_type,
             creation_date: item.creation_date,
+            experience_id: Uuid::nil(),
         }
     }
 }
