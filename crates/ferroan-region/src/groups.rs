@@ -7620,6 +7620,219 @@ mod tests {
         task.abort();
     }
 
+    /// The seven calls whose reply the pin's connector discards, on the remote
+    /// arm: `RemoveAgentFromGroup` (215-222), the two role writes (453-474,
+    /// 476-497), the two active-group writes (527-547, 549-559),
+    /// `UpdateMembership` (561-570) and `RemoveAgentToGroupInvite` (617-625).
+    /// Each posts the connector's own field order with `METHOD` last, and each
+    /// answers nothing, because the interface is void for all seven
+    /// (`IGroupsServicesConnector.cs` 50, 61-62, 65, 68-69) and both modules
+    /// drop what the connector returns. So the stub answers one recorded
+    /// refusal to every one and the assertion is that all seven still answer
+    /// `Ok`: a call that read the reply would refuse here, and reading one
+    /// would make the region stricter than the pin on a refusal the wire cannot
+    /// express — `HandleAgentRole` always writes `success.ToString()` (667) and
+    /// never a `NullResult`, and `HandleSetActive` answers a refusal
+    /// `NullResult("Internal error")` (731) while an unknown `OP` answers an
+    /// empty `<ServerResponse />` (748), neither of which the void contract can
+    /// carry. The two flags go as `bool.ToString()`, which is capitol-case
+    /// `True` and `False` and not Rust's lower case (566-567).
+    #[tokio::test]
+    async fn the_seven_writes_post_their_keys_and_read_no_reply() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let member = pin_id(1);
+        let role = pin_id(0x10);
+        let invite = pin_id(0xe6);
+        let refusal = recorded("addagent banned");
+        let (client, posts, task) = stub_robust(move |_| refusal.clone()).await;
+        let agent = member.to_string();
+
+        // Each `unwrap` is the assertion: the reply is a refusal and the call
+        // answers `Ok(())` whatever it says.
+        client
+            .remove_agent_from_group(owner, &agent, east)
+            .await
+            .unwrap();
+        client
+            .add_agent_to_group_role(owner, &agent, east, role)
+            .await
+            .unwrap();
+        client
+            .remove_agent_from_group_role(owner, &agent, east, role)
+            .await
+            .unwrap();
+        client
+            .set_agent_active_group(owner, &agent, east)
+            .await
+            .unwrap();
+        client
+            .set_agent_active_group_role(owner, &agent, east, role)
+            .await
+            .unwrap();
+        client
+            .update_membership(owner, &agent, east, true, false)
+            .await
+            .unwrap();
+        client
+            .remove_agent_to_group_invite(owner, invite)
+            .await
+            .unwrap();
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 7);
+        assert_eq!(
+            posts[0],
+            format!(
+                "AgentID={member}&GroupID={east}&RequestingAgentID={owner}&METHOD=REMOVEAGENTFROMGROUP"
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "AgentID={member}&GroupID={east}&RoleID={role}&RequestingAgentID={owner}&OP=ADD&METHOD=AGENTROLE"
+            )
+        );
+        assert_eq!(
+            posts[2],
+            format!(
+                "AgentID={member}&GroupID={east}&RoleID={role}&RequestingAgentID={owner}&OP=DELETE&METHOD=AGENTROLE"
+            )
+        );
+        assert_eq!(
+            posts[3],
+            format!(
+                "AgentID={member}&GroupID={east}&RequestingAgentID={owner}&OP=GROUP&METHOD=SETACTIVE"
+            )
+        );
+        assert_eq!(
+            posts[4],
+            format!(
+                "AgentID={member}&GroupID={east}&RoleID={role}&RequestingAgentID={owner}&OP=ROLE&METHOD=SETACTIVE"
+            )
+        );
+        assert_eq!(
+            posts[5],
+            format!(
+                "AgentID={member}&GroupID={east}&AcceptNotices=True&ListInProfile=False&RequestingAgentID={owner}&METHOD=UPDATEMEMBERSHIP"
+            )
+        );
+        assert_eq!(
+            posts[6],
+            format!("InviteID={invite}&RequestingAgentID={owner}&OP=DELETE&METHOD=INVITE")
+        );
+        task.abort();
+    }
+
+    /// The three `INVITE` calls, which are the only three that share one
+    /// `METHOD` and are told apart by `OP`. `AddAgentToGroupInvite` (572-594)
+    /// is the one read whose comparison is case-insensitive — `.ToLower() !=
+    /// "true"` at 590, under the connector's own comment that the `RESULT` "may
+    /// return NULL" — and the recorded reply is capitol-case `True`, so the two
+    /// recorded answers `True` and `False` already prove the lower-casing.
+    /// `GetAgentToGroupInvite` (596-615) reads the four keys
+    /// `GroupsDataUtils.GroupInviteInfo` takes unguarded (439-452), and
+    /// `HandleInvite` answers a miss with a bare `RESULT="NULL"` and no
+    /// `REASON` (811), unlike the `NullResult` every other refusal carries.
+    /// `RemoveAgentToGroupInvite` posts `OP=DELETE` and reads nothing, and
+    /// `HandleInvite` answers a delete `RESULT="true"` whatever the withdraw did
+    /// (800), so the invite's standing is read back through the middle call.
+    #[tokio::test]
+    async fn the_invite_trio_posts_its_keys_and_reads_the_four_key_row() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let invitee = pin_id(0xc2);
+        // The role `invite get` records for the invite it answers, so the write
+        // and the read-back are one story.
+        let role = pin_id(0x30);
+        let first = pin_id(0xe1);
+        let second = pin_id(0xe3);
+        let held = pin_id(0xe6);
+        let gone = pin_id(0xe9);
+        let first_text = first.to_string();
+        let gone_text = gone.to_string();
+        let stored = recorded("invite get");
+        let absent = recorded("invite get missing");
+        let accepted = recorded("invite add by owner");
+        let refused = recorded("invite add banned");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("OP=ADD") {
+                if body.contains(&first_text) {
+                    accepted.clone()
+                } else {
+                    refused.clone()
+                }
+            } else if body.contains(&gone_text) {
+                absent.clone()
+            } else {
+                stored.clone()
+            }
+        })
+        .await;
+        let invitee_text = invitee.to_string();
+
+        assert!(
+            client
+                .add_agent_to_group_invite(owner, first, east, role, &invitee_text)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .add_agent_to_group_invite(owner, second, east, role, &invitee_text)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            client.agent_to_group_invite(owner, held).await.unwrap(),
+            Some(InviteInfo {
+                invite_id: held,
+                group_id: east,
+                role_id: role,
+                agent_id: invitee_text,
+            })
+        );
+        assert!(
+            client
+                .agent_to_group_invite(owner, gone)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        client
+            .remove_agent_to_group_invite(owner, held)
+            .await
+            .unwrap();
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 5);
+        assert_eq!(
+            posts[0],
+            format!(
+                "InviteID={first}&GroupID={east}&RoleID={role}&AgentID={invitee}&RequestingAgentID={owner}&OP=ADD&METHOD=INVITE"
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "InviteID={second}&GroupID={east}&RoleID={role}&AgentID={invitee}&RequestingAgentID={owner}&OP=ADD&METHOD=INVITE"
+            )
+        );
+        assert_eq!(
+            posts[2],
+            format!("InviteID={held}&RequestingAgentID={owner}&OP=GET&METHOD=INVITE")
+        );
+        assert_eq!(
+            posts[3],
+            format!("InviteID={gone}&RequestingAgentID={owner}&OP=GET&METHOD=INVITE")
+        );
+        assert_eq!(
+            posts[4],
+            format!("InviteID={held}&RequestingAgentID={owner}&OP=DELETE&METHOD=INVITE")
+        );
+        task.abort();
+    }
+
     /// The ban and the notice calls over the seeded store, on the local arm.
     /// The seed carries neither a ban nor a notice, so the test adds the rows
     /// it needs: a role whose only bit is `GroupBanAccess` held by an agent who
@@ -7976,6 +8189,536 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Q751's thirteen over the seeded store, on the local arm, in the
+    /// interface's own order. The seed (`fixtures/group-memberships/seed.sql`)
+    /// carries East and West, three roles in East and one in West, two members
+    /// in East and one in West, and no ban and no invitation; the membership
+    /// rows name neither flag, so both carry the pin's DDL default of `'1'`. The
+    /// test adds the one role and the one invitation it needs, and takes the
+    /// stored row as the witness for the seven writes the
+    /// interface declares `void`, as `the_local_ban_and_notice_calls_follow_the_pin`
+    /// does. The six refusals by power the row asks for are an add (1193-1205),
+    /// an invite (1272-1284), a role assignment (1366-1375), a role removal
+    /// (1412-1421), an eject (1227-1234) and an invitation withdrawal
+    /// (1336-1347); beside them are the four the seed reaches without a power —
+    /// no such group (1155-1157), no such role (1159-1161), a closed enrollment
+    /// (1179-1192) and an invitee already a member (1260-1268).
+    ///
+    /// The expectations are `GetGroupMembers` (302-380), `AddAgentToGroup`
+    /// (484-535), `RemoveAgentFromGroup` (537-553), `AddAgentToGroupInvite`
+    /// (555-589), `GetAgentToGroupInvite` (591-605), `RemoveAgentToGroupInvite`
+    /// (607-620), `AddAgentToGroupRole` (631-652), `RemoveAgentFromGroupRole`
+    /// (654-697), `GetAgentGroupRoles` (699-724), `SetAgentActiveGroup`
+    /// (726-746), `SetAgentActiveGroupRole` (845-863), `UpdateMembership`
+    /// (865-882) and `GetAgentGroupMembership` (758-780), each passed through by
+    /// the module that answers the contract
+    /// (`GroupsServiceLocalConnectorModule.cs` 175-185, 220-233, 248-276 and
+    /// 283-296). The group's own defaults — an empty `Charter`, a zero fee and
+    /// every flag zero — are the pin's DDL
+    /// (`Source/OpenSim.Data.SQLite/Resources/os_groups_Store.migrations` 8-23)
+    /// and not a value read back from this store.
+    #[tokio::test]
+    async fn the_thirteen_calls_follow_the_pin() {
+        let (scratch, db, client) = seeded_local().await;
+        let east = Uuid::from_u128(10);
+        let west = Uuid::from_u128(11);
+        let owner = Uuid::from_u128(2);
+        let member = Uuid::from_u128(1);
+        let outsider = Uuid::from_u128(0xc8);
+        let newbie = Uuid::from_u128(0xc1);
+        let invitee = Uuid::from_u128(0xc2);
+        let land = Uuid::from_u128(0x10);
+        let managers = Uuid::from_u128(0xd0);
+        let everyone = Uuid::nil();
+        let invite = Uuid::from_u128(0xea);
+        let absent = Uuid::from_u128(0xe9);
+        let no_such_role = Uuid::from_u128(0xd9);
+        let no_such_group = Uuid::from_u128(0xff);
+        let token = Uuid::from_u128(0xbb).to_string();
+        let (owner_text, member_text, outsider_text, newbie_text, invitee_text) = (
+            owner.to_string(),
+            member.to_string(),
+            outsider.to_string(),
+            newbie.to_string(),
+            invitee.to_string(),
+        );
+
+        // The one role the seed does not carry, which no power in the seed holds
+        // and which no one holds until step 8 gives it to the newbie.
+        apply_sql(
+            &db,
+            &format!(
+                "INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers)
+                 VALUES ('{east}','{managers}','Managers','Managers',0);"
+            ),
+        )
+        .await;
+
+        // 1. `GetGroupMembers` (302-380). East holds two members: the owner
+        // holds the role the group names, so `powers_of` (150-164) answers
+        // every power and `is_owner` is true, and the member holds Everyone and
+        // Land, whose powers are 8 and 1<<25. The seed names neither flag in its
+        // membership rows, so both carry the pin's DDL default of `'1'`
+        // (`os_groups_Store.migrations` 30-31) and both answer true (485-493);
+        // the method never assigns an access token.
+        let listed = client.group_members(member, east).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        let row = |id: &str| {
+            listed
+                .iter()
+                .find(|entry| entry.agent_id == id)
+                .expect("the seeded row")
+        };
+        assert_eq!(row(&owner_text).title, "Owner");
+        assert_eq!(row(&owner_text).agent_powers, u64::MAX);
+        assert!(row(&owner_text).is_owner);
+        assert_eq!(row(&member_text).title, "Member");
+        assert_eq!(row(&member_text).agent_powers, 8 | (1 << 25));
+        assert!(!row(&member_text).is_owner);
+        assert!(row(&owner_text).accept_notices);
+        assert!(row(&owner_text).list_in_profile);
+        assert!(listed.iter().all(|entry| entry.access_token.is_empty()));
+
+        // An outsider's request filters the titles (326-330 through 429-437):
+        // no role in the seed carries `MEMBER_VISIBLE` (1<<47), so every title
+        // blanks and neither the powers nor the owner flag does — the step
+        // `members outsider` records. A group with no row answers an empty list
+        // (308-310).
+        let seen = client.group_members(outsider, east).await.unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|entry| entry.title.is_empty()));
+        assert!(seen.iter().any(|entry| entry.is_owner));
+        assert_eq!(
+            seen.iter()
+                .find(|entry| entry.agent_id == owner_text)
+                .map(|entry| entry.agent_powers),
+            Some(u64::MAX)
+        );
+        assert!(
+            client
+                .group_members(member, no_such_group)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // 2. `AddAgentToGroup` (484-535): the four refusals the seed reaches,
+        // then the one the owner may make. The member of East holds bits 3 and
+        // 25 and neither `INVITE` (1<<1) nor `ASSIGN_MEMBER` (1<<8).
+        assert_eq!(
+            client
+                .add_agent_to_group(owner, &outsider_text, no_such_group, everyone, "")
+                .await
+                .unwrap(),
+            (false, "No such group".to_owned())
+        );
+        assert_eq!(
+            client
+                .add_agent_to_group(owner, &outsider_text, east, no_such_role, "")
+                .await
+                .unwrap(),
+            (false, "No such role".to_owned())
+        );
+        assert_eq!(
+            client
+                .add_agent_to_group(member, &outsider_text, east, everyone, "")
+                .await
+                .unwrap(),
+            (false, "Insufficient permission".to_owned())
+        );
+        assert_eq!(
+            client
+                .add_agent_to_group(outsider, &outsider_text, east, everyone, "")
+                .await
+                .unwrap(),
+            (false, "This group is not open to enrollment".to_owned())
+        );
+        // Nothing was stored by a refusal: East still holds the two seeded
+        // members and the outsider is still outside it.
+        let refused = client.group_members(member, east).await.unwrap();
+        assert_eq!(refused.len(), 2);
+        assert!(refused.iter().all(|entry| entry.agent_id != outsider_text));
+
+        assert_eq!(
+            client
+                .add_agent_to_group(owner, &newbie_text, east, land, &token)
+                .await
+                .unwrap(),
+            (true, String::new())
+        );
+        assert_eq!(client.group_members(member, east).await.unwrap().len(), 3);
+
+        // 13. `GetAgentGroupMembership` (758-780) over the row just stored.
+        // `_AddAgentToGroup` (970-1003) writes both flags to `1`, the token it
+        // was handed, Everyone and then the named role as held roles with the
+        // named one selected last, and makes the group active (1803-1809 of the
+        // service, the pin's 984-1001). The powers are the two held roles —
+        // East's Everyone carries 8 and Land 1<<25 — and the title the selected
+        // one shows.
+        let joined = client
+            .group_membership(owner, &newbie_text, east)
+            .await
+            .unwrap()
+            .expect("the stored membership");
+        assert_eq!(
+            joined,
+            MembershipRecord {
+                accept_notices: true,
+                access_token: token.clone(),
+                active: true,
+                active_role: land,
+                allow_publish: false,
+                charter: String::new(),
+                contribution: 0,
+                founder_id: owner,
+                group_id: east,
+                group_name: "East".to_owned(),
+                group_picture: Uuid::nil(),
+                group_powers: 8 | (1 << 25),
+                group_title: "Officer".to_owned(),
+                list_in_profile: true,
+                mature_publish: false,
+                membership_fee: 0,
+                open_enrollment: false,
+                show_in_list: false,
+            }
+        );
+        assert!(
+            client
+                .group_membership(owner, &outsider_text, east)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // 9. `GetAgentGroupRoles` (699-724), which carries the pin's
+        // `// TODO: check permissions` at 702: the requester is read by no arm,
+        // so an outsider asking for the member's roles gets the member's.
+        // `description` and the member count are the C# struct's defaults
+        // (699-724 fills four of the six).
+        let held = client
+            .agent_group_roles(member, &member_text, east)
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 2);
+        let by_name = |name: &str| -> &RoleRecord {
+            held.iter()
+                .find(|role| role.name == name)
+                .unwrap_or_else(|| panic!("no {name} role"))
+        };
+        assert_eq!(
+            by_name("Everyone"),
+            &RoleRecord {
+                description: String::new(),
+                members: 0,
+                name: "Everyone".to_owned(),
+                powers: 8,
+                role_id: Uuid::nil(),
+                title: "Member".to_owned(),
+            }
+        );
+        assert_eq!(by_name("Land").powers, 1 << 25);
+        assert_eq!(by_name("Land").title, "Officer");
+        assert_eq!(
+            client
+                .agent_group_roles(outsider, &member_text, east)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 4. `AddAgentToGroupInvite` (555-589): a refusal by power, then a
+        // refusal for an invitee already a member, then the owner's.
+        assert!(
+            !client
+                .add_agent_to_group_invite(member, invite, east, land, &invitee_text)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .add_agent_to_group_invite(owner, invite, east, land, &member_text)
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .add_agent_to_group_invite(owner, invite, east, land, &invitee_text)
+                .await
+                .unwrap()
+        );
+
+        // 5. `GetAgentToGroupInvite` (591-605), which never reads the
+        // requester: an outsider asking for the stored id gets the same row. An
+        // id no row carries answers none.
+        let stored_invite = client
+            .agent_to_group_invite(owner, invite)
+            .await
+            .unwrap()
+            .expect("the stored invitation");
+        assert_eq!(
+            stored_invite,
+            InviteInfo {
+                invite_id: invite,
+                group_id: east,
+                role_id: land,
+                agent_id: invitee_text.clone(),
+            }
+        );
+        assert_eq!(
+            client
+                .agent_to_group_invite(outsider, invite)
+                .await
+                .unwrap(),
+            Some(stored_invite)
+        );
+        assert!(
+            client
+                .agent_to_group_invite(owner, absent)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // 6. `RemoveAgentToGroupInvite` (607-620): someone who is neither the
+        // invitee nor able to invite leaves the row alone, and the invitee
+        // withdraws their own. The row is the witness, since the call is void.
+        client
+            .remove_agent_to_group_invite(outsider, invite)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_count(
+                &db,
+                &format!("SELECT COUNT(*) FROM os_groups_invites WHERE InviteID='{invite}'"),
+            )
+            .await,
+            1,
+            "a withdrawal by powerless hands removed the invitation"
+        );
+        client
+            .remove_agent_to_group_invite(invitee, invite)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_count(
+                &db,
+                &format!("SELECT COUNT(*) FROM os_groups_invites WHERE InviteID='{invite}'"),
+            )
+            .await,
+            0,
+            "the invitee's own withdrawal left the invitation"
+        );
+        assert!(
+            client
+                .agent_to_group_invite(invitee, invite)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // 7. `AddAgentToGroupRole` (631-652): a refusal by power, then the
+        // owner's. The new role does not change the title the member shows
+        // (`select: false`, the pin's 649), so the membership read still names
+        // Land.
+        let held_rows = |role: Uuid, id: &str| {
+            format!(
+                "SELECT COUNT(*) FROM os_groups_rolemembership
+                 WHERE GroupID='{east}' AND RoleID='{role}' AND PrincipalID='{id}'"
+            )
+        };
+        client
+            .add_agent_to_group_role(member, &newbie_text, east, managers)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_count(&db, &held_rows(managers, &newbie_text)).await,
+            0,
+            "the refused assignment stored a role row"
+        );
+        client
+            .add_agent_to_group_role(owner, &newbie_text, east, managers)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_count(&db, &held_rows(managers, &newbie_text)).await,
+            1,
+            "the owner's assignment stored no role row"
+        );
+        assert_eq!(
+            client
+                .group_membership(owner, &newbie_text, east)
+                .await
+                .unwrap()
+                .expect("the membership")
+                .group_title,
+            "Officer",
+            "assigning a role changed the title the member shows"
+        );
+
+        // 8. `RemoveAgentFromGroupRole` (654-697): Everyone is refused before
+        // any power is read (1404-1406), a member without `REMOVE_MEMBER`
+        // (1<<9) is refused (1412-1421), and the owner's removes the row. The
+        // selected role is Land and not this one, so no reselection follows
+        // (1435-1456).
+        client
+            .remove_agent_from_group_role(owner, &newbie_text, east, everyone)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_count(&db, &held_rows(everyone, &newbie_text)).await,
+            1,
+            "the refused Everyone removal removed the row"
+        );
+        client
+            .remove_agent_from_group_role(member, &newbie_text, east, managers)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_count(&db, &held_rows(managers, &newbie_text)).await,
+            1,
+            "the refused removal by power removed the row"
+        );
+        client
+            .remove_agent_from_group_role(owner, &newbie_text, east, managers)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_count(&db, &held_rows(managers, &newbie_text)).await,
+            0,
+            "the owner's removal left the row"
+        );
+
+        // 12. `UpdateMembership` (865-882): the two flags are the member's own
+        // to choose, so another avatar's call stores nothing and the member's
+        // own does. Both start at the DDL default of `1`, so turning each off is
+        // the witness; the read-back proves it, the call being void.
+        client
+            .update_membership(owner, &member_text, east, false, false)
+            .await
+            .unwrap();
+        let unchanged = client
+            .group_membership(member, &member_text, east)
+            .await
+            .unwrap()
+            .expect("the seeded membership");
+        assert!(unchanged.accept_notices);
+        assert!(unchanged.list_in_profile);
+        client
+            .update_membership(member, &member_text, east, false, false)
+            .await
+            .unwrap();
+        let changed = client
+            .group_membership(member, &member_text, east)
+            .await
+            .unwrap()
+            .expect("the membership");
+        assert!(!changed.accept_notices);
+        assert!(!changed.list_in_profile);
+
+        // 11. `SetAgentActiveGroupRole` (845-863): a title from the roles the
+        // member holds. Not their own call, and a role they do not hold, both
+        // store nothing (1514-1534); Land does, and the title follows it.
+        client
+            .set_agent_active_group_role(owner, &member_text, east, land)
+            .await
+            .unwrap();
+        client
+            .set_agent_active_group_role(member, &member_text, east, managers)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .group_membership(member, &member_text, east)
+                .await
+                .unwrap()
+                .expect("the membership")
+                .group_title,
+            "Member",
+            "a title the member does not hold was selected"
+        );
+        client
+            .set_agent_active_group_role(member, &member_text, east, land)
+            .await
+            .unwrap();
+        assert_eq!(
+            client.active_membership(member).await.unwrap(),
+            Some(ActiveMembership {
+                group_id: east,
+                group_name: "East".to_owned(),
+                group_title: "Officer".to_owned(),
+                group_powers: 8 | (1 << 25),
+            })
+        );
+
+        // 10. `SetAgentActiveGroup` (726-746): an avatar chooses its own active
+        // group among the ones it is in. Another avatar's call stores nothing,
+        // and the member's own moves it to West, where they hold only Everyone.
+        client
+            .set_agent_active_group(owner, &member_text, west)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .active_membership(member)
+                .await
+                .unwrap()
+                .map(|row| row.group_id),
+            Some(east),
+            "another avatar changed the active group"
+        );
+        client
+            .set_agent_active_group(member, &member_text, west)
+            .await
+            .unwrap();
+        assert_eq!(
+            client.active_membership(member).await.unwrap(),
+            Some(ActiveMembership {
+                group_id: west,
+                group_name: "West".to_owned(),
+                group_title: "Member".to_owned(),
+                group_powers: 0,
+            })
+        );
+
+        // 3. `RemoveAgentFromGroup` (537-553): an eject by power is refused and
+        // leaves the member, and the owner's eject removes the membership,
+        // every role row and the active group it made (`_RemoveAgentFromGroup`
+        // 953-968, the service's 1822-1836).
+        client
+            .remove_agent_from_group(member, &owner_text, east)
+            .await
+            .unwrap();
+        // East still holds three: the member, the owner and the newbie. An
+        // eject by power is refused and stores nothing.
+        let refused_eject = client.group_members(member, east).await.unwrap();
+        assert_eq!(refused_eject.len(), 3);
+        assert!(
+            refused_eject
+                .iter()
+                .any(|entry| entry.agent_id == owner_text)
+        );
+        client
+            .remove_agent_from_group(owner, &newbie_text, east)
+            .await
+            .unwrap();
+        let after = client.group_members(member, east).await.unwrap();
+        assert_eq!(after.len(), 2);
+        assert!(after.iter().all(|entry| entry.agent_id != newbie_text));
+        assert!(client.active_membership(newbie).await.unwrap().is_none());
+        assert!(
+            client
+                .group_membership(owner, &newbie_text, east)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        client.close().await;
+        scratch.dir.assert_removed();
     }
 
     /// Q751's thirteen with no connector answer the empty shape the pin's own
