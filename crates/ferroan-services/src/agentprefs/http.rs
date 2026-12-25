@@ -48,6 +48,7 @@ use ferroan_http::{Field, FieldMap, MAX_QUERY_BYTES, build_xml_response, parse_q
 use super::model::{AgentPrefs, parse_bool, parse_f32, parse_i32, parse_uuid};
 use super::service::AgentPreferencesService;
 use crate::griduser::{FAILURE_XML, SUCCESS_XML};
+use crate::storelog::log_store_error;
 
 #[derive(Clone)]
 pub struct AgentPreferencesHttp {
@@ -134,7 +135,11 @@ async fn dispatch(service: &AgentPreferencesService, fields: FieldMap) -> Option
 
 async fn get_prefs(service: &AgentPreferencesService, fields: &FieldMap) -> Option<Vec<u8>> {
     let id = user_id(fields, "UserID")?;
-    let prefs = service.get(id).await.ok()?;
+    let prefs = service
+        .get(id)
+        .await
+        .inspect_err(|error| log_store_error(error, "agentprefs", "getagentprefs", &id))
+        .ok()?;
     let mut map = FieldMap::new();
     if let Some(prefs) = prefs {
         for (key, value) in prefs.to_pairs() {
@@ -146,7 +151,11 @@ async fn get_prefs(service: &AgentPreferencesService, fields: &FieldMap) -> Opti
 
 async fn get_lang(service: &AgentPreferencesService, fields: &FieldMap) -> Option<Vec<u8>> {
     let id = user_id(fields, "UserID")?;
-    let language = service.language(id).await.ok()?;
+    let language = service
+        .language(id)
+        .await
+        .inspect_err(|error| log_store_error(error, "agentprefs", "getagentlang", &id))
+        .ok()?;
     let map = FieldMap::from([("Language".to_string(), Field::Str(language))]);
     Some(build_xml_response(&map).ok()?.into_bytes())
 }
@@ -164,6 +173,7 @@ async fn set_prefs(service: &AgentPreferencesService, fields: &FieldMap) -> Opti
     service
         .store(&prefs)
         .await
+        .inspect_err(|error| log_store_error(error, "agentprefs", "setagentprefs", &id))
         .ok()?
         .then(|| SUCCESS_XML.to_vec())
 }

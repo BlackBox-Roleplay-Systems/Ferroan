@@ -117,6 +117,7 @@ use super::model::{
     ClassifiedRecord, PickRecord, UserAppData, UserClassifiedAdd, UserPreferences,
     UserProfileNotes, UserProfilePick, UserProfileProperties,
 };
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 /// Rows one list read keeps. `docs/LIMITS.md` id `profiles.rows`.
 pub const MAX_LIST_ROWS: usize = 4096;
@@ -850,7 +851,10 @@ impl ProfilesStore {
         // 438-443: the pin logs, answers false and writes no `result`.
         match run_bound(self.sqlite()?, &sql, &values).await {
             Ok(()) => Ok(true),
-            Err(_) => Ok(false),
+            Err(error) => {
+                log_store_error(&error, "profiles", "update_picks_record", &pick.creator_id);
+                Ok(false)
+            }
         }
     }
 
@@ -866,7 +870,10 @@ impl ProfilesStore {
         let sql = format!("DELETE FROM {USERPICKS} WHERE pickuuid = ?");
         match run_bound(self.sqlite()?, &sql, &[pick_id.to_string()]).await {
             Ok(()) => Ok(true),
-            Err(_) => Ok(false),
+            Err(error) => {
+                log_store_error(&error, "profiles", "delete_picks_record", NO_PRINCIPAL);
+                Ok(false)
+            }
         }
     }
 
@@ -905,7 +912,10 @@ impl ProfilesStore {
         };
         match outcome {
             Ok(()) => Ok(true),
-            Err(_) => Ok(false),
+            Err(error) => {
+                log_store_error(&error, "profiles", "update_avatar_notes", &note.user_id);
+                Ok(false)
+            }
         }
     }
 
@@ -937,7 +947,15 @@ impl ProfilesStore {
         ];
         match run_bound(self.sqlite()?, &sql, &values).await {
             Ok(()) => Ok(true),
-            Err(_) => Ok(false),
+            Err(error) => {
+                log_store_error(
+                    &error,
+                    "profiles",
+                    "update_avatar_properties",
+                    &props.user_id,
+                );
+                Ok(false)
+            }
         }
     }
 
@@ -1028,7 +1046,10 @@ impl ProfilesStore {
         ];
         match run_bound(self.sqlite()?, &sql, &values).await {
             Ok(()) => Ok(true),
-            Err(_) => Ok(false),
+            Err(error) => {
+                log_store_error(&error, "profiles", "set_user_app_data", &props.user_id);
+                Ok(false)
+            }
         }
     }
 

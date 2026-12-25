@@ -1042,19 +1042,33 @@ where
     query
 }
 
-/// A text column. A NULL cell is a row error on both backends: SQLite's pin
-/// throws there (`SetValue` of a `DBNull`), and MySQL's converter leaves the
-/// field null (`MySQLGenericTableHandler.cs` 231-234), which this model's
-/// `String` cannot carry. No store operation can write one: the pin's `Store`
-/// refuses a null field before it binds (`MySQLGenericTableHandler.cs`
-/// 307-314), and this store's model holds no null. A raw seed can, and the
-/// read refuses it loudly rather than answering a name the pin would not.
+/// A text column, and a NULL cell is the empty string.
+///
+/// The MySQL and PostgreSQL schemas allow NULL in `folderName`,
+/// `inventoryName`, `inventoryDescription` and `creatorID`. No store operation
+/// writes one: the pin's `Store` refuses a null field before it binds
+/// (`MySQLGenericTableHandler.cs` 307-314), and this store's model holds no
+/// null. A raw seed can, and then one such row makes a folder unreadable — or,
+/// for a folder name, makes the login fail.
+///
+/// The pin does not answer such a cell the same way on every backend. MySQL's
+/// converter skips it (`MySQLGenericTableHandler.cs` 231-234), which leaves the
+/// C# field null rather than empty; the SQLite and PostgreSQL handlers hand
+/// `SetValue` the `DBNull` with no guard, so the pin throws there. Ferroan
+/// reads the empty string on all three, which is the one answer every backend
+/// can carry and the one the model's `String` holds. `docs/found/Q826.md`
+/// records the difference.
+///
+/// A decode *failure* is not this case and is not folded into it: a column that
+/// is not text refuses the row, as [`cell_uuid`] and [`cell_int`] refuse a
+/// value outside their type.
+///
 /// A macro, because `try_get` needs the concrete row type of the pool.
 macro_rules! cell_text {
     ($row:expr, $column:expr) => {{
         match $row.try_get::<Option<String>, _>($column) {
             Ok(Some(text)) => Ok(text),
-            Ok(None) => Err(StoreError::Row(format!("{} is null", $column))),
+            Ok(None) => Ok(String::new()),
             Err(error) => Err(StoreError::Row(format!("{}: {error}", $column))),
         }
     }};

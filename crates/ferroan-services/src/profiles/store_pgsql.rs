@@ -169,6 +169,7 @@ use super::store::{
     CLASSIFIEDS, ListGuard, MAX_LIST_ROWS, MAX_ROW_TEXT_BYTES, StoreError, USERNOTES, USERPICKS,
     USERPROFILE, USERSETTINGS, ends_the_fill, epoch_seconds,
 };
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 /// `GetUserPreferences` answers this on a miss, and writes it into `result`.
 ///
@@ -619,7 +620,10 @@ pub(super) async fn delete_classified_record(
     let sql = format!("DELETE FROM {CLASSIFIEDS} WHERE classifieduuid = $1");
     match sqlx::query(&sql).bind(record_id).execute(pool).await {
         Ok(_) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "delete_classified_record", &record_id);
+            Ok(false)
+        }
     }
 }
 
@@ -667,7 +671,10 @@ pub(super) async fn update_picks_record(
         .await
     {
         Ok(_) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "update_picks_record", &pick.creator_id);
+            Ok(false)
+        }
     }
 }
 
@@ -677,7 +684,10 @@ pub(super) async fn delete_picks_record(pool: &PgPool, pick_id: Uuid) -> Result<
     let sql = format!("DELETE FROM {USERPICKS} WHERE pickuuid = $1");
     match sqlx::query(&sql).bind(pick_id).execute(pool).await {
         Ok(_) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "delete_picks_record", NO_PRINCIPAL);
+            Ok(false)
+        }
     }
 }
 
@@ -716,7 +726,10 @@ pub(super) async fn update_avatar_notes(
     };
     match outcome {
         Ok(_) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "update_avatar_notes", &note.user_id);
+            Ok(false)
+        }
     }
 }
 
@@ -746,7 +759,15 @@ pub(super) async fn update_avatar_properties(
         .await
     {
         Ok(_) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(
+                &error,
+                "profiles",
+                "update_avatar_properties",
+                &props.user_id,
+            );
+            Ok(false)
+        }
     }
 }
 

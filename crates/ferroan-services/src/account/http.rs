@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::model::Account;
 use super::service::{AccountService, NewAccount};
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 const FAILURE: &[u8] =
     b"<?xml version =\"1.0\"?><ServerResponse><result>Failure</result></ServerResponse>";
@@ -148,6 +149,7 @@ async fn get_account(service: &AccountService, fields: &FieldMap) -> Result<Vec<
         service
             .get_by_email(scope, &email)
             .await
+            .inspect_err(|error| log_store_error(error, "account", "getaccount", NO_PRINCIPAL))
             .map_err(|_| Outcome::Failure)?
     } else if let (Some(first), Some(last)) = (
         text_field(fields, "FirstName"),
@@ -156,6 +158,7 @@ async fn get_account(service: &AccountService, fields: &FieldMap) -> Result<Vec<
         service
             .get_by_name(scope, &first, &last)
             .await
+            .inspect_err(|error| log_store_error(error, "account", "getaccount", NO_PRINCIPAL))
             .map_err(|_| Outcome::Failure)?
     } else {
         None
@@ -181,6 +184,7 @@ async fn lookup_id(
     service
         .get_by_principal(scope, id)
         .await
+        .inspect_err(|error| log_store_error(error, "account", "getaccount", &id))
         .map_err(|_| Outcome::Failure)
 }
 
@@ -195,6 +199,7 @@ async fn get_accounts(service: &AccountService, fields: &FieldMap) -> Result<Vec
         service
             .search(scope, &query)
             .await
+            .inspect_err(|error| log_store_error(error, "account", "getaccounts", NO_PRINCIPAL))
             .map_err(|_| Outcome::Failure)?
     };
     account_list(&accounts)
@@ -217,6 +222,9 @@ async fn get_multi(service: &AccountService, fields: &FieldMap) -> Result<Vec<u8
         service
             .get_many(scope, &parsed)
             .await
+            .inspect_err(|error| {
+                log_store_error(error, "account", "getmultiaccounts", NO_PRINCIPAL)
+            })
             .map_err(|_| Outcome::Failure)?
     };
     account_list(&accounts)
@@ -230,6 +238,7 @@ async fn set_display_name(service: &AccountService, fields: &FieldMap) -> Result
     if service
         .get_by_principal(Uuid::nil(), id)
         .await
+        .inspect_err(|error| log_store_error(error, "account", "setdisplayname", &id))
         .map_err(|_| Outcome::Failure)?
         .is_none()
     {
@@ -241,6 +250,7 @@ async fn set_display_name(service: &AccountService, fields: &FieldMap) -> Result
     if !service
         .set_display_name(id, &name)
         .await
+        .inspect_err(|error| log_store_error(error, "account", "setdisplayname", &id))
         .map_err(|_| Outcome::Failure)?
     {
         return Err(Outcome::Failure);
@@ -259,6 +269,7 @@ async fn set_account(service: &AccountService, fields: &FieldMap) -> Result<Vec<
     let Some(mut account) = service
         .get_by_principal(scope, id)
         .await
+        .inspect_err(|error| log_store_error(error, "account", "setaccount", &id))
         .map_err(|_| Outcome::Failure)?
     else {
         return Err(Outcome::Failure);
@@ -293,6 +304,7 @@ async fn set_account(service: &AccountService, fields: &FieldMap) -> Result<Vec<
     if !service
         .store_user(&account)
         .await
+        .inspect_err(|error| log_store_error(error, "account", "setaccount", &id))
         .map_err(|_| Outcome::Failure)?
     {
         return Err(Outcome::Failure);
@@ -331,6 +343,7 @@ async fn create_user(service: &AccountService, fields: &FieldMap) -> Result<Vec<
             },
         )
         .await
+        .inspect_err(|error| log_store_error(error, "account", "createuser", &principal_id))
         .map_err(|_| Outcome::Failure)?;
     let Some(created) = created else {
         return Err(Outcome::Failure);
