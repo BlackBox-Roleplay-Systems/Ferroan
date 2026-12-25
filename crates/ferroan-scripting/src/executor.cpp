@@ -2309,7 +2309,8 @@ struct FerroanSceneList {
 /// The argument block, mirroring `FerroanSceneArgs` in executor.rs. The
 /// caps are the marker grammar's, and the readers below refuse a slot past
 /// them: the block is the trampoline's own, and a marker that named more
-/// arguments than the block holds could not be marshalled into it.
+/// arguments than the block holds could not be marshalled into it. The vector
+/// slots number three since Q511a named `osLocalTeleportAgent`'s third one.
 struct FerroanSceneArgs {
     const uint8_t *text[4];
     size_t text_len[4];
@@ -2318,7 +2319,7 @@ struct FerroanSceneArgs {
     int32_t int_count;
     float floats[4];
     int32_t float_count;
-    float vectors[2][3];
+    float vectors[3][3];
     int32_t vector_count;
     float rotations[2][4];
     int32_t rotation_count;
@@ -2329,6 +2330,30 @@ struct FerroanSceneArgs {
     size_t list_tops[2];
     int32_t list_count;
 };
+
+// The block is filled here and read there, across the two mirrors, by address
+// rather than by value: `scene_arm` in executor.rs decodes it through its own
+// definition of the same layout. A field that moves on one side only does not
+// fail loudly — the other side reads a neighbour's bytes and the script gets a
+// wrong argument — so both sides assert the size and every field's offset, and
+// the numbers below are what this translation unit computes. Q511a moved the
+// seven fields from `vector_count` on and grew the block from 232 to 248 bytes.
+static_assert(sizeof(FerroanSceneArgs) == 248, "the argument block matches the Rust mirror");
+static_assert(offsetof(FerroanSceneArgs, text) == 0, "text sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, text_len) == 32, "text_len sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, text_count) == 64, "text_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, ints) == 68, "ints sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, int_count) == 88, "int_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, floats) == 92, "floats sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, float_count) == 108, "float_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, vectors) == 112, "vectors sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, vector_count) == 148, "vector_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, rotations) == 152, "rotations sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, rotation_count) == 184, "rotation_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, lists) == 192, "lists sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, list_slots) == 208, "list_slots sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, list_tops) == 224, "list_tops sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, list_count) == 240, "list_count sits where the Rust mirror does");
 
 /// The result slot `ferroan_scene_call` writes, mirroring
 /// `FerroanSceneResult` in executor.rs. Zero-filled here; the status the
@@ -2654,9 +2679,11 @@ float scene_float(lua_State *L, int idx) {
 // (`luaL_checkvector`, `luaSL_checkquaternion` — the same two the JSON
 // marshalling reads list elements with) and fill the block's slot. The slot
 // is the trampoline's own: the markers cap the kinds at the block's arrays,
-// and the guard below is the shape's defense.
+// and the guard below is the shape's defense. The vector bound is three
+// since Q511a widened `vectors` to the three slots `osLocalTeleportAgent`
+// declares; the rotation bound is the two `rotations` holds, unchanged.
 void scene_vector(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
-    if (slot < 0 || slot >= 2) {
+    if (slot < 0 || slot >= 3) {
         luaL_error(L, "scene function: vector slot %d is past the block", slot);
     }
     const float *vector = luaL_checkvector(L, idx);
