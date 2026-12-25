@@ -529,6 +529,115 @@ fn a_moved_away_delete_writes_nothing_and_clears_the_list() {
     assert!(scene.objects.view(1).is_none(), "588's delete");
 }
 
+/// `HasMovedAway(false)`'s kill loops, 7616–7624: 7621's `SendKillTo(p)` names
+/// every root the leaver wears, in list order, then the leaver's own, in one
+/// immediate kill, and only then does 7626's silent delete remove them. That
+/// list is the only kill those prims get — a worn attachment has no stored row
+/// for the interest path to emit a removal from — so a far arm naming the leaver
+/// alone left every viewer holding prims the scene no longer had.
+///
+/// 7623's return kill is the other root alone: those prims stay in the scene and
+/// this call does not remove them, which is the gap `kill_hidden` records.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `ScenePresence.cs`
+/// 7607–7627 and 7632–7641.
+#[test]
+fn a_far_hop_kills_the_worn_roots_before_it_deletes_them() {
+    let (mut scene, agent, feed, mut save_rx) = save_scene(fixture_group());
+    let witness = witness();
+    let witness_feed = seat_viewer(&mut scene, witness);
+    let leaver_local = scene.viewers.get(&agent).expect("the leaver's viewer").local_id;
+    let witness_local = scene.viewers.get(&witness).expect("the witness's viewer").local_id;
+    drain(&feed);
+    drain(&witness_feed);
+
+    scene.moved_away(
+        agent,
+        &MovedAway {
+            near: false,
+            known_by: Vec::new(),
+        },
+    );
+
+    assert!(
+        save_rx.try_recv().is_err(),
+        "7626's delete writes nothing (586–591)"
+    );
+    assert_eq!(scene.attachments_count(agent), 0, "591's clear");
+    assert!(scene.objects.view(1).is_none(), "588's delete");
+    // 7621's list, then the frame's own second kill of the leaver on a root the
+    // destination holds no child for, `known_by` being empty.
+    assert_eq!(
+        kills_of(&witness_feed),
+        (vec![1, leaver_local, leaver_local], Vec::new()),
+        "the worn root ahead of the leaver, and `SendKillTo` sends no delayed half (7641)"
+    );
+    assert_eq!(
+        kills_of(&feed),
+        (vec![witness_local], Vec::new()),
+        "7623's return kill names the other root alone"
+    );
+}
+
+/// `HasMovedAway(true)`'s near arm, 7588–7606, in the pin's order: 7590's delete
+/// runs first, and `ClearAttachments` (6002–6008) empties `m_attachments` before
+/// 7603's `SendKillTo` reads it, so the pin's own list there is the avatar's
+/// local id alone. Ferroan keeps that order and does not add the leaver's worn
+/// roots to it. The case reads the list rather than only the delete, so that
+/// symmetrising the two arms is red.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `ScenePresence.cs`
+/// 7588–7606, 5999–6008 and 7632–7641.
+#[test]
+fn a_near_hop_names_no_attachment_root_on_the_kill() {
+    let (mut scene, agent, feed, mut save_rx) = save_scene(fixture_group());
+    let witness = witness();
+    let witness_feed = seat_viewer(&mut scene, witness);
+    let leaver_local = scene.viewers.get(&agent).expect("the leaver's viewer").local_id;
+    let witness_local = scene.viewers.get(&witness).expect("the witness's viewer").local_id;
+    // 7592–7601's gate: both presences on the one parcel the leaver hides from.
+    let ward = scene
+        .parcels
+        .as_ref()
+        .expect("the parcel map")
+        .parcels()
+        .first()
+        .expect("the covered parcel")
+        .id;
+    for seated in [&agent, &witness] {
+        let avatar = scene.presences.get_mut(seated).expect("the presence");
+        avatar.parcel = Some(ward);
+        avatar.parcel_hide = true;
+    }
+    drain(&feed);
+    drain(&witness_feed);
+
+    scene.moved_away(
+        agent,
+        &MovedAway {
+            near: true,
+            known_by: Vec::new(),
+        },
+    );
+
+    assert!(save_rx.try_recv().is_err(), "7590 writes nothing");
+    assert!(scene.objects.view(1).is_none(), "7590's delete");
+    // 7603's `p.SendKillTo(this)`, through `kill_hidden`: the other root alone.
+    // Root 1 is not on it, as the pin's emptied list makes it.
+    assert_eq!(
+        kills_of(&feed),
+        (vec![witness_local], Vec::new()),
+        "the near arm's list carries no attachment root"
+    );
+    // The parcel loop's own second kill of the leaver, which the pin has no
+    // counterpart for and which names no attachment either.
+    assert_eq!(
+        kills_of(&witness_feed),
+        (vec![leaver_local], Vec::new()),
+        "the frame's own kill of the leaver on a root it does not know"
+    );
+}
+
 /// 1250's first conjunct: an NPC's logout derez leaves the scene and clears the
 /// list and writes **nothing**. The pin's NPC branch (562–566) differs from the
 /// user's (567–571) only in the scripted state it passes, and Ferroan captures

@@ -18601,9 +18601,13 @@ impl Scene {
         self.presences.get(&viewer).and_then(|avatar| avatar.parcel) != Some(parcel_id)
     }
 
-    /// `SendKillTo`: attachment root local ids, then the avatar. No worn
-    /// attachment is on the avatar, so the list is the avatar's local id.
-    /// The subject may be an NPC, which has no viewer entry, so its local id
+    /// `SendKillTo`: attachment root local ids, then the avatar. This sends the
+    /// avatar's local id alone. Where the subject still wears attachments the
+    /// pin's 7632–7641 names every worn root as well, and that half is missing
+    /// here; it is pre-existing rather than something a removal introduces, and
+    /// `docs/found/Q571h.md` records it for the manager. The near hop is the
+    /// one place the pin's own list is empty too, 7590's delete having run
+    /// before 7603. The subject may be an NPC, which has no viewer entry, so its local id
     /// is resolved from the seat the way `full_of` does — the pin kills an
     /// NPC subject for a viewer it hides from all the same
     /// (`ScenePresence.cs` 4490–4498, 4513–4515, 7632–7640).
@@ -34392,11 +34396,13 @@ impl Scene {
             .is_some_and(|viewer| viewer.link.circuit_open.load(Ordering::Acquire))
     }
 
-    /// `HasMovedAway`, then `MakeChildAgent`. Out of view range, the avatar
-    /// is killed on every other viewer and every other root on it. Then it is
-    /// killed on every root viewer that has no child in the destination; out
-    /// of view range that is a second kill. A near hop first kills every
-    /// other root on the leaver's hidden parcel (`HasMovedAway(true)`).
+    /// `HasMovedAway`, then `MakeChildAgent`. Out of view range, the avatar is
+    /// killed on every other viewer, with the root local id of every
+    /// attachment it wears ahead of its own as `SendKillTo` (7632–7641) lists
+    /// them, and every other root is killed on it. Then it is killed on every
+    /// root viewer that has no child in the destination; out of view range
+    /// that is a second kill. A near hop first kills every other root on the
+    /// leaver's hidden parcel (`HasMovedAway(true)`).
     /// The parcel id is cleared only once that leaver is already a child:
     /// the near hop sets the flag before this call and does not post
     /// `MakeChildAgent`, and clearing while the avatar is still a root
@@ -34422,11 +34428,26 @@ impl Scene {
             if let Some(viewer) = self.viewers.get_mut(&agent) {
                 viewer.initial.made_child();
             }
+            // 7621's `SendKillTo(p)`: the roots the leaver wears, in list
+            // order, then the leaver's own, in one kill. 7626's delete is
+            // silent, so this list is the only kill those prims get. The roots
+            // are read here rather than at 7626, whose
+            // `DeleteAttachmentsFromScene` clears the presence list they come
+            // from. 7623's return kill is not given each other root's
+            // attachments: those prims stay in the scene and this call does not
+            // remove them, which is the gap [`Self::kill_hidden`] records.
+            let worn_roots = self
+                .attachments_of(agent)
+                .iter()
+                .map(|attachment| attachment.root_local_id)
+                .collect::<Vec<u32>>();
             for (other, other_id) in &order {
                 if *other == agent {
                     continue;
                 }
-                self.send(other, AvatarPacket::Kill(vec![local_id]));
+                let mut ids = worn_roots.clone();
+                ids.push(local_id);
+                self.send(other, AvatarPacket::Kill(ids));
                 if self.is_root(other) {
                     self.send(&agent, AvatarPacket::Kill(vec![*other_id]));
                 }
