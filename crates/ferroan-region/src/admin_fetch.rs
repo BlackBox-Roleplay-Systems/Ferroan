@@ -89,14 +89,14 @@ const ROUTE: &str = "remote-admin";
 /// A fetch failure. The body is not kept on any failure.
 #[derive(Debug)]
 pub enum FetchFailure {
-    /// The pin's `EnsureSuccessStatusCode` (409): a `HttpRequestException`
+    /// The pin's `EnsureSuccessStatusCode` (411): a `HttpRequestException`
     /// whose message is
     /// `Response status code does not indicate success: {code} ({reason}).`
     /// and reaches the admin dispatch verbatim, the module's catches covering
     /// only `NotImplementedException`. The reason is the status code's
     /// canonical phrase; the pin reads the wire's, which HTTP/2 never carries.
     Status { code: u16, reason: String },
-    /// The pin's empty-file `IOException` (410-411):
+    /// The pin's empty-file `IOException` (412-413):
     /// `{uri} returned an empty file`, with the parsed URL as the pin's
     /// `Uri.ToString()` answers it. A body that arrives with no
     /// `Content-Length` header at all skips this check in the pin and here
@@ -147,7 +147,7 @@ impl std::error::Error for FetchFailure {}
 /// (the crate's reqwest carries no codec features) and the system proxy
 /// (reqwest's default, matching `HttpClient.DefaultProxy`). The pin builds a
 /// client per call over a shared pooled handler and asks each request to close
-/// (`ConnectionClose`, 407); the pooled client here reuses idle connections
+/// (`ConnectionClose`, 409); the pooled client here reuses idle connections
 /// instead, which no admin answer observes.
 fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
@@ -229,8 +229,8 @@ async fn fetch_within(
 }
 
 /// The send-and-read half under one deadline: the status the pin's
-/// `EnsureSuccessStatusCode` (409) checks, the zero-length `ContentLength` the
-/// pin's empty-file check (410-411) throws over, then the byte bound in
+/// `EnsureSuccessStatusCode` (411) checks, the zero-length `ContentLength` the
+/// pin's empty-file check (412-413) throws over, then the byte bound in
 /// `read_limited`'s shape — the `Content-Length` header charged before the
 /// first chunk, and each chunk charged as it arrives, one chunk past the bound
 /// before the refusal.
