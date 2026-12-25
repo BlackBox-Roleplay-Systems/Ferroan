@@ -70288,16 +70288,48 @@ mod tests {
         }
     }
 
+    /// A flood block (Q728): a rectangular selection by its four corners and
+    /// the parcel id the packet names. The corners differ, so the pin's point
+    /// test (1380) is false and the flood branch (1433) is the road; the raise
+    /// is [`point_raise`]'s, strength 4, so every marked cell answers 25 on a
+    /// map at 21.
+    fn flood_box(
+        west: f32,
+        north: f32,
+        south: f32,
+        east: f32,
+        local_id: i32,
+    ) -> crate::terrain_brush::BrushInput {
+        let mut input = point_raise(west);
+        input.north = north;
+        input.south = south;
+        input.east = east;
+        input.parcel_local_id = local_id;
+        input
+    }
+
     /// A frame with the 256 m map at 21 and one parcel covering the region
     /// for `estate`: the pin's region shape for the brush's wiring tests. The
     /// per-cell permission rule is proved case by case by the fixture replay
     /// in [`crate::terrain_brush`]; these tests prove the path from a posted
     /// packet to the viewer's feed.
     fn brush_frame(estate: Uuid) -> TerrainFrame {
+        brush_frame_with(crate::parcels::test_parcel_cover(estate, 0))
+    }
+
+    /// The same frame over a parcel map the caller builds. The flood's named
+    /// arm needs a region whose parcels differ: [`brush_frame`]'s single
+    /// whole-region parcel names every cell of its bitmap, so naming it paints
+    /// exactly what `parcelLocalID -1` paints and no frame test can tell the
+    /// two arms apart. [`crate::parcels::ParcelMap::test_east_west`] is the
+    /// two-parcel map: local id 1 owns the metres below 128 and local id 2 the
+    /// rest, so the named arm's `x >> 2` walk (1501, 1506) has a border inside
+    /// a selection that spans it to stop at.
+    fn brush_frame_with(parcels: crate::parcels::ParcelMap) -> TerrainFrame {
         let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
         TerrainFrame::with_object_settings(
             Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
-            Some(crate::parcels::test_parcel_cover(estate, 0)),
+            Some(parcels),
             Arc::default(),
             None,
             PhysicsScaleLimits::default(),
@@ -70580,6 +70612,167 @@ mod tests {
             frame.ground(60.0, 60.0).unwrap().blocking_wait().unwrap(),
             21.0,
             "the point block the window refused is untouched"
+        );
+    }
+
+    /// The flood's named arm at the frame (1485-1515), which no frame test
+    /// before this one ran: every other post here carries `parcelLocalID -1`,
+    /// so the packet's own id had never been shown to reach
+    /// [`Scene::paint_flood_brush`], choose [`crate::parcels::ParcelMap::by_local_id`]
+    /// over the clipped lookup, and then walk that parcel's cells through the
+    /// region's grid. One geometry, two selections, the id the only thing that
+    /// moves: naming the west parcel paints the west part of the box and leaves
+    /// the east part standing, and naming the east parcel does the reverse.
+    /// Neither arm passes for the other on this map, and neither would on
+    /// [`brush_frame`]'s whole-region parcel, whose bitmap names every cell.
+    #[test]
+    fn a_flood_naming_one_parcel_paints_only_its_cells() {
+        let estate = Uuid::from_u128(0x728_0001);
+        let parcels = || crate::parcels::ParcelMap::test_east_west(estate, 0);
+        // The selection spans the border: x 100..=160 by y 100..=120, so the
+        // box holds the west parcel's last 28 columns and the east parcel's
+        // first 33. The 4 m cell of a metre is `x >> 2` (1501), so the border
+        // at metre 128 is cell 32 and the two arms meet inside the box.
+        let frame = brush_frame_with(parcels());
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        frame
+            .modify_terrain(estate, vec![flood_box(100.0, 120.0, 100.0, 160.0, 1)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            frame.ground(110.0, 110.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the named parcel's own cell inside the box is raised"
+        );
+        assert_eq!(
+            frame.ground(127.0, 110.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the named parcel's last metre is raised"
+        );
+        assert_eq!(
+            frame.ground(128.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the other parcel's first metre, inside the same box, is not"
+        );
+        assert_eq!(
+            frame.ground(160.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the box's east edge is in the other parcel and is not"
+        );
+        assert_eq!(
+            frame.ground(110.0, 100.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the box's south edge is raised"
+        );
+        assert_eq!(
+            frame.ground(110.0, 120.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the box's north edge is raised"
+        );
+        assert_eq!(
+            frame.ground(110.0, 121.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the metre past the north edge is not"
+        );
+        // The painted metres are x 100..=127 by y 100..=120, and a 16 m patch
+        // is `x / 16 + (y / 16) * patches_x` (height.rs), so the viewer's feed
+        // carries four of them — x origins 96 and 112, y origins 96 and 112 —
+        // and none of the east half's.
+        assert_eq!(
+            feed.take_terrain_patches(usize::MAX).len(),
+            4,
+            "the named parcel's four patches reach the viewer"
+        );
+        // A second frame, not a second block on this one: the flood's own
+        // window (1537-1541) would refuse it, and the point above proves what
+        // the paint is only because the baseline is this frame's.
+        let east_frame = brush_frame_with(parcels());
+        let (_local_id, east_feed, _seeds) = attach(&east_frame, estate);
+        east_frame
+            .modify_terrain(estate, vec![flood_box(100.0, 120.0, 100.0, 160.0, 2)])
+            .unwrap();
+        wait_frames(&east_frame, 5);
+        assert_eq!(
+            east_frame
+                .ground(128.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            25.0,
+            "the east parcel's first metre is raised when it is the named one"
+        );
+        assert_eq!(
+            east_frame
+                .ground(160.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            25.0,
+            "the box's east edge is raised when the east parcel is named"
+        );
+        assert_eq!(
+            east_frame
+                .ground(110.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            21.0,
+            "the west parcel, inside the same box, is not"
+        );
+        assert_eq!(
+            east_frame
+                .ground(127.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            21.0,
+            "the west parcel's last metre is not"
+        );
+        // x 128..=160 folds into three x origins — 128, 144 and 160 — by the
+        // same two y origins: six patches, none of them the west half's.
+        assert_eq!(
+            east_feed.take_terrain_patches(usize::MAX).len(),
+            6,
+            "the east parcel's six patches reach the viewer"
+        );
+    }
+
+    /// The flood's other return for a named id (1490-1492): a parcel the land
+    /// channel does not hold marks no cell and taints no patch. The estate
+    /// owner clears the pin's `GenericEstatePermission` short circuit
+    /// (`PermissionsModule.cs` 2035-2036) before any lookup, so
+    /// [`crate::parcels::edit::can_terraform_land`] answers yes for an id the
+    /// region holds nothing of — the same order Ferroan's fold takes, its
+    /// `estate_staff || administrator` check preceding its own `let Some(parcel)
+    /// else return false` — and the refusal is the branch's own
+    /// `GetLandObject(parcelLocalID)` miss and no permission's. docs/found/Q728.md
+    /// records the return; the fixture's `flood-parcel-id-missing` row drives
+    /// it as a stranger, which the pin refuses one check earlier, at 2055-2056.
+    #[test]
+    fn a_flood_naming_a_parcel_the_map_does_not_hold_paints_nothing() {
+        let estate = Uuid::from_u128(0x728_0002);
+        let frame = brush_frame_with(crate::parcels::ParcelMap::test_east_west(estate, 0));
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        // The region holds local ids 1 and 2 and the box is the one the test
+        // above paints with; id 3 is in neither, and `by_local_id` answers
+        // `None` for it, so `paint_flood_brush` hands the branch no parcel.
+        frame
+            .modify_terrain(estate, vec![flood_box(100.0, 120.0, 100.0, 160.0, 3)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            frame.ground(110.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the west half of the box is untouched"
+        );
+        assert_eq!(
+            frame.ground(140.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the east half of the box is untouched"
+        );
+        assert!(
+            feed.take_terrain_patches(usize::MAX).is_empty(),
+            "and no patch reached the viewer"
         );
     }
 
