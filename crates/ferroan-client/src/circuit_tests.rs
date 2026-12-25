@@ -1282,11 +1282,11 @@ fn wear_block(
     item: Uuid,
     point: u8,
 ) -> ferroan_protocol::msgs::rez_multiple_attachments_from_inv::ObjectData {
-    let mut block =
-        ferroan_protocol::msgs::rez_multiple_attachments_from_inv::ObjectData::default();
-    block.item_id = item;
-    block.attachment_pt = point;
-    block
+    ferroan_protocol::msgs::rez_multiple_attachments_from_inv::ObjectData {
+        item_id: item,
+        attachment_pt: point,
+        ..Default::default()
+    }
 }
 
 /// Packet 395 through the shipped arm (Q571e1). The arm decodes and posts the
