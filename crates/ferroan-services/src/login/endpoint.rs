@@ -1134,6 +1134,38 @@ mod tests {
         assert_eq!(DNS_WAIT, Duration::from_secs(2));
     }
 
+    /// `login.endpoint-inflight` read against `login.endpoint-dns`: the wait's
+    /// end is where the question leaves the map and where the miss is written,
+    /// so a name the resolver never answers holds no slot through its miss's 30
+    /// seconds. The cache holds the miss, and the slot is free the moment the
+    /// login is refused.
+    #[tokio::test]
+    async fn a_wait_that_ran_out_frees_its_slot_and_writes_its_miss_there() {
+        let _serial = COUNTER_SERIAL.lock().await;
+        let hand = Hand::default();
+        // A lookup answering past the wait, so the wait is what runs out.
+        let slow = Delayed::new(DNS_WAIT + Duration::from_millis(50));
+        let endpoints = EndpointResolver::with(&slow, &hand);
+        assert_eq!(endpoints.endpoint("slow.example.org", Some(1)).await, None);
+        assert!(
+            endpoints
+                .flights
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_empty(),
+            "the wait's end took the question out of the map"
+        );
+        // The miss is written at that same moment: a login inside the window is
+        // answered by it and asks the resolver nothing.
+        assert_eq!(endpoints.endpoint("slow.example.org", Some(1)).await, None);
+        assert_eq!(slow.asked().len(), 1);
+        // And what bounded that login was the miss and not a slot: once the
+        // miss's window runs out the name is asked of the resolver again.
+        hand.advance(MISS_MS);
+        assert_eq!(endpoints.endpoint("slow.example.org", Some(1)).await, None);
+        assert_eq!(slow.asked().len(), 2, "the miss's window ran out");
+    }
+
     /// `login.endpoint-inflight`: past the cap a login answers the pin's null,
     /// reports the refusal, asks nothing and remembers nothing, while the names
     /// already in flight are answered by their own questions.
