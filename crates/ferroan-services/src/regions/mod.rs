@@ -464,6 +464,17 @@ fn drops(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// The two SQL providers' ceiling tests read and move the one process-global
+/// `regions.results` counter, and libtest runs their bodies in parallel threads
+/// of a single process, so without this lock each reads the other's cut as a
+/// second hit and `before + 1` fails as `before + 2`. They are this crate's only
+/// movers of that counter: the Null provider holds at most `regions.null-regions`
+/// regions, below the ceiling, and `tests/regions_null_bounds.rs` links the
+/// library as a separate binary. Each holds the guard for its whole body, as
+/// `login/adapter.rs`'s `LIST_BOUND_SERIAL` does for the same reason.
+#[cfg(test)]
+static CEILING_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// One list the pinned plugin read at the `bulk` phase, as its stdout reports
 /// it: how many rows it answered, the first and the last id in its order, and
 /// an FNV-1a 64 digest of every id in that order.

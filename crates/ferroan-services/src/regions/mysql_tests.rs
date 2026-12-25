@@ -16,8 +16,8 @@ use uuid::Uuid;
 use super::RESERVED_FIELDS;
 use super::mysql::{COLUMNS, STRUCTURAL};
 use super::{
-    MAX_RESULTS, MAX_ROW_BYTES, MySqlRegionData, RegionData, RegionStore, RegionStoreError,
-    bulk_fills, bulk_lists, compare_bulk, drops, parse_bulk,
+    CEILING_LOCK, MAX_RESULTS, MAX_ROW_BYTES, MySqlRegionData, RegionData, RegionStore,
+    RegionStoreError, bulk_fills, bulk_lists, compare_bulk, drops, parse_bulk,
 };
 
 const HANDLE: &str = "4398046513152";
@@ -742,6 +742,10 @@ async fn mysql_regions_lookup_bound_answers_what_it_read() {
         db.close().await;
         return;
     }
+    // `regions.results` is process-global and the other provider's ceiling test
+    // moves it in another thread of this process; see `CEILING_LOCK`.
+    let _serial = CEILING_LOCK.lock().await;
+
     // A per-run realm name, as `cross_realm` derives its own: a fixed name
     // would drop and recreate whatever `RegionsBound` a shared database
     // already holds, and two concurrent runs would collide on it. The
@@ -836,9 +840,19 @@ async fn mysql_regions_lookup_bound_answers_what_it_read() {
         "the table holds one row past the ceiling"
     );
 
-    // The bound is on the lookup, not on the rows: a row the cut left behind is
-    // still readable on its own.
-    let one = store.get_specific("bound-0", scope).await.unwrap().unwrap();
+    // The bound is on the lookup and not on the rows: the one seeded row the cut
+    // left behind is still readable on its own. Which index that is follows from
+    // the answer rather than being written down, and exactly one name is missing,
+    // the seed having written one row more than the answer holds.
+    let left_behind = (0..=MAX_RESULTS)
+        .map(|index| format!("bound-{index}"))
+        .find(|name| names.binary_search(name).is_err())
+        .expect("the seed wrote one row more than the answer holds");
+    let one = store
+        .get_specific(&left_behind, scope)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((one.pos_x(), one.pos_y()), (4200, 4200));
 
     let delete = sqlx::query(&format!("DELETE FROM `{realm}` WHERE ScopeID = ?"))

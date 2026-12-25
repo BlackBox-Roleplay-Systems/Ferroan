@@ -14,14 +14,19 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ferroan_services::regions::{NullRegionData, RegionData, RegionFlag, RegionStore};
+use ferroan_services::regions::{
+    NullRegionData, RegionData, RegionFlag, RegionStore, RegionStoreError,
+};
 use uuid::Uuid;
 
 /// The figure [docs/LIMITS.md](../../../docs/LIMITS.md) publishes for
 /// `regions.null-regions`, written out because the constant that fills it is not
-/// public, so raising the provider's ceiling fails this test. It is the stricter
-/// of the two bounds on a flag list — `regions.results` stands above it — so a
-/// flag list answers every flagged region the provider holds and reports no cut
+/// public. The test below fills the provider to exactly this many rows and then
+/// has one more refused under that id, so the figure pins the ceiling in both
+/// directions: lowering it makes the fills fail and raising it makes the refusal
+/// fail. It is the stricter of the two bounds on a flag list — `regions.results`
+/// stands above it, which `regions/mod.rs` proves at compile time — so a flag
+/// list answers every flagged region the provider holds and reports no cut
 /// (Q823). The cut itself is witnessed on the two SQL providers, at
 /// `mysql_regions_lookup_bound_answers_what_it_read` and
 /// `postgres_regions_lookup_bound_answers_what_it_read`.
@@ -59,7 +64,8 @@ fn drops(id: &str) -> u64 {
 }
 
 /// A flag list counts the rows it answers, not the rows it visits, and the
-/// provider's own ceiling is below the results ceiling, so the list is whole.
+/// provider's own ceiling is below the results ceiling, so the list is whole;
+/// the row past that ceiling is refused under the ceiling's own id and figure.
 #[tokio::test]
 async fn the_flag_lists_count_matches_not_rows_visited() {
     let store = NullRegionData::shared();
@@ -87,4 +93,22 @@ async fn the_flag_lists_count_matches_not_rows_visited() {
         before,
         "the provider's ceiling is the stricter of the two, so no flag list is cut"
     );
+
+    // The ceiling in the other direction. The fills above left the instance
+    // exactly full, so one more distinct id is refused under the null bound and
+    // reports that bound's own figure: `maximum` is the constant itself, so a
+    // raised `regions.null-regions` cannot leave this file's figure untested.
+    match store.store(row(HELD as u128, "0")).await {
+        Err(RegionStoreError::Limit(limit)) => {
+            assert_eq!(limit.id, "regions.null-regions");
+            assert_eq!(limit.maximum, HELD);
+            assert_eq!(limit.observed, HELD + 1);
+        }
+        Ok(stored) => {
+            panic!("the provider's ceiling did not refuse the row past it, stored={stored}")
+        }
+        Err(other) => {
+            panic!("the row past the ceiling was refused under another bound, got {other:?}")
+        }
+    }
 }
