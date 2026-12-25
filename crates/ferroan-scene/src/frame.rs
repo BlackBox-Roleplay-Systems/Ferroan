@@ -299,6 +299,12 @@ mod inbound;
 mod run;
 mod scene_buy_parcel_pass;
 mod scene_os_terrain_height;
+// Q737's terrain download's frame half, in its own file per the row's
+// busy-file rule, beside the terrain mods: this file carries only this `mod`
+// line, the `TerrainFrame::request_terrain` push wrapper below and the
+// `Inbound::RequestTerrain` post and its apply arm in `inbound.rs`. The save,
+// the two alerts, the Xfer registration and the opening packet live there.
+mod scene_terrain_download;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -464,6 +470,14 @@ mod scene_detach;
 // field, the two public doors beside `object_drop`, the two `Inbound` apply
 // arms and the two call sites in `moved_away` and the `Request::Remove` arm.
 mod scene_attachment_save;
+// Q478's (P4.G9.4) own module, not a Q795 move: the row adds no banner group
+// to this file, so the two attach forms, the detach's gates, the worn point's
+// read and the three list reads live in their own `impl Scene` from the
+// start, and this file carries only the declaration and the seven dispatch
+// arms below. The attach rides Q571c's door and the one call site the row
+// adds is in `scene_attachments.rs`; the detach's inventory form is Q571h's
+// module above, landed by this merge for the row's call.
+mod scene_script_attach;
 // Q484a's own module, not a Q795 move and not a Q495 extension: the three
 // names the frame can answer — `llKey2Name`, `llGetUsername` and
 // `llGetDisplayName` — read the frame's own name facts, so their bodies live
@@ -6921,6 +6935,26 @@ impl TerrainFrame {
     /// worker.
     pub fn bake_terrain(&self) -> Result<(), TerrainError> {
         self.push(Inbound::BakeTerrain)
+    }
+
+    /// The viewer's terrain `download filename` (Q737, P5.18e): the `terrain`
+    /// method of a 260 whose first parameter block is `download filename` and
+    /// whose second is the viewer's own file name (`LLClientView.cs`
+    /// 11247-11250). One inbound slot, no answer: `HandleTerrainRequest`
+    /// (`EstateManagementModule.cs` 1858-1891) returns nothing to its caller.
+    /// The region runs the packet's estate-command gate (11236) — and no owner
+    /// gate, unlike the bake — before this post; the frame thread then saves the
+    /// region's terrain, registers it with the Xfer engine under a fresh key and
+    /// sends the viewer the two alerts and the opening `InitiateDownload`.
+    pub fn request_terrain(
+        &self,
+        agent: Uuid,
+        client_filename: String,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestTerrain {
+            agent,
+            client_filename,
+        })
     }
 
     /// `ParcelBuy` (Q659). One inbound slot, no answer: the buy's outcome is
@@ -20884,6 +20918,18 @@ impl Scene {
             // bodies are in the child module `scene_permissions`.
             SCENE_REQUEST_PERMISSIONS => self.scene_request_permissions(call),
             SCENE_GET_PERMISSIONS => self.scene_get_permissions(call),
+            // Q478's attach and detach: the two attach forms over Q571c's
+            // door, the detach's gates, the worn point's read and the three
+            // list reads, in their own module `scene_script_attach`.
+            SCENE_ATTACH_TO_AVATAR => self.scene_attach_to_avatar(call),
+            SCENE_ATTACH_TO_AVATAR_TEMP => self.scene_attach_to_avatar_temp(call),
+            SCENE_DETACH_FROM_AVATAR => self.scene_detach_from_avatar(call),
+            SCENE_GET_ATTACHED => self.scene_get_attached(call),
+            SCENE_GET_ATTACHED_LIST => self.scene_get_attached_list(call),
+            SCENE_GET_ATTACHED_LIST_FILTERED => self.scene_get_attached_list_filtered(call),
+            SCENE_GET_ATTACHED_LIST_FILTERED_LIST => {
+                self.scene_get_attached_list_filtered_list(call)
+            }
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -35238,6 +35284,8 @@ mod tests {
     mod agent_rot_replay;
     mod animation_replay;
     mod attach;
+    mod attach_gates;
+    mod attach_replay;
     mod attachment_save;
     mod attachments;
     mod ban_enforcement;
@@ -35357,6 +35405,7 @@ mod tests {
     mod targets_replay;
     mod teleports;
     mod teleports_replay;
+    mod terrain_download;
     mod text_replay;
     mod texture_animation_replay;
     mod texture_replay;
@@ -57691,12 +57740,13 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update, region-info, parcel-info and Xfer chunks, in the order a
-    /// feed holds them. A parcel overlay chunk reports its sequence number
-    /// under `O`, a triggered sound and a gain change the part's own uuid
-    /// under `S` and `G`, an access-list reply reports its bucket flag
-    /// under `L`, and the two Q613 sound sends the part's own uuid under
-    /// `U` (attached) and `P` (preload).
+    /// create-update, region-info, parcel-info, Xfer and terrain-download
+    /// packets, in the order a feed holds them. A parcel overlay chunk reports
+    /// its sequence number under `O`, a triggered sound and a gain change the
+    /// part's own uuid under `S` and `G`, an access-list reply reports its
+    /// bucket flag under `L`, the two Q613 sound sends the part's own uuid
+    /// under `U` (attached) and `P` (preload), and the terrain download's
+    /// opening packet the agent it opened for under `D`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -57738,6 +57788,14 @@ mod tests {
                 // An Xfer chunk (Q735) falls on the viewer's own request,
                 // ack or the module's resend, never on an arrival.
                 AvatarPacket::Xfer(chunk) => Some(('X', chunk.agent.as_u128())),
+                // The terrain download's opening packet (Q737):
+                // `SendInitiateDownload` (LLClientView.cs 6068-6075) falls on
+                // the viewer's own `terrain`/`download filename` request and
+                // reports the agent it opened the download for, beside the Xfer
+                // chunk that request then walks out.
+                AvatarPacket::InitiateDownload(packet) => {
+                    Some(('D', packet.agent_data.agent_id.as_u128()))
+                }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
                 // The money answers (Q614, Q615), the sit response (Q198a),
