@@ -119,15 +119,14 @@
 // zero id where a case names none. The replay in
 // crates/ferroan-scene/src/frame/tests/push_replay.rs holds the same values and
 // replays every case against a real physics worker on a scene the test builds
-// itself — the handler reads the scene's stored pose, and no production path
-// writes an avatar's character handle: Q153c has landed and holds its character
-// seat in the scene's own map keyed by the agent id, not in that field — and
-// compares the same force bits, witnessing the refusals by the
-// absence of a forwarded force. What no recording can carry lives in
-// docs/found/Q468.md: the PhySleep the body calls after an allowed push
+// itself — the handler reads the scene's stored pose and takes the character
+// seat from `Scene::characters`, the map Q153c's character leg writes, refusing
+// one the worker has not placed — and compares the same force bits, witnessing
+// the refusals by the absence of a forwarded force. What no recording can carry
+// lives in docs/found/Q468.md: the PhySleep the body calls after an allowed push
 // (6694) is not modelled, the seated-position branch (6610-6612) is not
-// exercised, and the row's live check — the pushed avatar moves on both
-// servers — is recorded as pending.
+// exercised, and the row's live check — the pushed avatar moves on both servers
+// — is recorded as pending.
 
 using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.Framework.Interfaces;

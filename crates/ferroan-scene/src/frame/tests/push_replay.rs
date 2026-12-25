@@ -4,7 +4,7 @@
 //! Q468 (P4.G8.5) — `llPushObject` replayed against the pin's own recording.
 //!
 //! `fixtures/script-oracle/push.txt` is the `push` set at Pin10
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: thirty-two cases in seven
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: every case in seven
 //! sections, each one an object or an avatar pushing something, each carrying
 //! the forces the pin's recorder actor held when `llPushObject` returned. This
 //! file runs every case through [`Scene::scene_push_object`] and compares what
@@ -18,7 +18,7 @@
 //! file builds that same call by hand — the target's key as its text, the
 //! impulse and the never-read angular impulse as the two vectors, the `local`
 //! flag as the integer. The `script <sha256>` lines below are checked against
-//! the thirty-two `fixtures/script-oracle/push-*.lsl` inputs, so the call this
+//! the `fixtures/script-oracle/push-*.lsl` inputs, so the call this
 //! file drives is the one the recorded script posted.
 //!
 //! The scene is a direct one and the worker a test-started one. The handler
@@ -106,7 +106,7 @@ const PUSH_SECTIONS: &[(&str, &[&str])] = &[
     ("attachment", &["at-wearer", "at-wearer-local"]),
 ];
 
-/// The thirty-two script inputs, by case key. The paths are literals because
+/// The script inputs, by case key. The paths are literals because
 /// `include_str!` needs them at compile time, and the shape test compares this
 /// table's keys against [`PUSH_SECTIONS`]'s, so the two cannot drift.
 macro_rules! push_scripts {
@@ -1280,7 +1280,7 @@ const PUSH_TURN_Z90_BITS: [u32; 3] = [0x3440_0000, 0x403f_ffff, 0x0000_0000];
 /// 1.0 — so OpenMetaverse's doubling form of `Vector3 * Quaternion`
 /// (`Vector3.cs` 1557-1583) and every other form agree on the bits: the fact
 /// `fixtures/script-oracle/entries/push.md` records for the axes section, and the
-/// reason a conjugate in `scene_push.rs` would pass all thirty-two cases and both
+/// reason a conjugate in `scene_push.rs` would pass every recorded case and both
 /// motion tests below. This case turns a Z90 instead, and the two forms separate
 /// there.
 ///
@@ -1354,8 +1354,8 @@ fn the_local_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
 /// The recording witnesses neither half of that. Both of its `local 1` prim
 /// cases — the placed `ax-obj-local` and the attached `at-wearer-local` — turn
 /// by (0, 1, 0, 0), and a half turn about Y is its own inverse rotation, so a
-/// conjugate at this site delivers the same bits in both and passes all
-/// thirty-two cases and both motion tests below. This case turns a placed prim
+/// conjugate at this site delivers the same bits in both and passes every
+/// recorded case and both motion tests below. This case turns a placed prim
 /// by the same Z90 the avatar twin uses and asks the same bits: the inverse puts
 /// the mass in -Y here as it does there.
 ///
@@ -1461,10 +1461,10 @@ fn push_seat(pushee: &PushEntity, rotation: [f32; 4]) -> PushEntity {
     }
 }
 
-/// 6685-6686's seat composition, which no recorded case can carry: all
-/// thirty-two stand their pushee up, so `ParentPart` is null in every one and
-/// the product `ScenePresence.GetWorldRotation` (1062-1073) takes is never
-/// formed. The handler reads the seat the stand reads — [`Scene::seated_stand_seat`],
+/// 6685-6686's seat composition, which no recorded case can carry: every one of
+/// them stands its pushee up, so `ParentPart` is null and the product
+/// `ScenePresence.GetWorldRotation` (1062-1073) takes is never formed. The
+/// handler reads the seat the stand reads — [`Scene::seated_stand_seat`],
 /// over both of Ferroan's doors — and turns by the seat part's `GetWorldRotation`
 /// times the presence's own, and this is the arrangement in which the three
 /// readings answer differently.
@@ -1697,7 +1697,7 @@ fn pushee_position(rig: &PushRig, agent: Uuid) -> [f32; 3] {
 /// reads no parcel and `region-restrict 0` — so `push_allowed_for_avatar`
 /// answers true for every one of them, and a handler that ran the avatar's
 /// rules over the prim branch, or one that put the region's restriction over
-/// prims, would leave all thirty-two cases and both turn tests above green. The
+/// prims, would leave every recorded case and both turn tests above green. The
 /// pin refuses an avatar under exactly the arrangement built below:
 /// `np-other-parcel` is a stranger host on a parcel its own owner restricts
 /// (`flags 00200000`) and `np-other-region` is one under a region that

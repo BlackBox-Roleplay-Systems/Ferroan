@@ -123,7 +123,7 @@ fn push_attenuated(impulse: [f32; 3], pushee_pos: [f32; 3], host_pos: [f32; 3]) 
     let dy = pushee_pos[1] - host_pos[1];
     let dz = pushee_pos[2] - host_pos[2];
     // `MathF.Sqrt` of the left-to-right squared length, the port
-    // `cast_ray.rs` 240 and `obb.rs` 327 already carry for the same norm.
+    // `cast_ray.rs` and `obb.rs` already carry for the same norm.
     let distance = (dx * dx + dy * dy + dz * dz).sqrt();
     if distance > PUSH_ATTENUATION_DISTANCE {
         let normalized = 1.0 + (distance - PUSH_ATTENUATION_DISTANCE) / PUSH_ATTENUATION_SCALE;
@@ -231,8 +231,9 @@ impl Scene {
             // 6610-6612: the seat part's `AbsolutePosition` when seated,
             // the avatar's own otherwise; Ferroan's sit path stores the
             // seated world position on the pose as well
-            // (`physics_sit.rs` 488), so an unresolvable seat part falls
-            // back to the same number the pin's second arm reads.
+            // (`physics_sit.rs`'s `seated_world_position`), so an
+            // unresolvable seat part falls back to the same number the
+            // pin's second arm reads.
             let pushee_pos = seat_pose.map_or(position, |pose| pose.world_position);
             // 6623-6659: the rules, and 6661 their answer. The restricted
             // branch's null-land return (6636) and the `!pushAllowed`
@@ -285,8 +286,8 @@ impl Scene {
         // 6618: an unplaced part takes no push, an attachment does — its
         // delivery reads the wearer's actor instead (3630-3631). The placed
         // record is the worker's `PhysActor` counterpart here, as the sit
-        // path's `part_has_actor` reads it (`physics_sit.rs` 305-309), and
-        // the addressed part's own record, as 6618 reads its `PhysActor`.
+        // path's `part_has_actor` reads it, and the addressed part's own
+        // record, as 6618 reads its `PhysActor`.
         if !facts.attachment
             && !self
                 .physics_placed
