@@ -49,7 +49,9 @@
 //!
 //! `[AuthenticationService] AuthenticationServerURI`, read at
 //! `AuthenticationServicesConnector.Initialise` 61-81, whose `GetString` is at
-//! 70. The shipped region ini points it at the grid's **private** port:
+//! 70. The pin's shipped region config points it at the grid's **private**
+//! port. Every ini named in this paragraph is under the pin's
+//! `Source/OpenSim.Server.RegionServer/AppData/`:
 //! `config-include/GridCommon.ini.example` 176-180 sets
 //! `AuthenticationServerURI = "${Const|PrivURL}:${Const|PrivatePort}"`, and
 //! `RegionServer.ini.example` 70, 56 and 77 expand that to
@@ -72,9 +74,10 @@
 //!
 //! # The two calls
 //!
-//! `IAuthenticationService` (33-102) declares `Authenticate`, `Verify`,
-//! `Release`, `SetPassword`, `GetAuthInfo` and `SetAuthInfo`. A region's remote
-//! client offers two of them, and the two are not symmetric:
+//! `IAuthenticationService` (59-122) declares `Authenticate` twice (67-68),
+//! `Verify` (78), `Release` (87), `SetPassword` (98), `GetAuthInfo` (100) and
+//! `SetAuthInfo` (102). A region's remote client offers two of them, and the
+//! two are not symmetric:
 //!
 //! * [`AuthClient::authenticate`] posts `METHOD=authenticate` and answers the
 //!   token, the pin's `String.Empty` for a reply whose `Result` is not
@@ -88,17 +91,18 @@
 //!   configured grid cannot have a region set a password over HTTP at this pin.
 //!
 //! The mirror image belongs to the other connector and is why no single
-//! configuration does both: `LocalAuthenticationServiceConnector` 139-150
-//! delegates `SetPassword` and answers `string.Empty` from both
-//! `Authenticate` overloads, "Not implemented at the regions". Ferroan's region
-//! holds no local authentication store to delegate to, so it carries the remote
-//! shape and the asymmetry with it; [D-Q694b](../../../docs/decisions/D-Q694b-the-region-auth-client-offers-the-pins-asymmetry.md)
+//! configuration does both: `LocalAuthenticationServiceConnector` answers
+//! `string.Empty` from both `Authenticate` overloads, "Not implemented at the
+//! regions" (139-150), and delegates `SetPassword` to the store it holds
+//! (162-165). Ferroan's region holds no local authentication store to delegate
+//! to, so it carries the remote shape and the asymmetry with it;
+//! [D-Q694b](../../../docs/decisions/D-Q694b-the-region-auth-client-offers-the-pins-asymmetry.md)
 //! records the decision and [docs/found/Q694b.md](../../../docs/found/Q694b.md)
 //! the readings. P5.76a3's own list of the six region clients it needs names
 //! `setpassword` among them (TASKS.md 972); this is the client that answers it,
 //! and the answer is the pin's.
 //!
-//! `Verify` (112-130) and `Release` (132-153) are the connector's other two
+//! `Verify` (112-133) and `Release` (135-153) are the connector's other two
 //! wire calls and this module does not carry them: no remote-admin body reaches
 //! them, and a later row that ports one adds it here rather than growing a
 //! second client.
@@ -106,12 +110,14 @@
 //! # The deadline and the reply bound
 //!
 //! The connector calls `SynchronousRestFormsRequester.MakeRequest` with four
-//! arguments (99-101), so `timeoutsecs` is the `-1` default of the signature at
-//! `WebUtil.cs` 1227-1228, and `GetNewGlobalHttpClient` turns that into
-//! `timeout > 0 ? timeout : 30000` at 295-299 — a 30 second whole-call deadline
-//! that is an accident of a default and not a configuration key. There is no
-//! retry, no backoff and no circuit breaker in the path (1288-1292 rethrows),
-//! and the reply buffer's own cap there is 250 MiB. [`AUTH_CALL_TIMEOUT`] is
+//! arguments (99-101), which is the overload at `WebUtil.cs` 1315-1319: it
+//! forwards `timeoutsecs: -1` to the signature at 1227-1228, whose own default
+//! is the same `-1`, and `GetNewGlobalHttpClient` turns that into
+//! `timeout > 0 ? timeout : 30000` at 297, inside the client construction at
+//! 295-299 — a 30 second whole-call deadline that is an accident of a default
+//! and not a configuration key. There is no retry, no backoff and no circuit
+//! breaker in the path (1288-1292 rethrows), and the reply buffer's own cap in
+//! that same construction is 250 MiB (298). [`AUTH_CALL_TIMEOUT`] is
 //! that 30 seconds made explicit, and the reply bound is the one this crate's
 //! other service clients already carry, [`crate::grid`]'s
 //! [`MAX_SERVICE_REPLY`](crate::grid::MAX_SERVICE_REPLY), 1 MiB, which reports
@@ -137,14 +143,19 @@
 //!
 //! Two things the pin does here are **not** reproduced, both recorded in
 //! [docs/found/Q694b.md](../../../docs/found/Q694b.md). The pin holds a
-//! process-wide `m_requestLock` (`RemoteAdminPlugin.cs` 54) across the auth call
-//! at 1172, 1353 and 1501, so a 30 second hang on the service stalls every other
-//! remote-admin method for the same 30 seconds; Ferroan starts no lock, no task
-//! and no thread per call, and a slow call parks one listener task. And the pin
-//! dumps the whole outgoing form at `WebUtil.cs` 1269-1270 whenever
-//! `DebugLevel >= 5`, which is the plaintext password in a log line; Ferroan's
-//! client logs nothing on any path, and the tests below capture every line a
-//! call writes to prove it.
+//! process-wide `m_requestLock` (`RemoteAdminPlugin.cs` 54) across all three
+//! remote-admin bodies that reach the authentication service, so a slow service
+//! stalls every other remote-admin method behind it: 1501 wraps
+//! `XmlRpcAuthenticateUserMethod` and the `Authenticate` at 1567 that can hang
+//! for the whole deadline, while 1172 and 1353 wrap `CreateUser`'s and
+//! `ChangeUserPassword`'s `SetPassword` (2587 and 2648), which at this pin
+//! answers `false` without a socket (155-159) and so cannot hang today.
+//! Ferroan starts no lock, no task and no thread per call, and a slow call
+//! parks one listener task. And the pin dumps the outgoing form at
+//! `WebUtil.cs` 1269-1270 whenever `DebugLevel >= 5`, truncated to 200
+//! characters, so the plaintext password is in a log line for any password
+//! inside those 200; Ferroan's client logs nothing on any path, and the tests
+//! below capture every line a call writes to prove it.
 //!
 //! # The password
 //!
@@ -164,7 +175,7 @@ use uuid::Uuid;
 use crate::grid::MAX_SERVICE_REPLY;
 
 /// One authentication call's deadline: the 30 seconds the pin's four-argument
-/// `MakeRequest` reaches through `WebUtil.cs` 295-299's
+/// `MakeRequest` reaches through `WebUtil.cs` 297's
 /// `timeout > 0 ? timeout : 30000`. See the module doc.
 const AUTH_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -230,6 +241,15 @@ impl AuthClient {
     /// configured URI with a trailing slash posts to a doubled one. The shipped
     /// ini carries no slash, and [docs/found/Q694b.md](../../../docs/found/Q694b.md)
     /// records what the doubled path answers.
+    ///
+    /// "Verbatim" is about the slash and not about whitespace. The pin's ini
+    /// parser trims the spaces around a cell's value and keeps a trailing
+    /// slash, so a file carrying `  http://host:8003  ` reaches the connector as
+    /// `http://host:8003`; the recording's `config_from_file` block is that
+    /// witness, taken through the compiled pin on the route
+    /// `ConfigurationLoader.cs` 307 uses. [`crate::config`]'s `optional_uri`
+    /// trims the same whitespace, so the two agree on the route a grid owner
+    /// takes and this constructor adds no normalisation of its own.
     pub fn new(uri: &str) -> Self {
         Self {
             uri: uri.to_owned(),
@@ -241,7 +261,7 @@ impl AuthClient {
         &self.uri
     }
 
-    /// `IAuthenticationService.Authenticate` (`IAuthenticationService.cs` 66),
+    /// `IAuthenticationService.Authenticate` (`IAuthenticationService.cs` 67),
     /// which the connector implements at 90-110.
     ///
     /// `lifetime` is sent as the pin sends it, `lifetime.ToString()` at 93, with
@@ -254,7 +274,8 @@ impl AuthClient {
     /// `Ok(None)` is the pin's `String.Empty` at 106-107. `Ok(Some(token))` is
     /// 109, and the token is the empty string for `<Token/>`, which
     /// `ScanXmlResponse` 471-474 stores as `""` and which is therefore
-    /// indistinguishable from a refusal to `String.IsNullOrEmpty` at 1568 —
+    /// indistinguishable from a refusal to `String.IsNullOrEmpty`
+    /// (`RemoteAdminPlugin.cs` 1568) —
     /// the two are told apart here and not folded, because folding would hide
     /// the difference from a caller that wants it.
     pub async fn authenticate(
@@ -340,7 +361,11 @@ mod tests {
     /// A password the tests put on the wire and then look for everywhere else.
     const SECRET: &str = "hunter2-the-password-not-in-any-log";
 
-    /// The principal the pin's callers parse from the request (`UUID` at 1526).
+    /// The principal a region posts. The pin's own caller does not parse one out
+    /// of the request: `XmlRpcAuthenticateUserMethod` looks the account up by
+    /// name (`RemoteAdminPlugin.cs` 1526) and posts its `PrincipalID` (1567),
+    /// and the service parses that cell back with `UUID.TryParse`
+    /// (`AuthenticationServerPostHandler.cs` 121).
     fn principal() -> Uuid {
         Uuid::parse_str("00000694-0000-4000-8000-0000000000b1").expect("a literal uuid")
     }
@@ -542,11 +567,12 @@ mod tests {
 
     /// The client's own three answers, and the wire each one puts out.
     ///
-    /// The recorded form is the pin's: `fixtures/remote-admin/auth-service.json`
-    /// is written by `tools/remote-admin-oracle` from the compiled
-    /// `AuthenticationServicesConnector` at Pin10, and the expectations below
-    /// are read off that recording's `posted` block rather than off this file's
-    /// own builder, so a field this module invents or drops reddens here.
+    /// The literals below are this file's own, and the tests at the end of this
+    /// module replay
+    /// `fixtures/remote-admin/auth-service.json` — written by
+    /// `tools/remote-admin-oracle` from the compiled
+    /// `AuthenticationServicesConnector` at Pin10 — against this same client, so
+    /// a field the builder invents or drops reddens there rather than here.
     #[tokio::test]
     async fn the_posted_form_is_the_pins_and_the_token_comes_back() {
         let stub = Stub::start(vec![(200, success_with_token())]).await;
@@ -581,11 +607,14 @@ mod tests {
         let fields = stub.fields(0);
         let keys: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(keys, ["LIFETIME", "PRINCIPAL", "PASSWORD", "METHOD"]);
-        // Not one Ferroan line at TRACE, which is the level at which the pin's
-        // own `WebUtil` dumps the outgoing form (`WebUtil.cs` 1269-1270,
-        // `DebugLevel >= 5`, truncated to 200 bytes at 561-570) and so puts the
-        // plaintext password in a log line. Ferroan does not carry that dump
-        // over, and this assertion is what reddens if it ever does.
+        // Not one Ferroan line at TRACE, the finest level this capture is set to,
+        // so no Ferroan line can hide above it. The pin's own outgoing-form dump
+        // is gated on a different counter, `WebUtil.DebugLevel`
+        // (`WebUtil.cs` 1269-1270 at `>= 5`, truncated to `MaxRequestDiagLength`,
+        // 200 characters, declared at 129 and applied at 561-570), and so puts
+        // the plaintext password in a log line for any password inside those 200
+        // characters. Ferroan does not carry that dump over, and this assertion is
+        // what reddens if it ever does.
         assert_eq!(
             ferroan_lines(&logs),
             Vec::<String>::new(),
@@ -597,28 +626,13 @@ mod tests {
         );
     }
 
-    /// `set_password` answers the pin's `false` and posts nothing at all.
-    #[tokio::test]
-    async fn set_password_answers_the_pins_false_and_posts_nothing() {
-        let stub = Stub::start(vec![(200, success_with_token())]).await;
-        let client = AuthClient::new(&stub.base);
-        let logs = captured_logs(|| async {
-            assert!(
-                !client.set_password(principal(), SECRET),
-                "AuthenticationServicesConnector.cs 155-159"
-            );
-        })
-        .await;
-        assert!(
-            stub.requests().is_empty(),
-            "the connector opens no socket for SetPassword"
-        );
-        assert!(!logs.contains(SECRET), "nothing logs the password: {logs}");
-    }
-
     /// A reply whose `Result` is not `Success` is the pin's empty string, and a
     /// reply that is not XML at all is the pin's key-not-found. The two are
-    /// different answers and the fixture names both.
+    /// different answers, and the recording's `answers` block carries one case
+    /// of each (`<Result>Failure</Result>` and a reply that is not well-formed
+    /// XML); the literals this test posts are this file's own, and the replay
+    /// test at the end of the module is the one that compares against the
+    /// recording's bytes.
     #[tokio::test]
     async fn a_refused_reply_and_a_nonsense_reply_are_two_answers() {
         let stub = Stub::start(vec![
@@ -874,5 +888,434 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    // ---- the recording, replayed ------------------------------------------------
+    //
+    // Every expectation the tests below make is read off
+    // `fixtures/remote-admin/auth-service.json`, written by
+    // `tools/remote-admin-oracle` from the compiled
+    // `AuthenticationServicesConnector` at Pin10. None of them is decoded from
+    // a reply this module produced, and none comes from the builder above: the
+    // recording is what makes a field this module invents or drop redden.
+
+    /// The compiled pin's recording of this client.
+    const RECORDING: &str = include_str!("../../../fixtures/remote-admin/auth-service.json");
+
+    /// One ini case, as the recording keeps it. The two lists differ in how the
+    /// cells were loaded and not in what they record, so one shape reads both:
+    /// `config` set them through Nini's `Set`, `config_from_file` wrote them to
+    /// a real ini and loaded it the way `ConfigurationLoader.cs` 307 does.
+    #[derive(Debug, serde::Deserialize)]
+    struct RecordedConfig {
+        label: String,
+        built: bool,
+        server_uri: Option<String>,
+        error: Option<String>,
+        logs: Vec<RecordedLog>,
+        /// The ini text the recording wrote, on the `config_from_file` cases
+        /// only.
+        #[serde(default)]
+        file: Option<String>,
+        /// The section and the cells, on the `config` cases only.
+        #[serde(default)]
+        section: Option<String>,
+        #[serde(default)]
+        cells: Vec<(String, String)>,
+    }
+
+    /// A log line the pin's connector wrote for one case.
+    #[derive(Debug, serde::Deserialize)]
+    struct RecordedLog {
+        level: String,
+        text: String,
+    }
+
+    /// The pin's two constructors and what each leaves in `m_ServerURI`.
+    #[derive(Debug, serde::Deserialize)]
+    struct RecordedUri {
+        uri: String,
+        server_uri: String,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct Recorded {
+        revision: String,
+        section: String,
+        key: String,
+        principal: String,
+        lifetime: i32,
+        password: String,
+        config: Vec<RecordedConfig>,
+        config_from_file: Vec<RecordedConfig>,
+        string_constructor: RecordedUri,
+        wire: RecordedWire,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct RecordedWire {
+        path: String,
+        content_type: String,
+        body: String,
+        set_password: RecordedSetPassword,
+        answers: Vec<RecordedAnswer>,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct RecordedSetPassword {
+        answer: bool,
+        posts: usize,
+        logs: Vec<RecordedLog>,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct RecordedAnswer {
+        label: String,
+        reply: String,
+        posts: usize,
+        answer: Option<String>,
+        throws: Option<String>,
+        logs: Vec<RecordedLog>,
+    }
+
+    fn recording() -> Recorded {
+        serde_json::from_str(RECORDING).expect("the auth-service fixture")
+    }
+
+    /// The recording is the compiled pin's, at the revision this row names, and
+    /// it carries the section and key the region reads.
+    #[test]
+    fn the_recording_is_at_the_pin_and_names_the_section_and_key() {
+        let recorded = recording();
+        assert_eq!(
+            recorded.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is not at the pin"
+        );
+        assert_eq!(recorded.section, "AuthenticationService");
+        assert_eq!(recorded.key, "AuthenticationServerURI");
+        assert_eq!(recorded.lifetime, 30);
+        assert!(!recorded.config.is_empty() && !recorded.config_from_file.is_empty());
+        assert_eq!(recorded.wire.answers.len(), 5);
+    }
+
+    /// The region's own config read over every ini case the recording carries on
+    /// the route a grid owner's file takes. Where the pin builds a connector,
+    /// Ferroan reads the same text to the same URI; where the pin refuses, the
+    /// recording's refusals are covered below and Ferroan carries no client.
+    #[test]
+    fn the_region_reads_the_section_and_key_the_pin_reads() {
+        let recorded = recording();
+        let regions = regions_config();
+        for case in &recorded.config_from_file {
+            let server = server_config(&case.file.clone().expect("a file case carries its text"));
+            let config = crate::config::RegionConfig::from_configs(&server, &regions)
+                .expect("a configuration the pin reads");
+            assert_eq!(
+                config.authentication_server_uri,
+                case.server_uri.clone().expect("a built case carries a URI"),
+                "{}",
+                case.label
+            );
+            assert!(case.built, "{}: the pin built a connector", case.label);
+        }
+    }
+
+    /// The three ways the pin refuses, and what Ferroan does instead: it carries
+    /// no client and starts the region, because the module that would have
+    /// loaded the connector logs and returns rather than refusing
+    /// (`RemoteAuthenticationServiceConnector.cs` 66-71).
+    #[test]
+    fn a_region_the_pin_refuses_gets_no_client_and_still_starts() {
+        let recorded = recording();
+        let regions = regions_config();
+        let refusals: Vec<&RecordedConfig> =
+            recorded.config.iter().filter(|case| !case.built).collect();
+        assert_eq!(refusals.len(), 3, "the recording carries three refusals");
+        for case in refusals {
+            let mut text = String::new();
+            if let Some(section) = &case.section {
+                text.push_str(&format!("[{section}]\n"));
+                for (key, value) in &case.cells {
+                    text.push_str(&format!("    {key} = {value}\n"));
+                }
+            }
+            let server = server_config(&text);
+            let config = crate::config::RegionConfig::from_configs(&server, &regions)
+                .expect("a configuration the pin reads");
+            assert!(
+                config.authentication_server_uri.is_empty(),
+                "{}: Ferroan carries no client rather than refusing the region",
+                case.label
+            );
+            assert!(
+                case.error
+                    .as_deref()
+                    .is_some_and(|error| error.ends_with("Authentication connector init error")),
+                "{}: the pin's own exception",
+                case.label
+            );
+            assert_eq!(
+                case.logs.len(),
+                1,
+                "{}: one line before the throw",
+                case.label
+            );
+            assert_eq!(case.logs[0].level, "Error", "{}: at Error", case.label);
+            assert!(
+                !case.logs[0].text.contains(&recorded.password),
+                "{}: the refusal's log line carries the password",
+                case.label
+            );
+        }
+    }
+
+    /// The two normalisation routes and the one Ferroan took. The pin's ini
+    /// parser trims the spaces around a cell's value and keeps a trailing slash;
+    /// the pin's `(string)` constructor is the only place that trims a slash,
+    /// and the region's route is `Initialise`, which does not.
+    #[test]
+    fn the_parser_trims_and_the_region_s_route_keeps_the_slash() {
+        let recorded = recording();
+        let padded = recorded
+            .config
+            .iter()
+            .find(|case| {
+                case.server_uri
+                    .as_deref()
+                    .is_some_and(|uri| uri != uri.trim())
+            })
+            .expect("the recording carries a padded cell");
+        assert_eq!(
+            padded.server_uri.as_deref(),
+            Some("  http://127.0.0.1:9000  "),
+            "the cell set through Nini's Set keeps its spaces, because Set bypasses the parser"
+        );
+        let from_file = recorded
+            .config_from_file
+            .iter()
+            .find(|case| {
+                case.file
+                    .as_deref()
+                    .is_some_and(|file| file.contains("  http://127.0.0.1:9000  "))
+            })
+            .expect("the recording carries the same cell in a file");
+        assert_eq!(
+            from_file.server_uri.as_deref(),
+            Some("http://127.0.0.1:9000"),
+            "the parser trims it, and that is the route Ferroan's Config::parse takes"
+        );
+        let slash = recorded
+            .config_from_file
+            .iter()
+            .find(|case| case.server_uri.as_deref() == Some("http://127.0.0.1:9000/"))
+            .expect("the recording carries a trailing slash");
+        assert!(slash.built, "{}", slash.label);
+        assert!(
+            recorded.string_constructor.uri.ends_with('/'),
+            "the constructor's argument carries a slash"
+        );
+        assert!(
+            !recorded.string_constructor.server_uri.ends_with('/'),
+            "the constructor trims it and Initialise does not, so Ferroan carries Initialise"
+        );
+        assert_eq!(
+            AuthClient::new("http://127.0.0.1:9000/").uri(),
+            "http://127.0.0.1:9000/",
+            "the slash reaches the client, as it reaches the pin's m_ServerURI"
+        );
+    }
+
+    /// The endpoint and the form, byte for byte, including the field order the
+    /// pin's dictionary enumeration wrote.
+    #[tokio::test]
+    async fn the_posted_form_is_the_recording_s_byte_for_byte() {
+        let recorded = recording();
+        let principal = Uuid::parse_str(&recorded.principal).expect("the recorded principal");
+        let stub = Stub::start(vec![(200, recorded.wire.answers[0].reply.clone())]).await;
+        let client = AuthClient::new(&stub.base);
+        let answer = client
+            .authenticate(principal, &recorded.password, recorded.lifetime)
+            .await
+            .expect("the pin answered this reply");
+        assert_eq!(
+            answer.as_deref(),
+            recorded.wire.answers[0].answer.as_deref(),
+            "{}",
+            recorded.wire.answers[0].label
+        );
+        let requests = stub.requests();
+        assert_eq!(requests.len(), 1, "one call posts once");
+        assert_eq!(requests[0].path, recorded.wire.path);
+        assert_eq!(requests[0].content_type, recorded.wire.content_type);
+        assert_eq!(requests[0].body, recorded.wire.body);
+    }
+
+    /// Every reply the recording feeds the compiled connector and the answer
+    /// each gives. The recording's `throws` is one exception type for all three
+    /// faces it covers; Ferroan names which cell was missing, and
+    /// [D-Q694b](../../../docs/decisions/D-Q694b-the-region-auth-client-offers-the-pins-asymmetry.md)
+    /// records the split, because the recording cannot tell them apart.
+    #[tokio::test]
+    async fn every_recorded_reply_answers_what_the_pin_answered() {
+        let recorded = recording();
+        let principal = Uuid::parse_str(&recorded.principal).expect("the recorded principal");
+        let replies: Vec<(u16, String)> = recorded
+            .wire
+            .answers
+            .iter()
+            .map(|answer| (200u16, answer.reply.clone()))
+            .collect();
+        let stub = Stub::start(replies).await;
+        let client = AuthClient::new(&stub.base);
+
+        let logs = captured_logs(|| async {
+            for expected in &recorded.wire.answers {
+                let answer = client
+                    .authenticate(principal, &recorded.password, recorded.lifetime)
+                    .await;
+                match (expected.answer.as_deref(), expected.throws.as_deref()) {
+                    (Some(text), None) => {
+                        let got = answer.unwrap_or_else(|error| {
+                            panic!(
+                                "{}: the pin answered and Ferroan threw {error}",
+                                expected.label
+                            )
+                        });
+                        if text.is_empty() {
+                            assert!(
+                                got.is_none(),
+                                "{}: the pin's String.Empty is Ferroan's None",
+                                expected.label
+                            );
+                        } else {
+                            assert_eq!(got.as_deref(), Some(text), "{}", expected.label);
+                        }
+                    }
+                    (None, Some(thrown)) => {
+                        let error = match answer {
+                            Ok(token) => panic!(
+                                "{}: the pin threw {thrown} and Ferroan answered {token:?}",
+                                expected.label
+                            ),
+                            Err(error) => error,
+                        };
+                        let shown = format!("{error} {error:?}");
+                        assert!(
+                            !shown.contains(&recorded.password),
+                            "{}: the error carries the password: {shown}",
+                            expected.label
+                        );
+                    }
+                    (Some(_), Some(_)) => {
+                        panic!(
+                            "{}: the recording carries both an answer and a throw",
+                            expected.label
+                        )
+                    }
+                    (None, None) => panic!("{}: the recording carries neither", expected.label),
+                }
+            }
+        })
+        .await;
+
+        let requests = stub.requests();
+        assert_eq!(
+            requests.len(),
+            recorded.wire.answers.len(),
+            "one call per reply"
+        );
+        for (index, expected) in recorded.wire.answers.iter().enumerate() {
+            assert_eq!(expected.posts, 1, "{}: the pin posted once", expected.label);
+            assert_eq!(
+                requests[index].path, recorded.wire.path,
+                "{}",
+                expected.label
+            );
+            assert_eq!(
+                requests[index].content_type, recorded.wire.content_type,
+                "{}",
+                expected.label
+            );
+            assert_eq!(
+                requests[index].body, recorded.wire.body,
+                "{}: the form is the pin's byte for byte",
+                expected.label
+            );
+            for line in &expected.logs {
+                assert!(
+                    !line.text.contains(&recorded.password),
+                    "{}: the pin's own log line carries the password",
+                    expected.label
+                );
+            }
+        }
+        for line in logs.lines() {
+            assert!(
+                !line.contains(&recorded.password),
+                "a captured log line carries the password: {line}"
+            );
+        }
+    }
+
+    /// `SetPassword` is the pin's unconditional `false` and opens no socket, so
+    /// the recording posts nothing for it and logs nothing.
+    #[tokio::test]
+    async fn set_password_answers_the_recording_s_false_and_posts_nothing() {
+        let recorded = recording();
+        let principal = Uuid::parse_str(&recorded.principal).expect("the recorded principal");
+        let stub = Stub::start(vec![(200, recorded.wire.answers[0].reply.clone())]).await;
+        let client = AuthClient::new(&stub.base);
+        let logs = captured_logs(|| async {
+            assert_eq!(
+                client.set_password(principal, &recorded.password),
+                recorded.wire.set_password.answer,
+                "the pin's own answer"
+            );
+        })
+        .await;
+        assert_eq!(
+            recorded.wire.set_password.posts, 0,
+            "the recording posted nothing"
+        );
+        assert!(
+            recorded.wire.set_password.logs.is_empty(),
+            "and logged nothing"
+        );
+        assert!(
+            stub.requests().is_empty(),
+            "Ferroan posted {} times",
+            stub.requests().len()
+        );
+        for line in logs.lines() {
+            assert!(
+                !line.contains(&recorded.password),
+                "a captured log line carries the password: {line}"
+            );
+        }
+    }
+
+    /// The server block `RegionConfig::from_configs` needs beside the recorded
+    /// section, which is appended verbatim: `[GridService] GridServerURI` is the
+    /// one key it refuses a config without, and the rest is what
+    /// `crate::config`'s own tests carry.
+    fn server_config(recorded_text: &str) -> ferroan_config::Config {
+        ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             {recorded_text}\n[Map]\nGenerateMaptiles=false\n"
+        ))
+        .expect("the recorded ini")
+    }
+
+    /// The one region block, as `crate::config`'s own tests carry it.
+    fn regions_config() -> ferroan_config::Config {
+        ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the region block")
     }
 }
