@@ -222,7 +222,8 @@ mod frame_tests {
 
     use super::*;
     use crate::estate::{
-        ESTATE_ACCESS_LIMIT, EstateAccessListDelta, EstateDeltaSend, EstateManagersReply,
+        ESTATE_ACCESS_LIMIT, EstateAccessListDelta, EstateBansDelta, EstateDeltaSend,
+        EstateGroupsDelta, EstateManagersReply,
     };
     use crate::estate_flag_write::{EstateFlagInput, EstateFlagWrite};
     use crate::estate_store::{EstateBan, default_stored};
@@ -421,6 +422,242 @@ mod frame_tests {
         assert!(
             job.row.bans.is_empty(),
             "the add took the ban row with it (987)"
+        );
+    }
+
+    /// The group add admits (Q723): the pin's `changed[thisEstateID]` at 1041
+    /// rides the group branch's add below the cap, and the flush stores the row
+    /// at 871. A branch that committed the list onto the model but not this
+    /// flag would leave the viewer's group answering the model until the
+    /// restart and the store without it after.
+    #[test]
+    fn a_group_add_admits_one_row_carrying_the_committed_group_list() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+        let added = Uuid::from_u128(11);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    groups: Some(EstateGroupsDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: added,
+                        add: true,
+                        remove: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox.try_recv().expect("the group add admitted one write");
+        assert_eq!(job.row.groups, vec![Uuid::from_u128(4), added]);
+        // The base keeps the list it loaded: the next delta overlays onto it
+        // and the two never have to agree, as the manager delta's test holds.
+        assert_eq!(base.groups, vec![Uuid::from_u128(4)]);
+        assert!(inbox.try_recv().is_err(), "one delta, one row");
+    }
+
+    /// The group remove admits on the found path: 1061 marks the changed
+    /// settings, and the row carries the list without the entry the remove
+    /// took (`RemoveEstateGroup` 352-355).
+    #[test]
+    fn a_group_remove_admits_one_row_carrying_the_list_without_the_entry() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    groups: Some(EstateGroupsDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: Uuid::from_u128(4),
+                        add: false,
+                        remove: true,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox
+            .try_recv()
+            .expect("the group remove admitted one write");
+        assert!(job.row.groups.is_empty(), "the remove took the entry");
+        assert!(inbox.try_recv().is_err(), "one delta, one row");
+    }
+
+    /// The group remove's miss admits too: 1061 and 1063 run found or not, so
+    /// the pin stores the list unchanged. That is the asymmetry with the ban
+    /// remove's miss below, which alerts and marks nothing.
+    #[test]
+    fn a_group_remove_miss_admits_the_list_it_loaded_anyway() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    groups: Some(EstateGroupsDelta {
+                        invoice: Uuid::from_u128(77),
+                        // Not on the list: `List.Remove` answers false and
+                        // nothing reads it.
+                        target: Uuid::from_u128(11),
+                        add: false,
+                        remove: true,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox.try_recv().expect("the miss still admits");
+        assert_eq!(job.row.groups, vec![Uuid::from_u128(4)]);
+        assert!(inbox.try_recv().is_err(), "one delta, one row");
+    }
+
+    /// The ban add admits: 1135 marks the changed settings on the commit path,
+    /// and the row carries the ban row `AddBan` stored (1126-1133), stamped
+    /// with the pin's `Util.UnixTimeSinceEpoch()` (1143-1148) through the
+    /// frame's wall seam, so the assert is the number and not a bound on the
+    /// host clock.
+    #[test]
+    fn a_ban_add_admits_one_row_carrying_the_ban_row_it_stored() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+        frame.set_wallclock_override(Some(1_700_000_000_i64 * 1_000_000_000));
+        let banned = Uuid::from_u128(20);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    bans: Some(EstateBansDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: banned,
+                        add: true,
+                        remove: false,
+                        target_is_admin: false,
+                        need_reply: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox.try_recv().expect("the ban add admitted one write");
+        assert_eq!(
+            job.row.bans,
+            vec![EstateBan {
+                banned,
+                banner: Uuid::from_u128(9),
+                time: 1_700_000_000,
+            }],
+            "the row the pin's `AddBan` stored, stamped through the seam"
+        );
+        assert!(inbox.try_recv().is_err(), "one delta, one row");
+    }
+
+    /// The ban remove admits on the found path: 1191 marks it, and the row
+    /// carries the list with every row the target held gone - `RemoveBan`
+    /// (448-452) iterates a copy and takes all matches. Two rows carry the
+    /// one id: the store can hold them (D145's load keeps every row), and the
+    /// removal takes both and leaves the other target's row as it was.
+    #[test]
+    fn a_ban_remove_admits_one_row_carrying_the_list_without_the_targets_rows() {
+        let mut base = base();
+        base.bans = vec![
+            EstateBan {
+                banned: Uuid::from_u128(20),
+                banner: Uuid::from_u128(21),
+                time: 1_700_000_000,
+            },
+            EstateBan {
+                banned: Uuid::from_u128(20),
+                banner: Uuid::from_u128(21),
+                time: 1_700_000_001,
+            },
+            EstateBan {
+                banned: Uuid::from_u128(22),
+                banner: Uuid::from_u128(21),
+                time: 1_700_000_002,
+            },
+        ];
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    bans: Some(EstateBansDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: Uuid::from_u128(20),
+                        add: false,
+                        remove: true,
+                        target_is_admin: false,
+                        need_reply: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox.try_recv().expect("the ban remove admitted one write");
+        assert_eq!(
+            job.row.bans,
+            vec![EstateBan {
+                banned: Uuid::from_u128(22),
+                banner: Uuid::from_u128(21),
+                time: 1_700_000_002,
+            }],
+            "every matching row went, the other stayed as it was"
+        );
+        assert!(inbox.try_recv().is_err(), "one delta, one row");
+    }
+
+    /// The ban remove's miss admits nothing: 1192-1195 alerts and marks
+    /// nothing, so a store row here would be a write the pin never made.
+    #[test]
+    fn a_ban_remove_miss_admits_nothing() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    bans: Some(EstateBansDelta {
+                        invoice: Uuid::from_u128(77),
+                        // Not on the list: the branch alerts and runs on.
+                        target: Uuid::from_u128(20),
+                        add: false,
+                        remove: true,
+                        target_is_admin: false,
+                        need_reply: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        assert!(
+            inbox.try_recv().is_err(),
+            "the miss alerts and stores nothing (1192-1195)"
         );
     }
 
