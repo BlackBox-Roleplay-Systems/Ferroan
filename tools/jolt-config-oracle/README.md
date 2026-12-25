@@ -202,7 +202,23 @@ unscaled. Flight ignores always-run, for both signs of Z. The latch clears
 when vertical velocity is above 0.5 or the avatar is not supported.
 `KeepInRegion` records an allow-outside return, an invalid character and a
 256 by 128 region. The descriptor's user data is the value the query marker
-would copy; the body is not created. Heartbeat and native code are not
+would copy; the body is not created. The same command drives the
+`PIDHoverHeight` setter and `PIDHoverType`'s four `HoverHeightAt` arms with
+an out-of-range height and records the stored and the held values, so a port
+answering ground, water and zero alike does not match. It also reflects the
+pin's own `JoltPhysicsBackend.AdvanceForceCarry` (4463-4469) and
+`CapLength` (4474-4478), both private static and pure, and reads
+`PhysicsBackendSettings.JoltMaxLinearSpeed` (`IPhysicsBackend.cs` 1113), the
+constant `ForceSpeedCap` (4472) falls back to. The record channels never
+reach a fade, `avatar-force-across` falling and `avatar-force-weight`
+hanging, and the harness holds no scenario that flies or stands under a
+force, so those laws are pinned off the methods themselves. Their two
+`source` lines are written beside those rows and not in the header, which
+two documents cite by row number. `native/avatar.rs` replays them bit for
+bit at the port's two fades and at the no-fade branch. `ForceSpeedCap`'s
+configured-cap branch and `FinishForceCarry`'s settled-zero cut (4501) take
+a backend instance and the record, so no reflection reaches them and both
+stay unwitnessed. Heartbeat and native code are not
 involved. A ray that would see the query marker, and the body-cap miss, wait
 for the bind. The matched-native trace waits for the upgrade. The gravity
 scale inside `StepCharacter` is not invoked; that multiply is P3.13b.
