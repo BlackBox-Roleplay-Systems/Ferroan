@@ -179,19 +179,23 @@ It records the pin's `Util.getEndPoint` (Util.cs 1835–1883), the source of the
 launch's `sim_ip` and `sim_port`, over the host texts a region's registered
 name can carry: the any-address spellings the pin's any-check nulls, the
 address spellings D206 keeps at Rust's stricter parse, a literal the
-`IPEndPoint` constructor refuses at the port, and real host names — one that
-resolves and one no host answers. Every row carries the pin's answer beside
-the facts its own arms read: the blank guard, `IPAddress.TryParse` and the
-literal it produced, the any-check, and — for the rows that are not literals —
-the resolver's address list in the pin's order, because an IPv4 wins wherever
-it stands in that list and a sorted list would destroy the rule.
-
-`localhost`'s list is this host's resolver output and the scope-id row records
-an interface name no host has; `endpoint/manifest.txt` names both
-substitutions, the reason for each and the revision. The Rust side reads the
-recording and drives its own resolver with it
-(`crates/ferroan-services/src/login/endpoint.rs`), comparing every answer and
-every ask, so the rule it checks does not depend on the host that recorded it.
+`IPEndPoint` constructor refuses at the port, and a real name no host answers.
+Every row carries the pin's answer beside the facts its own arms read: the
+blank guard, `IPAddress.TryParse` and the literal it produced, and the
+any-check. No row carries the resolver's address list, and `address_list` is
+null in every one. The row whose name does resolve is asked of the pin and
+printed in the run log, and written here on no host: a name's answer is this
+machine's resolver output, so a host whose `localhost` answers one family
+alone records a different endpoint and one that answers both in the other
+order a different list, and either reddens `verify` everywhere but the host
+that recorded it. The IPv4 preference such a list witnessed (1870–1876) is
+asserted by the Rust tests over a list they fix themselves, where every host
+can. `endpoint/manifest.txt` names the row that is not recorded and the
+scope-id row's interface name no host has, the reason for each and the
+revision. The Rust side reads the recording and drives its own resolver with
+it (`crates/ferroan-services/src/login/endpoint.rs`), comparing every answer
+and every ask, and a test beside them asserts no row here carries a list, so
+the rule it checks does not depend on the host that recorded it.
 
 `endpoint/` holds nothing else, and `endpoint verify` fails on a stray one.
 

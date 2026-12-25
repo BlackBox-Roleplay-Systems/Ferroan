@@ -244,26 +244,30 @@ Every row carries the host and port it was asked with, the endpoint
 `getEndPoint` answered, and the facts the pin's own arms read to decide it:
 whether the blank guard took the name (1837–1838), what `IPAddress.TryParse`
 (1844) parsed it to and whether that literal is one of the two any-addresses
-the check at 1846–1847 refuses, and — for the rows that are not literals — the
-address list `Dns.GetHostEntry` (1857) answered, in the pin's own order. The
-rows are the six any-address spellings, the address texts D206 keeps at Rust's
-stricter parse with the values the 22 December 2026 measurement in
+the check at 1846–1847 refuses. The rows are the six any-address spellings,
+the address texts D206 keeps at Rust's stricter parse with the values the
+22 December 2026 measurement in
 [docs/found/Q36g1.md](../../docs/found/Q36g1.md) recorded, a literal the
-`IPEndPoint` constructor refuses at the port (1820–1833), and two real names:
-one that resolves and one no host answers.
+`IPEndPoint` constructor refuses at the port (1820–1833), and a real name no
+host answers.
 
-The resolving row's list is recorded in the order the pin saw it and not
-sorted, because an IPv4 wins wherever it stands in that list (1870–1876) and a
-sorted list destroys the rule. `localhost`'s list is this host's resolver
-output, so a host whose localhost answers one family alone records a shorter
-list and cannot witness that preference; the run log names when it happens,
-and the Rust side drives its own resolver with the recorded list rather than
-with the machine's, so the rule it checks does not depend on the host that
-recorded it. The scope-id row records `fe80::1%nosuchif0` instead of D206's
-`fe80::1%eth0` representative, because .NET resolves a named scope against the
-machine's interfaces and that reddened a byte-compared fixture in Q689; the
-substitution and its reason are in `endpoint/manifest.txt`, which also names
-the revision and the mode.
+`address_list`, the list `Dns.GetHostEntry` (1857) answered, is null in every
+row the mode writes. The row that fills it is the one whose name resolves, and
+that row is asked of the pin, printed in the run log with the list and the
+endpoint the pin's loop at 1870–1876 picked from it, and written into
+`endpoint.json` on no host. A byte-compared fixture answers the same everywhere
+and that row does not: the list is this machine's resolver output, so a host
+whose `localhost` answers one family alone records a different endpoint and one
+that answers both in the other order a different list, and either difference
+reddens `verify` on every host but the one that recorded it. The order the list
+came in is what the preference rule turns on — an IPv4 wins wherever it stands
+in it, and a sorted list destroys the rule — and the rule is witnessed by the
+Rust tests over a list they fix themselves, which every host can do. The
+scope-id row records `fe80::1%nosuchif0` instead of D206's `fe80::1%eth0`
+representative, because .NET resolves a named scope against the machine's
+interfaces and that reddened a byte-compared fixture in Q689; the substitution
+and its reason are in `endpoint/manifest.txt`, which also names the row that is
+not recorded, the revision and the mode.
 
 No row repeats a host, so the pin's static `dnscache` carries no row into
 another. The mode starts no server and loads no plugin, and `verify` fails on

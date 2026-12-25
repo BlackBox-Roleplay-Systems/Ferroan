@@ -13,7 +13,8 @@ beside the region rows that resolve one; no recorded row registers a host
 name, so the resolver arm and the any-address nulls are recorded nowhere
 else, and the wire mode's rows are replies.
 
-Two rows are not reproducible on every host.
+One row is not reproducible on every host, and one is not
+recorded at all.
 
 scope-named records fe80::1%nosuchif0 rather than the D206 representative
 fe80::1%eth0, because .NET's IPAddress.Parse resolves a named scope
@@ -24,13 +25,17 @@ everywhere - the scope dropped, fe80::1 - and the representative itself is
 asserted by the Rust tests, where Rust's refusal of the text does not
 depend on the host.
 
-name-resolved records this host's own resolver output for localhost. The
-pin's answer is 127.0.0.1 wherever the list carries an IPv4, but the list
-is the machine's: a host whose localhost answers one family alone records a
-shorter list and cannot witness the IPv4 preference at 1870-1876, which the
-run log names when that happens. The Rust side reads the recorded list and
-drives its own resolver with it, so the rule it checks does not depend on
-the host that recorded it.
+name-resolved is asked of the pin and logged, and written into
+endpoint.json on no host. Its answer is this machine's resolver output for
+localhost: the list Dns.GetHostEntry (1857) returns, and the endpoint the
+pin's loop at 1870-1876 picks from it - 127.0.0.1 wherever that list carries
+an IPv4, [::1] where it carries none. A byte-compared fixture answers the
+same everywhere and this row does not: a host whose localhost answers one
+family alone records a different endpoint, one that answers both in the other
+order records a different list, and either reddens verify on every host but
+the one that recorded it. The run log names this host's list and the pin's
+answer for it, and the IPv4 preference is asserted by the Rust tests over a
+list they fix themselves, so the rule is witnessed where every host can.
 
 The pin's dnscache is a static shared by every row and no row repeats a
 host, so no row reads another's entry. The runtime version is host-local

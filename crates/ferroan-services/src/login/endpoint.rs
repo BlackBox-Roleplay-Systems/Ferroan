@@ -1247,10 +1247,9 @@ mod tests {
     /// and `cargo xtask login endpoint verify` re-derives byte for byte. Every
     /// expectation the conformance test below takes comes from this file and
     /// nowhere else: the host, the port, what the runtime's parse made of it,
-    /// the address list the pin's resolver arm saw and in the pin's own order,
     /// and the endpoint `getEndPoint` answered. The shape is `launch.rs`'s
-    /// `osd_numbers`, and the file's own manifest names the two rows that are
-    /// not reproducible on every host.
+    /// `osd_numbers`, and the file's own manifest names the row whose recording
+    /// is not reproducible on every host and so is logged and not compared.
     fn recorded_endpoints() -> serde_json::Value {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/login/endpoint/endpoint.json");
@@ -1269,10 +1268,11 @@ mod tests {
     /// resolver for it is how `010.1.1.1` would become `8.1.1.1` here. Whether
     /// Rust's own parse refuses the text decides which side of that decision
     /// the row falls on, and a refusing row answers null whatever the pin
-    /// answered. And the address list the pin's resolver saw decides the
-    /// answer, in the pin's own order, so the IPv4 preference at 1870–1876 is
-    /// exercised by a recorded list whose IPv6 stands first rather than by a
-    /// table this side wrote.
+    /// answered. And no row carries a resolver's address list: the pin's answer
+    /// for a name is the recording host's own resolver output, so the row that
+    /// resolves is logged by the oracle and compared by nothing, and the IPv4
+    /// preference at 1870–1876 is witnessed by `the_first_ipv4_answer_wins`
+    /// over a list this side fixes rather than by a document one host wrote.
     #[tokio::test]
     async fn the_production_lookup_answers_the_pins_recorded_endpoints() {
         let recording = recorded_endpoints();
@@ -1285,7 +1285,7 @@ mod tests {
         let cases = recording["cases"].as_array().expect("the recorded cases");
         assert!(!cases.is_empty(), "the recording carries rows");
 
-        // The rows the review's FIX 2 names, so a recording that lost one of
+        // The rows the resolver arm turns on, so a recording that lost one of
         // them cannot leave the loop below answering for what is left.
         let hosts: Vec<&str> = cases
             .iter()
@@ -1300,12 +1300,23 @@ mod tests {
             "[::1]",
             "fe80::1%nosuchif0",
             "192.0.2.20",
-            "localhost",
             "nowhere.invalid",
         ] {
             assert!(
                 hosts.contains(&host),
                 "the recording carries no row for {host}"
+            );
+        }
+        // No compared row carries a resolver's address list, and so no compared
+        // row's answer is the recording host's resolver output. The row that
+        // does resolve is in the oracle's run log and not here: a recording
+        // that put a list back would redden `verify` on every host but the one
+        // that wrote it, and this says so on the host that did.
+        for case in cases {
+            assert!(
+                case["address_list"].is_null(),
+                "{}: a compared row carries the recording host's resolver output",
+                case["id"].as_str().expect("the row's id")
             );
         }
         // Both arms the loop compares are exercised: a row the pin answered
@@ -1336,28 +1347,16 @@ mod tests {
                 .as_bool()
                 .expect("the row's runtime parse");
 
-            // The list the pin's resolver arm saw, in the pin's own order. A
-            // row the pin never asked of it is seeded with no entry at all, so
-            // the fallback below is what the stub answers and a row that
+            // No compared row carries a list, so the one row the pin resolved
+            // is the miss its resolver answered and the stub answers the same
+            // for it. A row the pin never asked of it is seeded with no entry at
+            // all, so the fallback below is what the stub answers and a row that
             // slipped through to the resolver reddens on the answer and not
             // only on the ask count. Seeding every row would instead hold an
             // empty list for these, an empty list is the miss the pin answers,
             // and the fallback would never be consulted.
-            let addresses: Vec<IpAddr> = case["address_list"]
-                .as_array()
-                .map(|list| {
-                    list.iter()
-                        .map(|text| text.as_str().expect("a recorded address"))
-                        .map(|text| text.parse().expect("the recording's own addresses"))
-                        .collect()
-                })
-                .unwrap_or_default();
             let pin_resolved = !blank && !runtime_read;
-            let mut table = if pin_resolved {
-                Recording::new(&[(host, addresses.as_slice())])
-            } else {
-                Recording::new(&[])
-            };
+            let mut table = Recording::new(&[]);
             if !pin_resolved {
                 // A wrong address, so a lookup this side must not make leaves
                 // an answer that is wrong as well as an ask that should not be.

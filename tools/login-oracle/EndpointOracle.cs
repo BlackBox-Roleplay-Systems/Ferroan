@@ -39,18 +39,19 @@ using OpenSim.Framework;
 /// Each row records the host and port it was asked, the pin's answer, and the
 /// facts that decide the answer: whether the pin's blank guard took it
 /// (1837), whether <c>IPAddress.TryParse</c> read it as a literal and what that
-/// literal was (1844), whether it is one of the two any-addresses the pin
-/// refuses (1846-1847), and — for the rows that reached the resolver — the
-/// address list in the pin's own order, because the loop's answer depends on
-/// that order and not on the set.
+/// literal was (1844), and whether it is one of the two any-addresses the pin
+/// refuses (1846-1847). The address list <c>Dns.GetHostEntry</c> (1857)
+/// answered is printed in the run log and written into no compared document: it
+/// is the recording host's own, and a byte-compared fixture has to answer the
+/// same on every host.
 ///
-/// Two rows are not reproducible on every host and the manifest says which.
-/// A named IPv6 scope is resolved against the machine's interfaces, so the
-/// D206 representative <c>fe80::1%eth0</c> is recorded as
-/// <c>fe80::1%nosuchif0</c>, the face every host answers the same. And
-/// <c>localhost</c> is the host's own resolver output: the pin's answer is
-/// <c>127.0.0.1</c> wherever the list carries an IPv4, but the list itself is
-/// this machine's.
+/// One row is not reproducible on every host and the manifest says which. A
+/// named IPv6 scope is resolved against the machine's interfaces, so the D206
+/// representative <c>fe80::1%eth0</c> is recorded as
+/// <c>fe80::1%nosuchif0</c>, the face every host answers the same. A second row
+/// is not recorded at all: <c>localhost</c>'s answer is this machine's resolver
+/// output, the list and the endpoint the pin's loop picks from it both, so it is
+/// logged and compared by nothing.
 ///
 /// The pin's <c>dnscache</c> is a static shared by every row, and no row
 /// repeats a host, so no row reads another's entry. The runtime version is
@@ -96,7 +97,6 @@ static class EndpointOracle
         Console.WriteLine("login endpoint: oracle runtime " + Environment.Version);
 
         var rows = new List<EndpointCase>();
-        var dualStackName = false;
         foreach (var (id, rule, host, port) in Definitions())
         {
             var row = Record(id, rule, host, port);
@@ -104,22 +104,11 @@ static class EndpointOracle
                 $"login endpoint: {row.Id} {Describe(host)} -> {Describe(row.Endpoint)}"
                 + $" (try_parse {Describe(row.TryParse)}, parsed {Describe(row.Parsed)},"
                 + $" any {Describe(row.Any)}, list {List(row.AddressList)})");
-            if (row.Id == NameResolved)
-                dualStackName = row.AddressList != null
-                    && row.AddressList.Any(address => address.Contains(':'))
-                    && row.Endpoint != null
-                    && !row.Endpoint.StartsWith("[", StringComparison.Ordinal);
-            rows.Add(row);
+            // The resolving row's answer is this host's resolver output, so it
+            // is logged above and written into no compared document.
+            if (!LoggedOnly.Contains(row.Id))
+                rows.Add(row);
         }
-
-        // The name row is the only witness the resolver arm's IPv4 preference
-        // has, and a host whose localhost answers one family alone cannot give
-        // it. That is a thinner recording rather than a wrong one, so it is
-        // named in the log and not failed on.
-        if (!dualStackName)
-            Console.WriteLine(
-                "login endpoint: the name row's address list carries no IPv6 before the IPv4,"
-                + " so this host does not witness the pin's IPv4 preference (Util.cs 1870-1876)");
 
         var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
@@ -157,14 +146,21 @@ static class EndpointOracle
         return failed ? 1 : 0;
     }
 
-    /// <summary>The row whose address list witnesses the resolver arm's preference.</summary>
+    /// <summary>The row whose answer is this host's resolver output: logged,
+    /// and written into no compared document.</summary>
     const string NameResolved = "name-resolved";
+
+    /// <summary>The rows whose answer is the recording host's own and so are
+    /// logged and not compared. A byte-compared fixture has to answer the same
+    /// on every host, and <c>Dns.GetHostEntry</c> does not.</summary>
+    static readonly HashSet<string> LoggedOnly = new(StringComparer.Ordinal) { NameResolved };
 
     /// <summary>
     /// Every row: the six any-address spellings the pin's literal arm refuses,
     /// the seven address texts D206 keeps at Rust's stricter parse, the two
-    /// rows that reach the resolver, and the literal the port refuses. No row
-    /// repeats a host, so the pin's static cache carries no row into another.
+    /// rows that reach the resolver — one of which is logged and compared by
+    /// nothing — and the literal the port refuses. No row repeats a host, so
+    /// the pin's static cache carries no row into another.
     /// </summary>
     static IEnumerable<(string Id, string Rule, string Host, int Port)> Definitions()
     {
@@ -216,8 +212,10 @@ static class EndpointOracle
             "a literal the port refuses: new IPEndPoint(ia, 70000) throws at 1827 and the catch at 1829-1832 answers null, after the literal was cached at 1849",
             "192.0.2.20", RefusedPort);
 
+        // Asked of the pin and logged, and compared by nothing: the list and
+        // the endpoint the loop picks from it are this host's own.
         yield return (NameResolved,
-            "a real host name: the pin's resolver arm at 1857, whose address list this row records in the pin's own order, and whose first IPv4 wins at 1872-1875 even where an IPv6 stands before it at 1870",
+            "a real host name: the pin's resolver arm at 1857, whose address list and whose first IPv4 winning at 1872-1875 even where an IPv6 stands before it at 1870 are this host's resolver output",
             "localhost", Port);
         yield return ("name-unresolved",
             "a name no host resolves: the pin's catch at 1859-1862 answers null and nothing is remembered, so the reply's region fields keep their defaults",
@@ -287,7 +285,8 @@ static class EndpointOracle
         builder.Append("name, so the resolver arm and the any-address nulls are recorded nowhere\n");
         builder.Append("else, and the wire mode's rows are replies.\n");
         builder.Append("\n");
-        builder.Append("Two rows are not reproducible on every host.\n");
+        builder.Append("One row is not reproducible on every host, and one is not\n");
+        builder.Append("recorded at all.\n");
         builder.Append("\n");
         builder.Append("scope-named records fe80::1%nosuchif0 rather than the D206 representative\n");
         builder.Append("fe80::1%eth0, because .NET's IPAddress.Parse resolves a named scope\n");
@@ -298,13 +297,17 @@ static class EndpointOracle
         builder.Append("asserted by the Rust tests, where Rust's refusal of the text does not\n");
         builder.Append("depend on the host.\n");
         builder.Append("\n");
-        builder.Append("name-resolved records this host's own resolver output for localhost. The\n");
-        builder.Append("pin's answer is 127.0.0.1 wherever the list carries an IPv4, but the list\n");
-        builder.Append("is the machine's: a host whose localhost answers one family alone records a\n");
-        builder.Append("shorter list and cannot witness the IPv4 preference at 1870-1876, which the\n");
-        builder.Append("run log names when that happens. The Rust side reads the recorded list and\n");
-        builder.Append("drives its own resolver with it, so the rule it checks does not depend on\n");
-        builder.Append("the host that recorded it.\n");
+        builder.Append("name-resolved is asked of the pin and logged, and written into\n");
+        builder.Append("endpoint.json on no host. Its answer is this machine's resolver output for\n");
+        builder.Append("localhost: the list Dns.GetHostEntry (1857) returns, and the endpoint the\n");
+        builder.Append("pin's loop at 1870-1876 picks from it - 127.0.0.1 wherever that list carries\n");
+        builder.Append("an IPv4, [::1] where it carries none. A byte-compared fixture answers the\n");
+        builder.Append("same everywhere and this row does not: a host whose localhost answers one\n");
+        builder.Append("family alone records a different endpoint, one that answers both in the other\n");
+        builder.Append("order records a different list, and either reddens verify on every host but\n");
+        builder.Append("the one that recorded it. The run log names this host's list and the pin's\n");
+        builder.Append("answer for it, and the IPv4 preference is asserted by the Rust tests over a\n");
+        builder.Append("list they fix themselves, so the rule is witnessed where every host can.\n");
         builder.Append("\n");
         builder.Append("The pin's dnscache is a static shared by every row and no row repeats a\n");
         builder.Append("host, so no row reads another's entry. The runtime version is host-local\n");
@@ -369,8 +372,9 @@ static class EndpointOracle
 
         /// <summary>
         /// The resolver's address list in the pin's own order, for the rows that
-        /// reached it (1857); null for a literal, for the blank guard's rows and
-        /// for a miss.
+        /// reached it (1857). Printed in the run log, and null in the compared
+        /// document on every row: the list is the recording host's own and no
+        /// compared row's answer may be.
         /// </summary>
         [JsonPropertyName("address_list")]
         public string[] AddressList { get; set; }
