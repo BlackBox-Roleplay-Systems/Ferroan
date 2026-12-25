@@ -23,7 +23,10 @@
 //! Every verdict below is a pin line, not a Ferroan round trip: the two-way
 //! case at the foot of the file is the one exception the row's evidence names
 //! — Ferroan to Ferroan — and even there the assertions read the sender's own
-//! output against the receiver's own gate. The row's divergences are in
+//! output against the receiver's own gate. The fixture comparison above it
+//! reads the pin's own recording of both directions, case by case, and the
+//! region's pack-slice test reads the wire half of the same recording. The
+//! row's divergences are in
 //! [docs/found/Q571i.md](../../../../../docs/found/Q571i.md).
 
 use super::*;
@@ -396,7 +399,7 @@ fn the_receiver_lands_the_worn_group_through_the_complete_arm() {
     );
 }
 
-/// 356's delete-first: the dress the presence already wears is removed
+/// 357's delete-first: the dress the presence already wears is removed
 /// before the elements land, so a crossing back — the same uuid arriving
 /// again — replaces it and never doubles it. The witness is the root's new
 /// local id: a duplicate refusal would have left the old group in place, and
@@ -417,7 +420,7 @@ fn a_crossing_back_replaces_the_dress_and_never_doubles_it() {
     let again = root_of_uuid(&scene, Uuid::from_u128(WORN));
     assert_ne!(
         again, root,
-        "the old group left through 356's delete and the new one took its id"
+        "the old group left through 357's delete and the new one took its id"
     );
     assert!(scene.objects.is_attachment(again));
     assert_eq!(
@@ -581,6 +584,614 @@ fn a_peers_script_state_is_dropped_and_the_entry_still_lands() {
     );
     assert_eq!(scene.attachments_count(wearer()), 1, "the state is not a gate");
     assert!(scene.objects.is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN))));
+}
+
+// --- the fixture comparison (Q571i) -------------------------------------------
+
+/// The fixture's seven case ids, in the order the oracle writes them.
+const CROSS_CASES: [&str; 7] = [
+    "sender-empty",
+    "sender-two-worn",
+    "receiver-clean",
+    "receiver-replaces",
+    "receiver-other-owner",
+    "receiver-all-refused",
+    "receiver-undecodable",
+];
+
+/// The header lines the fixture carries before and between the cases, which
+/// name sources and harness decisions rather than any case's answer.
+const CROSS_HEADER_KEYS: [&str; 6] = [
+    "pin",
+    "openmetaverse",
+    "env",
+    "source",
+    "sender",
+    "harness",
+];
+
+/// The keys this replay compares. Every one of them must be carried by the
+/// fixture, so a key the oracle drops reddens here rather than turning the
+/// comparison vacuous. The converse holds too: a key this side cannot observe
+/// belongs in [`CROSS_SKIPPED`], not here, because a comparison whose answer
+/// is read back out of the fixture agrees with it under every mutation.
+const CROSS_COMPARED: [&str; 10] = [
+    "objects",
+    "object",
+    "originals-intact",
+    "delete-inventory",
+    "incoming-count",
+    "incoming",
+    "attachment-count",
+    "landed",
+    "landed-detail",
+    "old-removed",
+];
+
+/// The keys the fixture carries and this replay does not read, each with the
+/// reason it cannot be read. The list is the row's divergences in one place;
+/// a key the oracle adds that neither list names reddens the coverage
+/// assertion below instead of being skipped silently.
+const CROSS_SKIPPED: [(&str, &str); 13] = [
+    (
+        "in-transit",
+        "docs/found/Q571i.md's third bullet: the pin's InTransitScriptStates census — Ferroan holds no per-object script state to snapshot (P4.22), so there is no list to count",
+    ),
+    (
+        "pack-keys",
+        "the region's pack-slice test compares it (crates/ferroan-region/src/simulation_client.rs): the pin's intermediate write order carries the nil parent_part and the default entries the pinned serializer drops",
+    ),
+    (
+        "pack-attach-objects",
+        "the region's pack-slice test compares it (crates/ferroan-region/src/simulation_client.rs)",
+    ),
+    (
+        "pack",
+        "the region's pack-slice test compares the entry markers it carries; the pin's intermediate map keeps the defaults the serializer drops and Ferroan drops them at construction",
+    ),
+    (
+        "wire-keys",
+        "the region's pack-slice test compares it (crates/ferroan-region/src/simulation_client.rs)",
+    ),
+    (
+        "wire",
+        "the region's pack-slice test compares it (crates/ferroan-region/src/simulation_client.rs)",
+    ),
+    (
+        "wire-bytes",
+        "the pin's serialized byte count of the rig's own group XML; the fixture carries no sog bytes, only lengths, and Ferroan's transport sog comes from the frame's own to_xml2",
+    ),
+    (
+        "dest-engines",
+        "the pin's IScriptModule census on the destination (P4.22): Ferroan's frame test surface holds no script engine to count",
+    ),
+    (
+        "unpack",
+        "the decode-timing divergence docs/found/Q571i.md records: the pin decodes the batch at the PUT and the undecodable case loses the update with it; the port refuses the bad element alone, and the case below replays that divergence against the fixture's pin-side record",
+    ),
+    (
+        "unpacked",
+        "the pin's census of its own list before CopyAttachments consumes it (387–388 nulls both); the port has no stage to read, and the landed detail's from-item fields witness the same ids",
+    ),
+    (
+        "sends",
+        "the pin's post-attach full update is scheduled (1175) but fires on the client update thread the rig stops, so the count is 0 in every case; the port's counterpart arms the part's update word for the viewer's pass, outside the landing",
+    ),
+    (
+        "save-queue",
+        "the fixture's present records the rig's own wear of the old group — addToInventory=true reaches ShowAttachInUserInventory (1421), and the destination rig drains the queue before that wear with its timer stopped — while the pin's delete-first leg (DeleteSceneObject 2934–2981) and the landing attach (3292, addToInventory=false) queue nothing, and neither does the port's receiver",
+    ),
+    (
+        "got-attachments-data",
+        "write-only in the pin — its one reader sits inside a commented-out block (ScenePresence.cs 4291); docs/found/Q571i.md's first bullet records the flag",
+    ),
+];
+
+/// The keys that name the scenario rather than answer from it: the sender
+/// rig's own census, the destination rig's wear and the old group's uuid.
+/// This side drives its scene from them, so comparing them would set the
+/// fixture against itself; the coverage assertion below reddens on a key the
+/// fixture carries that neither list accounts for.
+const CROSS_INPUTS: [&str; 3] = ["worn", "dest-worn", "old-group"];
+
+/// Whether the fixture carries `key` and this replay has no answer for it.
+fn cross_skipped(key: &str) -> bool {
+    CROSS_INPUTS.contains(&key) || CROSS_SKIPPED.iter().any(|(name, _)| *name == key)
+}
+
+/// One fixture record's tokens, for the sub-field reads below.
+fn cross_tokens(value: &str) -> Vec<String> {
+    value.split_whitespace().map(str::to_owned).collect()
+}
+
+/// The token following a named sub-field, reddening when the record's shape
+/// moves instead of silently reading the wrong field.
+fn cross_field<'a>(tokens: &'a [String], name: &str) -> &'a str {
+    let at = tokens
+        .iter()
+        .position(|token| token == name)
+        .unwrap_or_else(|| panic!("the fixture's record carries no {name} field: {tokens:?}"));
+    tokens
+        .get(at + 1)
+        .map(String::as_str)
+        .unwrap_or_else(|| panic!("the {name} field of the fixture's record has no value"))
+}
+
+/// The three floats following a named vector sub-field.
+fn cross_vec3(tokens: &[String], name: &str) -> [f32; 3] {
+    let at = tokens
+        .iter()
+        .position(|token| token == name)
+        .unwrap_or_else(|| panic!("the fixture's record carries no {name} field: {tokens:?}"));
+    let three = tokens
+        .get(at + 1..at + 4)
+        .unwrap_or_else(|| panic!("the {name} field of the fixture's record is not three floats"));
+    let mut floats = [0.0f32; 3];
+    for (slot, token) in floats.iter_mut().zip(three) {
+        *slot = token.parse().expect("a fixture float");
+    }
+    floats
+}
+
+/// The seven cases `tools/attachments-oracle` records over a real pinned
+/// scene — the sender's clone census and the receiver's landings — replayed
+/// through the frame's own doors.
+///
+/// The tests above read literals this file transcribed from the pin, so a
+/// transcription and the implementation can agree with each other and both be
+/// wrong. This one reads the pin's own recording: the groups, positions,
+/// uuids, owner roles and item markers come from the fixture's `object`,
+/// `landed`, `unpacked` and `dest-worn`/`old-group` lines rather than from
+/// literals here, and every answer key is compared against the fixture's. The
+/// one case that is not compared is the fixture's `receiver-undecodable`:
+/// the pin threw the whole batch at its caller, and the port's refuse-alone
+/// answer — docs/found/Q571i.md — is asserted against that record instead.
+#[test]
+fn the_crossing_outcomes_match_the_crossing_oracle() {
+    let table = include_str!("../../../../../fixtures/attachments/crossing.txt");
+    let mut cases: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for line in table.lines() {
+        if let Some(id) = line.strip_prefix("case ") {
+            cases.push((id.to_owned(), Vec::new()));
+            continue;
+        }
+        let Some((head, rest)) = line.split_once(' ') else {
+            continue;
+        };
+        if CROSS_HEADER_KEYS.contains(&head) {
+            continue;
+        }
+        let (_, lines) = cases.last_mut().expect("a case line before the first case");
+        lines.push((head.to_owned(), rest.to_owned()));
+    }
+
+    assert_eq!(
+        cases.len(),
+        CROSS_CASES.len(),
+        "the fixture's case count moved"
+    );
+    for required in CROSS_CASES {
+        assert!(
+            cases.iter().any(|(id, _)| id == required),
+            "the fixture lost {required}"
+        );
+    }
+
+    // Coverage both ways: every key the fixture carries is compared or named
+    // as skipped, and every key compared is one the fixture still carries.
+    let mut carried: Vec<&str> = Vec::new();
+    for (_, lines) in &cases {
+        for (key, _) in lines {
+            if !carried.contains(&key.as_str()) {
+                carried.push(key.as_str());
+            }
+            assert!(
+                CROSS_COMPARED.contains(&key.as_str()) || cross_skipped(key),
+                "the fixture carries {key:?} and this replay neither compares nor skips it"
+            );
+        }
+    }
+    for key in CROSS_COMPARED {
+        assert!(
+            carried.contains(&key),
+            "this replay compares {key:?} and the fixture no longer carries it"
+        );
+    }
+
+    for (id, lines) in &cases {
+        let get = |key: &str| lines.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        // The family's records in order, each asserting its own index so a
+        // row the oracle reorders reddens here.
+        let family = |key: &str| -> Vec<Vec<String>> {
+            let rows: Vec<Vec<String>> = lines
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, value)| cross_tokens(value))
+                .collect();
+            for (position, tokens) in rows.iter().enumerate() {
+                let expected = position.to_string();
+                assert_eq!(
+                    tokens.first().map(String::as_str),
+                    Some(expected.as_str()),
+                    "the fixture's {key} rows kept the oracle's order"
+                );
+            }
+            rows
+        };
+
+        if id.starts_with("sender") {
+            // The groups the source rig wore, named by the fixture's own
+            // object rows: uuid, owner role, the position floats the harness
+            // wrote into both fields (WriteAttachOffset writes the root part
+            // only) and the item marker. The sender only ever copies the
+            // wearer's own dress, so any other role is a fixture this replay
+            // does not read.
+            let object_rows = family("object");
+            let worn: usize = get("worn")
+                .expect("the sender case carries its rig census")
+                .parse()
+                .expect("a count");
+            assert_eq!(object_rows.len(), worn, "the rig wore what the census says");
+            let mut groups = Vec::new();
+            let mut expected: Vec<(Uuid, String, [f32; 3], bool)> = Vec::new();
+            for tokens in &object_rows {
+                let uuid =
+                    Uuid::parse_str(cross_field(tokens, "uuid")).expect("the fixture's uuid");
+                let owner_role = cross_field(tokens, "owner").to_owned();
+                // The clone's own attachment mark and the script-state
+                // census have no port counterpart (Q571a records the wearer
+                // side; P4.22 and docs/found/Q571i.md's third bullet record
+                // the state), so they are read for strictness and compared
+                // nowhere.
+                cross_field(tokens, "is-attachment");
+                let position = cross_vec3(tokens, "group-position");
+                let from_item = cross_field(tokens, "from-item").to_owned();
+                cross_field(tokens, "state");
+                cross_field(tokens, "state-length");
+                let owner = match owner_role.as_str() {
+                    "wearer" => wearer(),
+                    other => panic!("the sender's clone census names {other}"),
+                };
+                let mut group = cross_group(uuid.as_u128(), owner, CHEST);
+                group.parts[0].group_position = position;
+                group.parts[0].attached_pos = position;
+                group.from_item_id = if from_item == "set" {
+                    worn_item()
+                } else {
+                    Uuid::nil()
+                };
+                groups.push(group);
+                expected.push((uuid, owner_role, position, from_item == "set"));
+            }
+            let mut scene = object_scene(groups, cross_interest());
+            seat_viewer(&mut scene, wearer());
+            let mut roots = Vec::new();
+            for (uuid, _, _, _) in &expected {
+                let root = root_of_uuid(&scene, *uuid);
+                assert!(
+                    scene.add_attachment(wearer(), root, CHEST).is_some(),
+                    "the group seats at Chest"
+                );
+                roots.push(root);
+            }
+
+            let attachments = scene.crossing_attachments(wearer());
+            // objects: the clone count — null when nothing was worn.
+            let objects = get("objects").expect("the sender case carries its clone census");
+            if objects == "null" {
+                assert!(attachments.is_empty(), "nothing worn, no clones");
+            } else {
+                assert_eq!(
+                    attachments.len(),
+                    objects.parse::<usize>().expect("a count"),
+                    "one clone per worn group"
+                );
+            }
+            // object: the per-clone census, entry by entry.
+            for ((uuid, owner_role, position, from_set), entry) in
+                expected.iter().zip(&attachments)
+            {
+                let mut group = crate::from_xml2(&entry.sog).expect("the sog decodes");
+                assert_eq!(group.parts[0].uuid, *uuid, "the clone keeps its uuid");
+                assert_eq!(
+                    group.parts[0].owner_id == wearer(),
+                    *owner_role == "wearer",
+                    "the clone keeps its owner"
+                );
+                assert_eq!(
+                    group.parts[0].group_position, *position,
+                    "331–333: the offset is what the clone's position holds"
+                );
+                // The item id rides the extra, not the sog (902's own leg on
+                // the sending side), and presence is what the fixture
+                // witnesses.
+                assert_eq!(group.from_item_id, Uuid::nil(), "the sog alone carries none");
+                group.extra_from_xml_string(&entry.extra);
+                assert_eq!(
+                    !group.from_item_id.is_nil(),
+                    *from_set,
+                    "the extra carries the item the census marks"
+                );
+                // P4.22 and docs/found/Q571i.md's third bullet: the port
+                // holds no script state, so the state goes out empty
+                // whatever the pin's census carries.
+                assert!(entry.state.is_empty(), "P4.22: the state goes out empty");
+            }
+            // originals-intact: the clone left the wearer's dress behind.
+            if get("originals-intact") == Some("True") {
+                assert_eq!(
+                    scene.attachments_count(wearer()),
+                    expected.len(),
+                    "the wear survived the clone"
+                );
+                for root in &roots {
+                    assert!(scene.objects.is_attachment(*root), "and is still worn");
+                }
+            }
+            continue;
+        }
+
+        // The arriving side's batch, named by the fixture's own records: the
+        // unpacked rows give each element's uuid and item marker, and the
+        // landed rows give each element's owner role.
+        let divergent = id == "receiver-undecodable";
+        let mut batch: Vec<(Uuid, String, bool)> = Vec::new();
+        if divergent {
+            // The pin's Unpack threw before it filled the list, so this case
+            // carries no unpacked rows; the landed rows name the batch it
+            // meant to deliver — the sender's two-worn wire with its first
+            // sog corrupted — and both elements are the wearer's. The item
+            // markers ride from the sender case's pack rows (both mark set);
+            // nothing in this case's comparison reads them.
+            for tokens in &family("landed") {
+                let uuid =
+                    Uuid::parse_str(cross_field(tokens, "uuid")).expect("the fixture's uuid");
+                batch.push((uuid, cross_field(tokens, "owner").to_owned(), true));
+            }
+        } else {
+            for tokens in &family("unpacked") {
+                let uuid =
+                    Uuid::parse_str(cross_field(tokens, "uuid")).expect("the fixture's uuid");
+                let from_set = cross_field(tokens, "from-item") == "set";
+                let role = family("landed")
+                    .iter()
+                    .find_map(|landed| {
+                        (Uuid::parse_str(cross_field(landed, "uuid")).ok()? == uuid)
+                            .then(|| cross_field(landed, "owner").to_owned())
+                    })
+                    .expect("every unpacked element has a landed row");
+                batch.push((uuid, role, from_set));
+            }
+        }
+
+        let dest_worn = get("dest-worn") == Some("1");
+        let old_uuid = if dest_worn {
+            Some(
+                Uuid::parse_str(get("old-group").expect("the wear case names its old group"))
+                    .expect("the fixture's uuid"),
+            )
+        } else {
+            None
+        };
+        let setup = match old_uuid {
+            Some(uuid) => vec![cross_group(uuid.as_u128(), wearer(), CHEST)],
+            None => Vec::new(),
+        };
+
+        let mut entries: Vec<CrossAttachment> = Vec::new();
+        for (uuid, role, from_set) in &batch {
+            // The fixture names the owner by role; the replay resolves the
+            // label to a fixed stranger uuid, as the filter is an equality
+            // against the wearer and not against any particular id.
+            let owner = match role.as_str() {
+                "wearer" => wearer(),
+                "other" => other_agent(7),
+                other => panic!("the fixture names the owner {other}"),
+            };
+            let mut group = cross_group(uuid.as_u128(), owner, CHEST);
+            if !from_set {
+                group.from_item_id = Uuid::nil();
+            }
+            entries.push(entry_of(&group));
+        }
+        if divergent {
+            // The corruption the fixture's harness row records, read out of
+            // the oracle's own source: the first entry's sog in the parsed
+            // wire becomes this, and the pin's Unpack meets it.
+            assert!(!entries.is_empty(), "the case carries a batch");
+            entries[0].sog = "<SceneObjectGroup><broken".to_owned();
+        }
+
+        let mut scene = object_scene(setup, cross_interest());
+        scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(wearer(), 0)));
+        let (save_tx, _save) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let (delete_tx, mut delete_rx) = item_delete_channel();
+        scene.delete_tx = Some(delete_tx);
+        seat_viewer(&mut scene, wearer());
+        assert!(
+            install_attach_module(&mut scene, attach_config(true, true)),
+            "the module is active past the gate"
+        );
+        if let Some(uuid) = old_uuid {
+            let root = root_of_uuid(&scene, uuid);
+            assert!(
+                scene.add_attachment(wearer(), root, CHEST).is_some(),
+                "the destination rig's own wear"
+            );
+        }
+        complete_hop(&mut scene, wearer(), [64.0, 64.0, 25.0], entries);
+
+        // delete-inventory: the pin's census is 0 in every case — the
+        // receiver's attach passes addToInventory=false (3292) and the
+        // delete-first leg never touches inventory. The port's receiver
+        // issues no inventory delete either; its storage delete (1130's
+        // twin) rides the persist channel, not this one.
+        let mut deletes = 0;
+        while delete_rx.try_recv().is_ok() {
+            deletes += 1;
+        }
+        assert_eq!(
+            deletes,
+            get("delete-inventory")
+                .expect("the receiver case carries its census")
+                .parse::<usize>()
+                .expect("a count"),
+            "no inventory delete rides the crossing"
+        );
+
+        if divergent {
+            // The fixture's pin-side record: nothing landed (incoming-count
+            // 0, attachment-count 0, both rows present False), because the
+            // pin threw the whole batch at its caller. The port's answer to
+            // the same batch — docs/found/Q571i.md — refuses the corrupted
+            // element alone and lands the one beside it.
+            let first = batch.first().expect("a batch").0;
+            let second = batch.get(1).expect("the case carries two elements").0;
+            assert!(
+                scene.objects.root_of_uuid(first).is_none(),
+                "the corrupted element is refused alone"
+            );
+            assert!(
+                scene.objects.root_of_uuid(second).is_some(),
+                "the element beside it lands"
+            );
+            assert_eq!(scene.attachments_count(wearer()), 1, "and is worn");
+            continue;
+        }
+
+        // incoming-count and incoming: the admitted elements in batch order.
+        // The pin's collector reads the groups IncomingAttechments
+        // (3226–3228) admitted; the port's witness is the element that
+        // survived its gates and stands in the scene.
+        let mut admitted: Vec<Uuid> = Vec::new();
+        for (uuid, _, _) in &batch {
+            if scene.objects.root_of_uuid(*uuid).is_some() {
+                admitted.push(*uuid);
+            }
+        }
+        assert_eq!(
+            admitted.len(),
+            get("incoming-count")
+                .expect("the receiver case carries its census")
+                .parse::<usize>()
+                .expect("a count"),
+            "one admission per element that passed"
+        );
+        for tokens in &family("incoming") {
+            let at: usize = tokens.first().expect("an index").parse().expect("an index");
+            let uuid =
+                Uuid::parse_str(tokens.get(1).expect("a uuid")).expect("the fixture's uuid");
+            assert_eq!(
+                admitted.get(at),
+                Some(&uuid),
+                "the admitted list keeps the batch's order"
+            );
+        }
+
+        // attachment-count: the worn count after the landing.
+        assert_eq!(
+            scene.attachments_count(wearer()),
+            get("attachment-count")
+                .expect("the receiver case carries its census")
+                .parse::<usize>()
+                .expect("a count"),
+            "the worn count after the landing"
+        );
+
+        // landed: each element's uuid, owner role and presence.
+        for tokens in &family("landed") {
+            let uuid =
+                Uuid::parse_str(cross_field(tokens, "uuid")).expect("the fixture's uuid");
+            let role = cross_field(tokens, "owner");
+            let present = cross_field(tokens, "present") == "True";
+            let exists = scene.objects.root_of_uuid(uuid).is_some();
+            assert_eq!(exists, present, "{uuid}: the fixture's presence");
+            if present {
+                let root = root_of_uuid(&scene, uuid);
+                assert_eq!(
+                    root_part(&scene, root).owner_id == wearer(),
+                    role == "wearer",
+                    "{uuid}: the fixture's owner role"
+                );
+            }
+        }
+
+        // landed-detail: the worn detail of each landed element.
+        for tokens in &family("landed-detail") {
+            let index: usize = tokens.first().expect("an index").parse().expect("an index");
+            let uuid = Uuid::parse_str(cross_field(&family("landed")[index], "uuid"))
+                .expect("the fixture's uuid");
+            let root = root_of_uuid(&scene, uuid);
+            let part = root_part(&scene, root);
+            assert_eq!(
+                scene.objects.is_attachment(root),
+                cross_field(tokens, "is-attachment") == "True",
+                "{uuid}: the group-side mark"
+            );
+            assert_eq!(
+                scene.objects.attachment_point(root),
+                cross_field(tokens, "point").parse::<u8>().expect("a point"),
+                "{uuid}: the point byte"
+            );
+            assert_eq!(
+                part.attached_pos,
+                cross_vec3(tokens, "attached-pos"),
+                "{uuid}: the offset survived the ride"
+            );
+            // The fixture's group-position is the pin's getter, not a field:
+            // SceneObjectPart.GroupPosition (873–925, the attachment branch
+            // 886–892) reports an attachment's position as its wearer's
+            // AbsolutePosition, so the recorded 128 128 25.96 is the rig
+            // avatar's own spot — detach.txt:37's `before position
+            // 128 128 25.960001` records the same — while both sides write
+            // the attach offset into the field itself (the pin's 1147–1148,
+            // the port's `attach_root_writes`, stored_scene.rs 1377–1382).
+            // Read for strictness; compare nothing, because the two values
+            // answer different questions.
+            cross_vec3(tokens, "group-position");
+            let parent_role = cross_field(tokens, "parent");
+            match parent_role {
+                "own" => assert_eq!(
+                    part.parent_id,
+                    scene.viewers[&wearer()].local_id,
+                    "1144 gives the root the wearer's local id"
+                ),
+                "zero" => assert_eq!(part.parent_id, 0, "an unworn group's parent"),
+                other => panic!("the fixture names the parent {other}"),
+            }
+            assert_eq!(
+                part.flags & crate::prim_flags::TEMPORARY_ON_REZ != 0,
+                cross_field(tokens, "temp") == "True",
+                "{uuid}: the temporary flag"
+            );
+            let (from_item, _) = scene.objects.group_meta(root);
+            assert_eq!(
+                !from_item.is_nil(),
+                cross_field(tokens, "from-item") == "set",
+                "{uuid}: the item marker"
+            );
+            if cross_field(tokens, "from-item-matches-unpacked") == "True" {
+                let expected_item = if batch[index].2 { worn_item() } else { Uuid::nil() };
+                assert_eq!(
+                    from_item, expected_item,
+                    "{uuid}: the landed group carries the one the batch's extra restored"
+                );
+            }
+        }
+
+        // old-removed: the delete-first leg's witness — the old dress left
+        // and the batch never doubled it, which the attachment-count above
+        // already holds to its fixture value.
+        if let Some(removed) = get("old-removed") {
+            let uuid = old_uuid.expect("the wear case names its old group");
+            assert_eq!(
+                scene.objects.root_of_uuid(uuid).is_none(),
+                removed == "True",
+                "357's delete took the old dress"
+            );
+        }
+    }
 }
 
 // --- the two-way case (Q571i) -------------------------------------------------
