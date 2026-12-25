@@ -10092,8 +10092,11 @@ impl StoredScene {
     /// a hidden part have none. A `SetInertiaData` override rides on its
     /// part through `view` in the admitted branch and through the live parts
     /// in the runtime one, so every serialized row carries it as the pin's
-    /// per-part serializer does (`SceneObjectSerializer.cs` 1766).
-    fn snapshot_group(&self, root: u32) -> Option<crate::ObjectGroup> {
+    /// per-part serializer does (`SceneObjectSerializer.cs` 1766). The
+    /// admin XML save (Q734) reads the same snapshot the backup does, so the
+    /// document the remote admin writes cannot drift from the rows the store
+    /// keeps.
+    pub(crate) fn snapshot_group(&self, root: u32) -> Option<crate::ObjectGroup> {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&root) {

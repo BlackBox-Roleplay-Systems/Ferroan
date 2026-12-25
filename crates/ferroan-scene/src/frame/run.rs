@@ -282,7 +282,7 @@ pub(super) fn run(
     throttles: EngineThrottles,
     bridge_tx: Sender<Request>,
 ) {
-    let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    let mut layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // `TerrainModule.UpdateBakedMap` (`TerrainModule.cs` 752-758, Q624): when
     // `Scene.Bakedmap` is null the pin copies the loaded channel into
     // `m_baked`. The region installs the store's `bakedterrain` row through
@@ -310,9 +310,10 @@ pub(super) fn run(
         return;
     };
     // Q153c: the region's extent, which `KeepInRegion` clamps an arrived pose to
-    // and the stand-in's border fail reads. The map this loop borrows is never
-    // replaced — a terrain edit mutates its cells — so one read at the start is
-    // the whole life of the fact.
+    // and the stand-in's border fail reads. A terrain edit mutates the map this
+    // loop borrows but never replaces it, so one read at the start is the whole
+    // life of the fact — except for the Q734 admin heightmap install, which the
+    // drain below applies and which re-reads the extent off the map it left.
     scene.character_extent = character::region_extent(map.as_ref());
     scene.camera_supported = physics.supports_camera_ray();
     // `[Jolt] PhysicsSit` (Q199a), read from the config the worker was started
@@ -561,6 +562,20 @@ pub(super) fn run(
             && let Some(map) = map.as_mut()
         {
             mutation.apply(map);
+        }
+        // The admin heightmap install the gated request queued (Q734):
+        // `XmlRpcLoadHeightmapMethod`'s replace or merge, standing in for
+        // `TerrainModule.LoadFromFile`'s channel assignment (355-400) and
+        // `LoadFromStream`'s merge (440-478). The drain runs after the height
+        // mutation above, so a load that follows a queued cell write lands on
+        // the map the cell write left, and after `answer` because `answer`
+        // holds this loop's map immutably (D39). The layers, the region's
+        // extent and the baked copy re-read off what the install left
+        // (`UpdateBakedMap`, 752-758); no physics field is resubmitted — the
+        // pin's `UpdateBakedMap` touches no physics, and this frame's startup
+        // terrain submission is one-time (Q217).
+        if let Some(install) = scene.pending_terrain_install.take() {
+            super::scene_admin_heightmap::apply_install(&mut map, &mut layers, &mut scene, install);
         }
         // An edit, rez or delete the request made reaches the worker now.
         hand_to_physics(&physics, &mut scene);

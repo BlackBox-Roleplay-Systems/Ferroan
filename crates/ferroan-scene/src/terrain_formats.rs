@@ -443,13 +443,11 @@ fn decode_row(row: &LoaderRow, bytes: &[u8]) -> Result<Heightmap, TerrainError> 
         Loader::Raw32 => raw32::load_raw32(bytes),
         Loader::Terragen => terrain_terragen::load_terrain_terragen(bytes),
         Loader::Llraw => llraw::load_llraw(bytes),
-        Loader::Jpeg => terrain_image::load_terrain_jpeg(bytes).map_err(|error| {
-            match error {
-                TerrainError::JpegLoadUnsupported => {
-                    TerrainError::ParserUnsupported(row.loader_name.to_owned())
-                }
-                other => other,
+        Loader::Jpeg => terrain_image::load_terrain_jpeg(bytes).map_err(|error| match error {
+            TerrainError::JpegLoadUnsupported => {
+                TerrainError::ParserUnsupported(row.loader_name.to_owned())
             }
+            other => other,
         }),
         Loader::Bmp | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing => {
             terrain_image::load_terrain_image(bytes)
@@ -536,8 +534,8 @@ pub fn load_from_file(filename: &str) -> Result<Heightmap, TerrainError> {
         if row.loader == Loader::Jpeg {
             return Err(TerrainError::ParserUnsupported(row.loader_name.to_owned()));
         }
-        let bytes = std::fs::read(filename)
-            .map_err(|error| open_failure(&error, filename, row.loader))?;
+        let bytes =
+            std::fs::read(filename).map_err(|error| open_failure(&error, filename, row.loader))?;
         return decode_row(row, &bytes);
     }
     Err(TerrainError::NoLoader)
@@ -547,7 +545,10 @@ pub fn load_from_file(filename: &str) -> Result<Heightmap, TerrainError> {
 /// `SKBitmap.Decode(filename)` (`GenericSystemDrawing.cs` 62-70) instead of a
 /// `FileInfo` open.
 fn is_image(loader: Loader) -> bool {
-    matches!(loader, Loader::Bmp | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing)
+    matches!(
+        loader,
+        Loader::Bmp | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing
+    )
 }
 
 /// The open failure of a file-level load, mapped the way the pin's catches
@@ -1974,7 +1975,10 @@ mod tests {
         );
         let error = decode_from_stream("terrain.xyz", &input("body.png"))
             .expect_err("a name no key matches must refuse");
-        assert!(matches!(error, TerrainError::NoLoader), "the refusal is {error:?}");
+        assert!(
+            matches!(error, TerrainError::NoLoader),
+            "the refusal is {error:?}"
+        );
     }
 
     /// The extension list: the text the `AddRegion` builder (275-300) leaves
@@ -1992,7 +1996,9 @@ mod tests {
             if fields.len() <= 2 || !fields[1].starts_with('.') || fields[2] != "type" {
                 continue;
             }
-            let height: i32 = fields[7].parse().unwrap_or_else(|error| panic!("height: {error}"));
+            let height: i32 = fields[7]
+                .parse()
+                .unwrap_or_else(|error| panic!("height: {error}"));
             rows += 1;
             expected.push_str(separator);
             expected.push_str(&fields[1]);

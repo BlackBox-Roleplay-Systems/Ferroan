@@ -527,6 +527,20 @@ mod scene_agent_information;
 // `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
 // the Q483 shape above asks.
 mod character;
+// Q734's admin heightmap row: the gate a decoded channel answers through,
+// the one-slot queue the gate leaves, and the apply the run loop's drain
+// calls. New code of this row lands there and not in this file, which is
+// busy; the declarations, the dispatch arms and the doors below are the only
+// edits it carries, as the Q153c shape above asks.
+mod scene_admin_heightmap;
+pub use scene_admin_heightmap::{HeightmapInstall, HeightmapInstallRefusal};
+// Q734's admin scene-XML row: the load and save walks over the document
+// `RemoteAdminPlugin`'s XML methods carry, in the pin's two formats. New code
+// of this row lands there and not in this file, which is busy; the
+// declarations, the dispatch arms and the doors below are the only edits it
+// carries, as the same shape asks.
+mod scene_admin_xml;
+pub use scene_admin_xml::{SceneXmlFormat, SceneXmlLoadRefusal};
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2346,6 +2360,40 @@ pub(crate) enum Request {
     AdminDialog {
         message: String,
         reply: oneshot::Sender<usize>,
+    },
+    /// `XmlRpcSaveHeightmapMethod`'s source (Q734,
+    /// `RemoteAdminPlugin.cs` 520–557 → `TerrainModule.SaveToFile` 406–427):
+    /// the region's live heightmap the save walks, or `None` when the store
+    /// holds no `terrain` row — the pin's module always holds a channel after
+    /// `AddRegion`, Ferroan's region need not.
+    AdminHeightmapSnapshot {
+        reply: oneshot::Sender<Option<Heightmap>>,
+    },
+    /// `XmlRpcLoadHeightmapMethod`'s install (Q734,
+    /// `RemoteAdminPlugin.cs` 483–517 → `TerrainModule.LoadFromFile` 355–400
+    /// and `LoadFromStream` 440–478): the decoded channel the body fetched
+    /// and decoded through [`crate::terrain_formats`]; the frame gates it and
+    /// queues it, and [`run`]'s drain applies it.
+    AdminInstallHeightmap {
+        install: HeightmapInstall,
+        reply: oneshot::Sender<Result<(), HeightmapInstallRefusal>>,
+    },
+    /// `XmlRpcLoadXMLMethod`'s walk (Q734, `RemoteAdminPlugin.cs`
+    /// 1829–1881 → `SceneXmlLoader.LoadPrimsFromXml` 40–79 and its Xml2
+    /// reader 261–289): the document the body fetched, in the format
+    /// `xml_version` names.
+    AdminLoadXml {
+        document: Vec<u8>,
+        format: SceneXmlFormat,
+        reply: oneshot::Sender<Result<(), SceneXmlLoadRefusal>>,
+    },
+    /// `XmlRpcSaveXMLMethod`'s walk (Q734, `RemoteAdminPlugin.cs`
+    /// 1883–1932 → `SceneXmlLoader.SavePrimsToXml` 82–101 and
+    /// `SavePrimListToXml2` 188–221): the scene's document in the format
+    /// `xml_version` names.
+    AdminSaveXml {
+        format: SceneXmlFormat,
+        reply: oneshot::Sender<String>,
     },
     /// Tests only: admit `agent` as the wearer of the group whose member is
     /// `local_id`, at `point` — `Scene::add_attachment`'s two halves (the
@@ -4755,6 +4803,58 @@ impl TerrainFrame {
     pub fn admin_agent_count(&self) -> Result<Pending<i32>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AdminAgentCount { reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcSaveHeightmapMethod`'s source (Q734,
+    /// `RemoteAdminPlugin.cs` 520–557 → `TerrainModule.SaveToFile` 406–427):
+    /// the region's live heightmap for the admin save, or `None` when the
+    /// store holds no `terrain` row. A stopped frame refuses the question.
+    pub fn admin_heightmap_snapshot(&self) -> Result<Pending<Option<Heightmap>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminHeightmapSnapshot { reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcLoadHeightmapMethod`'s install (Q734,
+    /// `RemoteAdminPlugin.cs` 483–517): the decoded channel the body carries,
+    /// gated against the live map and queued for [`run`]'s drain. The answer
+    /// is the gate's verdict alone; the install waits for the drain. A
+    /// stopped frame refuses the question.
+    pub fn admin_install_heightmap(
+        &self,
+        install: HeightmapInstall,
+    ) -> Result<Pending<Result<(), HeightmapInstallRefusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminInstallHeightmap { install, reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcLoadXMLMethod`'s walk (Q734,
+    /// `RemoteAdminPlugin.cs` 1829–1881): the document the body fetched, in
+    /// the format `xml_version` names. The answer is the load's refusal, if
+    /// any; the groups the walk refused are logged, not answered. A stopped
+    /// frame refuses the question.
+    pub fn admin_load_xml(
+        &self,
+        document: Vec<u8>,
+        format: SceneXmlFormat,
+    ) -> Result<Pending<Result<(), SceneXmlLoadRefusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminLoadXml {
+            document,
+            format,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcSaveXMLMethod`'s walk (Q734,
+    /// `RemoteAdminPlugin.cs` 1883–1932): the scene's document in the format
+    /// `xml_version` names. A stopped frame refuses the question.
+    pub fn admin_save_xml(&self, format: SceneXmlFormat) -> Result<Pending<String>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminSaveXml { format, reply })?;
         Ok(answer)
     }
 
@@ -9346,6 +9446,24 @@ fn answer(
         }
         Request::AdminDialog { message, reply } => {
             let _ = reply.send(scene.admin_dialog(&message));
+        }
+        Request::AdminHeightmapSnapshot { reply } => {
+            // The save walks a clone (Q734): the loop's map is the region's
+            // own, and `answer` holds it for the rest of the iteration (D39).
+            let _ = reply.send(map.cloned());
+        }
+        Request::AdminInstallHeightmap { install, reply } => {
+            let _ = reply.send(scene.admin_install_heightmap(install, map));
+        }
+        Request::AdminLoadXml {
+            document,
+            format,
+            reply,
+        } => {
+            let _ = reply.send(scene.admin_load_xml(&document, format));
+        }
+        Request::AdminSaveXml { format, reply } => {
+            let _ = reply.send(scene.admin_save_xml(format));
         }
         #[cfg(test)]
         Request::AdmitAttachment {
@@ -34785,6 +34903,7 @@ mod tests {
     mod return_objects_replay;
     mod save_appearance_replay;
     mod scale_replay;
+    mod scene_admin;
     mod script_accounting_replay;
     mod script_rez_queue;
     mod simulator_data_replay;
@@ -35017,6 +35136,7 @@ mod tests {
             next_modify_terrain: None,
             baked: None,
             pending_height_mutation: None,
+            pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
@@ -59041,6 +59161,7 @@ mod tests {
             next_modify_terrain: None,
             baked: None,
             pending_height_mutation: None,
+            pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
