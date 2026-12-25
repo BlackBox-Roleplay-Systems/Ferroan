@@ -429,6 +429,12 @@ impl TerrainFrame {
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
             vehicle_forwarded: Vec::new(),
+            #[cfg(test)]
+            move_forwarded: Vec::new(),
+            #[cfg(test)]
+            hover_forwarded: Vec::new(),
+            #[cfg(test)]
+            buoyancy_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
