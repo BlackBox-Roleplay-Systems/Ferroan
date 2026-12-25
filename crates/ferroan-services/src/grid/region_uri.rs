@@ -1565,7 +1565,11 @@ mod tests {
             ),
             // A trailing NUL is the pin's accepted edge: the port stands and no
             // region name is recorded.
-            ("grid.example.org:8002\u{0}", "http://grid.example.org:8002/", ""),
+            (
+                "grid.example.org:8002\u{0}",
+                "http://grid.example.org:8002/",
+                "",
+            ),
         ];
         for (input, address, name) in cases {
             assert_eq!(

@@ -562,9 +562,8 @@ fn request_get_region(call: &RootCall) -> Result<GetRegionRequest, String> {
     let mut agent_id = Uuid::nil();
     if request.has("agent_id") {
         agent_id = match request.member("agent_id") {
-            Some(XmlValue::Text(text)) => parse_uuid_ctor(text).ok_or_else(|| {
-                "System.FormatException: agent_id is not a UUID".to_owned()
-            })?,
+            Some(XmlValue::Text(text)) => parse_uuid_ctor(text)
+                .ok_or_else(|| "System.FormatException: agent_id is not a UUID".to_owned())?,
             _ => Uuid::nil(),
         };
     }
