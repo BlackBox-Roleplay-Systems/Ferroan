@@ -479,10 +479,14 @@ impl MapImageService {
         // The line is held rather than written, because this read runs before
         // the region installs its log layer (`Notice`) and an event written here
         // would reach no subscriber.
-        // This is the shipped standalone configuration -- `Standalone.ini` 23
-        // and 128-129 name the module and a service object and carry no URI at
-        // all, because at the pin that name loads the in-process service, which
-        // posts nowhere.
+        // The shipped standalone configuration is this shape -- `Standalone.ini`
+        // 23 and 128-129 name the module and a service object and carry no URI
+        // at all, because the name they name is the in-process service, which
+        // posts nowhere. At the pin that name answers `LoadPlugin`, the null
+        // gate passes and the module is enabled with no URI to post to (124);
+        // Ferroan links no in-process service, so the chain above is what
+        // applies here, the module is off, and the gap in both directions is
+        // recorded in [D-Q675-the-map-service-plugin-name-is-the-empty-string-gate](../../../docs/decisions/D-Q675-the-map-service-plugin-name-is-the-empty-string-gate.md).
         let uri = config
             .get("MapImageService", "MapImageServerURI")
             .unwrap_or("")
@@ -1227,19 +1231,30 @@ mod tests {
         ferroan_testkit::log_capture::with_default(subscriber, body)
     }
 
-    /// The three configurations the shipped includes leave the module in: no
-    /// `[Modules]` name, the name with no address, and the name with one. The
-    /// first two leave the module off and the region running, and the second
-    /// does so the way the pin does it — the connector's constructor throws
+    /// The shape `Standalone.ini` 23 and 128–129 ship — the module named, a
+    /// service object named, no `MapImageServerURI` — and the two
+    /// configurations either side of it: a `[Modules]` name that is not the
+    /// pin's, and the name with an address. The first and the last answer as
+    /// the pin answers them, off at its first gate (71–77) and on with the
+    /// trimmed URI plus `/map`.
+    /// The middle one is not one chain at the pin, and which it is depends on
+    /// the name the section carries. The shipped includes name the in-process
+    /// `MapImageService`, whose `MapImageService(IConfigSource)` constructor
+    /// (`MapImageService.cs` 68–88) reads `TilesStoragePath` and no URI, so
+    /// `LoadPlugin` answers the service, the null gate passes and `m_enabled`
+    /// reaches true (124). The name `Grid.ini` 64 carries is the remote
+    /// connector, and there the chain this round reproduces is the pin's: the
+    /// constructor throws on an absent or empty URI
     /// (`MapImageServicesConnector.Initialise` 61–81), `ServerUtils.LoadPlugin`
     /// catches it and answers null (255–271), and the module's own second gate
     /// takes the null and returns with `m_enabled` false (99–103).
-    /// `Standalone.ini` 23 and 128–129 is the second case as shipped: it names
-    /// the module and a service object and carries no `MapImageServerURI`,
-    /// because at the pin that name loads the in-process service, which posts
-    /// nowhere.
-    /// A region that stopped here instead would not start on the pin's own
-    /// standalone configuration, which is what the merge queue found.
+    /// Ferroan loads no plugin and ships only the connector, so the two names
+    /// are one branch here: with no address there is nowhere to post, the
+    /// module is off, one line is held, and the region starts. A region that
+    /// stopped on the shipped shape instead would not start on the pin's own
+    /// standalone configuration, which is what the merge queue found, and the
+    /// gap between the two names' answers at the pin is recorded in
+    /// [D-Q675-the-map-service-plugin-name-is-the-empty-string-gate](../../../docs/decisions/D-Q675-the-map-service-plugin-name-is-the-empty-string-gate.md).
     #[test]
     fn a_name_with_no_address_leaves_the_module_off_and_the_region_running() {
         // No `MapImageService` name under `[Modules]`: the gate at 71–77 closes
