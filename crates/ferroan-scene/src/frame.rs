@@ -11752,11 +11752,18 @@ fn answer(
             // protects is the stand-in's next step and not the packet:
             // `step_physics` integrates `physics_velocity` through
             // `walk::integrate` and `walk::fail_border`, whose border correction
-            // doubles the velocity (`walk.rs` 135-142), so an infinity or an
-            // `f32::MAX` leaves an infinite position behind and a position does
-            // reach the wire. A `NaN` is quieter - the terse feed's
-            // `velocity_moved` test is false for one (`terse.rs` 227-230), so the
-            // update the pin sends at 1999 is never queued here. The clamp keeps a
+            // doubles the velocity (`walk.rs` 135-142), so an infinity left in one
+            // leaves an infinite position behind and a position does reach the
+            // wire. A `NaN` is quieter - the terse feed's `velocity_moved` test is
+            // false for one (`terse.rs` 227-230), so the update the pin sends at
+            // 1999 is never queued here. The guard is a finiteness test and not a
+            // bound on the magnitude: `f32::MAX` is finite, so it is written to
+            // all three bodies like an ordinary velocity and the doubling then
+            // overflows to an infinity of its own. The pin sets no magnitude bound
+            // either - the recording's `max-finite` row carries `3.4028235E+38`
+            // back through the clamp unchanged - so bounding one here would
+            // diverge from the reference rather than match it.
+            // `docs/found/Q511b.md` records the gap as open. The clamp keeps a
             // `NaN`, so the guard runs on the clamped value and not the request's.
             let clamped = clamp_teleport_velocity(
                 request.velocity,

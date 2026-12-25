@@ -53,16 +53,18 @@ the outward component goes, so an inward one survives a clamped axis. A clamp
 that zeroed both components at an edge, or that tested the clamped position
 against the velocity's sign after writing it, answers zero on both rows.
 
-Four rows are about what the clamp does **not** do to a velocity it cannot
-compare. `nan-x-interior` and `nan-x-high-edge` keep a `NaN` in place, because
-`NaN < 0` and `NaN > 0` are both false and so neither 1917 nor 1923 fires; the
-high-edge row is the case that tells a clamp comparing against a `NaN` apart from
-one that dropped it. `inf-interior`, `inf-pos-high-edge` and `inf-neg-low-edge`
-split on position: an infinity survives inside the region, where neither test
-fires, and an edge zeroes one, because `inf > 0` and `-inf < 0` are both true.
+Five rows carry a non-finite velocity, and the clamp answers each by a sign test
+and not by a finiteness one. `nan-x-interior` and `nan-x-high-edge` keep a `NaN`
+in place, because `NaN < 0` and `NaN > 0` are both false and so neither 1917 nor
+1923 fires; the high-edge row is the case that tells a clamp comparing against a
+`NaN` apart from one that dropped it. `inf-interior`, `inf-pos-high-edge` and
+`inf-neg-low-edge` split on position: an infinity survives inside the region,
+where neither test fires, and an edge zeroes one, because `inf > 0` and
+`-inf < 0` are both true.
 `large` and `max-finite` record that the pin sets no bound on the momentum at
 all — `m_velocity` carries `1e6` and `float.MaxValue` (`3.4028235E+38`) out of
-the call unchanged. These are the rows Ferroan's handler does **not** match, and
+the call unchanged, and Ferroan's handler matches both. The three rows it does
+**not** match are `nan-x-interior`, `nan-x-high-edge` and `inf-interior`, and
 the divergence is
 [docs/found/Q511b.md](../../docs/found/Q511b.md)'s fourth bullet: the pin stores
 a non-finite velocity at 1996 and sends it at 1999, while Ferroan refuses one to
@@ -99,8 +101,9 @@ What the grid pins that Ferroan's own tests cannot:
   finiteness tests.
 - **No bound on the magnitude.** `max-finite` records `3.4028235E+38` coming back
   unchanged, so a host that clamped the momentum to a maximum speed would show up
-  here. Ferroan does bound it, in the arm and not in the clamp, and
-  `docs/found/Q511b.md` records why.
+  here. Ferroan does not bound it either: the arm's guard is a finiteness test, so
+  the value reaches all three bodies as the pin's reaches its own, and
+  `docs/found/Q511b.md` records what that leaves open at the stand-in's next step.
 
 The consuming tests are in
 [local_teleport_replay.rs](../../crates/ferroan-scene/src/frame/tests/local_teleport_replay.rs),

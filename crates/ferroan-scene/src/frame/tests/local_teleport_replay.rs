@@ -74,9 +74,11 @@ impl Row {
     /// Whether the pin's answer is a velocity Ferroan's handler writes. The arm
     /// refuses a non-finite one to `[0.0; 3]` rather than store it, because the
     /// stand-in integrates it and `walk::fail_border` doubles it
-    /// (`walk.rs` 135-142), so an infinity or an `f32::MAX` leaves an infinite
-    /// position behind; the recording keeps the pin's `NaN` and infinity, which
-    /// is the divergence `docs/found/Q511b.md` records.
+    /// (`walk.rs` 135-142), so an infinity left in one leaves an infinite
+    /// position behind. The test is finiteness and not magnitude, so the
+    /// `max-finite` row is written like an ordinary one, which is what the pin's
+    /// own clamp does with it; the recording keeps the pin's `NaN` and infinity,
+    /// which is the divergence `docs/found/Q511b.md` records.
     fn writable(&self) -> bool {
         self.stored.iter().all(|component| component.is_finite())
     }
@@ -241,8 +243,10 @@ fn the_recorded_rig_holds_no_physics_actor() {
 /// recorded velocity is not finite reaches neither: the arm refuses it to
 /// `[0.0; 3]` rather than store it, and the reason it does is the stand-in's next
 /// step and not the packet - `walk::fail_border` doubles the velocity
-/// (`walk.rs` 135-142), so an infinity or an `f32::MAX` leaves an infinite
-/// position behind. That divergence is what `docs/found/Q511b.md` records.
+/// (`walk.rs` 135-142), so an infinity left in one leaves an infinite position
+/// behind. The guard is a finiteness test and not a bound on the magnitude, so
+/// `max-finite` is among the thirteen written and the doubling overflows on its
+/// own. That divergence is what `docs/found/Q511b.md` records.
 ///
 /// The expectation is the recording's own `out_v*` and not a figure worked out
 /// here, so this test cannot pass by agreeing with the clamp twice.
