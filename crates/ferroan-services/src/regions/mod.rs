@@ -443,8 +443,8 @@ fn push_bounded(result: &mut Vec<Arc<RegionData>>, row: &Arc<RegionData>) -> boo
     false
 }
 
-/// How many times one limit id has dropped a bound, read off the counter the
-/// readout keeps.
+/// How many times one limit id has reported under one action, read off the
+/// counter the readout keeps, and `None` when the readout carries no such line.
 ///
 /// The readout is process-global and this crate's regions tests share it, so an
 /// assertion compares the count before and after a call rather than reading for
@@ -452,16 +452,33 @@ fn push_bounded(result: &mut Vec<Arc<RegionData>>, row: &Arc<RegionData>) -> boo
 /// depends on must fail it when the call is removed. The printed line is worse
 /// than the counter — `ferroan_diag` prints one per id per rate interval, so a
 /// second hit inside the minute counts and does not print — which is why the
-/// counter is what is read. `tests/regions_null_bounds.rs` carries its own copy
-/// because an integration test links the library without `cfg(test)`.
+/// counter is what is read.
+///
+/// `None` is not zero. A line that has not been emitted yet reads `None`, and a
+/// readout whose line shape has drifted — a renamed metric, an extra label, a
+/// reordered pair — reads `None` for every id, so a caller that folded `None`
+/// into zero would pass a "the count did not move" assertion whatever the
+/// readout did. Callers therefore assert on the `Option`: a test that must see
+/// an emission asserts the count that becomes, and a test that must see that a
+/// count did not move first triggers an emission of its own — under a different
+/// id, a refusal the test itself provokes — so the readout is shown to carry
+/// parseable lines before the comparison reads it.
+/// `tests/regions_null_bounds.rs` carries its own copy because an integration
+/// test links the library without `cfg(test)`.
 #[cfg(test)]
-fn drops(id: &str) -> u64 {
-    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+fn hits(id: &str, action: &str) -> Option<u64> {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
     ferroan_diag::metrics()
         .lines()
         .find_map(|line| line.strip_prefix(&needle))
         .and_then(|count| count.trim().parse().ok())
-        .unwrap_or(0)
+}
+
+/// How many times one limit id has dropped a bound, or `None` when the readout
+/// carries no such line. See [`hits`].
+#[cfg(test)]
+fn drops(id: &str) -> Option<u64> {
+    hits(id, "drop")
 }
 
 /// The one process-global `regions.results` counter is read and moved by more

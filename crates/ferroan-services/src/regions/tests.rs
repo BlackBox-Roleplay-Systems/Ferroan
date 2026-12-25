@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{
     CEILING_LOCK, MAX_FIELDS, MAX_NULL_REGIONS, MAX_ROW_BYTES, NullRegionData, RegionData,
     RegionFlag, RegionLimit, RegionStore, RegionStoreError, compare_floats, contains,
-    distance_compare, drops, flagged, like_matcher, overlaps, unescape_like,
+    distance_compare, drops, flagged, hits, like_matcher, overlaps, unescape_like,
 };
 
 /// A limit refusal, whose `maximum` the tests compare with the figure published
@@ -621,10 +621,20 @@ fn bulk_elsewhere(index: u128, flags: &str) -> Arc<RegionData> {
 /// among the searches here — a local instance hands them to the process
 /// instance, which no test in this binary builds — and
 /// `tests/regions_null_bounds.rs` is the binary that does.
+///
+/// The report of no cut cannot pass vacuously on a readout whose lines do not
+/// parse: the test crosses its own provider's bound once, requires the refusal
+/// to be reported on the readout, and only then compares the `regions.results`
+/// count before and after the searches, so a renamed metric or a reordered
+/// label pair reddens the presence assertion instead of reading `None` on both
+/// sides of the comparison.
 #[tokio::test]
 async fn the_null_provider_answers_every_region_it_holds_and_reports_no_cut() {
-    // This test reads the counter but cannot move it, and the two SQL providers'
-    // ceiling tests move it in other threads of this process; see `CEILING_LOCK`.
+    // This test reads the `regions.results` counter but cannot move it, and the
+    // two SQL providers' ceiling tests move it in other threads of this process;
+    // see `CEILING_LOCK`. It moves the `regions.null-regions` counter once,
+    // under the same lock, so the readout is witnessed to carry lines before
+    // the no-cut comparison below reads it.
     let _serial = CEILING_LOCK.lock().await;
 
     let store = NullRegionData::local();
@@ -635,6 +645,22 @@ async fn the_null_provider_answers_every_region_it_holds_and_reports_no_cut() {
     for index in held as u128..MAX_NULL_REGIONS as u128 {
         assert!(store.store(bulk_elsewhere(index, "0")).await.unwrap());
     }
+
+    // One row past the provider's own bound is refused under that bound's id,
+    // and the refusal is the readout line the presence assertion below needs.
+    // The refused row is not stored, so the searches see exactly the rows the
+    // fills above put there.
+    let limit = limit_of(
+        store
+            .store(bulk(MAX_NULL_REGIONS as u128, "0"))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(limit.id, "regions.null-regions");
+    assert!(
+        hits("regions.null-regions", "refuse").is_some(),
+        "the refusal above is reported on the readout, so the no-cut comparison below reads live lines"
+    );
 
     let before = drops("regions.results");
     let named = store

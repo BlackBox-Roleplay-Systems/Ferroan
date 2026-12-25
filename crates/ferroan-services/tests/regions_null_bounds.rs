@@ -49,23 +49,32 @@ fn row(index: u128, flags: &str) -> Arc<RegionData> {
     ))
 }
 
-/// How many times one limit id has dropped a bound, read off the counter the
-/// readout keeps. The readout is process-global, so the assertion compares the
-/// count before and after the call rather than reading for zero: a neighbour's
-/// hit must not pass this test, and a `drop_bound` this test depends on must
-/// fail it when the call is removed.
-fn drops(id: &str) -> u64 {
-    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+/// How many times one limit id has reported under one action, read off the
+/// counter the readout keeps, and `None` when the readout carries no such
+/// line. The readout is process-global, so the assertion compares the count
+/// before and after the call rather than reading for zero; `None` is not zero,
+/// and the test's own refusal witnesses that the readout carries lines at all
+/// before the no-cut comparison reads it. The library copy carries the full
+/// rationale, in `regions/mod.rs`.
+fn hits(id: &str, action: &str) -> Option<u64> {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
     ferroan_diag::metrics()
         .lines()
         .find_map(|line| line.strip_prefix(&needle))
         .and_then(|count| count.trim().parse().ok())
-        .unwrap_or(0)
+}
+
+/// How many times one limit id has dropped a bound, or `None` when the readout
+/// carries no such line. See [`hits`].
+fn drops(id: &str) -> Option<u64> {
+    hits(id, "drop")
 }
 
 /// A flag list counts the rows it answers, not the rows it visits, and the
 /// provider's own ceiling is below the results ceiling, so the list is whole;
-/// the row past that ceiling is refused under the ceiling's own id and figure.
+/// the row past that ceiling is refused under the ceiling's own id and figure,
+/// and that refusal's report is the witness that the readout the no-cut
+/// comparison reads carries lines at all.
 #[tokio::test]
 async fn the_flag_lists_count_matches_not_rows_visited() {
     let store = NullRegionData::shared();
@@ -111,4 +120,14 @@ async fn the_flag_lists_count_matches_not_rows_visited() {
             panic!("the row past the ceiling was refused under another bound, got {other:?}")
         }
     }
+
+    // The refusal above is this binary's only report, and the no-cut comparison
+    // above can pass with `None` at both ends: this asserts the readout really
+    // carries the refused row's line, so a readout whose line shape has drifted
+    // fails here instead of passing both comparisons vacuously.
+    assert_eq!(
+        hits("regions.null-regions", "refuse"),
+        Some(1),
+        "the refused row is reported once under its own id"
+    );
 }

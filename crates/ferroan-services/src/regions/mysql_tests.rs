@@ -803,7 +803,11 @@ async fn mysql_regions_lookup_bound_answers_what_it_read() {
         start = end;
     }
 
-    let before = drops("regions.results");
+    // `None` is a family the readout has not emitted yet, and before this
+    // test's own cut there is nothing to count, so it reads as zero here; the
+    // assertion below requires the count to become exactly one more, which a
+    // readout whose line shape has drifted cannot answer.
+    let before = drops("regions.results").unwrap_or(0);
     let found = store
         .get_by_name("bound-%", scope)
         .await
@@ -816,7 +820,7 @@ async fn mysql_regions_lookup_bound_answers_what_it_read() {
     );
     assert_eq!(
         drops("regions.results"),
-        before + 1,
+        Some(before + 1),
         "the row past the ceiling is reported as a cut, and reported once"
     );
 
