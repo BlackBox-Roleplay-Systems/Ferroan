@@ -3886,14 +3886,7 @@ mod tests {
     async fn wait_for_log_line(lines: &CapturedLines, needle: &str) -> String {
         let start = tokio::time::Instant::now();
         loop {
-            let out = String::from_utf8(
-                lines
-                    .0
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .clone(),
-            )
-            .expect("the subscriber formats UTF-8");
+            let out = captured_text(lines);
             if out.contains(needle) {
                 return out;
             }
@@ -3902,6 +3895,29 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// Everything the subscriber has formatted so far, for an assertion whose
+    /// failure has to say which leg stopped rather than that it did.
+    fn captured_text(lines: &CapturedLines) -> String {
+        String::from_utf8(
+            lines
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8")
+    }
+
+    /// The captured lines that mention any of `needles`, so a failure's text is
+    /// the wiring's readout and not the region's whole debug output.
+    fn captured_about(lines: &CapturedLines, needles: &[&str]) -> String {
+        captured_text(lines)
+            .lines()
+            .filter(|line| needles.iter().any(|needle| line.contains(needle)))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The row's close on the real path, at the step the independent review of
@@ -11953,6 +11969,155 @@ mod tests {
             .await
         }
 
+        /// One `&`-separated form field's value, searching every pair. The
+        /// walk's own requests lead with `METHOD`, so a first-pair-only read
+        /// answers the empty string for the rest.
+        fn form_value(body: &str, key: &str) -> String {
+            body.split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.to_owned())
+                .unwrap_or_default()
+        }
+
+        /// The four items one arriving avatar wears, as the avatar service's
+        /// `_ap_` rows name them, and the two ids the inventory stub answers
+        /// differently. Kept here and not in the test because the stub and the
+        /// test must agree on them and the stub is the constructor's.
+        const WALK_HELD: &str = "11111111-1111-1111-1111-111111111111";
+        const WALK_MISSING: &str = "22222222-2222-2222-2222-222222222222";
+        const WALK_SECOND: &str = "33333333-3333-3333-3333-333333333333";
+        const WALK_FOREIGN: &str = "44444444-4444-4444-4444-444444444444";
+        /// The owner the inventory answers the hand item with, so that 508's
+        /// test fails on an owner and not on a missing field.
+        const WALK_STRANGER: &str = "55555555-5555-4555-8555-555555555555";
+        /// The asset every answered item carries. The walk reads no asset —
+        /// `StoredAttachment` carries the point and the item, because the
+        /// avatar service writes a nil asset for every row — but the row it
+        /// answers is a full one and `build_item` reads the field.
+        const WALK_ASSET: &str = "66666666-6666-4666-8666-666666666666";
+
+        /// The arrival walk's harness (Q571e1): the `[InventoryService]`
+        /// section's `InventoryServerURI` names a stub that answers every
+        /// `/xinventory` form and records each body it was sent, and
+        /// `[AvatarService]`'s names one answering `getavatar` with the stored
+        /// `_ap_` rows the test hands it.
+        ///
+        /// `[Modules]` names `BasicInventoryAccessModule`, which is the
+        /// inventory-access gate's whole input (`crates/ferroan-region/src/config.rs`
+        /// 974–975) and the one thing beside the config that the pin's
+        /// `RegionLoaded` gate (`AttachmentsModule.cs` 111–121) reads before it
+        /// turns the module off. The install is made here and not by
+        /// `load_terrain`, which reads the same two values off the config and
+        /// which the harness does not run: the harness builds its own frame and
+        /// spawns `dispatch_circuits` directly.
+        ///
+        /// The reply is `XInventoryInConnector.HandleGetMultipleItems`'s
+        /// (622–659) — `resultSet["item_" + count++]` over the ids the service
+        /// answered, the literal `"NULL"` where it holds no item — which
+        /// `crates/ferroan-region/src/inventory.rs` 194–204 reads as one slot
+        /// per `item_<n>` key in the reply's order. The stub answers each id it
+        /// was asked for, in the order asked, so the slots line up with the
+        /// walk's rows: `WALK_MISSING` comes back `NULL` and `WALK_FOREIGN`
+        /// comes back owned by `WALK_STRANGER`, which reaches 502–507 and
+        /// 508–513, and the other two come back owned by the principal the
+        /// request named, which reaches 522–541.
+        async fn with_inventory_service(
+            scene: Option<Arc<TerrainFrame>>,
+            rows: String,
+            calls: Arc<Mutex<Vec<String>>>,
+        ) -> Self {
+            let avatar = axum::Router::new()
+                .route("/avatar", axum::routing::post(move || async move { rows }));
+            let avatar_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let avatar_uri = format!("http://{}", avatar_listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(avatar_listener, avatar).await.unwrap() });
+
+            let recorded = Arc::clone(&calls);
+            let inventory = axum::Router::new().route(
+                "/xinventory",
+                axum::routing::post(move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let principal = Self::form_value(&body, "PRINCIPAL");
+                        let asked = Self::form_value(&body, "ITEMS");
+                        let mut reply = String::from("<?xml version=\"1.0\"?><ServerResponse>");
+                        for (index, id) in asked.split(',').enumerate() {
+                            if id == Self::WALK_MISSING {
+                                // The `NULL` 652 writes for an item the service
+                                // does not hold is a string, so `BuildXmlData`
+                                // 451–453 writes it as a text node and the
+                                // element carries no attribute.
+                                reply.push_str(&format!(
+                                    "<item_{index}>NULL</item_{index}>",
+                                    index = index,
+                                ));
+                            } else {
+                                // `EncodeItem` 736–738 answers a dictionary, and
+                                // 443–449 writes a dictionary as an element
+                                // carrying `type="List"`, so an item the service
+                                // holds is one.
+                                let owner = if id == Self::WALK_FOREIGN {
+                                    Self::WALK_STRANGER.to_owned()
+                                } else {
+                                    principal.clone()
+                                };
+                                reply.push_str(&format!(
+                                    concat!(
+                                        "<item_{index} type=\"List\">",
+                                        "<AssetID>{asset}</AssetID><AssetType>6</AssetType>",
+                                        "<ID>{id}</ID><InvType>6</InvType>",
+                                        "<Name>worn {id}</Name><Owner>{owner}</Owner>",
+                                        "</item_{index}>",
+                                    ),
+                                    index = index,
+                                    asset = Self::WALK_ASSET,
+                                    id = id,
+                                    owner = owner,
+                                ));
+                            }
+                        }
+                        reply.push_str("</ServerResponse>");
+                        (axum::http::StatusCode::OK, reply)
+                    }
+                }),
+            );
+            let inventory_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let inventory_uri = format!("http://{}", inventory_listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(inventory_listener, inventory).await.unwrap() });
+
+            let harness = Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene.clone(),
+                GodAccount::plain(),
+                format!(
+                    "[AvatarService]\nAvatarServerURI={avatar_uri}\n[InventoryService]\nInventoryServerURI={inventory_uri}\n[Modules]\nInventoryAccessModule=BasicInventoryAccessModule\n"
+                ),
+            )
+            .await;
+            if let Some(frame) = &scene {
+                let active = frame
+                    .set_attachments_config(
+                        ferroan_scene::attachments::AttachmentsModuleConfig::default(),
+                        true,
+                    )
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap();
+                assert!(active, "the module this harness installs is active");
+            }
+            harness
+        }
+
         /// [`Harness::with_scene`] with ini sections appended after the god
         /// settings, for a test whose wiring reads keys the fixed ini does not
         /// carry.
@@ -12968,6 +13133,170 @@ mod tests {
             "the presence the arrival built wears every stored row the service \
              answered, in the reply's order"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// The arrival walk end to end (Q571e1): the arrival the circuit raises
+    /// starts one walk for the avatar, the walk fetches every stored row in one
+    /// `GETMULTIPLEITEMS` call, rezzes the two items the inventory answers for
+    /// this avatar — two of them on one point — and lifts the row it answers
+    /// with nothing and the row it answers for another owner. The arrival the
+    /// circuit answers is not behind any of it, which is what `wait_arrival`
+    /// below witnesses: that packet is on the socket before the fetch has been
+    /// sent.
+    ///
+    /// Expectation source: the C# at Pin10 — `AttachmentsModule.RezAttachments`
+    /// 495–542 (the fetch at 495, the null slot's removal at 505, the wrong
+    /// owner's at 511 and the internal at 534) and
+    /// `XInventoryInConnector.HandleGetMultipleItems` 622–659 (the `item_<n>`
+    /// slots and the literal `NULL` at 652).
+    #[tokio::test]
+    async fn an_arrival_walk_rezzes_what_the_inventory_answers_and_lifts_the_rest() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        // This thread's default, set before the region starts: the walk is a
+        // task of its own and the current-thread runtime polls it here, so what
+        // it logged is a failure's evidence and not a guess at it.
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rows = format!(
+            concat!(
+                "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+                "<_ap_4>{held},{missing},{second}</_ap_4>",
+                "<_ap_6>{foreign}</_ap_6>",
+                "</result></ServerResponse>"
+            ),
+            held = Harness::WALK_HELD,
+            missing = Harness::WALK_MISSING,
+            second = Harness::WALK_SECOND,
+            foreign = Harness::WALK_FOREIGN,
+        );
+        let mut harness =
+            Harness::with_inventory_service(Some(Arc::clone(&frame)), rows, Arc::clone(&calls))
+                .await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        // The worker's queue, taken before the walk can post to it. The harness
+        // runs no rez worker, so a posted request stays here unread.
+        let mut inbox = frame
+            .inventory_rez_inbox()
+            .expect("the harness takes the rez queue once");
+        let rezzed = match tokio::time::timeout(Duration::from_secs(20), async {
+            let held = inbox.recv().await.expect("the queue stayed open");
+            let second = inbox.recv().await.expect("the queue stayed open");
+            (held, second)
+        })
+        .await
+        {
+            Ok(pair) => pair,
+            Err(_) => panic!(
+                "the arrival walk rezzed neither of the two items the inventory \
+                 answered for this avatar; what the walk logged:\n{}\nand what \
+                 the inventory stub received:\n{:?}",
+                captured_about(&lines, &["attachment", "ATTACHMENTS"]),
+                calls.lock().unwrap_or_else(|poison| poison.into_inner()),
+            ),
+        };
+        let posted: Vec<(
+            Uuid,
+            Option<ferroan_scene::inventory_rez::AttachmentRez>,
+            Uuid,
+        )> = [rezzed.0, rezzed.1]
+            .into_iter()
+            .map(|request| (request.item_id, request.attachment, request.group))
+            .collect();
+        assert_eq!(
+            posted,
+            vec![
+                (
+                    Uuid::parse_str(Harness::WALK_HELD).unwrap(),
+                    Some(ferroan_scene::inventory_rez::AttachmentRez {
+                        point: 4,
+                        append: true
+                    }),
+                    Uuid::nil()
+                ),
+                (
+                    Uuid::parse_str(Harness::WALK_SECOND).unwrap(),
+                    Some(ferroan_scene::inventory_rez::AttachmentRez {
+                        point: 4,
+                        append: true
+                    }),
+                    Uuid::nil()
+                ),
+            ],
+            "534's two rezzes, in the rows' own order and both on the head point \
+             with `append` true; the group is nil because 1289–1298's \
+             `ActiveGroupId` has no counterpart here"
+        );
+
+        // The loop ran to its end: the two rows the inventory refused are gone
+        // and the two it answered for stay, because the seat is the worker's
+        // and the harness runs none.
+        let row = |point: i32, item: &str| ferroan_scene::attachments::StoredAttachment {
+            point,
+            item: Uuid::parse_str(item).unwrap(),
+        };
+        let left = scene_until(
+            &frame,
+            |f| f.stored_attachment_rows(agent).unwrap(),
+            |worn| worn.len() == 2,
+        )
+        .await;
+        assert_eq!(
+            left,
+            vec![row(4, Harness::WALK_HELD), row(4, Harness::WALK_SECOND)],
+            "505 lifted the row the inventory answered with nothing and 511 the \
+             one it answered for another avatar"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "the walk posted nothing past the two: a lifted row is not rezzed"
+        );
+
+        // The guard lives in a block of its own. `drop(recorded)` used to end
+        // the hold, but clippy's `await_holding_lock` reads the harness's
+        // shutdown below as still inside it, and a test that will not compile
+        // under `-D warnings` proves nothing about the walk.
+        {
+            let recorded = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+            assert_eq!(
+                recorded.len(),
+                1,
+                "one fetch for every row, as 490's comment says, and not one per row"
+            );
+            let fields = ferroan_http::parse_query_string(&recorded[0]).unwrap();
+            let text = |key: &str| match fields.get(key) {
+                Some(Field::Str(value)) | Some(Field::Uuid(value)) => value.clone(),
+                _ => String::new(),
+            };
+            assert_eq!(text("METHOD"), "GETMULTIPLEITEMS");
+            assert_eq!(text("PRINCIPAL"), agent.to_string());
+            assert_eq!(
+                text("ITEMS"),
+                format!(
+                    "{},{},{},{}",
+                    Harness::WALK_HELD,
+                    Harness::WALK_MISSING,
+                    Harness::WALK_SECOND,
+                    Harness::WALK_FOREIGN
+                ),
+                "the ids in the appearance's own rows order, the two on the head \
+                 point first"
+            );
+            assert_eq!(text("COUNT"), "4", "the request counts what it asked for");
+        }
         harness.finish().await.unwrap();
     }
 

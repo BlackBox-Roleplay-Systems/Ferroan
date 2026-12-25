@@ -49,6 +49,10 @@ pub(super) struct DispatchCtx {
     /// The estate staff and god flags, sharing the admission level cache.
     /// The login flow reads the viewer-god flag from it at attach.
     pub(super) staff: StaffGate,
+    /// The arrival walk's single-flight book (Q571e1): one walk per avatar,
+    /// refused and reported under `region.attachment-walks` while one runs, and
+    /// ended at the avatar's departure.
+    pub(super) attachment_walks: Arc<ferroan_region::attachment_walk::AttachmentWalks>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -108,11 +112,25 @@ pub(super) async fn dispatch_circuits(
     // drops the deed packet unless the module is registered. The flag rides
     // every later serve; the shipped config leaves it off.
     circuit.set_groups_module(groups.registered());
+    // The arrival walk's book and its inventory client (Q571e1). Built here and
+    // not inside the frame block below because the login-scene closure is
+    // `move`, and because `config` moves into the dispatch context further
+    // down. A `None` client is a region with no `[InventoryService]
+    // InventoryServerURI`, and no walk is started for it, which is the pin's
+    // null connector at `AttachmentsModule.cs` 495–497 answering nothing.
+    let attachment_walks = Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default());
+    let walk_inventory =
+        ferroan_region::attachment_walk::inventory_client(&config.inventory_server_uri);
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
+        // The arrival walk's book and its inventory client (Q571e1), copied out
+        // for the same reason; the book also rides the dispatch context so the
+        // avatar's departure can end its walk.
+        let walks = attachment_walks.clone();
+        let walk_inventory = walk_inventory.clone();
         let capacity = config.agent_capacity;
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
@@ -270,6 +288,31 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::EstateAccessDelta(delta) = call {
                 return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
             }
+            // Q571e1: `ScenePresence.CompleteMovement`'s attachment block
+            // (2531–2546), which the pin runs on the scene's thread inside the
+            // movement completion and whose one arrival the circuit raises as
+            // this call. The arrival posts first — `scene_call` posts it
+            // synchronously and the frame answers its requests in post order,
+            // so the walk reads the appearance the arrival installed — and the
+            // walk starts behind it, off this thread (D39). A walk the book
+            // refuses costs the arrival nothing: it is already posted.
+            if let SceneCall::Arrive(..) = call {
+                let answer = scene_call(&frame, agent, call);
+                if let Some(inventory) = walk_inventory.as_ref() {
+                    walks.start(Arc::clone(&frame), inventory.clone(), agent);
+                }
+                return answer;
+            }
+            // The viewer's own two wear requests, which the pin subscribes at
+            // `AttachmentsModule.cs` 997–998 and answers synchronously on its
+            // scene thread. Neither sends anything back (9385 and 9399 invoke
+            // and drop), so both post and answer applied.
+            if let SceneCall::RezSingleAttachmentFromInv(item_id, point) = call {
+                return rez_single_attachment_post(Arc::clone(&frame), agent, item_id, point);
+            }
+            if let SceneCall::RezMultipleAttachmentsFromInv(items) = call {
+                return rez_multiple_attachments_post(Arc::clone(&frame), agent, items);
+            }
             scene_call(&frame, agent, call)
         }));
     }
@@ -286,6 +329,7 @@ pub(super) async fn dispatch_circuits(
         hop,
         owners,
         staff,
+        attachment_walks,
     };
     tracing::debug!(
         alias = ctx.owners.alias_enabled(),
@@ -403,6 +447,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         clients,
         hop,
         staff,
+        attachment_walks,
         ..
     } = ctx;
     let LifecycleClients {
@@ -882,6 +927,12 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             }
         }
     }
+    // Q571e1: the arrival walk ends before the presence leaves the frame. A
+    // walk still holding the frame's plan answer would post its rezzes and its
+    // appearance lifts to a frame that no longer holds this viewer, which the
+    // pin cannot reach: its `RezAttachments` runs to completion on the scene's
+    // thread inside `CompleteMovement`, before any departure.
+    attachment_walks.end(agent.expect.agent_id).await;
     // The serve is over: the presence leaves the frame, so nothing reads a
     // ghost and a later login of this agent posts a fresh pose and filter.
     // A same-agent replacement waits for this generation to finish cleanup
@@ -923,4 +974,117 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         logout_look,
     )
     .await;
+}
+
+/// The viewer's one wear request (395, Q571e1): ask the frame for the plan its
+/// gates leave, then post the rez that plan answers.
+///
+/// `Client_OnRezSingleAttachmentFromInv` (`AttachmentsModule.cs` 1429–1443)
+/// answers the presence test with a `LogError` and null, and calls
+/// `RezSingleAttachmentFromInventory` (763–800), whose 799 call is
+/// `RezSingleAttachmentFromInventoryInternal` (1279–1382) — and the pin runs all
+/// of it on the scene's thread inside the packet's handler (9382–9387). Ferroan
+/// splits it at the thread boundary D39 draws: the frame's door answers the plan
+/// the gates leave, and the post to the region's rez worker is made from here,
+/// because the worker's queue is a `TerrainFrame` field and `Scene` sits inside
+/// the frame thread and cannot reach it.
+///
+/// One task per packet, as `god_mark_post` makes one per god mark: the circuit's
+/// arm posts and drops the answer, so a future that had to await the plan would
+/// be dropped unpolled. The task lives one frame round trip — the plan answer —
+/// and the frame answers every request it is given on its next tick, so none
+/// accumulates. A 396 is one task however many blocks it carries, because the
+/// frame's own door loops as 802–816 does.
+fn rez_single_attachment_post(
+    frame: Arc<TerrainFrame>,
+    agent: Uuid,
+    item_id: Uuid,
+    point: u8,
+) -> SceneAnswer {
+    // The handle is dropped, as `god_mark_post` drops its own: the task lives
+    // one frame round trip and the circuit holds no join point for it.
+    match frame.rez_attachment_from_inv(agent, item_id, point) {
+        Ok(pending) => {
+            tokio::spawn(async move {
+                match pending.wait().await {
+                    // 763–764's disabled gate and 777–794's already-worn
+                    // refusal both answer null, and the pin sends nothing for
+                    // either: 9385 invokes the event and drops its
+                    // `ISceneEntity`.
+                    Ok(Some(request)) => {
+                        if let Err(error) = frame.rez_object(request) {
+                            tracing::warn!(
+                                "ferroan-region: the attachment rez of item {item_id} was not posted for {agent}: {error}"
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            "ferroan-region: the frame stopped before the attachment plan for item {item_id} of {agent}: {error}"
+                        );
+                    }
+                }
+            });
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the attachment plan for item {item_id} of {agent} was not posted: {error}"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// The viewer's batch wear request (396, Q571e1), and the same split as
+/// [`rez_single_attachment_post`] over the frame's own loop.
+///
+/// `Client_OnRezMultipleAttachmentsFromInv` (1445–1452) answers the presence
+/// test with a `LogError` and calls `RezMultipleAttachmentsFromInventory`
+/// (802–816), which raises the save queue once at 815 and then calls
+/// `RezSingleAttachmentFromInventory` per pair at 813 — so the pairs are the
+/// frame's to split and the save is the frame's to arm, and what comes back here
+/// is one request per pair the gates let through, posted in the packet's order.
+/// `HeaderData.TotalObjects` is not read: the pin's handler loops
+/// `rez.ObjectData` (9396–9397) and never consults the count, and an
+/// over-claimed one fails decode before it reaches either side.
+fn rez_multiple_attachments_post(
+    frame: Arc<TerrainFrame>,
+    agent: Uuid,
+    items: Vec<(Uuid, u8)>,
+) -> SceneAnswer {
+    let count = items.len();
+    match frame.rez_attachments_from_inv(agent, items) {
+        Ok(pending) => {
+            tokio::spawn(async move {
+                match pending.wait().await {
+                    Ok(requests) => {
+                        for request in requests {
+                            // A pair the gates refused is `None` in its place, as
+                            // 813's loop drops it; the rest post in order.
+                            let Some(request) = request else {
+                                continue;
+                            };
+                            if let Err(error) = frame.rez_object(request) {
+                                tracing::warn!(
+                                    "ferroan-region: an attachment rez of the {count}-pair batch was not posted for {agent}: {error}"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "ferroan-region: the frame stopped before the {count}-pair attachment plan of {agent}: {error}"
+                        );
+                    }
+                }
+            });
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the {count}-pair attachment plan of {agent} was not posted: {error}"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
 }

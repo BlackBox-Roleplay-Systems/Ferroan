@@ -1039,6 +1039,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelGodForceOwner { .. }
             | SceneCall::ParcelGodMark { .. }
             | SceneCall::ParcelObjectOwners { .. }
+            | SceneCall::RezSingleAttachmentFromInv(_, _)
+            | SceneCall::RezMultipleAttachmentsFromInv(_)
             | SceneCall::ObjectAttach { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::ObjectDrop(_)
