@@ -2347,6 +2347,38 @@ fn an_arrival_walk_for_a_viewer_that_never_rooted_answers_not_real_login() {
     );
 }
 
+/// The other half of 1694–1697's mask, and the only branch that tells
+/// `IsRealLogin` apart from `(flags & ViaLogin) != 0`: a Hypergrid arrival
+/// completes its movement carrying `ViaHGLogin` beside `ViaLogin`
+/// (`Constants.cs` 128 and 152), so the pin's
+/// `(teleportFlags & (ViaLogin | ViaHGLogin)) == ViaLogin` is false for it and
+/// 2532 raises no walk. The case above cannot see this term, because neither
+/// mask answers false for zero, so without one here the mask could lose
+/// `ViaHGLogin` and every test in the crate stay green while a Hypergrid
+/// arrival walked.
+#[test]
+fn an_arrival_walk_for_a_hypergrid_login_answers_not_real_login() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    // `ViaLogin` (1 << 7) and `ViaHGLogin` (1 << 30) together, the pair a
+    // Hypergrid arrival's movement completes with.
+    scene
+        .viewers
+        .get_mut(&wearer())
+        .expect("the viewer")
+        .link
+        .teleport_flags = (1 << 7) | (1 << 30);
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::NotRealLogin,
+        "a Hypergrid arrival carries both bits, 1694–1697's mask leaves the \
+         second set and 2532 raises no walk for it"
+    );
+}
+
 /// 401–402's `if (!Enabled) return;`, which the region's own gate already carries
 /// (`InventoryAccessModule` unregistered closes it, 111–121). A region with no
 /// module installed answers `Disabled` and the walk fetches nothing.
