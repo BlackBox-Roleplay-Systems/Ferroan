@@ -310,6 +310,9 @@ mod scene_terrain_download;
 // this file is being split, as the split's busy-file rule carries.
 mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
+// Q723's (P5.16e) estate write: the base-row install, the inbox hand-out and
+// the admit, in their own file for the reason `scene_estate_flag_write` gives.
+mod scene_estate_write;
 mod scene_link_object_message;
 mod scene_notecard_remote_script;
 mod scene_parcel_media_music;
@@ -470,6 +473,14 @@ mod scene_detach;
 // field, the two public doors beside `object_drop`, the two `Inbound` apply
 // arms and the two call sites in `moved_away` and the `Request::Remove` arm.
 mod scene_attachment_save;
+// Q478's (P4.G9.4) own module, not a Q795 move: the row adds no banner group
+// to this file, so the two attach forms, the detach's gates, the worn point's
+// read and the three list reads live in their own `impl Scene` from the
+// start, and this file carries only the declaration and the seven dispatch
+// arms below. The attach rides Q571c's door and the one call site the row
+// adds is in `scene_attachments.rs`; the detach's inventory form is Q571h's
+// module above, landed by this merge for the row's call.
+mod scene_script_attach;
 // Q484a's own module, not a Q795 move and not a Q495 extension: the three
 // names the frame can answer — `llKey2Name`, `llGetUsername` and
 // `llGetDisplayName` — read the frame's own name facts, so their bodies live
@@ -2820,6 +2831,20 @@ pub(crate) enum Request {
         prey: Option<Uuid>,
         reply: oneshot::Sender<Vec<Uuid>>,
     },
+    /// The estate row the region loaded at startup (Q723): the base every
+    /// admitted estate write overlays the live model onto, because
+    /// [`crate::region_info::EstateInfo`] carries none of `UseGlobalTime`,
+    /// `FixedSun`, `SunPosition` or the three experience lists and a write built
+    /// from the model alone would store zeroes for all six. `None` is the
+    /// fresh-grid case — the store gave this region no row — and admits no
+    /// write at all, [`crate::estate_write::estate_row_for_write`] having
+    /// nothing to overlay onto. Installed before logins, as
+    /// [`Self::set_region_info_model`] is, and replaced when the estate handler's
+    /// `update_estate` reloads the row.
+    EstateStoreBase {
+        row: Option<crate::estate_store::StoredEstate>,
+        reply: oneshot::Sender<()>,
+    },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
     /// flag nowhere (P3.88, Q575), so this record is the observation that the
@@ -3094,6 +3119,18 @@ pub(crate) enum Request {
     MakeChild {
         agent: Uuid,
         reply: oneshot::Sender<()>,
+    },
+    /// One reading of the scene for the region's map upload worker to draw,
+    /// cut and post (Q675, P5.59): the heightmap as a `ferroan_modules`
+    /// `Terrain`, every part as the prim pass reads them, and the four
+    /// `RegionInfo` fields `MapImageServiceModule.UploadMapTile
+    /// (`MapImageServiceModule.cs` 194–279) and `ConvertAndUploadMaptile`
+    /// (282–314) use. `None` is the pin's `if (m_scene.Heightmap == null)
+    /// return` at `WorldMapModule.cs` 1529–1530. The drawing runs off the
+    /// frame thread — see [`crate::map_tile_snapshot`] — so the frame answers
+    /// the reading and never waits for the tile.
+    MapTileSnapshot {
+        reply: oneshot::Sender<Option<crate::map_tile_snapshot::MapTileSnapshot>>,
     },
     /// The resolved `[Economy]` section, installed before logins (Q614).
     MoneyConfig {
@@ -3816,6 +3853,14 @@ pub(crate) enum Request {
         settings: crate::terrain_handshake::TerrainSettings,
         reply: oneshot::Sender<()>,
     },
+    /// The owner viewer's circuit address for an arrival (Q374a), carried from
+    /// the circuit onto the presence the frame seated. The region posts it
+    /// behind [`Request::Arrive`] on the same channel, so the presence exists
+    /// when this lands; a stopped frame drops it without an answer.
+    SetViewerAddress {
+        agent: Uuid,
+        address: std::net::SocketAddr,
+    },
     /// `attachments show` (Q571b): the words after the two the console
     /// consumed — none for the all-avatars walk, a first and last name for
     /// the named report. The answer is the command's console output.
@@ -3932,6 +3977,15 @@ pub(crate) enum Request {
     /// carry the same window.
     SwapEstate {
         estate: crate::region_info::EstateInfo,
+        /// The row the reload read, which becomes the base every later estate
+        /// write overlays onto (Q723). It rides the same request as the model
+        /// because the two have to arrive together: a reload that replaced the
+        /// model and left the base behind would store the pre-reload
+        /// experience lists and sun columns onto the next write, and a reload
+        /// that replaced the base and not the model would answer the pin's
+        /// 6327 with the old flags. `None` is the read that found no row, or
+        /// one the store refused, and then no estate write is admitted.
+        base: Option<crate::estate_store::StoredEstate>,
         reply: oneshot::Sender<()>,
     },
     /// Tests only: write one cell of the frame's own heightmap through the
@@ -3983,6 +4037,13 @@ pub(crate) enum Request {
         pose: Presence,
         owner: Uuid,
         reply: oneshot::Sender<Presence>,
+    },
+    /// The owner viewer's circuit address the arrival seat stored on the
+    /// presence (Q374a), read back off it. `None` when the scene holds no such
+    /// agent, or holds one whose arrival was given no address.
+    ViewerAddress {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<std::net::SocketAddr>>,
     },
     ViewerGod {
         agent: Uuid,
@@ -4601,6 +4662,13 @@ pub struct TerrainFrame {
     /// once through [`Self::environment_store_inbox`], as Q803's settings save
     /// does.
     environment_store_rx: Mutex<Option<crate::environment_door::EnvironmentStoreInbox>>,
+    /// Whole estate rows [`Scene`] has admitted and the region's estate writer
+    /// has not stored yet, bounded by
+    /// [`ESTATE_WRITE_JOBS`](crate::estate_write::ESTATE_WRITE_JOBS) (Q723).
+    /// The sender lives on [`Scene`], because all three admitting callers run on
+    /// the frame thread; the handle keeps only the receiver, to hand the writer
+    /// once through [`Self::estate_write_inbox`], as Q803's settings save does.
+    estate_write_rx: Mutex<Option<crate::estate_write::EstateWriteInbox>>,
     /// OAR object load jobs [`Scene`] has admitted and the region's reader has
     /// not taken yet, bounded by
     /// [`OAR_OBJECT_JOBS`](oar_objects::OAR_OBJECT_JOBS) — one, which is what
@@ -5636,15 +5704,23 @@ impl TerrainFrame {
 
     /// `Scene.ReloadEstateData`'s one assignment (Q663): the estate half of
     /// the live model replaced in place, [`Scene::estate_home_targets`]
-    /// beside it. The caller reads the store first; the `RegionSettings` half
-    /// keeps its live values, as the pin's separate objects do. A stopped
-    /// frame refuses the swap.
+    /// beside it, and with it the row every later estate write overlays onto
+    /// (Q723). The caller reads the store first; the `RegionSettings` half
+    /// keeps its live values, as the pin's separate objects do. `base` is the
+    /// row that read returned, or `None` when it found no row or the store
+    /// refused one, and then no estate write is admitted for this estate. A
+    /// stopped frame refuses the swap.
     pub fn swap_estate(
         &self,
         estate: crate::region_info::EstateInfo,
+        base: Option<crate::estate_store::StoredEstate>,
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::SwapEstate { estate, reply })?;
+        self.request(Request::SwapEstate {
+            estate,
+            base,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -5749,6 +5825,20 @@ impl TerrainFrame {
     pub fn baked_terrain(&self) -> Result<Pending<Option<Heightmap>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::BakedTerrain { reply })?;
+        Ok(answer)
+    }
+
+    /// One reading of the scene for the region's map upload worker (Q675,
+    /// P5.59). The frame thread takes the reading and answers; the drawing,
+    /// the cut into 256 m cells and the post to the map image service all
+    /// happen off this thread, in the region's upload worker, so the frame
+    /// never waits for a tile. `None` is a region with no heightmap, the
+    /// pin's early return at `WorldMapModule.cs` 1529–1530.
+    pub fn map_tile_snapshot(
+        &self,
+    ) -> Result<Pending<Option<crate::map_tile_snapshot::MapTileSnapshot>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::MapTileSnapshot { reply })?;
         Ok(answer)
     }
 
@@ -7990,6 +8080,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The owner viewer's circuit address for an arrival (Q374a). The region
+    /// posts it behind [`Self::arrive`] on the same channel, so the presence
+    /// the arrival seated exists when the frame applies this; a stopped frame
+    /// refuses it. The pin's `IsFromOwnersViewerInRegion` reads the address off
+    /// the owner's `ControllingClient.RemoteEndPoint.Address`
+    /// (`LSLSystemAPI.cs` 15387); Q374 is the first reader of this field, so
+    /// nothing reads it at this pin (docs/found/Q374a.md).
+    pub fn set_viewer_address(
+        &self,
+        agent: Uuid,
+        address: std::net::SocketAddr,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::SetViewerAddress { agent, address })
+    }
+
     /// The parcel element `sendClientInitialLandInfo` queues after
     /// `AgentMovementComplete` (`ScenePresence.cs` 2441, then 2475). A child,
     /// or no parcel, queues nothing.
@@ -8706,6 +8811,24 @@ impl TerrainFrame {
     pub fn viewer_god(&self, agent: Uuid) -> Result<Pending<Option<bool>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ViewerGod { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The owner viewer's own circuit address as the arrival seat stored it on
+    /// the presence (Q374a): the UDP peer the viewer's circuit opened from, held
+    /// whole and port included, because the pin compares the `.Address` half as a
+    /// string and .NET 10.0.14 keeps an IPv4-mapped address in its mapped form
+    /// (docs/found/Q374a.md). `None` when no presence carries that agent or the
+    /// one it holds was given no address. The frame's own reader of it is Q374's
+    /// predicate, which runs on this thread and reads the presence directly; this
+    /// read is the seat's witness from outside the crate, on the precedent of
+    /// [`Self::viewer_god`]. This does not take an inbound slot.
+    pub fn viewer_address(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<std::net::SocketAddr>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerAddress { agent, reply })?;
         Ok(answer)
     }
 
@@ -10069,15 +10192,26 @@ fn answer(
             let mut alerts = Vec::new();
             let mut queued = false;
             let mut groups_queued = false;
+            // Q723: the pin's `changed` dictionary, which is what makes the
+            // flush store at 871. It is a different flag from the three reply
+            // dictionaries above — a delta carrying bit 1024 changes the lists
+            // and stores the row while queuing no packet, and a branch that
+            // alerted a full list changes nothing and stores nothing — so each
+            // branch answers it separately and the manager gate's own `changed`
+            // (`staff.rs`, the pin's 1238 and 1259) rides in as
+            // `send.managers`.
+            let mut estate_changed = false;
             if let Some(access) = &send.access {
                 let sends = scene.estate_access_list_delta(access);
                 alerts.extend(sends.alerts);
                 queued |= sends.queued;
+                estate_changed |= sends.changed;
             }
             if let Some(groups) = &send.groups {
                 let sends = scene.estate_group_delta(groups);
                 alerts.extend(sends.alerts);
                 groups_queued |= sends.queued;
+                estate_changed |= sends.changed;
             }
             let bans = send
                 .bans
@@ -10086,6 +10220,7 @@ fn answer(
             if let Some(bans) = &bans {
                 alerts.extend(bans.alerts.iter().cloned());
                 queued |= bans.queued;
+                estate_changed |= bans.changed;
             }
             for text in &alerts {
                 scene.send(&agent, AvatarPacket::Alert(text.clone()));
@@ -10112,6 +10247,18 @@ fn answer(
                 }
             }
             if let Some(list) = send.managers {
+                estate_changed = true;
+                // Q723: the committed list onto the live model as well as the
+                // parcel mirror. The pin needs no such write because its one
+                // live `EstateSettings` *is* what the gate mutated
+                // (`AddEstateManager` 1237, `RemoveEstateManager` 1258);
+                // Ferroan's model had one production writer, the load, and a
+                // delta left it answering the list the region started with —
+                // which docs/found/Q617.md records for Q715's floater and
+                // assigns to this row's write path, because an estate write
+                // built from the model would otherwise store the manager list
+                // the region loaded rather than the one this delta committed.
+                scene.region_info.estate.managers = list.managers.clone();
                 if let Some(parcels) = &scene.parcels {
                     parcels.set_managers(list.managers.clone());
                 }
@@ -10142,6 +10289,16 @@ fn answer(
                     scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
+            // Q723: the flush's store (871), as an admission onto the region's
+            // estate writer. It is here and not where the pin puts it — before
+            // the three list sends — because the row is built from the live
+            // model and every branch of it, the manager commit included, has to
+            // have run first; the sends above read the model and not the store,
+            // so moving the admission past them changes no byte a viewer sees
+            // and the store is off this thread either way.
+            if estate_changed {
+                scene.admit_estate_write();
+            }
             let _ = reply.send(());
         }
         Request::EstateAlert { message, reply } => {
@@ -10170,6 +10327,17 @@ fn answer(
         }
         Request::EstateHomeTargets { prey, reply } => {
             let _ = reply.send(scene.estate_home_targets(prey));
+        }
+        Request::EstateStoreBase { row, reply } => {
+            // Q723: the estate row the region loaded, which every admitted
+            // estate write overlays the live model onto. Installed before
+            // logins, beside the model, and replaced when the estate handler's
+            // `update_estate` reloads the row (`Scene.ReloadEstateData`,
+            // `Scene.cs` 6319-6332) — the reload replaces the model's estate
+            // half and must not leave the base behind it, or the next write
+            // would store the pre-reload experience lists and sun columns.
+            scene.estate_base = row;
+            let _ = reply.send(());
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -10428,6 +10596,25 @@ fn answer(
                 viewer.initial.made_child();
             }
             let _ = reply.send(());
+        }
+        Request::MapTileSnapshot { reply } => {
+            // Q675: the one reading the frame thread takes for the region's
+            // map upload. The live map the loop owns, not `scene.baked` — the
+            // pin draws `m_scene.Heightmap`, and a brush, a terraform and a
+            // rez between two refreshes are all in the live one. The drawing
+            // and the post run on the region's worker, so nothing here waits
+            // for them.
+            let answer = crate::map_tile_snapshot::build(
+                map,
+                &scene.terrain,
+                &scene.region_info.settings,
+                scene.sim_geo.size,
+                scene.script_clock.location,
+                scene.sim_geo.scope_id,
+                &scene.region_info.sim_name,
+                &scene.objects,
+            );
+            let _ = reply.send(answer);
         }
         Request::MoneyConfig { config, reply } => {
             scene.money = crate::money::MoneyModule::new(config);
@@ -11231,6 +11418,17 @@ fn answer(
             scene.terrain = settings;
             let _ = reply.send(());
         }
+        Request::SetViewerAddress { agent, address } => {
+            // Q374a: the owner viewer's circuit address lands on the presence
+            // the arrival seated, the way the pin reads it off the owner's
+            // `ControllingClient` (`LSLSystemAPI.cs` 15387). An id the scene
+            // does not hold is dropped, as the pin's null-presence guard
+            // answers; a re-arrival or a crossed presence keeps whichever
+            // address its own circuit last published.
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.viewer_address = Some(address);
+            }
+        }
         Request::ShowAttachments { names, reply } => {
             let _ = reply.send(scene.show_attachments(&names));
         }
@@ -11426,10 +11624,17 @@ fn answer(
                 .is_some_and(|thread| thread.stop().is_ok());
             let _ = reply.send(stopped);
         }
-        Request::SwapEstate { estate, reply } => {
+        Request::SwapEstate {
+            estate,
+            base,
+            reply,
+        } => {
             // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
             // estate half alone; the settings half keeps its live values.
+            // Q723: the reloaded row replaces the write base in the same step,
+            // so no estate write can admit between the two.
             scene.region_info.estate = estate;
+            scene.estate_base = base;
             let _ = reply.send(());
         }
         #[cfg(test)]
@@ -11552,6 +11757,18 @@ fn answer(
             let stored = avatar.pose;
             scene.presences.insert(agent, avatar);
             let _ = reply.send(stored);
+        }
+        Request::ViewerAddress { agent, reply } => {
+            // Q374a: the read back off the presence the arrival seat wrote, the
+            // pin's `ControllingClient?.RemoteEndPoint?.Address`
+            // (`LSLSystemAPI.cs` 15387). An agent the scene does not hold answers
+            // `None`, as the pin's null-presence guard at 15384 answers false.
+            let _ = reply.send(
+                scene
+                    .presences
+                    .get(&agent)
+                    .and_then(|avatar| avatar.viewer_address),
+            );
         }
         Request::ViewerGod { agent, reply } => {
             let _ = reply.send(
@@ -20812,6 +21029,18 @@ impl Scene {
             // bodies are in the child module `scene_permissions`.
             SCENE_REQUEST_PERMISSIONS => self.scene_request_permissions(call),
             SCENE_GET_PERMISSIONS => self.scene_get_permissions(call),
+            // Q478's attach and detach: the two attach forms over Q571c's
+            // door, the detach's gates, the worn point's read and the three
+            // list reads, in their own module `scene_script_attach`.
+            SCENE_ATTACH_TO_AVATAR => self.scene_attach_to_avatar(call),
+            SCENE_ATTACH_TO_AVATAR_TEMP => self.scene_attach_to_avatar_temp(call),
+            SCENE_DETACH_FROM_AVATAR => self.scene_detach_from_avatar(call),
+            SCENE_GET_ATTACHED => self.scene_get_attached(call),
+            SCENE_GET_ATTACHED_LIST => self.scene_get_attached_list(call),
+            SCENE_GET_ATTACHED_LIST_FILTERED => self.scene_get_attached_list_filtered(call),
+            SCENE_GET_ATTACHED_LIST_FILTERED_LIST => {
+                self.scene_get_attached_list_filtered_list(call)
+            }
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -35114,6 +35343,8 @@ mod tests {
     mod agent_rot_replay;
     mod animation_replay;
     mod attach;
+    mod attach_gates;
+    mod attach_replay;
     mod attachment_save;
     mod attachments;
     mod ban_enforcement;
@@ -35184,6 +35415,7 @@ mod tests {
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
+    mod map_tile_snapshot;
     mod name_requests_async_cap_replay;
     mod name_requests_scene_replay;
     mod notecard_oracle_replay;
@@ -35298,6 +35530,11 @@ mod tests {
             crate::environment_door::settings_save_channel();
         let (environment_store_tx, _environment_store_hold) =
             crate::environment_door::environment_store_channel();
+        // Q723: the estate write queue, built and left unowned as the settings
+        // save above is. A hand-built scene admits no estate write unless a test
+        // gives it a base row, and the sender is held for its drop so the
+        // channel stays open rather than closing under it.
+        let (estate_write_tx, _estate_write_hold) = crate::estate_write::estate_write_channel();
         // Q219b: the load's two queues, built and left unowned. These tests drive
         // a scene and not a load, so nothing admits a job and nothing drains;
         // the scene still holds both ends, as a real one does.
@@ -35348,6 +35585,7 @@ mod tests {
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            estate_base: None,
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
@@ -35426,6 +35664,7 @@ mod tests {
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
+            estate_write_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -57900,11 +58139,16 @@ mod tests {
             .unwrap();
 
         frame
-            .swap_estate(crate::region_info::EstateInfo {
-                estate_id: 121,
-                estate_name: "After".to_owned(),
-                ..Default::default()
-            })
+            .swap_estate(
+                crate::region_info::EstateInfo {
+                    estate_id: 121,
+                    estate_name: "After".to_owned(),
+                    ..Default::default()
+                },
+                // No row: this test is the pin's one assignment at 6327 and
+                // not the write base (Q723), whose own test swaps a row in.
+                None,
+            )
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -59340,6 +59584,11 @@ mod tests {
             crate::environment_door::settings_save_channel();
         let (environment_store_tx, _environment_store_hold) =
             crate::environment_door::environment_store_channel();
+        // Q723: the estate write queue, built and left unowned as the settings
+        // save above is. A hand-built scene admits no estate write unless a test
+        // gives it a base row, and the sender is held for its drop so the
+        // channel stays open rather than closing under it.
+        let (estate_write_tx, _estate_write_hold) = crate::estate_write::estate_write_channel();
         // Q219b: the load's two queues, built and left unowned, as the other
         // hand-built scene above does. Nothing here admits a job.
         let oar_wires = oar_objects::oar_objects_wires();
@@ -59381,6 +59630,7 @@ mod tests {
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            estate_base: None,
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
@@ -59466,6 +59716,7 @@ mod tests {
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
+            estate_write_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -92113,5 +92364,139 @@ mod tests {
         assert_eq!(heard[0].owner_id, owner);
         assert_eq!(heard[0].object_id, prim);
         assert_eq!(heard[0].parent_id, prim);
+    }
+
+    /// Q374a on the frame side: the owner viewer's circuit address is a field of
+    /// the presence, written at the arrival seat. The pin's
+    /// `IsFromOwnersViewerInRegion` answers false while it finds no owner
+    /// (`LSLSystemAPI.cs` 15384) or no address on the owner's client (15388), so
+    /// an arrival that has not been given one holds `None` and an id the scene
+    /// does not hold is dropped, as that null guard answers. An address posted
+    /// before the presence exists is dropped too, which is the order the region
+    /// depends on and why it posts behind `Request::Arrive` on the frame's own
+    /// FIFO channel rather than ahead of it. The address is the transport peer
+    /// carried verbatim, so the mapped form the oracle records for .NET 10.0.14
+    /// survives the seat, and it is a field of the presence, so the frame's own
+    /// remove takes it with them.
+    #[test]
+    fn the_viewer_address_lands_on_the_presence_and_leaves_with_it() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(7374);
+        let mapped: std::net::SocketAddr = "[::ffff:203.0.113.8]:9000".parse().unwrap();
+
+        // The order the region depends on, witnessed: the scene holds no
+        // presence yet, so the post is dropped and creates nothing.
+        // `SetViewerAddress` carries no reply, as `Request::Wake` does not.
+        assert!(answer(
+            Request::SetViewerAddress {
+                agent,
+                address: mapped,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            !scene.presences.contains_key(&agent),
+            "an address posted for an absent presence creates none"
+        );
+
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        // The owner is present, and no address has been published for it yet.
+        assert_eq!(scene.presences[&agent].viewer_address, None);
+
+        // An id the scene does not hold is dropped, and creates nothing.
+        let absent = Uuid::from_u128(7375);
+        assert!(answer(
+            Request::SetViewerAddress {
+                agent: absent,
+                address: mapped,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            !scene.presences.contains_key(&absent),
+            "a dropped address creates no presence"
+        );
+
+        // The seat writes it, and a second post replaces the first. The pin reads
+        // the presence's current `ControllingClient` on every call rather than the
+        // one the arrival saw (`LSLSystemAPI.cs` 15387), so the seat keeps the
+        // field current; production posts only for `SceneCall::Arrive`, so a
+        // child that re-opens the circuit from another endpoint moves the
+        // circuit's board and leaves this presence holding the arrival's address
+        // until its next arrival (docs/found/Q374a.md).
+        let plain: std::net::SocketAddr = "203.0.113.8:9000".parse().unwrap();
+        for address in [mapped, plain] {
+            assert!(answer(
+                Request::SetViewerAddress { agent, address },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+                None,
+            ));
+            assert_eq!(scene.presences[&agent].viewer_address, Some(address));
+        }
+        // The pin compares the `.Address` half alone, as a string
+        // (`LSLSystemAPI.cs` 15387, 15389–15390); the port rides along so the
+        // reader can take that half without the circuit publishing twice.
+        assert_eq!(
+            scene.presences[&agent]
+                .viewer_address
+                .expect("published")
+                .ip()
+                .to_string(),
+            "203.0.113.8"
+        );
+
+        // The serve ends and the frame's own remove takes the presence, and the
+        // address held inside it — the pin's `RemoveClient` path, driven through
+        // the same request the departure rides. What drops the published address
+        // on the circuit side is the lease, witnessed by
+        // `the_published_viewer_address_is_the_circuit_peer_and_leaves_with_the_serve`
+        // in `circuit_root_tests.rs`.
+        let (gone, _gone_stored) = pending();
+        assert!(answer(
+            Request::Remove {
+                agent,
+                owner: None,
+                reply: gone,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            !scene.presences.contains_key(&agent),
+            "the remove takes the presence and the address inside it"
+        );
+        assert!(scene.presences.is_empty());
     }
 }

@@ -24,6 +24,9 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 iana-time-zone = "0.1"
 indexmap = "2.11.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# The map image service decodes uploads and re-encodes JPEG tiles with the
+# same image-crate version and feature set the region's map assets use.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 # axum's documented way to tell the body cap from a transport error:
 # `axum::body::to_bytes`' error carries `LengthLimitError` as its source
 # exactly when `Limited` stopped the read at the cap. Already in the tree
@@ -51,6 +54,9 @@ xml = "1.4.0"
 ferroan-testkit = { path = "../ferroan-testkit" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
 tower = { version = "0.5", features = ["util"] }
+# `storelog`'s tests read the line it writes, as `ferroan-region` and
+# `ferroan-scene` read theirs. Already in the tree through those two.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
 
 [lints]
 workspace = true

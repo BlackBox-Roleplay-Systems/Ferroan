@@ -48,6 +48,7 @@ use crate::grid::{GridHttp, GridRegion};
 use crate::griduser::{GridUserHttp, Vec3, parse_vector};
 use crate::inventory::{FolderBase, FolderView, InventoryHttp, ItemBase, ItemView};
 use crate::presence::{PresenceHttp, PresenceInfo};
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 use super::endpoint::EndpointResolver;
 use super::god_kill::Session;
@@ -170,7 +171,14 @@ fn region_row(region: &GridRegion) -> RegionRow {
 /// can answer — a throw into the pin's catch. Ferroan answers null and the
 /// login proceeds with the region fields at their defaults;
 /// `docs/found/Q36g1.md` records the corner, which no recording reaches.
-fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
+///
+/// The map image connector reads the same endpoint the same way
+/// (`MapAddServerConnector.cs`'s `ExternalEndPoint.Address`), with one
+/// difference in what a null means there: the pin's NRE lands in the
+/// connector's catch and answers "Unexpected server error", so mapimage's
+/// grid check maps every `None` to that verdict rather than proceeding the
+/// way login does.
+pub(crate) fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
     let host = region.external_host_name.as_deref()?;
     if host.trim().is_empty() {
         return None;
@@ -292,6 +300,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_by_name(scope, &first, &last)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "user_account", NO_PRINCIPAL))
                 .map_err(|_| Failure)?;
             Ok(account.map(account_row))
         })
@@ -317,6 +326,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .authenticate(principal, &passwd, lifetime)
                 .await
+                // `principal` and not `passwd`: the line carries who asked,
+                // never the secret they asked with.
+                .inspect_err(|error| log_store_error(error, "login", "authenticate", principal))
                 .map_err(|_| Failure)?;
             Ok(AuthToken {
                 token,
@@ -340,6 +352,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_info(&principal)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "grid_user_info", &principal))
                 .map_err(|_| Failure)?;
             Ok(info.map(|info| GridUserInfoRow {
                 online: info.online,
@@ -379,6 +392,7 @@ impl LoginStores for ServiceStores {
                     parse_vector(&look).unwrap_or(Vec3::ZERO),
                 )
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "logged_out", &principal))
                 .map_err(|_| Failure)
         })
     }
@@ -395,6 +409,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_region_by_uuid(scope, region)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "region_by_uuid", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(region.as_ref().map(region_row))
         })
@@ -427,6 +444,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_agents(&users)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "presence_agents", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(
                 sessions
@@ -447,6 +467,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .logout_agent(session)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "presence_logout", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -473,6 +496,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_inventory_skeleton(principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "inventory_skeleton", principal)
+                })
                 .map_err(|_| Failure)?;
             let Some(folders) = folders else {
                 return Ok(None);
@@ -498,6 +524,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .login_agent(&principal, session, secure_session)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "presence_login_agent", &principal)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -517,6 +546,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_region_by_name(scope, &name)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "region_by_name", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(region.as_ref().map(region_row))
         })
@@ -547,6 +579,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_default_regions(scope)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "default_regions", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(regions.iter().map(region_row).collect()))
         })
@@ -567,6 +602,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_fallback_regions(scope, x, y)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "fallback_regions", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(regions.iter().map(region_row).collect()))
         })
@@ -588,6 +626,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_online_regions(scope, x, y, max_count)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "online_regions", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(regions.iter().map(region_row).collect()))
         })
@@ -605,6 +646,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_appearance(principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "avatar_appearance", principal)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -629,6 +673,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_by_principal(scope, principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "store_user_account", principal)
+                })
                 .map_err(|_| Failure)?
             else {
                 return Err(Failure);
@@ -638,6 +685,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .store_user(&stored)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "store_user_account", principal)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -657,6 +707,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .logged_in(&principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "grid_user_logged_in", &principal)
+                })
                 .map_err(|_| Failure)?;
             Ok(GridUserInfoRow {
                 online: info.online,
@@ -687,6 +740,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_friends(principal)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "friends", principal))
                 .map_err(|_| Failure)?;
             let bytes = list.iter().map(friend_row_bytes).sum();
             // Dominated by the store's own cumulative bound on every
@@ -717,6 +771,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_active_gestures(principal)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "active_gestures", principal))
                 .map_err(|_| Failure)?;
             let rows: Vec<ItemBase> = list.into_iter().map(item_base).collect();
             let bytes = rows.iter().map(item_row_bytes).sum();

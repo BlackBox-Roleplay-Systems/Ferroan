@@ -142,6 +142,7 @@ use super::store::{
     CLASSIFIEDS, ListGuard, MAX_LIST_ROWS, StoreError, USERDATA, USERNOTES, USERPICKS, USERPROFILE,
     USERSETTINGS, ends_the_fill, epoch_seconds, flag,
 };
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 // ---------------------------------------------------------------- reads
 
@@ -567,7 +568,10 @@ pub(super) async fn delete_classified_record(
     let sql = format!("DELETE FROM {CLASSIFIEDS} WHERE classifieduuid = ?");
     match run_bound(pool, &sql, &[record_id.to_string()]).await {
         Ok(()) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "delete_classified_record", NO_PRINCIPAL);
+            Ok(false)
+        }
     }
 }
 
@@ -624,7 +628,10 @@ pub(super) async fn update_picks_record(
     ];
     match run_bound(pool, &sql, &values).await {
         Ok(()) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "update_picks_record", pick.creator_id);
+            Ok(false)
+        }
     }
 }
 
@@ -637,7 +644,10 @@ pub(super) async fn delete_picks_record(
     let sql = format!("DELETE FROM {USERPICKS} WHERE pickuuid = ?");
     match run_bound(pool, &sql, &[pick_id.to_string()]).await {
         Ok(()) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "delete_picks_record", NO_PRINCIPAL);
+            Ok(false)
+        }
     }
 }
 
@@ -676,7 +686,10 @@ pub(super) async fn update_avatar_notes(
     };
     match outcome {
         Ok(()) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "update_avatar_notes", note.user_id);
+            Ok(false)
+        }
     }
 }
 
@@ -702,7 +715,15 @@ pub(super) async fn update_avatar_properties(
     ];
     match run_bound(pool, &sql, &values).await {
         Ok(()) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(
+                &error,
+                "profiles",
+                "update_avatar_properties",
+                props.user_id,
+            );
+            Ok(false)
+        }
     }
 }
 
@@ -794,7 +815,10 @@ pub(super) async fn set_user_app_data(
     ];
     match run_bound(pool, &sql, &values).await {
         Ok(()) => Ok(true),
-        Err(_) => Ok(false),
+        Err(error) => {
+            log_store_error(&error, "profiles", "set_user_app_data", &props.user_id);
+            Ok(false)
+        }
     }
 }
 
