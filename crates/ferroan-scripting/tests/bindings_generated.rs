@@ -316,9 +316,12 @@ fn the_parser_refuses_a_malformed_scene_marker() {
         "// ferroan-binding id=43200 name=X args= result=outcome lsl=L cfn=c tables=ll scene=read",
         // An argument letter outside the scene alphabet.
         "// ferroan-binding id=43200 name=X args=q result=void lsl=L cfn=c tables=ll scene=read",
-        // Argument counts past FerroanSceneArgs: five vectors, six
+        // Argument counts past FerroanSceneArgs: four and five vectors, six
         // integers, five floats, five texts (`s` and `k` between them),
-        // three rotations, three lists.
+        // three rotations, three lists. Q511a lifted the vector bound from
+        // two to three for `osLocalTeleportAgent`, so four is the first
+        // refusal in that family now and five stays past it.
+        "// ferroan-binding id=43200 name=X args=vvvv result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=vvvvv result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=iiiiii result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=fffff result=void lsl=L cfn=c tables=ll scene=read",
@@ -347,18 +350,18 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
     // them, and the generated arm's counts tuple is what refuses a call that
     // arrives with a different shape. One over each limit is refused above.
     let at_bounds = [
-        "",               // no arguments
-        "s",              // one text
-        "k",              // one key
-        "sk",             // text and key share the text budget
-        "ssss",           // four texts
-        "skks",           // four text and key between them
-        "iiiii",          // five integers, the cap Q432d lifted it to
-        "ffff",           // four floats, the cap Q469 lifted it to
-        "vv",             // two vectors
-        "rr",             // two rotations
-        "ll",             // two lists
-        "iiiiffffvvrrll", // five integers, four floats and two of each of the rest
+        "",                // no arguments
+        "s",               // one text
+        "k",               // one key
+        "sk",              // text and key share the text budget
+        "ssss",            // four texts
+        "skks",            // four text and key between them
+        "iiiii",           // five integers, the cap Q432d lifted it to
+        "ffff",            // four floats, the cap Q469 lifted it to
+        "vvv",             // three vectors, the cap Q511a lifted it to
+        "rr",              // two rotations
+        "ll",              // two lists
+        "iiiiffffvvvrrll", // five integers, four floats, three vectors and two of each of the rest
     ];
     for args in at_bounds {
         let line = format!(
@@ -369,6 +372,79 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
             "the parser refused a scene marker at its bound: {line}"
         );
     }
+}
+
+#[test]
+fn the_scene_vector_cap_refuses_a_fourth() {
+    // Q511a's halves at the build, on a probe marker and nothing shipped: a
+    // marker at the widened bound parses and reads three vector slots, the
+    // counts tuple the generated arm checks carries three in the vector
+    // position, and a marker one over is refused with a message naming the
+    // bound the block holds. The tuple and the refusal come from the one
+    // parse, so the cap cannot name one number to the marker reader and
+    // another to the arm. The mutation that proves it is
+    // `MAX_SCENE_VECTOR_ARGS` back at two, which reddens this test and
+    // `the_parser_reads_a_scene_marker_at_its_bounds` together (measured).
+    let line = |args: &str| {
+        format!(
+            "// ferroan-binding id=43200 name=THREE_VECTOR_PROBE args={args} result=void lsl=ThreeVectorProbe cfn=ll_three_vector_probe tables=ll scene=read"
+        )
+    };
+    let parsed =
+        bindings_gen::parse_marker_line(&line("svvvrl"), 1).expect("the widened bound parses");
+    let MarkerKind::Scene { args, .. } = &parsed.kind else {
+        panic!("the marker did not parse as a scene marker");
+    };
+    assert_eq!(
+        args.iter().filter(|arg| **arg == SceneArg::Vector).count(),
+        3,
+        "the marker's three vectors did not read as three slots"
+    );
+
+    let dispatch = bindings_gen::generate_scene_dispatch(&[file(
+        "three_vector_probe.cpp",
+        vec![Marker {
+            line: 1,
+            id: 43200,
+            name: "THREE_VECTOR_PROBE".to_string(),
+            kind: MarkerKind::Scene {
+                mark: SceneMark::Read,
+                args: vec![
+                    SceneArg::Text,
+                    SceneArg::Vector,
+                    SceneArg::Vector,
+                    SceneArg::Vector,
+                    SceneArg::Rotation,
+                ],
+                result: SceneResult::Void,
+            },
+            lsl: "ThreeVectorProbe".to_string(),
+            cfn: "ll_three_vector_probe".to_string(),
+            tables: vec!["ll".to_string()],
+            gate: Gate::Checked,
+        }],
+    )]);
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_THREE_VECTOR_PROBE => scene_arm(args, owner, session, item, &bridge, func, (1, 0, 0, 3, 1, 0), crate::scene::SceneExpect::Void, err, err_cap),"
+        ),
+        "the arm's counts tuple does not read the marker's three vectors:\n{dispatch}"
+    );
+
+    let error = bindings_gen::parse_marker_line(&line("svvvvrl"), 1)
+        .expect_err("a fourth vector is past the block");
+    assert!(
+        error.contains("3 vector"),
+        "the refusal does not name the block's vector slots: {error}"
+    );
+    assert!(
+        error.contains("4 text and key")
+            && error.contains("5 integer")
+            && error.contains("4 float")
+            && error.contains("2 rotation")
+            && error.contains("2 list"),
+        "the refusal does not name the block's other caps: {error}"
+    );
 }
 
 #[test]
