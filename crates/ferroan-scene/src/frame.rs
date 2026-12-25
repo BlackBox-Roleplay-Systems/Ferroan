@@ -264,9 +264,14 @@ use crate::stored_scene::{
     SitFacts, StoredScene,
 };
 use crate::terse::{
-    AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
+    AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, ViewerFeed, look_at,
 };
 use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
+// Q153e: no production site in this file writes the constant any more. A
+// presence carries its own plane and the three builders read it, so what is left
+// is the test that pins the stand-in's.
+#[cfg(test)]
+use crate::terse::UNIT_W;
 #[cfg(test)]
 use ferroan_scripting::DetectRecord;
 
@@ -320,8 +325,12 @@ mod scene_identity_getters;
 mod scene_linkset_data_write_read;
 mod scene_state;
 // Q653: the ban and access enforcement's frame half, in its own file per the
-// row's busy-file rule, beside the scene's own state it reads.
+// row's busy-file rule, beside the scene's own state it reads. Q704 (P5.12d)
+// resolves the module's three `[LandManagement]` ban keys on the config side
+// and installs them through the `set_ban_lines` door below, so this file
+// carries the `mod` line and the re-export beneath it.
 mod scene_ban_enforcement;
+pub use scene_ban_enforcement::BanLines;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
@@ -345,6 +354,15 @@ mod scene_environment_door;
 // reached from the child by full path and the three clock helpers it reads are
 // `ferroan_scripting`'s, imported there.
 mod scene_sun_moon_day;
+// Q462: the three environment names' frame half, in its own file per the
+// row's busy-file rule, beside Q461's and reading the same door Q803 exposed —
+// the first row to *write* through it, where Q461's fifteen names only read.
+// `frame.rs` carries the `mod` line, the three dispatch arms below, the
+// `environment_store_rx` field and the `environment_store_tx` field on `Scene`,
+// and adds no import: the module's and the parcel map's types are reached from
+// the child by full path and the one clock helper it reads is `ferroan_scripting`'s,
+// imported there.
+mod scene_environment_calls;
 // Q219b: the frame half of the OAR object load — the admission, the bounded
 // queue the region's reader feeds and one frame drains, and the placement each
 // event becomes. Its own file per this file's busy-file rule, and beside Q803's
@@ -2502,6 +2520,20 @@ pub(crate) enum Request {
     BakedTerrain {
         reply: oneshot::Sender<Option<Heightmap>>,
     },
+    /// The `[LandManagement]` ban keys as `LandManagementModule.Initialise`
+    /// (143–148) resolved them (Q704): the show flag after the 147–148
+    /// `DisableParcelBans` fold, forceful bans, and the ceiling kept as read.
+    /// The install lands on the scene's `ban_lines` before logins.
+    BanLines {
+        lines: BanLines,
+        reply: oneshot::Sender<()>,
+    },
+    /// The three ban keys the scene holds (Q704): a read-back so the
+    /// region-side install in `load_terrain` is observable, the way
+    /// `BakedTerrain` reads the terrain back.
+    BanLinesRead {
+        reply: oneshot::Sender<BanLines>,
+    },
     /// The outfit names saved under one owner from the session's reverse map
     /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
     BotOutfits {
@@ -4558,6 +4590,19 @@ pub struct TerrainFrame {
     /// frame thread; the handle keeps only the receiver, to hand the worker
     /// once through [`Self::settings_save_inbox`], as Q450d's script rez does.
     settings_save_rx: Mutex<Option<crate::environment_door::SettingsSaveInbox>>,
+    /// Script-driven environment stores [`Scene`] has admitted and the region's
+    /// environment worker has not taken yet (Q462), bounded by
+    /// [`ENVIRONMENT_STORE_JOBS`](crate::environment_door::ENVIRONMENT_STORE_JOBS)
+    /// and reporting `region.environment-stores` when it is full. A second queue
+    /// and not a second job on the settings-save queue above, because the two
+    /// workers hold different handles: the row writer holds an `ObjectStore` and
+    /// a region uuid, while this one holds the environment's own `Pool` and the
+    /// region's `CapsRegistry`, which the light-share walk needs and the row
+    /// writer does not. The sender lives on [`Scene`], because the admit runs on
+    /// the frame thread; the handle keeps only the receiver, to hand the worker
+    /// once through [`Self::environment_store_inbox`], as Q803's settings save
+    /// does.
+    environment_store_rx: Mutex<Option<crate::environment_door::EnvironmentStoreInbox>>,
     /// OAR object load jobs [`Scene`] has admitted and the region's reader has
     /// not taken yet, bounded by
     /// [`OAR_OBJECT_JOBS`](oar_objects::OAR_OBJECT_JOBS) — one, which is what
@@ -5427,6 +5472,30 @@ impl TerrainFrame {
     pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `LandManagementModule.Initialise`'s three ban keys (143–148), as the
+    /// region's config resolved them (Q704): the show flag after the 147–148
+    /// `DisableParcelBans` fold, forceful bans, and the ceiling kept as read
+    /// — the ini write at 146 bypasses the property's dead snap (111–120).
+    /// The region calls this once at startup, before logins, as the pin's
+    /// `Initialise` runs before the first client; the module's field
+    /// initialisers (92–93, 111) are the defaults until then.
+    pub fn set_ban_lines(&self, lines: BanLines) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BanLines { lines, reply })?;
+        Ok(answer)
+    }
+
+    /// The ban keys the frame holds (Q704) — the three `load_terrain`
+    /// installed through [`Self::set_ban_lines`], or the module's field
+    /// initials (92-93, 111) before the region has. A read-back the way
+    /// [`Self::baked_terrain`] reads the terrain, so the install the region
+    /// performs at startup has something to assert against.
+    pub fn ban_lines(&self) -> Result<Pending<BanLines>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BanLinesRead { reply })?;
         Ok(answer)
     }
 
@@ -9720,6 +9789,14 @@ fn answer(
         Request::BakedTerrain { reply } => {
             let _ = reply.send(scene.baked.clone());
         }
+        Request::BanLines { lines, reply } => {
+            // The three resolved keys (Q704), on the scene before logins.
+            scene.ban_lines = lines;
+            let _ = reply.send(());
+        }
+        Request::BanLinesRead { reply } => {
+            let _ = reply.send(scene.ban_lines.clone());
+        }
         Request::BotOutfits { owner, reply } => {
             // The reverse map's names for one owner (Q631), sorted.
             let answer = scene.bot_outfit_names(owner);
@@ -12783,13 +12860,22 @@ impl LocalIds {
 }
 
 /// What `CreateAvatartImprovedTerseBlock` and the thresholds read from one
-/// presence. The stand-in never sits on an object and sets no collision plane.
+/// presence. The plane is the presence's own (Q153e): that builder writes
+/// `presence.CollisionPlane` and substitutes `Vector4.UnitW` for an all-zero one
+/// (`LLClientView.cs` 7300-7304 at Pin10), and the threshold compares its X, Y
+/// and W at `POSITION_SMALLTOLERANCE` (`ScenePresence.cs` 4117-4119 at Pin10).
+/// A character-driven avatar carries what the worker's dispatch chose for it,
+/// written by [`character::apply`]; the stand-in owns no character, is answered
+/// no plane and keeps [`crate::terse::UNIT_W`], which is
+/// `ScenePresence.CollisionPlane`'s own field initialiser (`ScenePresence.cs`
+/// 311 at both pins) and what this builder wrote before Q153e. The stand-in
+/// never sits on an object.
 fn terse_of(local_id: u32, avatar: &Avatar) -> AvatarTerse {
     let view = avatar.body.view();
     AvatarTerse {
         local_id,
         state: view.state,
-        collision_plane: UNIT_W,
+        collision_plane: avatar.collision_plane,
         position: avatar.pose.position,
         velocity: avatar.pose.velocity,
         rotation: avatar.pose.rotation,
@@ -15622,8 +15708,15 @@ impl Scene {
         String::new()
     }
 
-    /// What `CreateAvatarUpdateBlock` reads now. The stand-in sets no collision
-    /// plane. An avatar seated on a prim carries the group-relative seat offset
+    /// What `CreateAvatarUpdateBlock` reads now. The plane is the presence's own
+    /// (Q153e), written with no zero substitution: `CreateAvatarUpdateBlock`
+    /// puts `data.CollisionPlane` at the head of the 76-byte block
+    /// (`LLClientView.cs` 7429 at Pin10), where the terse builder tests for zero
+    /// and substitutes `Vector4.UnitW` (7300-7304 at the same pin). A
+    /// character-driven avatar
+    /// therefore carries the plane the worker's dispatch chose for it and the
+    /// stand-in the constant its presence was built with. An avatar seated on a
+    /// prim carries the group-relative seat offset
     /// (`m_pos`) and the root's local id as its block parent; a standing one
     /// carries the world position and no parent. An NPC (Q628) reads its seat:
     /// the look and the local id ride the presence, as
@@ -15650,7 +15743,7 @@ impl Scene {
                 agent,
                 local_id: seat.local_id,
                 look: Arc::clone(&seat.look),
-                collision_plane: UNIT_W,
+                collision_plane: avatar.collision_plane,
                 position,
                 velocity: avatar.pose.velocity,
                 rotation: block_rotation(avatar.pose.rotation, keeps_rotation),
@@ -15666,7 +15759,7 @@ impl Scene {
             agent,
             local_id: viewer.local_id,
             look: Arc::clone(&viewer.link.look),
-            collision_plane: UNIT_W,
+            collision_plane: avatar.collision_plane,
             position,
             velocity: avatar.pose.velocity,
             // X and Y survive only while the avatar flies or sits on an object
@@ -20820,6 +20913,13 @@ impl Scene {
             SCENE_GET_DAY_OFFSET => self.scene_get_day_offset(call),
             SCENE_GET_REGION_DAY_LENGTH => self.scene_get_region_day_length(),
             SCENE_GET_REGION_DAY_OFFSET => self.scene_get_region_day_offset(),
+            // Q462's three, in generated-id order as the arms above are: the
+            // getter reads the module's position forms and the seven literal
+            // sky arms, and the two setters write the day fields through Q803's
+            // door and admit a store-and-refresh job for the region's worker.
+            SCENE_GET_ENVIRONMENT => self.scene_get_environment(call),
+            SCENE_SET_ENVIRONMENT => self.scene_set_environment(call),
+            SCENE_REPLACE_ENVIRONMENT => self.scene_replace_environment(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -35096,6 +35196,8 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod environment_recording;
+    mod environment_replay;
     mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
@@ -35244,6 +35346,8 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        let (environment_store_tx, _environment_store_hold) =
+            crate::environment_door::environment_store_channel();
         // Q219b: the load's two queues, built and left unowned. These tests drive
         // a scene and not a load, so nothing admits a job and nothing drains;
         // the scene still holds both ends, as a real one does.
@@ -35376,6 +35480,7 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -59279,6 +59384,8 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        let (environment_store_tx, _environment_store_hold) =
+            crate::environment_door::environment_store_channel();
         // Q219b: the load's two queues, built and left unowned, as the other
         // hand-built scene above does. Nothing here admits a job.
         let oar_wires = oar_objects::oar_objects_wires();
@@ -59409,6 +59516,7 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,

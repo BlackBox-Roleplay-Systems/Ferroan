@@ -39,10 +39,11 @@ pub(super) struct Scene {
     pub(super) parcel_region: crate::parcels::ParcelRegion,
     /// The `[LandManagement]` ban-line keys the enforcement reads (Q653):
     /// `LandManagementModule`'s `m_showBansLines` (93), `m_allowedForcefulBans`
-    /// (92) and `m_BanLineSafeHeight` (111), at their field initialisers. The
-    /// ini read (143-148) and the `BanLineSafeHeight` setter's snap (111-120)
-    /// are Q704's (P5.12d); nothing on this row changes them yet, and the
-    /// enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
+    /// (92) and `m_BanLineSafeHeight` (111). Q704 (P5.12d) resolves the three
+    /// ini keys (143-148), the 147-148 fold and the kept-as-read height
+    /// included, and the region installs the result through `set_ban_lines`
+    /// before logins; the field initialisers are the defaults until then, and
+    /// the enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
     pub(super) ban_lines: scene_ban_enforcement::BanLines,
     /// The sink a given copy's bulk-update element is queued through
     /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
@@ -658,6 +659,18 @@ pub(super) struct Scene {
     /// reporting `region.settings-saves` when it is full.
     pub(super) settings_save_tx:
         tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
+    /// Script-driven environment stores [`Scene`] has admitted and the region's
+    /// environment worker has not taken yet (Q462), bounded by
+    /// [`ENVIRONMENT_STORE_JOBS`](crate::environment_door::ENVIRONMENT_STORE_JOBS)
+    /// and reporting `region.environment-stores` when it is full. A second queue
+    /// and not a second job on the settings-save sender above, because the two
+    /// workers hold different handles: the row writer holds an `ObjectStore` and
+    /// a region uuid, while this one holds the environment's own `Pool` and the
+    /// region's `CapsRegistry`, which the light-share walk needs. The sender
+    /// lives on the scene and the handle keeps only the receiver, for the same
+    /// reason the settings save's does.
+    pub(super) environment_store_tx:
+        tokio::sync::mpsc::Sender<crate::environment_door::EnvironmentStoreJob>,
     /// The frame's half of an OAR object load's two queues (Q219b): the job
     /// queue's writer, the event queue's reader, the load being drained and the
     /// shared summary. One per scene and one load at a time, which is what

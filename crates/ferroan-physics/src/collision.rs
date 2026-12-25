@@ -639,7 +639,7 @@ pub fn collision_sound(speed_bits: u32, started: bool) -> bool {
 
 /// `ScenePresence.PhysicsCollisionUpdate`'s collision plane
 /// (`ScenePresence.cs` 5708-5733 at Pin9 `41f18f983b`; the block is
-/// byte-identical at Pin10 `7dbaf74dd6`, 5717-5743).
+/// byte-identical at Pin10 `7dbaf74dd6`, 5718-5743).
 ///
 /// The pin walks the contacts and keeps the one flagged `CharacterFeet` whose
 /// `Position.Z` is lowest, against a running maximum that starts at
