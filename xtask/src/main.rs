@@ -597,6 +597,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http auth-verify
        cargo xtask http status-generate
        cargo xtask http status-verify
+       cargo xtask http map-generate
+       cargo xtask http map-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
        cargo xtask login generate
@@ -1163,6 +1165,8 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["http", "map-generate"] => http_oracle::map_generate(),
+        ["http", "map-verify"] => http_oracle::map_verify(),
         ["http", "estate-generate"] => http_oracle::estate_generate(),
         ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
