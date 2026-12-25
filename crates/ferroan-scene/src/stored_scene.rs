@@ -423,6 +423,29 @@ fn pose_of(part: &ObjectPart, root: &ObjectPart) -> crate::obb::TracePart {
     )
 }
 
+/// One part as [`ferroan_modules::Prim`]: the pose [`pose_of`] answers, plus
+/// the shape fields `MapImageModule.DrawObjectVolume` reads beside it and the
+/// parsed default face's colour. See [`StoredScene::map_prims`].
+fn map_prim(part: &ObjectPart, root: &ObjectPart) -> ferroan_modules::Prim {
+    let pose = pose_of(part, root);
+    let texture = crate::prim_appearance::parsed_entry(&part.shape.texture)
+        .default_view()
+        .map(|face| {
+            let rgba = face.rgba;
+            [rgba.r, rgba.g, rgba.b, rgba.a]
+        });
+    ferroan_modules::Prim {
+        local_id: part.local_id,
+        position: pose.position,
+        rotation: pose.rotation,
+        // `world_pose` carries `Shape.Scale` through unchanged, which is the
+        // field 390 reads into the draw (311 is the one-metre test).
+        scale: pose.scale,
+        pcode: part.shape.pcode,
+        texture_rgba: texture,
+    }
+}
+
 fn clamp_scale(scale: &mut [f32; 3], min: f32, max: f32) {
     for axis in scale {
         if *axis < min {
@@ -7758,6 +7781,152 @@ impl StoredScene {
         true
     }
 
+    /// `LSLSystemAPI.GiveToTempWearer`'s store half (3977–4010 at Pin10): the
+    /// group moved to a temp wearer who is not its owner, the way the scene
+    /// sells an object as original. [`crate::buy::apply_set_owner`] carries
+    /// the ownership and the fold (3981's `SetOwner`),
+    /// [`crate::buy::apply_propagate_inventory`] the propagate loop (3983–4000:
+    /// `ChangeInventoryOwner` and `ApplyNextOwnerPermissions` per part), the
+    /// grant zeroing lands for every item of every part, the root's sale
+    /// resets to Not and 10 (4004–4005), and the two wire-CRC steps
+    /// `SetOwner`'s schedule (3941) and the branch's own (4008) leave on the
+    /// root step once each, taking the `FullUpdate` word when a client is
+    /// connected. The sale overlay the `ObjectSaleInfo` writes leaves the root
+    /// here, as on [`Self::buy_original`]: the reset lands on the part itself.
+    ///
+    /// The grant zeroing is the pin's two branches' one effect:
+    /// `ChangeInventoryOwner`'s per-item `PermsMask = 0, PermsGranter =
+    /// UUID.Zero` on the propagate branch (`SceneObjectPartInventory.cs`
+    /// 234–261) and the else branch's own walk (3992–3997, whose comment at
+    /// 3992 carries why it zeroes by hand). Ferroan's propagate helper does
+    /// not zero, so the method zeroes every item here after the owner moves;
+    /// the fold reads none of the two words —
+    /// [`crate::prim_flags::apply_next_owner`] narrows the base masks and the
+    /// items' `*_permissions`, not the grant — so the order against it is
+    /// free. The pin's `item` parameter reaches only through `PermsChange`
+    /// (4002, 3201–3221), which zeroes the same two words on the calling
+    /// script's own row, so this method takes no item and the blanket covers it.
+    ///
+    /// Three of the pin's words have no counterpart, as on the buy path:
+    /// `InvalidateDeepEffectivePerms` (4001) — the effective masks are computed
+    /// on read and no cache waits to be invalidated; `ForgetExperienceGrant`
+    /// inside `PermsChange` (4002) — no experience rides a grant here (Q571c);
+    /// and `HasGroupChanged` (4006) — no aggregate to flip, and the
+    /// persistence stamp carries its read ([`Self::set_item_grant`]'s
+    /// registered reading). The `Changed.OWNER` event per part (3999) and the
+    /// root's properties and full update (4007–4008) are the frame's to post
+    /// and offer, and its caller does both after this method returns true.
+    ///
+    /// The owner-changed trigger `SetOwner` ends with (3943; its
+    /// `TriggerOwnerOrGroupChanged` 410–421 reaches `PhloxEngine.cs` 478's
+    /// subscription and the handler at 1358–1363, which queue
+    /// `RequestOwnerChanged` 2637–2640 — the comment there says a new owner
+    /// ends every grant and the controls the old grants took) has no
+    /// counterpart on Ferroan's owner-change paths either: the buy commits
+    /// and ends no permissions, and the one sender of `Request::PermsEnd` is
+    /// the drive's reset arm. The grants' half lands here as the zeroing
+    /// above, and `docs/found/Q478.md` registers the divergence.
+    ///
+    /// The pin's one false (3979) is the missing transfer right, which the
+    /// frame's caller reads off `LinksetPermissions::from_parts` before it
+    /// gets here; the false that remains is Ferroan's own structural one, a
+    /// hidden or unknown root, and nothing changes for it. `cgroup` is the
+    /// packet-less group id the caller passes (`wearer.ControllingClient
+    /// .ActiveGroupId`, zero by default — Ferroan's frame tracks no active
+    /// group), as on [`Self::buy_original`].
+    pub(crate) fn give_to_temp_wearer(
+        &self,
+        root: u32,
+        wearer: Uuid,
+        cgroup: Uuid,
+        propagate: bool,
+        bypass: bool,
+    ) -> bool {
+        if root == 0 || self.hidden(root) {
+            return false;
+        }
+        let Some(ids) = self.group_local_ids(root) else {
+            return false;
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        crate::buy::apply_set_owner(&mut parts, wearer, cgroup, bypass);
+        if propagate {
+            crate::buy::apply_propagate_inventory(&mut parts, wearer);
+        }
+        // The grant zeroing both branches carry (3987's
+        // `ChangeInventoryOwner` and 3992–3997's own walk).
+        for part in &mut parts {
+            for item in &mut part.items {
+                item.perms_granter = Uuid::nil();
+                item.perms_mask = 0;
+            }
+        }
+        // The root's sale reset (4004–4005): the type to Not and the price
+        // to 10 — and not the click action, which the buy's reset zeroes
+        // (148–150) and `GiveToTempWearer` leaves.
+        if let Some(root_part) = parts.first_mut() {
+            root_part.sale_type = crate::buy::SALE_TYPE_NOT;
+            root_part.sale_price = 10;
+        }
+        // The two schedules both land on the root (`SetOwner`'s 3941 and the
+        // branch's own 4008); no child part is scheduled.
+        let mut steps: Vec<(u32, u32)> = Vec::new();
+        if let Some(root_part) = parts.first() {
+            steps.push((root_part.local_id, 2));
+        }
+        let Some((root_part, children)) = parts.split_first() else {
+            return false;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            let taken = steps
+                .iter()
+                .find(|(id, _)| *id == part.local_id)
+                .map(|(_, steps)| *steps)
+                .unwrap_or(0);
+            if part == previous && taken == 0 {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, taken, self.attachment(root)),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+            if part.local_id == root {
+                // The reset owns the sale now.
+                runtime.sale.remove(&root);
+            }
+        }
+        // `HasGroupChanged = true` (4006).
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        true
+    }
+
     /// The group's live parts for the buy's readings: the root first, then the
     /// children, each with the pending text and sale overlays applied — the
     /// state `BuyObject` reads off the group it holds (`EffectiveOwnerPerms`
@@ -9020,6 +9189,88 @@ impl StoredScene {
                 }
                 let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
                 out.push(pose_of(part_ref, root_part));
+            }
+        }
+        out
+    }
+
+    /// Every part the scene holds, as the map tile's prim pass reads them
+    /// (Q675, P5.59): [`ferroan_modules::Prim`] per part, in the scene's own
+    /// order.
+    ///
+    /// The walk is [`Self::trace_parts`]'s — a hidden part and a shadowed
+    /// runtime member stay out, a moved stored part poses through its overlay
+    /// and a runtime linkset member poses against its live root — because the
+    /// pin's walk enumerates `whichScene.GetEntities()` (`MapImageModule.cs`
+    /// 288, inside `DrawObjectVolume` 282–631), skips anything that is not a
+    /// `SceneObjectGroup` (300) and then loops the group's parts (305); a part
+    /// this scene holds is one of those groups' parts. The method has no
+    /// deleted, attachment or phantom test of its own — unlike the pin's
+    /// `GetSceneObjectGroups` walks, which skip a deleted, attachment or
+    /// phantom group — and this adds none, so an attached part is drawn on
+    /// both sides or on neither. The pin's `part.Shape == null` skip (322) has
+    /// nothing to skip either: every [`crate::objects::ObjectPart`] carries a
+    /// shape.
+    ///
+    /// The six fields are the ones `DrawObjectVolume` reads per part:
+    /// `LocalId` (557–558, the two z-sort lists), `GetWorldPosition` (365) and
+    /// `GetWorldRotation` (397), through [`pose_of`] and `obb::world_pose`,
+    /// `Shape.Scale` (the one-metre test at 311 and the read into the draw at
+    /// 390), `Shape.PCode` (325, and the only read of it: the tree, new-tree
+    /// and grass skip) and `Shape.Textures.DefaultTexture.RGBA` (330, 332 and
+    /// 335). The texture is the parsed default face of the part's stored entry,
+    /// read the way [`Self::part_texture`] reads it, so a short buffer is
+    /// [`crate::prim_appearance::parsed_entry`]'s documented zero texture and
+    /// not a null default face: every stored part carries a colour, and the
+    /// `None` the pass honours as the pin's null texture skip at 332–333 is an
+    /// input a stored `Vec<u8>` — never null — cannot express.
+    ///
+    /// The list is bounded by the scene itself — the stored groups and the
+    /// runtime parts are what a region load and a rez between two refreshes
+    /// leave — and [`crate::prim_pass`] refuses one past
+    /// `maptile.prim-count` rather than this method capping it: a cap here
+    /// would drop parts from the tile silently, where the pass's refusal is
+    /// the reported one.
+    pub(crate) fn map_prims(&self) -> Vec<ferroan_modules::Prim> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let mut out = Vec::with_capacity(self.parts.len());
+        let (posed, shadowed) = {
+            let runtime = self.runtime();
+            out.reserve(runtime.parts.len());
+            for (id, prim) in &runtime.parts {
+                // A runtime linkset member poses against its live root (Q71).
+                let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+                let root = if root_id == *id {
+                    &prim.part
+                } else {
+                    runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+                };
+                out.push(map_prim(&prim.part, root));
+            }
+            let posed = runtime
+                .posed
+                .iter()
+                .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
+                .collect::<HashMap<_, _>>();
+            let shadowed = runtime.parts.keys().copied().collect::<HashSet<_>>();
+            (posed, shadowed)
+        };
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
+            for part in &group.parts {
+                if hidden.contains(&part.local_id) || shadowed.contains(&part.local_id) {
+                    // A shadowed part posed through the runtime set above.
+                    continue;
+                }
+                let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
+                out.push(map_prim(part_ref, root_part));
             }
         }
         out

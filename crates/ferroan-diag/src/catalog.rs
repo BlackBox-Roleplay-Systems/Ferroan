@@ -1291,6 +1291,35 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// The estate write queue's depth (Q723): how many whole `StoredEstate` rows
+/// the frame thread may have admitted into the region's estate writer and not
+/// yet had stored. The pin has no queue and no bound - `StoreEstateSettings`
+/// runs synchronously on whichever thread calls it, from three of its call
+/// sites: the two flag handlers (`EstateManagementModule.cs` 2268, 2300) and
+/// the access delta worker's flush (871). So the number is Ferroan's own, and
+/// it exists because the frame loop cannot make a database round trip (D39).
+/// Eight, against the sixteen `region.info-writes` gives the `RegionSettings`
+/// row and the four `region.settings-saves` gives a script's save: an estate
+/// write is a viewer or manager action on one row, and the flush stores once
+/// after all four of its branches - manager, allow, group and ban - have run,
+/// so a full queue means the frame thread is not answering, and the write is
+/// refused with a readout rather than queued behind a viewer's packet. The
+/// refused write leaves the live model carrying the change and the store
+/// without it, which is the divergence this id exists to make visible;
+/// nothing retries it.
+pub const ESTATE_WRITE_QUEUE: &str = "estate.write-queue";
+/// The one wait a region stop gives the estate writer (Q723): the bound on
+/// `stage_shutdown`'s drain of the estate write queue before it aborts the
+/// task. Five seconds, the same figure `region.stop-bound` gives the runtime
+/// stop's waits and for the same reason - `Scene.Close()` (`Scene.cs`
+/// 1559-1636 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) bounds
+/// nothing - but a different path and a different wait, so a different id:
+/// that entry's own sentence is that the process shutdown passes no bound, and
+/// this one is the estate writer's share of the shutdown, which the queue
+/// makes waitable. A crossing drops the remaining rows with a readout and
+/// aborts the task, because a stop that waited forever on a store that will
+/// not answer is a region that will not stop.
+pub const ESTATE_STOP_BOUND: &str = "estate.stop-bound";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
@@ -2099,3 +2128,35 @@ pub const MONEY_TRANS_PAGE_ROWS: &str = "money.trans-page-rows";
 /// so the database decides how much one open materialises. Ferroan streams the
 /// same rows and refuses the row that would pass this count.
 pub const MONEY_MIGRATE_ROWS: &str = "money.migrate-rows";
+
+/// Tiles one region's map upload worker may have in flight at once
+/// (`mapupload.busy`, Q675). One drawing per region and no queue is this
+/// side's property and not the pin's. `MapImageServiceModule.HandleMaptileRefresh`
+/// (`MapImageServiceModule.cs` 169–170 at Pin10) guards on `m_lastrefresh`,
+/// but that field is stamped at 188 after the `foreach` (175) and its
+/// `UploadMapTile` (179), so the guard measures the time since the last refresh
+/// *finished* and never looks at whether a handler is running, and
+/// `System.Timers.Timer` with `AutoReset = true` (110–114) raises `Elapsed`
+/// again while one is still drawing: a tick that lands during a draw passes the
+/// guard and starts a second upload of the same region. Measured, 8 to 9 of
+/// 12 guarded fires overlapped. Ferroan's worker holds the one slot instead: a
+/// request that arrives while it draws is refused here and reported, never
+/// queued. [TB434](../../../docs/tranquillity-bugs/tb434-a-second-map-refresh-starts-while-the-first-is-drawing.md)
+/// files the defect and [docs/found/Q675.md](../../../docs/found/Q675.md)
+/// carries the measurement. The configured count is the one slot and the
+/// observed count is the second request that found it taken.
+pub const MAPUPLOAD_BUSY: &str = "mapupload.busy";
+
+/// The largest `RefreshTime` one region's map upload timer may be given
+/// (`mapupload.refresh-minutes`, Q675). `MapImageServiceModule.Initialise`
+/// computes `m_refreshtime = refreshminutes * 60 * 1000`
+/// (`MapImageServiceModule.cs` 108 at Pin10) in unchecked `int` arithmetic, so
+/// past 35791 minutes — where the product is 2147460000, the last that fits —
+/// it wraps, and the wrapped value does two different things: 35792 minutes
+/// wraps to a negative interval and `System.Timers.Timer.Interval` (113) throws
+/// `ArgumentException` out of `Initialise`, which the module loader does not
+/// catch, while 100000 minutes wraps to a positive 1705032704 that is installed
+/// silently as an interval of just under twenty days. Ferroan refuses the whole
+/// range instead of reproducing either answer. The configured count is the
+/// bound and the observed count is the minutes the configuration asked for.
+pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";
