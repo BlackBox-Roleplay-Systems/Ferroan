@@ -925,10 +925,13 @@ mod tests {
                 .as_bool()
                 .expect("the row's runtime parse");
 
-            // The list the pin's resolver arm saw, in the pin's own order, and
-            // for a row the pin never asked of it a fallback that answers a
-            // wrong address: a row that slipped through to the resolver then
-            // reddens on the answer and not only on the ask count.
+            // The list the pin's resolver arm saw, in the pin's own order. A
+            // row the pin never asked of it is seeded with no entry at all, so
+            // the fallback below is what the stub answers and a row that
+            // slipped through to the resolver reddens on the answer and not
+            // only on the ask count. Seeding every row would instead hold an
+            // empty list for these, an empty list is the miss the pin answers,
+            // and the fallback would never be consulted.
             let addresses: Vec<IpAddr> = case["address_list"]
                 .as_array()
                 .map(|list| {
@@ -939,8 +942,14 @@ mod tests {
                 })
                 .unwrap_or_default();
             let pin_resolved = !blank && !runtime_read;
-            let mut table = Recording::new(&[(host, addresses.as_slice())]);
+            let mut table = if pin_resolved {
+                Recording::new(&[(host, addresses.as_slice())])
+            } else {
+                Recording::new(&[])
+            };
             if !pin_resolved {
+                // A wrong address, so a lookup this side must not make leaves
+                // an answer that is wrong as well as an ask that should not be.
                 table.answering_every(&[ipv4(254)]);
             }
             let endpoints = EndpointResolver::with(&table, Hand::default());
