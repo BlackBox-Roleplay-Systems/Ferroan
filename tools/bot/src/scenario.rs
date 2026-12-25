@@ -11,6 +11,7 @@ pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
 mod edit_transform;
+mod group_activate;
 mod material_override;
 #[path = "object_cross.rs"]
 mod object_cross;
@@ -307,6 +308,10 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::SetAppearance) => {
             let line = set_appearance::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::GroupActivate) => {
+            let line = group_activate::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(Bot::ScriptTeleport) => {

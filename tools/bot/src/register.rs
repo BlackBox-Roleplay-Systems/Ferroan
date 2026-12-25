@@ -109,6 +109,10 @@ pub enum Bot {
     /// One `AgentSetAppearance` post of the fixture's baked entry, with the
     /// second bot watching the rebroadcast of the stored look.
     SetAppearance,
+    /// One `ActivateGroup` post for the seeded group, with the second bot
+    /// watching the title change on the poster's avatar: Q758's two-bot
+    /// clause on both servers.
+    GroupActivate,
     ChildView,
     /// The child-view observation, then a teleport over the open child and back.
     ChildTeleport,
@@ -177,6 +181,11 @@ pub enum Compare {
     /// rebroadcast `AvatarAppearance` with the `set_appearance` section of
     /// `fixtures/viewer-bakes/cases.json`. A C# run finishes the capture.
     SetAppearance,
+    /// Both runs check the poster's (387) and (389) and the watcher's title
+    /// line in the bot itself, against the seeded group. A Ferroan run also
+    /// compares the login capture; a C# run finishes the capture, as
+    /// [`Compare::Region`] does.
+    GroupActivate,
     Chat,
     Teleport,
     Neighbour,
@@ -535,6 +544,11 @@ const HELP_BAKES: &str = concat!(
 const HELP_SET_APPEARANCE: &str = concat!(
     "       cargo xtask live run set-appearance grid --region ferroan\n",
     "       cargo xtask live run set-appearance grid --physics basicphysics\n",
+);
+
+const HELP_GROUP_ACTIVATE: &str = concat!(
+    "       cargo xtask live run group-activate grid --region ferroan\n",
+    "       cargo xtask live run group-activate grid --physics basicphysics\n",
 );
 
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics|jolt] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
@@ -1036,6 +1050,16 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::Finish,
     )
     .seed(Seed::Legacy),
+    row(
+        "group-activate",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(37),
+        Bot::GroupActivate,
+        Compare::GroupActivate,
+    )
+    .seed(Seed::Empty)
+    .settle_second()
+    .help(116, HELP_GROUP_ACTIVATE),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
@@ -1248,7 +1272,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance and script-teleport scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport and group-activate scenarios"
         );
     }
 }
