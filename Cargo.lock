@@ -728,6 +728,7 @@ dependencies = [
  "ferroan-http",
  "ferroan-llsd",
  "ferroan-log",
+ "ferroan-modules",
  "ferroan-outbound",
  "ferroan-protocol",
  "ferroan-scene",
