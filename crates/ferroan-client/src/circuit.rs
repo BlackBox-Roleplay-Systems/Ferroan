@@ -117,9 +117,9 @@ use ferroan_protocol::msgs::{
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
-    logout_reply, packet_ack, start_ping_check,
+    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
+    force_object_select, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -596,6 +596,22 @@ pub enum SceneCall {
     /// `ParcelData.LocalID`. One post, no answer. The general id check
     /// already covered the agent and the session.
     ParcelBuyPass { local_id: i32 },
+    /// `SetStartLocationRequest`, packet 324 (Q658b). The viewer's home
+    /// position and look-at, as `HandleSetStartLocationRequest`
+    /// (`LLClientView.cs` 9570-9594) reads them. Two of the handler's three
+    /// readings are not here. The `255.5` sentinel is the Linden client
+    /// limitation at 9577-9590, which substitutes the avatar's own
+    /// coordinate for each sentinel axis before it invokes the event; the
+    /// frame does that at the pose it froze, so the packet's raw pair is
+    /// posted. The packet's `LocationID` reaches `ClientOnSetHome` as
+    /// `flags` (`LandManagementModule.cs` 2646) and that handler's body never
+    /// reads it. One post, no answer: the alert the handler owes the viewer
+    /// comes back from the set-home worker through `Request::SetHomeAlert`.
+    /// The general id check already covered the agent and the session.
+    SetHome {
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
     /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. The
     /// circuit applied `HandlerModifyLand`'s rules already: an empty
     /// `ParcelData` list returns (the pin, `LLClientView.cs` 9290-9291), and
@@ -3643,6 +3659,26 @@ impl State {
                     expect.agent_id,
                     SceneCall::ParcelBuyPass {
                         local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == SetStartLocationRequest::ID {
+            // HandleSetStartLocationRequest (LLClientView.cs 9570-9594) reads
+            // the packet's StartLocationData and invokes the event with the
+            // circuit's own client. The pin's 255.5 sentinel substitution at
+            // 9577-9590 runs at the frame, which holds the frozen pose, so the
+            // pair is posted raw; `LocationID` reaches ClientOnSetHome as
+            // `flags` (LandManagementModule.cs 2646), which its body never
+            // reads. The packet's AgentData ids are the template's id-check
+            // pair, which `valid_packet_ids` above already ran.
+            if let Ok(request) = packet.decode::<SetStartLocationRequest>() {
+                let position = request.start_location_data.location_pos;
+                let look_at = request.start_location_data.location_look_at;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SetHome {
+                        position: [position.x, position.y, position.z],
+                        look_at: [look_at.x, look_at.y, look_at.z],
                     },
                 );
             }
@@ -8315,6 +8351,7 @@ mod tests {
                 | SceneCall::ParcelAccessRequest { .. }
                 | SceneCall::ParcelAccessUpdate { .. }
                 | SceneCall::ParcelBuyPass { .. }
+                | SceneCall::SetHome { .. }
                 | SceneCall::ModifyTerrain(_)
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ParcelGodForceOwner { .. }
