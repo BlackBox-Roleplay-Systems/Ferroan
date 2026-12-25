@@ -1309,9 +1309,15 @@ pub fn build_hg_region_uri(input: &str) -> Option<(String, String)> {
 
 /// `int.TryParse(parts[1], out port)` (568, 576): the pin's `int`, so a value
 /// outside `u16` is still accepted here and the sanity check at 621–630 is what
-/// refuses it, as a negative port is refused there too.
+/// refuses it, as a negative port is refused there too. The grammar is
+/// [`crate::dotnet::parse_i32`]'s — the strip the pin's own integer parsers
+/// answer and the friends fixture records: leading U+0009–U+000D and U+0020,
+/// then trailing NULs, then whitespace again — not Rust's `trim`/`from_str`,
+/// which trims the whole Unicode white-space set and refuses the trailing NUL,
+/// answering a U+00A0-padded port a port and `8002<NUL>` a region name where
+/// the pin answers the reverse.
 fn parse_port(text: &str) -> Option<i32> {
-    text.trim().parse::<i32>().ok()
+    crate::dotnet::parse_i32(text)
 }
 
 /// `++indx; tmpSlice.SubUTF8Self(indx);` after an `IndexOf('/')` (329–333,
@@ -1519,6 +1525,47 @@ mod tests {
                 "https://grid.example.org:443/",
                 "region name",
             ),
+        ];
+        for (input, address, name) in cases {
+            assert_eq!(
+                build_hg_region_uri(input),
+                Some((address.to_owned(), name.to_owned())),
+                "{input:?}"
+            );
+        }
+    }
+
+    /// The port read's own grammar, spelled out beside the table above, which
+    /// keeps every case ASCII for the UTF-16 index caveat and so cannot carry
+    /// these: `int.TryParse` (568, 576) strips the runtime's integer edges —
+    /// leading U+0009–U+000D and U+0020, then trailing NULs, then whitespace
+    /// again — and nothing else, while Rust's `trim` strips the whole Unicode
+    /// white-space set and `from_str` refuses the trailing NUL, answering
+    /// `<U+00A0>8002` a port and `8002<NUL>` a region name where the pin
+    /// answers the reverse. The friends fixture's `integer_cases` records the
+    /// pin's own answers for these edges. No index cut runs on these paths:
+    /// the whole part reaches the parser, the name trim matches the pin's
+    /// `SplitDoubleQuoteSpaceArray` (`Util.cs` 173, `['"', ' ']`) and leaves
+    /// U+00A0 standing, and the NUL is one byte in both readings.
+    #[test]
+    fn the_port_read_carries_the_pins_integer_grammar() {
+        let cases = [
+            // U+00A0 and U+3000 are white space to Rust's trim and not to the
+            // pin's parsers, so the part is a region name and the port stands
+            // at the default.
+            (
+                "grid.example.org:\u{a0}8002",
+                "http://grid.example.org:80/",
+                "\u{a0}8002",
+            ),
+            (
+                "grid.example.org:\u{3000}8002",
+                "http://grid.example.org:80/",
+                "\u{3000}8002",
+            ),
+            // A trailing NUL is the pin's accepted edge: the port stands and no
+            // region name is recorded.
+            ("grid.example.org:8002\u{0}", "http://grid.example.org:8002/", ""),
         ];
         for (input, address, name) in cases {
             assert_eq!(
