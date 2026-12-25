@@ -2265,10 +2265,12 @@ impl RemoteAdmin {
         };
         // The serialiser's own write: `SavePrimsToXml` (82–101) and
         // `SavePrimListToXml2` (166–185), both a `FileStream(fileName,
-        // FileMode.Create)` over the text. The open's two SystemExceptions
-        // are the ones the save's catch shape (420) does not take, and every
-        // other errno is the caught `IOException`'s bare strerror text; the
-        // blocking write follows [`crate::create_region`]'s own precedent.
+        // FileMode.Create)` over the text. The open's two exception shapes
+        // leave as .NET's own texts — the pin's bare catch (1924–1929) takes
+        // both, where the heightmap save's catch (420) takes only
+        // `IOException` — and every other errno is the bare strerror text;
+        // the blocking write follows [`crate::create_region`]'s own
+        // precedent.
         std::fs::write(&filename, document.as_bytes())
             .map_err(|error| Throw::new(xml_write_failure(&error, &filename)))?;
         // 1922: `saved`.

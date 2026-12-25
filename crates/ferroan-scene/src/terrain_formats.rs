@@ -117,7 +117,9 @@
 //! * [`save_to_file`] is `SaveToFile` (406-427) without the log lines: the
 //!   gate and the body are [`save_to_stream`]'s, the write is the row's
 //!   `SaveFile`, and the pin's `catch (IOException)` fall-through (420-423)
-//!   is [`FileSave::Io`] while the two exceptions it does not catch are
+//!   is [`FileSave::Io`] — the missing-parent `DirectoryNotFoundException`,
+//!   which extends `IOException`, included — while the one exception the
+//!   catch does not take, `UnauthorizedAccessException`, maps to
 //!   [`TerrainError::IoText`].
 //! * [`supported_file_extensions`] renders `m_supportedFileExtensions`, the
 //!   text the `AddRegion` builder (275-300) leaves and the `SaveToFile`
@@ -1837,9 +1839,11 @@ mod tests {
     /// recording holds; the low scene's write is the module's recorded `wrote`
     /// verdict. The closed gate and the unknown extension answer `Unsupported`
     /// — the pin's silent fall-through to the 425-426 line, no throw, no file.
-    /// The two write failures the `catch (IOException)` at 420 does not take
-    /// leave as .NET's own texts; every other `errno` is the caught
-    /// `IOException`'s.
+    /// The one write failure the `catch (IOException)` at 420 does not take —
+    /// the `UnauthorizedAccessException`, on the directory and the read-only
+    /// file alike — leaves as .NET's own denied text; the missing parent's
+    /// `DirectoryNotFoundException` rides the `Io` arm, and every other
+    /// `errno` is the caught `IOException`'s.
     #[test]
     fn a_file_save_writes_the_recorded_bytes_and_maps_the_failures() {
         let cases = cases();
