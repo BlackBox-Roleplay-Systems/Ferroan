@@ -70,8 +70,8 @@ impl Scene {
     ///
     /// No bound here is new, so no new limit id is owed: the 255 is the wire
     /// format's own count byte, which the circuit documents the same way at
-    /// every other Variable list it copies (`circuit.rs` 551–553, 3402–3403,
-    /// 3473–3474), and the two region bounds above already hold rows.
+    /// every other Variable list it copies (`circuit.rs` 551–553, 3418–3419,
+    /// 3489–3490), and the two region bounds above already hold rows.
     pub(super) fn apply_object_owner(
         &self,
         agent: Uuid,
