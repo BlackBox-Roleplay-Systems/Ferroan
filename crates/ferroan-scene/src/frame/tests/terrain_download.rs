@@ -284,8 +284,8 @@ fn the_viewers_own_name_is_cut_at_the_fields_width_and_reported() {
         1,
         "the cut reports once under its own id"
     );
-    // The cut costs the save name only: the alert, the registration and the
-    // registered body are untouched by it.
+    // The cut costs the save name only: it lands on the packet's own field, and
+    // the alert and the registration are untouched by it.
     assert_eq!(alerts(&seen), [WRITTEN_ALERT]);
     assert_eq!(scene.xfer.files_readout().len(), 1);
 }
