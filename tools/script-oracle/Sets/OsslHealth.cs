@@ -24,26 +24,28 @@
 //                      section's whole point — the healing needs no damage flag
 //                      of either kind (LSLSystemAPI.cs 13293-13300).
 //   healing-floor      the same call with -1000.0. The pin clamps only the top,
-//                      `Math.Min(100f, …)` (13299), so the health goes to
-//                      -900.0 and nothing notices: no door, no death, and the
-//                      client is told the negative value. Recorded as the pin
-//                      writes it, not as a bug this row repairs.
+//                      `Math.Min(100f, …)` (LSLSystemAPI.cs 13299), so the
+//                      health goes to -900.0 and nothing notices: no door, no
+//                      death, and the client is told the negative value.
+//                      Recorded as the pin writes it, not as a bug this row
+//                      repairs.
 //   set-health         `osSetHealth(target, 50.0)` from 100.0 is a fall, and the
 //                      pin turns it into a damage of the difference through the
-//                      one door (13312-13315): 50.0 lands. `AllowDamage` is
-//                      false here, because `osSetHealth` tests no damage flag of
-//                      either kind — unlike `llSetHealth`, which tests the
-//                      region's (20164).
+//                      one door (LSLSystemAPI.cs 13312-13315): 50.0 lands.
+//                      `AllowDamage` is false here, because `osSetHealth` tests
+//                      no damage flag of either kind — unlike `llSetHealth`,
+//                      which tests the region's (LSLSystemAPI.cs 20164).
 //   set-health-zero    the clamp's low bound, `Math.Clamp(health, 1f, 100f)`
-//                      (13312). Setting 0.0 is **not** a death here: it clamps
-//                      to 1.0, which is below 100.0, so a damage of 99.0 lands
-//                      and the health is 1.0. `llSetHealth` clamps to 0f and
-//                      kills instead, which is the difference this section
-//                      exists to witness.
+//                      (LSLSystemAPI.cs 13312). Setting 0.0 is **not** a death
+//                      here: it clamps to 1.0, which is below 100.0, so a
+//                      damage of 99.0 lands and the health is 1.0.
+//                      `llSetHealth` clamps to 0f and kills instead, which is
+//                      the difference this section exists to witness.
 //   set-health-rise    `osSetHealth(target, 250.0)` clamps to 100.0, which is
 //                      not below the presence's health, so the pin takes the
-//                      rise half — `setHealthWithUpdate(100.0)` (13318), a field
-//                      write and a `SendHealth`, and no door at all.
+//                      rise half — `setHealthWithUpdate(100.0)`
+//                      (LSLSystemAPI.cs 13318), a field write and a
+//                      `SendHealth`, and no door at all.
 //   heal-rate          `osSetHealRate` and `osGetHealRate` in three pairs: 50.0
 //                      stores 50.0, 250.0 stores the setter's 100 cap and -5.0
 //                      stores the setter's 0 (ScenePresence.cs 1040-1043). Each
@@ -52,21 +54,29 @@
 //                      float formatting.
 //   readers            the two readers' unresolved answers, which are not the
 //                      same: `osGetHealth` answers -1 for an id it cannot parse,
-//                      the zero id and an absent presence (11868-11870), and
-//                      `osGetHealRate` answers **0** for the first two and for
-//                      the same absence (14112-14113), because a heal rate of 0
-//                      is a legal stored value. Both carry no `IsChildAgent`
-//                      test, unlike `llGetHealth` (20129-20130).
+//                      the zero id and an absent presence
+//                      (LSLSystemAPI.cs 11868-11870), and `osGetHealRate`
+//                      answers **0** for the first two and for the same
+//                      absence (LSLSystemAPI.cs 14112-14113), because a heal
+//                      rate of 0 is a legal stored value. Both carry no
+//                      `IsChildAgent` test, unlike `llGetHealth`
+//                      (LSLSystemAPI.cs 20129-20130).
 //   gate-threat        the shipped config's own refusal. `OSFunctionThreatLevel`
 //                      stays at its default VeryLow and no `Allow_` line names
-//                      `osCauseDamage`, which the body asks for at High
-//                      (13279), so `OsslGate.Check` refuses and the script is
-//                      killed before it reaches the world: the health does not
-//                      move and nothing is sent.
+//                      the call, which `osSetHealRate` asks for at High
+//                      (LSLSystemAPI.cs 13324), so `OsslGate.Check` refuses and
+//                      the script is killed before it reaches the world: the
+//                      health does not move, the rate stays at its default, and
+//                      the `llSay` after the call is never spoken. The call is
+//                      `osSetHealRate` and not `osCauseDamage`, for the reason
+//                      `GateThreat`'s comment gives. `AllowDamage` is true in
+//                      both gate sections, so neither refusal can be read as
+//                      the region's.
 //   gate-switch-off    the master switch off (`AllowOSFunctions = false`,
 //                      OsslGate.cs 124) at a threat level High enough to admit
 //                      the call on its own, so the refusal is the switch's and
-//                      not the threat level's.
+//                      not the threat level's. The same synchronous call, for the
+//                      same reason.
 //
 // The two calls the pin defers are deferred here too, and the recording is the
 // witness that it matters. `Shim_osCauseDamage` (SyscallShim.cs 8402-8408) and
@@ -78,6 +88,16 @@
 // door's 500 ms `on_damage` wait runs on that worker (PhloxEngine.cs 1888) and
 // not on the script thread, which is why no section here wears a script — a worn
 // `on_damage` handler would post to the caller the delegate is parked behind.
+//
+// The wrapper's `try/finally` (SyscallShim.cs 1099-1105) completes the syscall
+// whether the body returns or throws, and `DrainAsyncQueue`'s `catch`
+// (PhloxExecutionScheduler.cs 3509-3512) then logs the throw and drops it. A
+// refusal inside a deferred body therefore stops nothing: the script is
+// `Waiting` and has spoken its next line, and the only record of the refusal is
+// a log line the harness does not keep.
+// That is why both gate sections refuse `osSetHealRate`, whose shim
+// (SyscallShim.cs 8422-8427) runs the body on the script thread, where the
+// throw does stop the script.
 //
 // Health is written from C# with `F` (the "R" round-trip form) and every
 // script-side read is cast to an integer first, `(string)((integer)…)`, so no
@@ -126,19 +146,62 @@ internal static partial class Program
         private static readonly UUID OsslHealthGate = new("00000000-0000-0000-0000-000000005326");
         private static readonly UUID OsslHealthSwitch = new("00000000-0000-0000-0000-000000005327");
 
-        /// The asset keys the sections rezz with. Every section needs its own,
-        /// because the engine's bytecode cache is keyed by asset id and two
-        /// sections sharing one would replay the first's script.
-        private static readonly UUID[] OsslHealthAssets =
-        {
-            new("00000000-0000-0000-0000-000000005330"),
-            new("00000000-0000-0000-0000-000000005331"),
-            new("00000000-0000-0000-0000-000000005332"),
-            new("00000000-0000-0000-0000-000000005333"),
-            new("00000000-0000-0000-0000-000000005334"),
-            new("00000000-0000-0000-0000-000000005335"),
-            new("00000000-0000-0000-0000-000000005336"),
-        };
+        /// The asset keys the ten rezzing sections use, one each, in
+        /// <see cref="Record"/>'s section order. One per section is not a style
+        /// choice and the first recording of this set proved it the hard way:
+        /// <c>healing-floor</c>, <c>set-health-zero</c> and <c>set-health-rise</c>
+        /// shared keys with the section before them and each replayed that
+        /// section's script instead of its own, so three sections recorded a
+        /// health and a say belonging to a different call.
+        ///
+        /// The mechanism is the pin's bytecode cache, which is keyed by asset id
+        /// and nothing else. <c>PhloxScriptLoader</c> keeps its loaded scripts,
+        /// its waiting-for-asset list and its in-flight compile jobs in
+        /// dictionaries over the asset UUID (<c>PhloxScriptLoader.cs</c> 105, 118
+        /// and 139 — "a second load of the same asset joins it instead of
+        /// compiling again"), a load counts as compiled when the disk holds a file
+        /// for that asset too (871), and one that finds nothing in memory takes
+        /// the disk's: <c>TryStartFromDiskCache</c> (531, its resume path
+        /// 622-661)
+        /// deserialises whatever sits at <c>GetCachePath(assetId)</c> (1217) and
+        /// starts it without comparing it to the source it was handed. The pin
+        /// states the contract that relies on — "an edited script has a new
+        /// asset" (291-292) — and rezzing a second script under a live asset
+        /// breaks it.
+        ///
+        /// The cache's scope is one <b>process</b>, which is what makes the
+        /// collision reach across sections: <c>SchedulerHarness.cs</c>'s
+        /// <c>s_bytecodeRunRoot</c> is a <c>static Lazy</c> that makes a single
+        /// <c>run-&lt;pid&gt;-&lt;id&gt;</c> folder under
+        /// <c>ScriptEngines/Phlox/harness-bytecode</c> (165-180, its parent at
+        /// 167 and its root at 176), removes it when the process exits (178), and
+        /// removes earlier runs' roots whose process is gone (172-173).
+        /// Every harness engine in one <c>generate</c> run therefore shares one
+        /// folder, so the first section to compile an asset key owns it for the
+        /// rest of the run; the folder itself does not outlive the run, and the
+        /// production path it stands in for (<c>ProductionBytecodeDir</c>, 154) is
+        /// the one the harness deliberately does not use.
+        ///
+        /// Two consequences for these values. First, they are named rather than
+        /// indexed: an array invites exactly the off-by-one this set shipped, and
+        /// a caller cannot hand the floor script the healing key when the two
+        /// names differ. Second, the seven keys the first recording used keep the
+        /// sections they were recorded with and the three that collided are fresh
+        /// (5337-5339 below). That is a record of what happened rather than a
+        /// requirement — the folder is per process, so renumbering the seven
+        /// would have been just as safe — and a reader comparing this file with
+        /// the committed recording can tell from the keys alone which three
+        /// sections the first run recorded from the wrong script.
+        private static readonly UUID OsslHealthAssetDamage = new("00000000-0000-0000-0000-000000005330");
+        private static readonly UUID OsslHealthAssetHealing = new("00000000-0000-0000-0000-000000005331");
+        private static readonly UUID OsslHealthAssetFloor = new("00000000-0000-0000-0000-000000005337");
+        private static readonly UUID OsslHealthAssetSetHealth = new("00000000-0000-0000-0000-000000005332");
+        private static readonly UUID OsslHealthAssetSetZero = new("00000000-0000-0000-0000-000000005338");
+        private static readonly UUID OsslHealthAssetSetRise = new("00000000-0000-0000-0000-000000005339");
+        private static readonly UUID OsslHealthAssetRate = new("00000000-0000-0000-0000-000000005333");
+        private static readonly UUID OsslHealthAssetReader = new("00000000-0000-0000-0000-000000005334");
+        private static readonly UUID OsslHealthAssetGate = new("00000000-0000-0000-0000-000000005335");
+        private static readonly UUID OsslHealthAssetSwitch = new("00000000-0000-0000-0000-000000005336");
 
         public override string Name => "ossl-health";
 
@@ -163,11 +226,11 @@ internal static partial class Program
             Line(sb, "engine InWorldz.Phlox");
             Scene(sb, yengine);
             Damage(sb, yengine);
-            Healing(sb, yengine, "healing", OsslHealthHealingScript, -50.0f);
-            Healing(sb, yengine, "healing-floor", OsslHealthFloorScript, -1000.0f);
-            SetHealth(sb, yengine, "set-health", OsslHealthSetScript50, 50.0f);
-            SetHealth(sb, yengine, "set-health-zero", OsslHealthSetScript0, 0.0f);
-            SetHealth(sb, yengine, "set-health-rise", OsslHealthSetScript250, 250.0f);
+            Healing(sb, yengine, "healing", OsslHealthHealingScript, OsslHealthAssetHealing, -50.0f);
+            Healing(sb, yengine, "healing-floor", OsslHealthFloorScript, OsslHealthAssetFloor, -1000.0f);
+            SetHealth(sb, yengine, "set-health", OsslHealthSetScript50, OsslHealthAssetSetHealth, 50.0f);
+            SetHealth(sb, yengine, "set-health-zero", OsslHealthSetScript0, OsslHealthAssetSetZero, 0.0f);
+            SetHealth(sb, yengine, "set-health-rise", OsslHealthSetScript250, OsslHealthAssetSetRise, 250.0f);
             HealRate(sb, yengine);
             Readers(sb, yengine);
             GateThreat(sb, yengine);
@@ -189,6 +252,12 @@ internal static partial class Program
             Line(sb, "invulnerable " + Bool(sp.Invulnerable));
             Line(sb, "heal-rate " + F(sp.HealRate));
             Require(client.Sent.Count == 0, "a fresh presence sent a health");
+            // The `Require` above is the check; this is the record of it. The
+            // other ten sections all print their send count and this one was the
+            // only silence, which left the replay's tie over a fresh presence
+            // reading an absence it could not tell from a section that had not
+            // been written.
+            OsslHealthWriteSends(sb, client);
             Require(h.Scene.LandChannel is not null, "the harness has no land channel");
         }
 
@@ -199,7 +268,8 @@ internal static partial class Program
         /// (TestLandChannel.cs 110-113) answers `GetNoLand()` (78-83) — a
         /// **non-null** parcel over a fresh `LandData` whose default flag mask
         /// (LandData.cs 60-64) does not carry `AllowDamage`. So
-        /// `RegionSettings.AllowDamage` is what admits the call (13285-13287).
+        /// `RegionSettings.AllowDamage` is what admits the call
+        /// (LSLSystemAPI.cs 13285-13287).
         private static void Damage(StringBuilder sb, bool yengine)
         {
             using SchedulerHarness h = OsslHealthHarness(
@@ -210,10 +280,11 @@ internal static partial class Program
             Line(sb, "ossl OSFunctionThreatLevel High");
             Line(sb, "ossl Allow_osCauseDamage true");
             h.Scene.RegionInfo.RegionSettings.AllowDamage = true;
+            Line(sb, "allow-damage " + Bool(h.Scene.RegionInfo.RegionSettings.AllowDamage));
             Require(h.Scene.RegionInfo.RegionSettings.AllowDamage, "the region did not enable damage");
 
             var (sp, client) = OsslHealthVulnerable(h, OsslHealthTarget);
-            UUID item = OsslHealthRez(sb, h, OsslHealthAssets[0], OsslHealthPart, OsslHealthDamageScript);
+            UUID item = OsslHealthRez(sb, h, OsslHealthAssetDamage, OsslHealthPart, OsslHealthDamageScript);
             OsslHealthSettle(h, item, "the damage script");
             WriteSaid(sb, h, 0);
             Line(sb, "state " + h.RunStateOf(item));
@@ -224,7 +295,7 @@ internal static partial class Program
         /// `osCauseHealing`, whose amount the section names. The region's damage
         /// flag stays off in all three, because the body tests none.
         private static void Healing(
-            StringBuilder sb, bool yengine, string section, string script, float amount)
+            StringBuilder sb, bool yengine, string section, string script, UUID asset, float amount)
         {
             using SchedulerHarness h = OsslHealthHarness(
                 yengine,
@@ -237,7 +308,7 @@ internal static partial class Program
             Require(!h.Scene.RegionInfo.RegionSettings.AllowDamage, "the region enabled damage");
 
             var (sp, client) = OsslHealthVulnerable(h, OsslHealthTarget);
-            UUID item = OsslHealthRez(sb, h, OsslHealthAssets[1], OsslHealthPart, script);
+            UUID item = OsslHealthRez(sb, h, asset, OsslHealthPart, script);
             OsslHealthSettle(h, item, "the " + section + " script");
             WriteSaid(sb, h, 0);
             Line(sb, "state " + h.RunStateOf(item));
@@ -247,9 +318,10 @@ internal static partial class Program
         }
 
         /// `osSetHealth`, whose value the section names. `AllowDamage` stays off:
-        /// the body tests no damage flag of either kind (13306-13319).
+        /// the body tests no damage flag of either kind
+        /// (LSLSystemAPI.cs 13306-13319).
         private static void SetHealth(
-            StringBuilder sb, bool yengine, string section, string script, float value)
+            StringBuilder sb, bool yengine, string section, string script, UUID asset, float value)
         {
             using SchedulerHarness h = OsslHealthHarness(
                 yengine,
@@ -262,7 +334,7 @@ internal static partial class Program
             Require(!h.Scene.RegionInfo.RegionSettings.AllowDamage, "the region enabled damage");
 
             var (sp, client) = OsslHealthVulnerable(h, OsslHealthTarget);
-            UUID item = OsslHealthRez(sb, h, OsslHealthAssets[2], OsslHealthPart, script);
+            UUID item = OsslHealthRez(sb, h, asset, OsslHealthPart, script);
             OsslHealthSettle(h, item, "the " + section + " script");
             WriteSaid(sb, h, 0);
             Line(sb, "state " + h.RunStateOf(item));
@@ -285,7 +357,7 @@ internal static partial class Program
             Line(sb, "allow-damage " + Bool(h.Scene.RegionInfo.RegionSettings.AllowDamage));
 
             var (sp, _) = OsslHealthVulnerable(h, OsslHealthTarget);
-            UUID item = OsslHealthRez(sb, h, OsslHealthAssets[3], OsslHealthRate, OsslHealthRateScript);
+            UUID item = OsslHealthRez(sb, h, OsslHealthAssetRate, OsslHealthRate, OsslHealthRateScript);
             OsslHealthSettle(h, item, "the heal-rate script");
             WriteSaid(sb, h, 0);
             Line(sb, "state " + h.RunStateOf(item));
@@ -294,8 +366,9 @@ internal static partial class Program
 
         /// The two readers' unresolved answers, which are not the same number.
         /// Neither body carries a gate that refuses at the default threat level —
-        /// both ask for `TlNone` (11867 and 14111) — so no `Allow_` line is
-        /// needed and the section records the shipped config's own stance.
+        /// both ask for `TlNone` (LSLSystemAPI.cs 11867 and 14111) — so no
+        /// `Allow_` line is needed and the section records the shipped config's
+        /// own stance.
         private static void Readers(StringBuilder sb, bool yengine)
         {
             using SchedulerHarness h = OsslHealthHarness(yengine, null);
@@ -305,7 +378,7 @@ internal static partial class Program
 
             var (sp, _) = OsslHealthPresence(h, OsslHealthTarget);
             sp.HealRate = 25.0f;
-            UUID item = OsslHealthRez(sb, h, OsslHealthAssets[4], OsslHealthReader, OsslHealthReadersScript);
+            UUID item = OsslHealthRez(sb, h, OsslHealthAssetReader, OsslHealthReader, OsslHealthReadersScript);
             OsslHealthSettle(h, item, "the readers script");
             WriteSaid(sb, h, 0);
             Line(sb, "state " + h.RunStateOf(item));
@@ -314,8 +387,27 @@ internal static partial class Program
         }
 
         /// The shipped config's refusal: the threat level stays at its default
-        /// VeryLow and no `Allow_` line names `osCauseDamage`, which the body
-        /// asks for at High (13279).
+        /// VeryLow and no `Allow_` line names the call, which the body asks for at
+        /// High (LSLSystemAPI.cs 13324).
+        ///
+        /// The call is `osSetHealRate` and not `osCauseDamage`, and the reason is
+        /// the one place in this set where the two are not interchangeable. The
+        /// gate's refusal is a `VMException` thrown by `OsslGate.Check`, and where
+        /// that throw lands depends on the shim: `Shim_osSetHealRate`
+        /// (`SyscallShim.cs` 8422-8427) calls the body on the script thread, so the
+        /// throw stops the script and `StatusOf`'s `terminated` carries the pin's
+        /// text; `Shim_osCauseDamage` (8402-8408) wraps the same body in
+        /// `RunAsync`, so it runs on a scheduler-pool worker under
+        /// `DrainAsyncQueue`, whose `catch (Exception e)` (PhloxExecutionScheduler.cs
+        /// 3509-3512) logs it and drops it. A refused `osCauseDamage` therefore
+        /// leaves the script `Waiting` and its `llSay` spoken, and the only record
+        /// of the refusal is a log line the harness does not keep. `RunAsync`'s
+        /// own doc comment (SyscallShim.cs 1080-1085) says why the wrapper exists
+        /// — "ALWAYS signal completion, including when the body throws" — so the
+        /// swallow is the wrapper's price and not an oversight here. The two
+        /// deferred members of this set are the damage and the set-health
+        /// sections, which is why those sections settle on `Waiting` rather than
+        /// being killed, and the finding is recorded in docs/found/Q532.md.
         private static void GateThreat(StringBuilder sb, bool yengine)
         {
             using SchedulerHarness h = OsslHealthHarness(
@@ -324,10 +416,14 @@ internal static partial class Program
             Line(sb, "section gate-threat");
             Line(sb, "engine " + h.Engine.Name);
             Line(sb, "ossl OSFunctionThreatLevel VeryLow");
+            // The region admits damage here, so the refusal below is the gate's
+            // and not the region's: a section that left the flag off could be
+            // read as refusing for the wrong reason.
             h.Scene.RegionInfo.RegionSettings.AllowDamage = true;
+            Line(sb, "allow-damage " + Bool(h.Scene.RegionInfo.RegionSettings.AllowDamage));
 
             var (sp, client) = OsslHealthVulnerable(h, OsslHealthTarget);
-            UUID item = OsslHealthRez(sb, h, OsslHealthAssets[5], OsslHealthGate, OsslHealthGateScript);
+            UUID item = OsslHealthRez(sb, h, OsslHealthAssetGate, OsslHealthGate, OsslHealthGateScript);
             Require(
                 h.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap),
                 "the gate did not stop the script: " + h.Diagnose(item));
@@ -336,11 +432,15 @@ internal static partial class Program
             Line(sb, "state " + h.RunStateOf(item));
             Line(sb, "status " + h.StatusOf(item));
             Line(sb, "health " + F(sp.Health));
+            Line(sb, "heal-rate " + F(sp.HealRate));
             OsslHealthWriteSends(sb, client);
         }
 
         /// The master switch off, at a threat level High enough to admit the call
-        /// on its own, so the refusal is the switch's and not the level's.
+        /// on its own, so the refusal is the switch's and not the level's. The same
+        /// synchronous call as `GateThreat`, for the same reason: the switch is
+        /// tested first in `Check`'s five-argument form (`OsslGate.cs` 121-128) and
+        /// a deferred body would carry that throw off the script thread too.
         private static void GateSwitchOff(StringBuilder sb, bool yengine)
         {
             using SchedulerHarness h = OsslHealthHarness(
@@ -349,18 +449,19 @@ internal static partial class Program
                 {
                     var ossl = cfg.AddConfig("OSSL");
                     ossl.Set("OSFunctionThreatLevel", "High");
-                    ossl.Set("Allow_osCauseDamage", "true");
+                    ossl.Set("Allow_osSetHealRate", "true");
                     ossl.Set("AllowOSFunctions", "false");
                 });
             Line(sb, "section gate-switch-off");
             Line(sb, "engine " + h.Engine.Name);
             Line(sb, "ossl OSFunctionThreatLevel High");
-            Line(sb, "ossl Allow_osCauseDamage true");
+            Line(sb, "ossl Allow_osSetHealRate true");
             Line(sb, "ossl AllowOSFunctions false");
             h.Scene.RegionInfo.RegionSettings.AllowDamage = true;
+            Line(sb, "allow-damage " + Bool(h.Scene.RegionInfo.RegionSettings.AllowDamage));
 
             var (sp, client) = OsslHealthVulnerable(h, OsslHealthTarget);
-            UUID item = OsslHealthRez(sb, h, OsslHealthAssets[6], OsslHealthSwitch, OsslHealthGateScript);
+            UUID item = OsslHealthRez(sb, h, OsslHealthAssetSwitch, OsslHealthSwitch, OsslHealthGateScript);
             Require(
                 h.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap),
                 "the switch did not stop the script: " + h.Diagnose(item));
@@ -369,6 +470,7 @@ internal static partial class Program
             Line(sb, "state " + h.RunStateOf(item));
             Line(sb, "status " + h.StatusOf(item));
             Line(sb, "health " + F(sp.Health));
+            Line(sb, "heal-rate " + F(sp.HealRate));
             OsslHealthWriteSends(sb, client);
         }
 
@@ -584,11 +686,16 @@ internal static partial class Program
             "    }\n" +
             "}\n";
 
+        /// The two gate sections share this script, and it calls `osSetHealRate`
+        /// and not `osCauseDamage`: a refusal is only observable when the shim runs
+        /// the body on the script thread, which `GateThreat`'s comment records. The
+        /// `llSay` after the call is the witness that the body never returned, and
+        /// the section's `heal-rate` line the witness that the store never ran.
         private const string OsslHealthGateScript =
             "default\n{\n" +
             "    state_entry()\n" +
             "    {\n" +
-            $"        osCauseDamage(\"{OsslHealthTargetText}\", 10.0);\n" +
+            $"        osSetHealRate(\"{OsslHealthTargetText}\", 50.0);\n" +
             "        llSay(0, \"gate-not-reached\");\n" +
             "    }\n" +
             "}\n";
