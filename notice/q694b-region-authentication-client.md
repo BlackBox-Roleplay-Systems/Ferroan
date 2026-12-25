@@ -46,8 +46,10 @@ configuration are read the same way and not ported:
 default and clamp 102–109, the method and principal cells 111–122 with
 `UUID.TryParse` at 121, and the refused `setpassword` case 136–138),
 `Source/OpenSim.Region.Framework/Scenes/Scene.cs` (`m_AuthenticationService`
-342, the heartbeat thread 455, the `AuthenticationService` property 713–720 and
-its start 1685–1687), `Source/OpenSim.Server.RegionServer/ConfigurationLoader.cs` 307
+342, the `AuthenticationService` property 713–720 whose 717 asks the module
+graph for one and starts nothing, and the scene-loop thread the
+heartbeat-thread field 455 declares and 1685–1687 starts),
+`Source/OpenSim.Server.RegionServer/ConfigurationLoader.cs` 307
 (the merge route a grid owner's ini takes) and
 `Source/OpenSim.Server.RegionServer/AppData/config-include/GridCommon.ini.example`
 176–180 (the section and the key the shipped file already sets).
