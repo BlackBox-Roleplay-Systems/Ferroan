@@ -62,7 +62,7 @@ use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
 use crate::account::{AccountError, AccountPlugins, AccountService, AccountStore, SystemClock};
-use crate::connector;
+use crate::connector::{self, Selection};
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
 use crate::offlineim::OfflineImService;
 
@@ -75,8 +75,10 @@ pub const CONNECTOR: &str = "OpenSim.Addons.Groups.dll:GroupsServiceRobustConnec
 /// The connector Robust lists for the hypergrid groups service, and the one
 /// `GridServer.HG.ini.example` names under `[ServiceList]`
 /// (`HGGroupsServiceRobustConnector.cs` 49-95, Q37f1). It is a second connector
-/// over the same `[Groups]` section, so a grid that serves both lists both and
-/// they answer on the same listener: `POST /groups` and `POST /hg-groups`.
+/// over the same `[Groups]` section, and a grid that serves both lists both
+/// gets both routes, each on the listener its own entry names:
+/// `GridServer.HG.ini.example` names them on two (140 the private one, 162 the
+/// public one).
 pub const HG_CONNECTOR: &str = "OpenSim.Addons.Groups.dll:HGGroupsServiceRobustConnector";
 
 /// The `[GridUserService] Realm` default (`GroupsServiceBase.cs` 42).
@@ -124,8 +126,9 @@ pub enum GroupsOpenError {
 }
 
 impl GroupsHttp {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, GroupsOpenError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, GroupsOpenError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port)
             .map_err(GroupsOpenError::Config)
     }
@@ -152,10 +155,14 @@ impl GroupsHttp {
 }
 
 impl HgGroupsHttp {
-    /// Whether this process serves the hypergrid connector. The same `[Groups]`
-    /// section and the same listener as [`GroupsHttp::selected`], and a
-    /// different module name in `[ServiceList]`.
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, GroupsOpenError> {
+    /// The listener this process serves the hypergrid connector on, and the
+    /// section it reads (see [`crate::connector::selected`]). `[Groups]` is the
+    /// section [`GroupsHttp::selected`] reads and `HG_CONNECTOR` a different
+    /// module name in the same list, so the two entries are separate and may
+    /// name separate listeners: `GridServer.HG.ini.example` 162 names the
+    /// hypergrid connector on `${Const|PublicPort}` where its Groups V2 line
+    /// at 140 and `[Network] port` at 168 are on the private one.
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, GroupsOpenError> {
         connector::selected(config, SECTION, HG_CONNECTOR, listen_port)
             .map_err(GroupsOpenError::Config)
     }
