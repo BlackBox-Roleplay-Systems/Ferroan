@@ -169,8 +169,10 @@ fn os_get_health_answers_the_presence_and_the_pins_three_unresolveds() {
         SceneAnswer::Value(SceneValue::Float(-1.0)),
         "osGetHealth did not answer -1 for an id the grammar refuses"
     );
-    // 11868: `|| id.IsZero()`, the test `osGetHealRate` and `llGetHealth` do not
-    // carry — a zero id parses, so only this line tells the two apart.
+    // 11868: `|| id.IsZero()`. This answers -1 and the absence above answers -1
+    // too, so the assertion records the pin's answer and is not proof the test
+    // does anything: nothing sits at the zero uuid, so the branch below it would
+    // answer the same. `docs/found/Q532.md`'s tenth bullet.
     assert_eq!(
         scene.scene_os_get_health(&call(SCENE_OS_GET_HEALTH, NIL, 0.0)),
         SceneAnswer::Value(SceneValue::Float(-1.0)),
@@ -454,8 +456,15 @@ fn os_set_health_clamps_one_to_hundred_and_splits_at_the_current_health() {
 
 #[test]
 fn the_gate_refuses_every_call_the_shipped_config_denies() {
-    // The master switch off refuses all six, and the refusal is the switch's:
-    // `OsslGate.cs` 118's text, which D181 hands to the script as the kill.
+    // The master switch off refuses all six here, and the text is the pin's:
+    // `OsslGate.cs` 118's, which D181 hands to the script as the kill. The pin
+    // stops the script for four of the six only — the two deferred shims
+    // (`SyscallShim.cs` 8402-8408, 8415-8421) throw their gate on a pool worker,
+    // where `RunAsync`'s `try/finally` (1099-1105) completes the syscall and
+    // `DrainAsyncQueue`'s catch (`PhloxExecutionScheduler.cs` 3509-3512) drops
+    // it — and that mismatch is recorded and not closed:
+    // `docs/found/Q532.md`'s second bullet. What this test proves is Ferroan's
+    // refusal and its text, for every one of the six.
     for (func, name) in [
         (SCENE_OS_CAUSE_DAMAGE, "osCauseDamage"),
         (SCENE_OS_CAUSE_HEALING, "osCauseHealing"),
@@ -473,7 +482,8 @@ fn the_gate_refuses_every_call_the_shipped_config_denies() {
     }
     // At the default threat level the two readers ask for `TlNone` (11867,
     // 14111) and pass, and the four that ask for High are refused with no
-    // `Allow_` line — the shipped config's own stance.
+    // `Allow_` line — the shipped config's own stance, and refused here for all
+    // four where the pin stops the script for two of them (the comment above).
     let scene = ossl_health_scene(GATE_DEFAULT, true);
     assert!(
         matches!(

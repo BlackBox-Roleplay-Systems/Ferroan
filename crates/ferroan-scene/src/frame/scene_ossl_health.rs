@@ -193,7 +193,10 @@ impl Scene {
         let Some(id) = parse_avatar(call) else {
             return SceneAnswer::Value(SceneValue::Float(HEALTH_UNRESOLVED));
         };
-        // 11868: `!UUID.TryParse(agent, out id) || id.IsZero()`.
+        // 11868: `!UUID.TryParse(agent, out id) || id.IsZero()`. The `IsZero()`
+        // half is ported as written and is unobservable: no presence sits at the
+        // zero uuid, so the lookup below answers `HEALTH_UNRESOLVED` with this
+        // branch removed. `docs/found/Q532.md`'s tenth bullet.
         if id.is_nil() {
             return SceneAnswer::Value(SceneValue::Float(HEALTH_UNRESOLVED));
         }
@@ -328,6 +331,14 @@ impl Scene {
     /// host: the pin's `m_host` is a live part whose script stops with it, so the
     /// two cannot be told apart from here and both do nothing.
     pub(super) fn scene_os_cause_damage(&mut self, call: &SceneCall) -> SceneAnswer {
+        // Stopping the script on a refusal is Ferroan's choice and not the pin's
+        // for this call: `Shim_osCauseDamage` (`SyscallShim.cs` 8402-8408) defers
+        // the body through `RunAsync`, so the gate's `VMException` is thrown on a
+        // pool worker, where `RunAsync`'s `try/finally` (1099-1105) completes the
+        // syscall anyway and `DrainAsyncQueue`'s catch
+        // (`PhloxExecutionScheduler.cs` 3509-3512) logs it and drops it. The
+        // script keeps running in the pin and stops here. `docs/found/Q532.md`'s
+        // second bullet records the mismatch and what closing it owes.
         if let Err(error) = self.scene_ossl_check(ThreatLevel::High, "osCauseDamage", call) {
             return SceneAnswer::Failed(error.to_string().into());
         }
@@ -409,6 +420,11 @@ impl Scene {
     /// `llSetHealth` raises a negative-amount batch through it whatever the
     /// direction.
     pub(super) fn scene_os_set_health(&mut self, call: &SceneCall) -> SceneAnswer {
+        // The same mismatch as `scene_os_cause_damage`, for the same reason:
+        // `Shim_osSetHealth` (`SyscallShim.cs` 8415-8421) defers the body through
+        // `RunAsync`, so the pin's refusal is logged on a pool worker and the
+        // script runs on. That comment records the citations; this row stops the
+        // script for all six and `docs/found/Q532.md`'s second bullet records it.
         if let Err(error) = self.scene_ossl_check(ThreatLevel::High, "osSetHealth", call) {
             return SceneAnswer::Failed(error.to_string().into());
         }
@@ -483,9 +499,10 @@ impl Scene {
     ///
     /// The recording's harness reads this half as false for a different reason
     /// and lands on the same branch: `SceneHelpers.cs` 203 seats a
-    /// `TestLandChannel`, whose `GetLandObject(float, float)` (110-113) answers
-    /// `GetNoLand()` (78-83) — a **non-null** parcel over a fresh `LandData`
-    /// whose default flag mask (`LandData.cs` 60-64) does not carry `AllowDamage`.
+    /// `TestLandChannel`, and `TestLandChannel.cs` 110-113's `GetLandObject(`
+    /// float, float)` answers `GetNoLand()` at 78-83 — a **non-null** parcel
+    /// over a fresh `LandData` whose default flag mask (`LandData.cs` 60-64)
+    /// does not carry `AllowDamage`.
     /// `parcelAllows` is therefore false there and `RegionSettings.AllowDamage`
     /// is what admits every damage the recording raises.
     fn parcel_allows_damage(&self, position: [f32; 3]) -> bool {

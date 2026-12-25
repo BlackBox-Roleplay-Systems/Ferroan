@@ -35231,6 +35231,7 @@ mod tests {
     // the replay module beside it carries, as `health_damage` and
     // `damage_health_replay` set.
     mod ossl_health;
+    mod ossl_health_replay;
     mod ossl_info_replay;
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
