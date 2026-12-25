@@ -133,15 +133,18 @@ impl Scene {
     /// that does not parse or is zero, the avatar without its actor, the god
     /// another owner must not push, the unplaced prim, the rules' refusals —
     /// answers the pin's silence with nothing run, and the call's only
-    /// answer shape is void, as the marker names. The two `Failed` shapes
+    /// answer shape is void, as the marker names. The three `Failed` shapes
     /// below are the internal mismatch a production call cannot carry: the
-    /// generated dispatch checks the marker's counts before this handler
-    /// runs, and the bridge's readers raise on a wrong-typed argument, so a
-    /// missing vector or integer arrives only from a malformed direct call.
-    /// The id's absence takes the pin's own shape instead — 6590's
-    /// `TryParse` failure is a silent return, and the repo's key handlers'
-    /// `Failed` guards (Q496's, Q573's) sit behind pins that answer a value
-    /// this one never does.
+    /// generated dispatch checks the call's argument counts against the
+    /// marker's `args` before this handler runs, and the bridge's readers
+    /// raise on a wrong-typed or missing argument, so a missing key, vector
+    /// or integer arrives only from a malformed direct call. An absent key is
+    /// the third of those three and not a fourth shape beside them — 6590 is
+    /// never reached without an id, and an id that is there but does not
+    /// parse, or parses to the nil, is the `TryParse` failure 6590 answers
+    /// with a silent return, which this handler refuses. The repo's key
+    /// handlers' `Failed` guards (Q496's, Q573's) sit behind pins that answer
+    /// a value this one never does.
     pub(super) fn scene_push_object(
         &mut self,
         call: &SceneCall,
