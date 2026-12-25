@@ -1310,7 +1310,9 @@ fn the_heal_rate_section_stores_through_the_setters_three_bounds() {
 /// The `readers` section: the two readers' unresolved answers, which differ
 /// (`docs/found/Q532.md`, bullet 5) — `-1` for `osGetHealth` on an id that does
 /// not parse, on the zero id and on an absent presence, and `0` for
-/// `osGetHealRate` on all three and on no zero-id test of its own.
+/// `osGetHealRate` on the two of those it is asked of — an id that does not
+/// parse and an absence — with no zero id of its own: the script reads four
+/// healths and three rates (`ossl-health-readers.lsl` 5-11).
 ///
 /// This is the one rezzing section whose presence stays invulnerable: it builds
 /// it with `OsslHealthPresence` (`OsslHealth.cs` 505) and the other nine through

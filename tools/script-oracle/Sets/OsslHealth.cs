@@ -56,11 +56,14 @@
 //                      same: `osGetHealth` answers -1 for an id it cannot parse,
 //                      the zero id and an absent presence
 //                      (LSLSystemAPI.cs 11868-11870), and `osGetHealRate`
-//                      answers **0** for the first two and for the same
-//                      absence (LSLSystemAPI.cs 14112-14113), because a heal
-//                      rate of 0 is a legal stored value. Both carry no
-//                      `IsChildAgent` test, unlike `llGetHealth`
-//                      (LSLSystemAPI.cs 20129-20130).
+//                      answers **0** for an id it cannot parse and for that
+//                      same absence (LSLSystemAPI.cs 14112-14113), because a
+//                      heal rate of 0 is a legal stored value. The zero id is
+//                      asked of `osGetHealth` alone: the script reads four
+//                      healths and three rates (`ossl-health-readers.lsl`
+//                      5-11), four of one reader and three of the other, not
+//                      eight each. Both carry no `IsChildAgent` test, unlike
+//                      `llGetHealth` (LSLSystemAPI.cs 20129-20130).
 //   gate-threat        the shipped config's own refusal. `OSFunctionThreatLevel`
 //                      stays at its default VeryLow and no `Allow_` line names
 //                      the call, which `osSetHealRate` asks for at High
