@@ -527,8 +527,17 @@ async fn run_job(context: &SendContext, job: &SendJob) {
     }
     // Every post finishes — or dies at its 30 s deadline — before the next job
     // is taken, so one slow region does not hold up the others' jobs either.
-    // `join_all` drains the set; no task outlives the job (the bound the frame
-    // keeps crossings to, `object_cross.rs` 115–129).
+    // `join_all` drains the set before this returns, so no task outlives the job
+    // and the set is one per job, not one per region.
+    //
+    // The queue depth does not bound this set's size, and the frame's crossing
+    // bound is not the precedent: `object_cross`'s set holds one task per
+    // crossing, so the frame's bound reaches it, while one job here fans out to
+    // one post per target. The posts in flight are therefore the estate's region
+    // list, bounded only by `estate.list-rows` through `target`'s
+    // refused-not-truncated read. The pin posts them one at a time (177–188);
+    // the concurrency is divergence (2) in docs/found/Q725.md and not an
+    // unregistered one.
     posts.join_all().await;
 }
 
