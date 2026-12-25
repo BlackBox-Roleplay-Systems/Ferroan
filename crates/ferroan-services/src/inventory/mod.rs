@@ -59,7 +59,7 @@ pub(crate) static BOUNDS_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::co
 pub use data::{InventoryData, InventoryFuture};
 pub use http::{FAILURE_XML, InventoryHttp, MAX_MULTI_IDS, MAX_REPLY_ROWS, SUCCESS_XML};
 pub use model::{Folder, Item};
-pub use open::InventoryError;
+pub use open::{CONNECTOR, InventoryError, SECTION};
 pub use pgsql::PostgresInventoryStore;
 pub use service::{
     ASSET_TYPE_BODY_PART, ASSET_TYPE_CLOTHING, ASSET_TYPE_LINK, CollectionView,

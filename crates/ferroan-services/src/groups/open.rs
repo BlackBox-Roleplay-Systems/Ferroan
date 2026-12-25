@@ -62,7 +62,7 @@ use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
 use crate::account::{AccountError, AccountPlugins, AccountService, AccountStore, SystemClock};
-use crate::connector;
+use crate::connector::{self, Selection};
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
 use crate::offlineim::OfflineImService;
 
@@ -75,8 +75,10 @@ pub const CONNECTOR: &str = "OpenSim.Addons.Groups.dll:GroupsServiceRobustConnec
 /// The connector Robust lists for the hypergrid groups service, and the one
 /// `GridServer.HG.ini.example` names under `[ServiceList]`
 /// (`HGGroupsServiceRobustConnector.cs` 49-95, Q37f1). It is a second connector
-/// over the same `[Groups]` section, so a grid that serves both lists both and
-/// they answer on the same listener: `POST /groups` and `POST /hg-groups`.
+/// over the same `[Groups]` section, and a grid that serves both lists both
+/// gets both routes, each on the listener its own entry names:
+/// `GridServer.HG.ini.example` names them on two (140 the private one, 162 the
+/// public one).
 pub const HG_CONNECTOR: &str = "OpenSim.Addons.Groups.dll:HGGroupsServiceRobustConnector";
 
 /// The `[GridUserService] Realm` default (`GroupsServiceBase.cs` 42).
@@ -124,8 +126,9 @@ pub enum GroupsOpenError {
 }
 
 impl GroupsHttp {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, GroupsOpenError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, GroupsOpenError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port)
             .map_err(GroupsOpenError::Config)
     }
@@ -152,10 +155,14 @@ impl GroupsHttp {
 }
 
 impl HgGroupsHttp {
-    /// Whether this process serves the hypergrid connector. The same `[Groups]`
-    /// section and the same listener as [`GroupsHttp::selected`], and a
-    /// different module name in `[ServiceList]`.
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, GroupsOpenError> {
+    /// The listener this process serves the hypergrid connector on, and the
+    /// section it reads (see [`crate::connector::selected`]). `[Groups]` is the
+    /// section [`GroupsHttp::selected`] reads and `HG_CONNECTOR` a different
+    /// module name in the same list, so the two entries are separate and may
+    /// name separate listeners: `GridServer.HG.ini.example` 162 names the
+    /// hypergrid connector on `${Const|PublicPort}` where its Groups V2 line
+    /// at 140 and `[Network] port` at 168 are on the private one.
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, GroupsOpenError> {
         connector::selected(config, SECTION, HG_CONNECTOR, listen_port)
             .map_err(GroupsOpenError::Config)
     }
@@ -381,7 +388,11 @@ async fn open_service(config: &Config) -> Result<GroupsService, GroupsOpenError>
     let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
     let griduser = GridUserStore::new(user_pool, &user_realm)?;
 
-    Ok(GroupsService::new(store, griduser))
+    // `GroupsService.cs` 150-165: the connector's constructor starts the
+    // once-a-day retention pass, and this is the constructor both connectors
+    // run, so the pass starts here and not in `GroupsService::new`, which a
+    // test also calls.
+    Ok(GroupsService::new(store, griduser).start_cleanup())
 }
 
 /// `GroupsServiceLocalConnectorModule.Init` (64-68): what a standalone region
@@ -1173,5 +1184,54 @@ mod tests {
             chain("[Groups]\nRealm=os_groups\n"),
             Err(EMPTY_HOME.to_string())
         );
+    }
+
+    /// `open_service` is the production caller of the retention pass, and this
+    /// is the only witness that reaches it. Every retention test in
+    /// `groups/tests.rs` builds its service by hand and calls
+    /// `start_cleanup_after` itself, so a pass that `open_service` never started
+    /// would leave the whole suite green and `delete_old_notices` and
+    /// `delete_old_invites` back with no caller but a test — the defect this
+    /// item's second point exists to close. Both opens are read here, the
+    /// connector's and the region's, each over its own temporary stores: the
+    /// pin starts its timer in the constructor each of its connectors runs
+    /// (`GroupsService.cs` 150-165), and Ferroan's one `open_service` stands in
+    /// for that constructor.
+    #[tokio::test]
+    async fn both_opens_attach_the_retention_pass_and_close_stops_it() {
+        let stores = sealed_stores("ferroan-groups-open-retention");
+        let http = GroupsHttp::open(&config_for(&stores, None))
+            .await
+            .expect("the connector opens");
+        assert!(
+            http.service().retention_pass_attached(),
+            "the connector's open attaches the pin's once-a-day pass"
+        );
+        assert!(
+            !http.service().retention_pass_stopped(),
+            "the pass reads as running before the close"
+        );
+        http.close().await;
+        assert!(
+            http.service().retention_pass_stopped(),
+            "the connector's close stopped the pass its open attached"
+        );
+        stores.dir.assert_removed();
+
+        let stores = sealed_stores("ferroan-groups-local-open-retention");
+        let service = open_local_service(&config_for(&stores, None))
+            .await
+            .expect("the local service opens");
+        assert!(
+            service.retention_pass_attached(),
+            "the region's open attaches the same pass"
+        );
+        assert!(!service.retention_pass_stopped());
+        service.close().await;
+        assert!(
+            service.retention_pass_stopped(),
+            "the region's close stopped the pass its open attached"
+        );
+        stores.dir.assert_removed();
     }
 }

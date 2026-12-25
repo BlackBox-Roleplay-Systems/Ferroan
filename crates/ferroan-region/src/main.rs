@@ -1799,6 +1799,34 @@ fn bake_terrain(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -> SceneAns
     queued(frame.bake_terrain())
 }
 
+/// The (260) `terrain`/`download filename` request (Q737, P5.18e): the
+/// packet's gate and the frame call. `LLClientView.cs` 11235-11262 asks
+/// `CanIssueEstateCommand(agentId, false)` at 11236 before it reads the
+/// parameter, and a gate failure is the pin's silent return (11262) — no
+/// alert, no download, and the connection lives. The download runs no owner
+/// gate, unlike the bake's: `HandleTerrainRequest`
+/// (`EstateManagementModule.cs` 1858-1891) saves the region's terrain to an
+/// in-memory `terrain.raw` through the Q733 saver, registers it with the Q735
+/// Xfer manager under a fresh name and sends the viewer the two alerts and an
+/// `InitiateDownload`, gated by the packet's ask alone. The frame call rides
+/// the inbound queue, whose full-queue refusal is the pin's packet-queue drop
+/// (`JobEngine.cs` 206-214) reported under the bound it already carries, and
+/// `queued` answers it as every frame call's is.
+fn request_terrain(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    client_filename: String,
+) -> SceneAnswer {
+    // The packet's gate (11236), the download's only one:
+    // HandleTerrainRequest runs no owner gate, unlike the bake's
+    // TerrainModule.cs 1551.
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.request_terrain(agent, client_filename))
+}
+
 /// The (260) `setregiondebug` request (Q741): the gate and the two frame
 /// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
 /// converts the three parameter words; a gate failure is the pin's silent
@@ -2356,6 +2384,15 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::Xfer(
                         ferroan_scene::xfer::send_xfer_packet(&chunk),
                     ));
+                }
+                // The terrain download's opening packet (Q737). The frame
+                // built it whole — the requesting agent in `AgentData.AgentID`,
+                // the Xfer file's name and the viewer's own in the two
+                // `FileData` fields — so there is no session for the circuit to
+                // stamp and both sides carry the same message; the conversion
+                // hands the packet over as it does `ParcelObjectOwners`.
+                ferroan_scene::AvatarPacket::InitiateDownload(packet) => {
+                    out.push(ferroan_client::AvatarPacket::InitiateDownload(packet));
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
@@ -5398,6 +5435,157 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         harness.finish().await.unwrap();
+    }
+
+    /// Q737 end to end: a real 260 `terrain`/`download filename` packet on an
+    /// admitted circuit reaches the frame through the login-scene closure
+    /// `dispatch_circuits` installs, the way Q739's `terrain`/`bake` does, and
+    /// the packet's gate (`LLClientView.cs` 11236) is the only thing between a
+    /// connected client and the region's own terrain — `HandleTerrainRequest`
+    /// (1858-1891) runs no further one. The estate owner's packet saves the
+    /// region's terrain, answers the written alert (1885) and opens the transfer
+    /// with the packet that names the registered key (1890); a stranger's,
+    /// refused before any parameter is read, answers nothing at all — the pin's
+    /// silent return at 11262 — and the region saves and registers nothing for
+    /// it.
+    ///
+    /// The registration is witnessed through the opening packet's `SimFilename`
+    /// and not through the Xfer module's own readout, which the frame keeps
+    /// private: the packet names the file the module registered, so what the
+    /// viewer receives is what the row's evidence describes.
+    #[tokio::test]
+    async fn a_260_terrain_download_packet_answers_the_owner_and_nothing_for_a_stranger() {
+        use ferroan_protocol::msgs::estate_owner_message::ParamList;
+        use ferroan_protocol::msgs::{AlertMessage, EstateOwnerMessage, InitiateDownload};
+
+        // A region the LLRAW row saves: 21.0 is a height the lookup table holds
+        // exactly, and 32×32 keeps the body at 13312 bytes, under every bound
+        // the Xfer module holds.
+        let map = ferroan_scene::Heightmap::from_cells(32, 32, vec![21.0; 32 * 32]);
+        let frame = Arc::new(TerrainFrame::start(map).unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"terrain".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"download filename".to_vec(),
+        });
+        message.param_list.push(ParamList {
+            parameter: b"my terrain".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (text, _reliable, _zerocoded, _info, _id) = recv_alert(&socket).await;
+        assert_eq!(
+            text, "Terrain file written, starting download...",
+            "1885's alert is the first thing the viewer is told"
+        );
+
+        // The opening packet, in the order the pin writes it: the alert above
+        // (1885), then the registration (1887), then this (1890).
+        let download = {
+            let mut bytes = [0; 4096];
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let len = socket.recv(&mut bytes).await.unwrap();
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.id == InitiateDownload::ID {
+                        break packet.decode::<InitiateDownload>().unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("the download opens a transfer for the viewer that asked")
+        };
+        assert_eq!(
+            download.agent_data.agent_id, owner.agent_id,
+            "1890's `AgentData.AgentID` is the agent that asked"
+        );
+        assert_eq!(
+            download.file_data.viewer_filename,
+            b"my terrain\0".to_vec(),
+            "the viewer's own file name, terminator included"
+        );
+        let key = ferroan_protocol::field_str(&download.file_data.sim_filename);
+        assert_eq!(
+            Uuid::parse_str(&key)
+                .expect("the registered key is a UUID")
+                .get_version_num(),
+            4,
+            "1886's `(UUID.Random())` is a version 4"
+        );
+        assert_ne!(
+            key, "my terrain",
+            "the download's own file is not the viewer's name"
+        );
+
+        // A stranger under the same words: the packet's gate refuses it (11236)
+        // before it reads a parameter, and the case returns silently (11262).
+        // Held across the window the admitted packet above took, so a wrongly
+        // admitted stranger lands inside it.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        let mut answers = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = other.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID || packet.id == InitiateDownload::ID {
+                    answers.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            answers.is_empty(),
+            "the gate's silent return answered with {answers:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The dispatcher's own arm for the download (Q737): the packet's gate runs
+    /// in the login-scene closure `dispatch_circuits` installs, which a direct
+    /// reach does not carry, so the arm keeps the match exhaustive and refuses
+    /// — the answer Q739's bake and Q741's debug give the same way. Were it to
+    /// queue the post instead, the region would save its terrain and offer it to
+    /// a caller that never passed a gate.
+    #[tokio::test]
+    async fn a_direct_terrain_download_call_is_refused_by_the_dispatcher() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(737);
+        let result = scene_call(
+            &frame,
+            agent,
+            SceneCall::RequestTerrain("my terrain".to_owned()),
+        )
+        .reply()
+        .await;
+        assert!(
+            matches!(result, Err(SceneRefused)),
+            "the direct reach refuses rather than queues the post: {result:?}"
+        );
     }
 
     /// The (260) read's production routing: a `getinfo` packet on an admitted
@@ -17094,6 +17282,67 @@ mod tests {
             read,
             vec![1; 4096],
             "the routed mark stored the configured owner over the parcel, so no cell reads as the agent's"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q374a end to end through the region's own dispatch: a real UDP socket
+    /// opens the circuit, the circuit publishes the peer it was reached from,
+    /// the login-scene closure reads that board for the `Arrive` alone, and the
+    /// address lands on the presence the frame seated. Reading it back off the
+    /// frame is the only witness this crate has, the field being the scene's and
+    /// nothing outside it reading it until Q374's predicate lands; without this
+    /// test, deleting the post in `scene_call_with_address` or the `Arrive` arm
+    /// in the closure would leave every suite green.
+    ///
+    /// The bound before the arrival is the ordering the closure depends on: the
+    /// handshake is out, the presence is not seated yet, and the scene answers
+    /// `None` for an agent it does not hold, as the pin's null-presence guard at
+    /// `LSLSystemAPI.cs` 15384 answers false. After it, the address is the
+    /// socket's own local address — the transport peer, and nothing derived from
+    /// a packet field, a header or a script argument.
+    #[tokio::test]
+    async fn the_arrival_seat_carries_the_viewer_circuit_address_onto_the_presence() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        let from = socket.local_addr().unwrap();
+        wait_packet(&socket, RegionHandshake::ID).await;
+        assert_eq!(
+            frame
+                .viewer_address(owner.agent_id)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            None,
+            "the circuit has the peer and the scene has no presence for it yet"
+        );
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+        // The address rides a second post behind the arrival on the frame's own
+        // channel, so it lands after `AgentMovementComplete` is out. Wait for the
+        // read rather than for a timer, bounded as `scene_until` is.
+        let address = scene_until(
+            &frame,
+            |frame| frame.viewer_address(owner.agent_id).unwrap(),
+            |value| value.is_some(),
+        )
+        .await;
+        assert_eq!(
+            address,
+            Some(from),
+            "the presence holds the peer its circuit was reached from, whole and port included"
         );
         harness.finish().await.unwrap();
     }

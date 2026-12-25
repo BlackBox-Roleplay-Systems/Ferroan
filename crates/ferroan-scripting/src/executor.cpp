@@ -2309,7 +2309,8 @@ struct FerroanSceneList {
 /// The argument block, mirroring `FerroanSceneArgs` in executor.rs. The
 /// caps are the marker grammar's, and the readers below refuse a slot past
 /// them: the block is the trampoline's own, and a marker that named more
-/// arguments than the block holds could not be marshalled into it.
+/// arguments than the block holds could not be marshalled into it. The vector
+/// slots number three since Q511a named `osLocalTeleportAgent`'s third one.
 struct FerroanSceneArgs {
     const uint8_t *text[4];
     size_t text_len[4];
@@ -2318,7 +2319,7 @@ struct FerroanSceneArgs {
     int32_t int_count;
     float floats[4];
     int32_t float_count;
-    float vectors[2][3];
+    float vectors[3][3];
     int32_t vector_count;
     float rotations[2][4];
     int32_t rotation_count;
@@ -2329,6 +2330,30 @@ struct FerroanSceneArgs {
     size_t list_tops[2];
     int32_t list_count;
 };
+
+// The block is filled here and read there, across the two mirrors, by address
+// rather than by value: `scene_arm` in executor.rs decodes it through its own
+// definition of the same layout. A field that moves on one side only does not
+// fail loudly — the other side reads a neighbour's bytes and the script gets a
+// wrong argument — so both sides assert the size and every field's offset, and
+// the numbers below are what this translation unit computes. Q511a moved the
+// seven fields from `vector_count` on and grew the block from 232 to 248 bytes.
+static_assert(sizeof(FerroanSceneArgs) == 248, "the argument block matches the Rust mirror");
+static_assert(offsetof(FerroanSceneArgs, text) == 0, "text sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, text_len) == 32, "text_len sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, text_count) == 64, "text_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, ints) == 68, "ints sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, int_count) == 88, "int_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, floats) == 92, "floats sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, float_count) == 108, "float_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, vectors) == 112, "vectors sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, vector_count) == 148, "vector_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, rotations) == 152, "rotations sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, rotation_count) == 184, "rotation_count sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, lists) == 192, "lists sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, list_slots) == 208, "list_slots sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, list_tops) == 224, "list_tops sits where the Rust mirror does");
+static_assert(offsetof(FerroanSceneArgs, list_count) == 240, "list_count sits where the Rust mirror does");
 
 /// The result slot `ferroan_scene_call` writes, mirroring
 /// `FerroanSceneResult` in executor.rs. Zero-filled here; the status the
@@ -2654,9 +2679,11 @@ float scene_float(lua_State *L, int idx) {
 // (`luaL_checkvector`, `luaSL_checkquaternion` — the same two the JSON
 // marshalling reads list elements with) and fill the block's slot. The slot
 // is the trampoline's own: the markers cap the kinds at the block's arrays,
-// and the guard below is the shape's defense.
+// and the guard below is the shape's defense. The vector bound is three
+// since Q511a widened `vectors` to the three slots `osLocalTeleportAgent`
+// declares; the rotation bound is the two `rotations` holds, unchanged.
 void scene_vector(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
-    if (slot < 0 || slot >= 2) {
+    if (slot < 0 || slot >= 3) {
         luaL_error(L, "scene function: vector slot %d is past the block", slot);
     }
     const float *vector = luaL_checkvector(L, idx);
@@ -11422,6 +11449,11 @@ int ran_code(int event) {
     // prim a rez named (`LSLSystemAPI.cs` 6418-6423 at Pin10), through the
     // same posted-event path as every other kind.
     case Luau::LSLEvent::ObjectRez: return FERROAN_RAN_OBJECT_REZ;
+    // Q478: the wearer's key the region posts to every script of the
+    // attached prim's lane (AttachmentsModule.cs 743 into PhloxEngine.cs
+    // 1315-1323 at Pin10), through the same posted-event path as every other
+    // kind.
+    case Luau::LSLEvent::Attach: return FERROAN_RAN_ATTACH;
     // Q466: the four target events the frame's target check posts, each
     // through the same posted-event path (PhloxEngine.cs 1560-1586 at Pin10).
     case Luau::LSLEvent::AtTarget: return FERROAN_RAN_AT_TARGET;
@@ -12782,6 +12814,20 @@ struct HeadEvent {
     // (`new DetectParams[0]`, 6420), so the head carries no array. The entry
     // refuses a head without the full 16 bytes, so the pusher reads them whole.
     const uint8_t *oz_key = nullptr; // 16 bytes
+    // The `attach` event's one argument (Q478): the wearer's key. The pin's
+    // `PhloxEngine.OnAttach` posts it as the avatar's uuid text
+    // (`PhloxEngine.cs` 1317-1319 at Pin10, `new object[] {
+    // avatarID.ToString() }`, the post `AttachmentsModule.cs` 743's
+    // `TriggerOnAttach` reaches), the engine interns that text as a key and
+    // the handler's own declaration is `attach( key avatar )` (builtins.txt
+    // 1638 at SLua a02d459a), so the Rust side sends the same 16 bytes the
+    // pin's text parses to — `Uuid::as_bytes()`, the order `parse_uuid_str`
+    // assembles — and the pusher below pushes them the way the object_rez
+    // head's root key rides. The event's detect array is the empty one the
+    // pin's post builds (`s_emptyDetectParams`, 1319), so the head carries no
+    // array. The entry refuses a head without the full 16 bytes, so the
+    // pusher reads them whole.
+    const uint8_t *attach_key = nullptr; // 16 bytes
     // The `run_time_permissions` event's one argument (Q809): the mask the
     // granted permission carries, the integer the pin's post builds
     // (`(int)item.PermsMask`, `LSLSystemAPI.cs` 3283, 3319 and 3349 at Pin10)
@@ -13051,6 +13097,21 @@ void push_link_message_args(lua_State *handler, void *ctx) {
 void push_object_rez_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     luaSL_pushuuidbytes(handler, head->oz_key);
+}
+
+// The `attach()` handler's one argument — the wearer's key (AttachmentsModule.cs
+// 743's `TriggerOnAttach` into PhloxEngine.OnAttach, PhloxEngine.cs 1315-1323
+// at Pin10 7dbaf74dd6), pushed from the head the drive was handed (Q478). The
+// key crosses as the engine holds a key: its 16 bytes pushed compactly, the
+// same push the object_rez head's root key rides (`luaSL_pushuuidbytes`,
+// llsl.cpp 1244-1247), and the same representation the pin's own post lands —
+// it passes the avatar uuid's text and the engine's string-to-key cast interns
+// it to these same 16 bytes. The script's `(string)avatar` therefore prints
+// what the post carried, which is what the recording reads back. The entry
+// refuses a head whose key is null, so the push reads the full 16.
+void push_attach_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->attach_key);
 }
 
 // The `linkset_data()` handler's three arguments (integer action, string
@@ -13506,6 +13567,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::LSLEventBit::RunTimePermissions;
                     kind_event = Luau::LSLEvent::RunTimePermissions;
                     break;
+                case FERROAN_HEAD_ATTACH:
+                    // The wearer's key (Q478): the mask bit is the engine's
+                    // own — `LSLEventBit::Attach`, the bit of
+                    // `LSLEvent::Attach` 26 in `LSLBuiltins.h`'s
+                    // `LUAU_LSL_EVENTS`, which `lslEventBit` holds for any
+                    // index 1 to 64 — and the entry validated the kind and the
+                    // key's presence at the boundary, as the object_rez case's
+                    // key is. A state with no `attach` handler takes the drop
+                    // below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::Attach;
+                    kind_event = Luau::LSLEvent::Attach;
+                    break;
                 case FERROAN_HEAD_TARGET_EVENT:
                     // The target check's four events (Q466): the entry
                     // validated the index (`at_target` 20 through
@@ -13690,6 +13764,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // rez named, as the pin's `PostObjectRez` posts it to the calling
             // prim's lane (`LSLSystemAPI.cs` 6418-6423 at Pin10).
             result = script->callEventHandler(event, push_object_rez_args, &head);
+        } else if (event == Luau::LSLEvent::Attach) {
+            // The wearer's key (Q478): the one argument the head carries,
+            // posted by the region to every script of the attached prim's
+            // lane, as the pin's `PhloxEngine.OnAttach` posts it through
+            // `TriggerOnAttach` (`AttachmentsModule.cs` 743 into
+            // `PhloxEngine.cs` 1315-1323 at Pin10).
+            result = script->callEventHandler(event, push_attach_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -16233,6 +16314,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_hr_body,
                                                 size_t head_hr_body_len,
                                                 const uint8_t *head_oz_key,
+                                                const uint8_t *head_attach_key,
                                                 int32_t head_rtp_mask,
                                                 const FerroanTargetHead *head_target,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
@@ -16343,6 +16425,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.hr_body = head_hr_body;
     head.hr_body_len = head_hr_body_len;
     head.oz_key = head_oz_key;
+    head.attach_key = head_attach_key;
     head.rtp_mask = head_rtp_mask;
     // The target head's values (Q466) are copied in whole, the struct being
     // the boundary's own fixed size with no length and no pointer inside it:
@@ -16362,7 +16445,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_LINKSET_DATA &&
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_OBJECT_REZ &&
-        head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS &&
+        head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
         head_kind != FERROAN_HEAD_TARGET_EVENT) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
@@ -16464,6 +16547,16 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // here before anything runs.
     if (head_kind == FERROAN_HEAD_OBJECT_REZ && head_oz_key == nullptr) {
         write_cstr(err, err_cap, "posted object_rez event is not valid");
+        return 1;
+    }
+    // An attach head's key is the fixed 16 bytes the pusher reads whole
+    // (Q478), as an object_rez head's root is: a null pointer is the only
+    // invalid shape, the length being the type and not a parameter. The Rust
+    // side borrows the bytes out of the session's posted queue
+    // (`SessionPost::Attach`), so the null is a caller fault and is refused
+    // here before anything runs.
+    if (head_kind == FERROAN_HEAD_ATTACH && head_attach_key == nullptr) {
+        write_cstr(err, err_cap, "posted attach event is not valid");
         return 1;
     }
     *lane_parked = 0;

@@ -582,6 +582,21 @@ pub(super) enum Inbound {
     /// `client_OnBakeTerrain`'s owner gate (`TerrainModule.cs` 1551) — so
     /// the frame thread runs `UpdateBakedMap` (752-759) and nothing else.
     BakeTerrain,
+    /// A viewer's `terrain`/`download filename` (Q737, P5.18e): the `terrain`
+    /// method whose first parameter block is `download filename` and whose
+    /// second is the viewer's own file name (`LLClientView.cs` 11247-11250).
+    /// One post, no answer: `HandleTerrainRequest`
+    /// (`EstateManagementModule.cs` 1858-1891) returns nothing to its caller.
+    /// The packet's estate-command gate (11236) has already run on the region
+    /// side and there is no owner gate, unlike the bake, so the frame thread
+    /// saves the region's terrain, registers it with the Xfer engine under a
+    /// fresh key and sends the viewer the two alerts and the opening packet.
+    /// `client_filename` is the viewer's text; the frame cuts it against
+    /// `terrain.download-name-bytes` when it frames the opening packet.
+    RequestTerrain {
+        agent: Uuid,
+        client_filename: String,
+    },
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
     /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
     /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
@@ -938,6 +953,21 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// The owner viewer's own circuit address, the one
+    /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
+    /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
+    /// viewer's circuit opened from, held whole so the port the circuit saw is
+    /// not lost on the way; the pin's read is the `.Address` half alone, as a
+    /// string. Q374a carries it from the circuit into the presence at the arrival
+    /// (`Request::SetViewerAddress`); it follows the presence through crossing
+    /// and goes with it at logout. The pin's `llSetContentType` HTML case
+    /// re-stores `text/html` only when this equals the request's trimmed
+    /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
+    /// address is the circuit's peer and nothing else. Q374's predicate is the
+    /// first reader, so this part only writes the field and the gate keeps a
+    /// non-test build quiet (docs/found/Q374a.md).
+    pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
 /// The tests' two-argument entry: a post with no heightmap, as every post
@@ -1217,6 +1247,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
+        Inbound::RequestTerrain {
+            agent,
+            client_filename,
+        } => scene.apply_request_terrain(agent, client_filename, map.as_deref()),
         Inbound::ParcelSelectObjects {
             agent,
             local_id,
@@ -1468,6 +1502,7 @@ impl Avatar {
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,
+            viewer_address: None,
         }
     }
 }
