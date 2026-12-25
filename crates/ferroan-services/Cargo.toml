@@ -24,6 +24,9 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 iana-time-zone = "0.1"
 indexmap = "2.11.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# The map image service decodes uploads and re-encodes JPEG tiles with the
+# same image-crate version and feature set the region's map assets use.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 # axum's documented way to tell the body cap from a transport error:
 # `axum::body::to_bytes`' error carries `LengthLimitError` as its source
 # exactly when `Limited` stopped the read at the cap. Already in the tree
@@ -36,7 +39,7 @@ sha1 = "0.10.6"
 sha2 = "0.10.9"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "mysql", "postgres", "uuid"] }
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tracing = "0.1"
 uuid = { version = "1.27.0", features = ["v4"] }
 xml = "1.4.0"

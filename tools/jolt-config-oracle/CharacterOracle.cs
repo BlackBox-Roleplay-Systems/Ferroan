@@ -14,6 +14,9 @@ using System.Reflection;
 using System.Text;
 using OpenSim.Region.PhysicsModules.Jolt;
 using OpenSim.Region.PhysicsModules.Jolt.Backend;
+// An alias, so the hover kind the PIDHoverType setter takes is named without a
+// using that could put another SharedBase type in scope beside System.Numerics.
+using HoverType = OpenSim.Region.PhysicsModules.SharedBase.PIDHoverType;
 
 namespace Ferroan.JoltConfigOracle;
 
@@ -34,6 +37,10 @@ static class CharacterOracle
         run.Subscription();
         run.RejectTarget();
         run.KeepCases();
+        run.ForceCases();
+        run.HoverCases();
+        run.ForceCarryCases();
+        run.HoverBoundsCases();
         return new Texts(run.Calls.ToString(), run.Result.ToString());
     }
 
@@ -59,7 +66,7 @@ static class CharacterOracle
             Calls.Append(FormatLine).Append('\n');
             Result.Append(FormatLine).Append('\n');
             Result.Append("method JoltCharacter\n");
-            Result.Append("source JoltCharacter.cs 115-145 183-211 221-234 236-265 364-407 499-518\n");
+            Result.Append("source JoltCharacter.cs 115-145 183-211 221-234 236-265 364-407 499-518 522-581\n");
             Result.Append("access internal\n");
             Result.Append("native not_started\n");
             Result.Append("marker_query not_recorded\n");
@@ -382,6 +389,345 @@ static class CharacterOracle
                 throw new InvalidOperationException("buoyancy backend call does not match the stored value");
         }
 
+        // Q174: the wearer's attachment force at the command seam. Each case calls
+        // the actor's own method and records the exact acceleration the backend
+        // received, so the port's ConstantForce::set, add_force and
+        // rotate_by_quaternion are compared to the pin bit for bit. The golden
+        // answer is the pin's own PushConstantForce output, not a second
+        // transcription of it. The orientation is arranged through the private
+        // field PushConstantForce reads (JoltCharacter.cs 495), so a force call is
+        // the only backend call a case makes; the public Orientation setter's
+        // re-push of a stored local force (335-336) is a separate behaviour this
+        // fixture does not claim. The mass is recorded per line because the size
+        // cases above leave the avatar at its last finite size, not the default.
+        internal void ForceCases()
+        {
+            MethodInfo setForce = Require(_type, "SetConstantForce", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo addForce = Require(_type, "AddForce", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo addAngular = Require(_type, "AddAngularForce", BindingFlags.Instance | BindingFlags.Public);
+
+            // A world-axis force: not turned, then over the mass (Vector3 / float,
+            // which OpenMetaverse does as a reciprocal multiply).
+            ForceCase(setForce, 2f, 0f, 0f, false);
+            // The same force in the avatar's own axes at the identity orientation,
+            // turned by the identity, so the same acceleration reaches the backend.
+            ForceCase(setForce, 2f, 0f, 0f, true);
+            // A quarter turn about Z, then a local force: PushConstantForce turns it
+            // by the new orientation, so the X push becomes a Y push.
+            TurnTo(0f, 0f, 0.70710678118654752f, 0.70710678118654752f);
+            ForceCase(setForce, 2f, 0f, 0f, true);
+            // The same force in world axes over that same turned orientation. Only a
+            // local force is turned (495), so this one stays the identity world case's
+            // X push and not the turned local case's above: a port that turned every
+            // force would answer its Y lane where this row's X lane is.
+            ForceCase(setForce, 2f, 0f, 0f, false);
+            // A cancelled force: zero ends it, but PushConstantForce still calls the
+            // backend, with a zero acceleration (JoltCharacter.cs 491-497).
+            ForceCase(setForce, 0f, 0f, 0f, false);
+            // A non-finite force is refused where it enters: the guard returns
+            // before anything is stored or forwarded (485), so the backend is not
+            // called and the stored force is the cancelled zero left above.
+            ForceCase(setForce, float.NaN, 0f, 0f, false);
+            // An angular impulse on an avatar is a no-op: AddAngularForce is inert
+            // (472) and reaches no backend method, so nothing is forwarded.
+            AngularCase(addAngular, 1f, 2f, 3f);
+            // A linear push does reach the backend, as an impulse over the mass
+            // (466-471), which is what makes the angular no-op a decision about the
+            // angular path alone.
+            PushCase(addForce, 2f, 0f, 0f);
+        }
+
+        void ForceCase(MethodInfo setForce, float x, float y, float z, bool local)
+        {
+            int before = _backend.ConstantForces.Count;
+            Invoke(setForce, _character, new object[] { Om(x, y, z), local });
+            bool forwarded = _backend.ConstantForces.Count == before + 1;
+            Vector3 acceleration = forwarded ? _backend.ConstantForces[^1] : Vector3.Zero;
+            Vector3 stored = Om(Field(_character, "_constantForce"));
+            bool storedLocal = (bool)Field(_character, "_constantForceLocal");
+            float mass = (float)Field(_character, "_mass");
+            object orientation = Field(_character, "_orientation");
+            Calls.Append("force ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Calls.Append(' ').Append(Bit(local)).Append('\n');
+            Result.Append("force ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Result.Append(' ').Append(Bit(local));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "X")));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "Y")));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "Z")));
+            Result.Append(' ').Append(Hex(QuatComponent(orientation, "W")));
+            Result.Append(' ').Append(Hex(mass));
+            Result.Append(' ').Append(Bit(forwarded));
+            Result.Append(' ').Append(Hex(acceleration.X)).Append(' ').Append(Hex(acceleration.Y)).Append(' ').Append(Hex(acceleration.Z));
+            Result.Append(' ').Append(Hex(stored.X)).Append(' ').Append(Hex(stored.Y)).Append(' ').Append(Hex(stored.Z));
+            Result.Append(' ').Append(Bit(storedLocal)).Append('\n');
+        }
+
+        void AngularCase(MethodInfo addAngular, float x, float y, float z)
+        {
+            int before = _backend.Impulses.Count + _backend.ConstantForces.Count;
+            Invoke(addAngular, _character, new object[] { Om(x, y, z), false });
+            bool forwarded = _backend.Impulses.Count + _backend.ConstantForces.Count != before;
+            Calls.Append("angular ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z)).Append('\n');
+            Result.Append("angular ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Result.Append(' ').Append(Bit(forwarded)).Append('\n');
+            if (forwarded)
+                throw new InvalidOperationException("AddAngularForce is inert and must reach no backend method");
+        }
+
+        void PushCase(MethodInfo addForce, float x, float y, float z)
+        {
+            int before = _backend.Impulses.Count;
+            Invoke(addForce, _character, new object[] { Om(x, y, z), false });
+            bool forwarded = _backend.Impulses.Count == before + 1;
+            Vector3 impulse = forwarded ? _backend.Impulses[^1] : Vector3.Zero;
+            float mass = (float)Field(_character, "_mass");
+            Calls.Append("push ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z)).Append('\n');
+            Result.Append("push ").Append(Hex(x)).Append(' ').Append(Hex(y)).Append(' ').Append(Hex(z));
+            Result.Append(' ').Append(Hex(mass));
+            Result.Append(' ').Append(Bit(forwarded));
+            Result.Append(' ').Append(Hex(impulse.X)).Append(' ').Append(Hex(impulse.Y)).Append(' ').Append(Hex(impulse.Z)).Append('\n');
+        }
+
+        void TurnTo(float x, float y, float z, float w)
+        {
+            FieldInfo orientation = _type.GetField("_orientation", BindingFlags.Instance | BindingFlags.NonPublic);
+            orientation.SetValue(_character, Activator.CreateInstance(orientation.FieldType, x, y, z, w));
+        }
+
+        static float QuatComponent(object value, string name)
+        {
+            Type type = value.GetType();
+            FieldInfo field = type.GetField(name);
+            if (field != null)
+                return (float)field.GetValue(value);
+            return (float)type.GetProperty(name).GetValue(value);
+        }
+
+        // Q174: the wearer's attachment hover at the command seam. Each case drives the
+        // actor's own PIDHover* setters and then invokes the delegate PushHover forwarded
+        // to the backend, so the port's clamp_hover_height and hover_height_at are
+        // compared to the pin bit for bit. The golden answer is the pin's own delegate
+        // output, not a transcription of it.
+        //
+        // The scene is uninitialised, so it has no cooked terrain field and TerrainHeightAt
+        // answers 0 at every point, which would leave all four kinds reading the same base.
+        // A uniform field and its row width are set so the delegate reads a known ground,
+        // and the water level is set through the scene's own SetWaterLevel, whose backend is
+        // null and so reaches nothing (JoltScene.cs 3691-3694). Two water levels bracket that
+        // ground, so GroundAndWater's max is told apart from answering Ground or Water alike,
+        // and a height below the ground tells the stand-half floor apart from dropping it.
+        // PushHover's on-condition and the actor's non-finite refusals (JoltCharacter.cs
+        // 526, 556-562) belong to the layer Ferroan has not ported; the cases here hold the
+        // condition on so a delegate is forwarded, and drive no refusal.
+        internal void HoverCases()
+        {
+            SetHoverGround();
+            Result.Append("max_hover ").Append(Hex(MaxHoverHeight())).Append('\n');
+
+            // The clamp's cut (JoltCharacter.cs 527): each finite height is stored clamped
+            // to +/- MaxHoverHeight, a value inside it unchanged. Driven before the kinds,
+            // while hover is still off, so no delegate is built for them.
+            HoverClamp(3f);
+            HoverClamp(0f);
+            HoverClamp(MaxHoverHeight());
+            HoverClamp(-MaxHoverHeight());
+            HoverClamp(4096.5f);
+            HoverClamp(5000f);
+            HoverClamp(-5000f);
+
+            // The four kinds at a height well above the ground plus the stand half, under a
+            // water level below the ground and one above it.
+            foreach (float water in new[] { HoverWaterLow, HoverWaterHigh })
+            {
+                HoverKind(HoverType.Ground, HoverAbove, water);
+                HoverKind(HoverType.GroundAndWater, HoverAbove, water);
+                HoverKind(HoverType.Water, HoverAbove, water);
+                HoverKind(HoverType.Absolute, HoverAbove, water);
+            }
+            // One height below the ground, which the floor (ground + stand half) lifts back
+            // whichever kind reads.
+            HoverKind(HoverType.Ground, HoverBelow, HoverWaterLow);
+        }
+
+        // The uniform terrain field's height, its row width and the delegate's sample point.
+        // TerrainHeightAt clamps x and y to [0, m - 1.001] and reads a (m)x(m) neighbourhood,
+        // so a row width of 4 needs 16 cells and any sample point inside the clamp answers
+        // the uniform value.
+        const float HoverGround = 7f;
+        const int HoverRow = 4;
+        const float HoverWaterLow = 2f;
+        const float HoverWaterHigh = 12f;
+        const float HoverAbove = 100f;
+        const float HoverBelow = -1f;
+        const float HoverTau = 0.5f;
+        const float HoverSampleX = 2f;
+        const float HoverSampleY = 2f;
+
+        void SetHoverGround()
+        {
+            typeof(JoltScene).GetField("_terrainField", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(_scene, Enumerable.Repeat(HoverGround, HoverRow * HoverRow).ToArray());
+            typeof(JoltScene).GetField("_terrainFieldM", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(_scene, HoverRow);
+        }
+
+        void HoverClamp(float height)
+        {
+            Set("PIDHoverHeight", height);
+            float stored = (float)Field(_character, "_hoverHeight");
+            Calls.Append("hover_set ").Append(Hex(height)).Append('\n');
+            Result.Append("hover_set ").Append(Hex(height)).Append(' ').Append(Hex(stored)).Append('\n');
+        }
+
+        void HoverKind(HoverType kind, float height, float water)
+        {
+            _scene.SetWaterLevel(water);
+            // Height, type, tau, then active, as the pin's own hover scenario sets them
+            // (AvatarForceScenarios.cs 88-91), so the last setter's PushHover forwards the
+            // delegate built from all four.
+            Set("PIDHoverHeight", height);
+            Set("PIDHoverType", kind);
+            Set("PIDHoverTau", HoverTau);
+            Set("PIDHoverActive", true);
+            if (_backend.Hovers.Count == 0 || _backend.Hovers[^1].HeightAt == null)
+                throw new InvalidOperationException("an active hover with a height and a tau forwards no delegate");
+            Func<float, float, float> heightAt = _backend.Hovers[^1].HeightAt!;
+            float ground = TerrainAt(HoverSampleX, HoverSampleY);
+            float level = (float)typeof(JoltScene)
+                .GetProperty("WaterLevel", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(_scene);
+            float stand = (float)_type.GetProperty("StandHalf", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(_character);
+            float storedHeight = (float)Field(_character, "_hoverHeight");
+            float held = heightAt(HoverSampleX, HoverSampleY);
+            string name = kind.ToString();
+            Calls.Append("hover_at ").Append(name).Append(' ').Append(Hex(height)).Append('\n');
+            Result.Append("hover_at ").Append(name).Append(' ').Append(Hex(height));
+            Result.Append(' ').Append(Hex(ground)).Append(' ').Append(Hex(level)).Append(' ').Append(Hex(stand));
+            Result.Append(' ').Append(Hex(storedHeight)).Append(' ').Append(Hex(held)).Append('\n');
+        }
+
+        float TerrainAt(float x, float y)
+        {
+            MethodInfo method = Require(typeof(JoltScene), "TerrainHeightAt", BindingFlags.Instance | BindingFlags.NonPublic);
+            return (float)Invoke(method, _scene, new object[] { x, y });
+        }
+
+        float MaxHoverHeight()
+        {
+            // JoltPrim is not named elsewhere in this oracle, so it is resolved the
+            // way the character type is, by assembly-qualified name (JoltPrim.Targets.cs
+            // 50, 62: an internal partial class with an internal const MaxHoverHeight).
+            Type prim = typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.JoltPrim", true);
+            FieldInfo field = prim.GetField("MaxHoverHeight", BindingFlags.Static | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("MaxHoverHeight was not found");
+            return (float)field.GetRawConstantValue();
+        }
+
+        // Q174 (P3.26): the constant-force carry laws the record channels never
+        // reach with a fade. avatar-force-across falls and avatar-force-weight
+        // hangs, so on_walkable and on_ground are false on every recorded step and
+        // force_tau stays 0; no channel flies or stands under a force, and none asks
+        // a force near the speed cap. AdvanceForceCarry (4463-4469) and CapLength
+        // (4474-4478) are pinned here against the pin's own methods, and ForceSpeedCap's
+        // (4472) fallback against the const it falls back to, JoltMaxLinearSpeed
+        // (IPhysicsBackend.cs 1113). Both methods are private static and pure -
+        // System.Numerics arithmetic and the float MathF.Exp - and the third is a
+        // literal, so reflecting them initialises no native engine: the backend
+        // assembly is already loaded for this oracle (RecordingBackend implements its
+        // IPhysicsBackend) and none of the three touches Jolt. ForceSpeedCap itself is
+        // a private instance property over the backend's settings and FinishForceCarry
+        // (4482-4504) takes the record, so neither can be reflected without a native
+        // backend: the configured cap's branch and the settled-zero cut stay
+        // unwitnessed here. These are recorded as result-only lines, which the
+        // actor-seam replay ignores and native/avatar.rs's own test reads.
+        internal void ForceCarryCases()
+        {
+            // These two `source` lines go here, beside the rows they name, rather
+            // than in the header block in the constructor: the header's rows are
+            // cited by number from the tool README and from the task row, and an
+            // insertion there would move every one of them.
+            Result.Append("source JoltPhysicsBackend.cs 4463-4469 4474-4478\n");
+            Result.Append("source IPhysicsBackend.cs 1113\n");
+
+            MethodInfo advance = Require(
+                typeof(JoltPhysicsBackend), "AdvanceForceCarry",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo cap = Require(
+                typeof(JoltPhysicsBackend), "CapLength",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            float maxLinear = (float)typeof(PhysicsBackendSettings)
+                .GetField("JoltMaxLinearSpeed", BindingFlags.Static | BindingFlags.Public)!
+                .GetRawConstantValue();
+
+            Result.Append("max_linear ").Append(Hex(maxLinear)).Append('\n');
+
+            // v is the carry so far, a the acceleration, tau the fade and h the step.
+            // A non-zero tau is the fading arm: the carry settles toward a * tau by
+            // MathF.Exp(-h / tau). The 1 s and 0.25 s cases are the two fades the port
+            // carries, flying and on walkable ground, so a port with either constant
+            // wrong is told apart from one that fades at all; the last case, tau 0, is
+            // the no-fade branch (v + a h) for contrast, and a port without that
+            // branch answers no carry at all, `-h / 0` being infinite and its
+            // exponential zero.
+            ForceCarry(advance, new Vector3(0f, 0f, 0f), new Vector3(2f, -3.5f, 0.25f), 0.5f, 0.5f);
+            ForceCarry(advance, new Vector3(1.5f, -2f, 0.5f), new Vector3(0.25f, 0.25f, 9.80665f), 1f, 0.25f);
+            ForceCarry(advance, new Vector3(-4f, 4f, 0f), new Vector3(1f, 0f, 0f), 0.25f, 0.125f);
+            ForceCarry(advance, new Vector3(2f, 2f, 2f), new Vector3(1f, 1f, 1f), 0f, 0.25f);
+
+            // CapLength's cut: one vector over the cap and scaled to it, one under
+            // and left alone, and one at the cap. The last witnesses that a vector
+            // at the cap comes back alone rather than cut; it cannot witness the
+            // comparison being `>` and not `>=`, since at the cap the share is
+            // exactly 1 and multiplying by 1 leaves every bit alone.
+            CapLen(cap, new Vector3(3f, 4f, 0f), 1f);
+            CapLen(cap, new Vector3(1f, 1f, 0f), 10f);
+            CapLen(cap, new Vector3(0f, 0f, 500f), maxLinear);
+        }
+
+        // Q174's third gap, which this round's own review found: the hover spring's
+        // two bounds are constants and no recording reaches either. MinHoverTau
+        // (4383) is the floor HoverVelocity's spring acts the stored tau against,
+        // through MathF.Max (4407), and MaxHoverSpeed (4386) is the vertical speed
+        // it caps at, dropping the spring's carry when it does (4420-4424). Both
+        // are `internal const`, so reflection reads them with no native engine, as
+        // it reads JoltMaxLinearSpeed above. The recorded hover steps never fire
+        // either arm - they act on tau 0.5, more than eleven times a floor of two
+        // physics frames, and their 418 state rows peak at 5.54 m/s against a cap
+        // of 50 - and the spring itself is an instance method over the record and
+        // the controller, so no reflection invokes it the way AdvanceForceCarry
+        // and CapLength are invoked above.
+        // What these two rows witness is therefore the constants and not the arms:
+        // a port with either value wrong is told apart, and a port that dropped the
+        // floor or the cap altogether is not. Result-only lines, like the carry's.
+        internal void HoverBoundsCases()
+        {
+            // Both are internal rather than public, so NonPublic is what finds them.
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            Result.Append("source JoltPhysicsBackend.cs 4383 4386\n");
+            Result.Append("hover_tau_floor ")
+                .Append(Hex(FloatConst(typeof(JoltPhysicsBackend), "MinHoverTau", flags)))
+                .Append('\n');
+            Result.Append("hover_speed_cap ")
+                .Append(Hex(FloatConst(typeof(JoltPhysicsBackend), "MaxHoverSpeed", flags)))
+                .Append('\n');
+        }
+
+        void ForceCarry(MethodInfo advance, Vector3 v, Vector3 a, float tau, float h)
+        {
+            Vector3 outv = (Vector3)Invoke(advance, null, new object[] { v, a, tau, h });
+            Result.Append("force_carry ").Append(Vec(v)).Append(' ')
+                .Append(Vec(a)).Append(' ').Append(Hex(tau)).Append(' ')
+                .Append(Hex(h)).Append(' ').Append(Vec(outv)).Append('\n');
+        }
+
+        void CapLen(MethodInfo cap, Vector3 v, float capValue)
+        {
+            Vector3 outv = (Vector3)Invoke(cap, null, new object[] { v, capValue });
+            Result.Append("cap_len ").Append(Vec(v)).Append(' ')
+                .Append(Hex(capValue)).Append(' ').Append(Vec(outv)).Append('\n');
+        }
+
         void Subscribe(string method, int ms)
         {
             int before = _backend.Contacts.Count;
@@ -449,6 +795,19 @@ static class CharacterOracle
         static MethodInfo Require(Type type, string name, BindingFlags flags)
         {
             return type.GetMethod(name, flags) ?? throw new InvalidOperationException(name + " was not found");
+        }
+
+        // A float constant, read off its field rather than compiled into the oracle,
+        // so the row below records the pin's value and not a copy of it. A field
+        // that is missing, not a literal, or not a float is an error rather than a
+        // row that records nothing.
+        static float FloatConst(Type type, string name, BindingFlags flags)
+        {
+            FieldInfo field = type.GetField(name, flags)
+                ?? throw new InvalidOperationException(name + " was not found");
+            if (!field.IsLiteral || field.FieldType != typeof(float))
+                throw new InvalidOperationException(name + " is not a float constant");
+            return (float)field.GetRawConstantValue();
         }
 
         static object Invoke(MethodInfo method, object host, object[] args)
