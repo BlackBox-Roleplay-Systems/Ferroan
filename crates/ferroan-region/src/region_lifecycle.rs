@@ -137,8 +137,8 @@ pub enum Lifecycle {
 /// Three reasons and not one message: the caller writes the method's own members
 /// into the reply and the diagnostics carry the bound and the value that crossed
 /// it, so what is left for the caller is which of the three it is answering. The
-/// first two texts are not the pin's — the pin serves both requests — and all
-/// three are recorded in [docs/found/Q692.md](../../../docs/found/Q692.md).
+/// first two texts are not the pin's — the pin serves both requests — and the
+/// third answers a state the pin's own code never reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The delay is longer than [`MAX_DELAY`].
@@ -178,8 +178,7 @@ struct Pending {
     /// are the same reading and nothing changes, but under `tokio::time::pause`
     /// — which this module's own tests run under — `std`'s keeps going while the
     /// runtime's is moved by hand, and a deadline held on `std`'s is one no
-    /// `advance` can reach. [docs/found/Q692.md](../../../docs/found/Q692.md)
-    /// carries the measurement that settled it.
+    /// `advance` can reach.
     deadline: Instant,
 }
 
@@ -318,7 +317,7 @@ pub fn schedule(kind: Lifecycle, delay: Duration) -> Result<(), Refusal> {
 /// false either way (334–335) — but only where a module stands, because 331's
 /// guard lets a cancel on a scene with no `IRestartModule` fall through to the
 /// scheduling below it. Ferroan's door is always attached, so it answers either
-/// way; [docs/found/Q692.md](../../../docs/found/Q692.md) records the difference.
+/// way.
 pub fn cancel(what: Lifecycle) -> bool {
     let sender = scheduled();
     // The same step as [`schedule`]'s, and for the same reason: a cancel read
@@ -774,10 +773,7 @@ mod tests {
     /// What it witnesses is therefore statistical. With the critical section in
     /// place no round can admit two and the count is one by construction;
     /// without it a round admits two whenever the window is crossed, so a green
-    /// here is the guard holding and not the race being absent. The rate
-    /// measured on the unfixed code is in
-    /// [docs/found/Q692.md](../../../docs/found/Q692.md), and it is that
-    /// measurement rather than the green that makes this a witness.
+    /// here is the guard holding and not the race being absent.
     ///
     /// The delay is the ceiling and not zero, so the worker parks for an hour
     /// and fires nothing inside the round; the slot is emptied by hand between
@@ -966,8 +962,7 @@ mod tests {
     /// back where [`run`]'s wait is stayed green in every process this round ran,
     /// and the deadline arm won none of its ninety-five resolutions. The choice
     /// is argued from `Timeout::poll`'s source, which polls the inner future
-    /// first; [docs/found/Q692.md](../../../docs/found/Q692.md) carries the
-    /// measurement and the counts.
+    /// first.
     ///
     /// The clock is paused so the deadline is gone rather than waited for, and it
     /// has to be a reading of that same paused clock — `Pending::deadline` was a

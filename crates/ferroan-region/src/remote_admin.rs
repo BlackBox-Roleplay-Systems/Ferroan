@@ -1580,8 +1580,8 @@ impl RemoteAdmin {
     /// every assertion in it. Nothing seats an NPC on a test frame — the frame's
     /// NPC path is the inbound create P5.41 drives behind the NPC module's own
     /// gate — so `matches!(row.kind, PresenceType::User)` has no test that can
-    /// fail. [docs/found/Q692.md](../../../docs/found/Q692.md) records the gap
-    /// rather than a coverage this module does not have.
+    /// fail, and the gap is recorded here and not in a document: it is the
+    /// module's own shape and not a divergence from the pin.
     ///
     /// A listener with no region attached, and a frame that refuses the
     /// question, both count nobody. The pin's own answer for no presences is
