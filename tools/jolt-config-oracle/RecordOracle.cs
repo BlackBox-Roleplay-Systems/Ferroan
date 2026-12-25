@@ -409,6 +409,13 @@ static partial class RecordOracle
         manifest.Append("avatar-stand-60").Append('\n');
         manifest.Append("avatar-stairs").Append('\n');
         manifest.Append("avatar-loose-gate").Append('\n');
+        // Q174 (P3.26): the attachment force across and against the wearer's
+        // weight, and the hover flat and on the 15 degree slope, in the order
+        // Generate writes them.
+        manifest.Append("avatar-force-across").Append('\n');
+        manifest.Append("avatar-force-weight").Append('\n');
+        manifest.Append("avatar-hover").Append('\n');
+        manifest.Append("avatar-hover-15").Append('\n');
         // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
         // deck, standing and dropped.
         manifest.Append("shuttle-keyframed-0").Append('\n');
@@ -482,6 +489,9 @@ static partial class RecordOracle
         // one" names, and the only pair in this channel checked against itself.
         manifest.Append("sailboat").Append('\n');
         manifest.Append("sailboat-calm").Append('\n');
+        // Q199c (P3.79c): the wide-top landing sample — an avatar seated at the
+        // recorded wide-top offset, its rest position sampled before and after.
+        manifest.Append("avatar-sit-wide-top").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -698,6 +708,20 @@ static partial class RecordOracle
         string avatarLooseGate = AvatarLooseGateText();
         RejectMachinePaths(avatarLooseGate, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-loose-gate.txt"), avatarLooseGate);
+        // Q174 (P3.26): the attachment force across and against the wearer's
+        // weight, and the hover flat and on the slope, in the manifest's order.
+        string avatarForceAcross = AvatarForceAcrossText();
+        RejectMachinePaths(avatarForceAcross, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-force-across.txt"), avatarForceAcross);
+        string avatarForceWeight = AvatarForceWeightText();
+        RejectMachinePaths(avatarForceWeight, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-force-weight.txt"), avatarForceWeight);
+        string avatarHover = AvatarHoverText();
+        RejectMachinePaths(avatarHover, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-hover.txt"), avatarHover);
+        string avatarHoverSlope = AvatarHoverSlopeText();
+        RejectMachinePaths(avatarHoverSlope, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-hover-15.txt"), avatarHoverSlope);
         // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
         // deck, standing and dropped.
         string shuttleStand = AvatarShuttleStandText();
@@ -840,6 +864,14 @@ static partial class RecordOracle
         File.WriteAllText(Path.Combine(directory, "sailboat.txt"), sailboat.Wind.Text);
         RejectMachinePaths(sailboat.Calm.Text, reference);
         File.WriteAllText(Path.Combine(directory, "sailboat-calm.txt"), sailboat.Calm.Text);
+        // Q199c (P3.79c): the wide-top landing sample. The pin's harness has no
+        // seated-avatar scenario that keeps the avatar in physics — `avatar-sit`
+        // removes it — so the recorder assembles one from the pin's own Scenario
+        // and Run API over the sit-ray recording's wide-top seat, and samples the
+        // avatar's rest position before and after the landing.
+        string avatarSitWideTop = AvatarSitWideTopText();
+        RejectMachinePaths(avatarSitWideTop, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-sit-wide-top.txt"), avatarSitWideTop);
     }
 
 

@@ -77,7 +77,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// The connector list the shipped `[ServiceList]` carries, as this build names
-/// them: the thirteen connectors it serves that this build also serves, and
+/// them: the fifteen connectors it serves that this build also serves, and
 /// the listener each one's entry puts them on.
 ///
 /// `GridServer.ini.example` 108-152 at Pin10 names every connector it serves
@@ -85,9 +85,9 @@ use tokio::net::{TcpListener, TcpStream};
 /// `[Network] port` to the private one (158). The served lines are asset 109,
 /// inventory 110, grid 113, grid info 114, authentication 115, avatar 118,
 /// login 119, presence 120, user account 121, grid user 122, agent preferences
-/// 123, friends 124 and mute list 147 — thirteen, and the two the list also
-/// names for the map services (map add and map get) are not services this
-/// build serves, so they are no row here. The experience (128), offline IM
+/// 123, friends 124, map add 125, map get 126 and mute list 147 — fifteen.
+/// The list names no map remove line, so that connector is a row here with no
+/// listener. The experience (128), offline IM
 /// (130), Groups (132), baked-texture (134), appearance (139), profiles (142)
 /// and estate (145) lines are commented out there, so an ini derived from the
 /// example serves those from no route at all even though their sections are
@@ -109,6 +109,8 @@ const SHIPPED: &[(&str, Option<u16>)] = &[
     ("GridUserService", Some(8003)),
     ("InventoryService", Some(8003)),
     ("LoginService", Some(8002)),
+    ("MapAddService", Some(8003)),
+    ("MapGetService", Some(8002)),
     ("MuteListService", Some(8003)),
     ("PresenceService", Some(8003)),
     ("UserAccountService", Some(8003)),
@@ -119,6 +121,7 @@ const SHIPPED: &[(&str, Option<u16>)] = &[
     ("GroupsService", None),
     ("HgGroupsService", None),
     ("HeloService", None),
+    ("MapRemoveService", None),
     ("OfflineIMService", None),
     ("AppearanceService", None),
     ("UserAliasService", None),
@@ -174,7 +177,7 @@ fn the_shipped_list_opens_the_two_listeners_it_names() {
     let plan = plan::plan(&config).expect("the shipped ini starts");
     assert_eq!(plan.network_port, 8003);
     // Two listeners, `[Network] port` first: the private one the factory builds
-    // and the public one `GetHttpServer` opens for grid info and login.
+    // and the public one `GetHttpServer` opens for grid info, login and map get.
     assert_eq!(plan.ports, vec![8003, 8002]);
     for (name, expected) in SHIPPED {
         assert_eq!(
@@ -219,9 +222,13 @@ fn the_shipped_list_opens_the_two_listeners_it_names() {
     let private = plan.on(8003);
     assert!(private.contains(&"AssetService"), "{private:?}");
     assert!(private.contains(&"MuteListService"), "{private:?}");
+    assert!(private.contains(&"MapAddService"), "{private:?}");
     assert!(!private.contains(&"LoginService"), "{private:?}");
     let public = plan.on(8002);
-    assert_eq!(public, vec!["GridInfoService", "LoginService"]);
+    assert_eq!(
+        public,
+        vec!["GridInfoService", "LoginService", "MapGetService"]
+    );
     // The split the warning at the bind reads. Neither listener carries a public
     // surface and a private one together, and the shipped file leaves
     // `ConsolePort` commented (209), so a console `[Network] ConsoleUser` sets
@@ -494,6 +501,29 @@ fn get(addr: SocketAddr, path: &str) -> (u16, String, Vec<u8>) {
     request(addr, "GET", path, b"")
 }
 
+/// One OPTIONS over a blocking connection, as the status and the whole head
+/// lowercased: the CORS branch the map dispatch answers OPTIONS with adds a
+/// header the tuple helpers drop, and the head is the only place to read it.
+fn options(addr: SocketAddr, path: &str) -> (u16, String) {
+    let mut stream = BlockingStream::connect(addr).expect("connect");
+    let wire = format!("OPTIONS {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    stream.write_all(wire.as_bytes()).expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read");
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a response head");
+    let head = String::from_utf8_lossy(&raw[..split]).to_lowercase();
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("a status line");
+    (status, head)
+}
+
 /// `SendHTML404`'s answer read off the wire, asserted as one: the status, the
 /// content type with no charset, and the captured page's bytes.
 fn assert_unknown_on_the_wire(reply: &(u16, String, Vec<u8>), what: &str) {
@@ -645,6 +675,164 @@ fn the_process_opens_each_listener_the_list_names_and_logs_it() {
                 "the {name} listener's line does not name {route}: {log}"
             );
         }
+    }
+}
+
+/// The claim the map image connector entries make, made against the running
+/// process: each connector is served on the listener its own entry names, the
+/// map listeners' answer for an unmatched path is the dispatch's own tail and
+/// not the unknown-path page, and the process's own lines name the connector
+/// on its listener.
+///
+/// The seam is the claim: axum keeps one fallback per router, so the map
+/// dispatch joins the listener as its fallback and not as a merged router —
+/// merged, the mount's page would replace it, and two such merges would panic
+/// the startup (`status::mount_root_and_status_with_fallback`). An OPTIONS to
+/// a path no route covers is the request that separates the two answers: on a
+/// map listener the pin's CORS branch answers it 200 with its allow-origin
+/// header (`BaseHttpServer.cs` 622-639), on the listener no map entry names the
+/// page answers it 404.
+///
+/// The tile request is the GET handler's recorded missing-file answer — the
+/// water tile, a 200 `image/jpeg` — and the same path on the map add listener,
+/// whose entry names the add connector only, is the unknown-path page: the
+/// port reads each connector's entry port and serves what the entry names.
+#[test]
+fn the_process_serves_the_map_connectors_on_the_listeners_their_entries_name() {
+    let dir = TempDir::new("map-listeners");
+    let network = free_port();
+    let map_add = free_port();
+    let map_get = free_port();
+    assert_ne!(network, map_add, "two listeners need two ports");
+    assert_ne!(network, map_get, "two listeners need two ports");
+    assert_ne!(map_add, map_get, "two listeners need two ports");
+    fs::write(
+        dir.path("OpenSim.Server.GridServer.ini"),
+        format!(
+            "[Network]\nport = {network}\nbind_ip_address = \"127.0.0.1\"\n\n\
+             [MapImageService]\n\
+             LocalServiceModule = OpenSim.Services.MapImageService.dll:MapImageService\n\
+             HasProxy = false\n\n\
+             [ServiceList]\n\
+             MapAddConnector = {map_add}/OpenSim.Server.Handlers.dll:MapAddServiceConnector\n\
+             MapGetConnector = {map_get}/OpenSim.Server.Handlers.dll:MapGetServiceConnector\n"
+        ),
+    )
+    .expect("the ini");
+    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
+        .current_dir(&dir.0)
+        .env_remove("LOGDIR")
+        .stdout(Stdio::from(
+            fs::File::create(dir.path("stdout")).expect("the log file"),
+        ))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the process");
+    let mut running = Running(child);
+
+    for (port, name) in [
+        (network, "network"),
+        (map_add, "map add"),
+        (map_get, "map get"),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if BlockingStream::connect(socket(port)).is_ok() {
+                break;
+            }
+            match running.0.try_wait() {
+                Ok(Some(status)) => {
+                    let log = fs::read_to_string(dir.path("stdout")).unwrap_or_default();
+                    panic!(
+                        "the process exited before opening the {name} listener ({status}): {log}"
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => panic!("the process could not be waited on: {error}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the process never opened the {name} listener on {port}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // The tile path answers on the listener the get entry names: the tile file
+    // is not on disk, so the recorded missing-file answer — the water tile, a
+    // 200 `image/jpeg` — is what the wire shows.
+    let tile = get(
+        socket(map_get),
+        "/map/abcdef01-2345-6789-abcd-ef0123456789/ferroan.jpg",
+    );
+    assert_eq!(tile.0, 200, "the map get listener serves the tile path");
+    assert_eq!(tile.1, "image/jpeg", "the water tile's content type");
+
+    // The same path on the map add listener is the pin's answer for a path
+    // that listener has no handler for.
+    assert_unknown_on_the_wire(
+        &get(
+            socket(map_add),
+            "/map/abcdef01-2345-6789-abcd-ef0123456789/ferroan.jpg",
+        ),
+        "the tile path on the map add listener",
+    );
+
+    // The seam: an OPTIONS to a path no route covers is answered by the map
+    // dispatch's own tail on a map listener, and by the page on the listener
+    // no map entry names.
+    let cors = options(socket(map_get), "/no-such-route");
+    assert_eq!(
+        cors.0, 200,
+        "the map dispatch answers OPTIONS on its own tail"
+    );
+    assert!(
+        cors.1.contains("access-control-allow-origin: *"),
+        "the CORS branch's allow-origin header: {}",
+        cors.1
+    );
+    assert_eq!(
+        options(socket(network), "/no-such-route").0,
+        404,
+        "the unknown-path page answers OPTIONS on the listener no map entry names"
+    );
+
+    // One line per listener naming the address, the port and the routes, and
+    // one line per map open.
+    let log = fs::read_to_string(dir.path("stdout")).expect("the log");
+    let listeners: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("listener on"))
+        .collect();
+    assert_eq!(listeners.len(), 3, "one line per listener: {log}");
+    let expected: [(u16, &str, &[&str]); 3] = [
+        (network, "network", &[]),
+        (map_add, "map add", &["MapAddService"]),
+        (map_get, "map get", &["MapGetService"]),
+    ];
+    for (port, name, routes) in expected {
+        let line = listeners
+            .iter()
+            .find(|line| line.contains(&format!("127.0.0.1:{port},")))
+            .unwrap_or_else(|| panic!("no listener line names 127.0.0.1:{port}: {log}"));
+        if routes.is_empty() {
+            assert!(
+                !line.contains("Map"),
+                "the {name} listener names no map connector: {line}"
+            );
+        }
+        for route in routes {
+            assert!(
+                line.contains(route),
+                "the {name} listener's line does not name {route}: {log}"
+            );
+        }
+    }
+    for (port, name) in [(map_add, "add"), (map_get, "get")] {
+        assert!(
+            log.contains(&format!("map image service on 127.0.0.1:{port}")),
+            "no map open line names the {name} port: {log}"
+        );
     }
 }
 

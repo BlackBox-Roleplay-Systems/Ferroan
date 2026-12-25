@@ -698,6 +698,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
     // in for it, so each fires at the first tick past its deadline.
     scene.appearance_due(Instant::now());
+    // `OnEndParcelFrozen` (Q658a): the parcel freeze's end, drained here
+    // because C#'s `System.Threading.Timer` (`LandManagementModule.cs` 2573)
+    // is a separate loop the frame cannot ride, and because a deadline that
+    // rides the presence leaves with it when the avatar logs out. The same
+    // stand-in as the two above: each fires at the first tick past its
+    // deadline, and the sitting and crossing drops run on the same pass.
+    scene.freeze_due(Instant::now());
     // `BotManager`'s nav poll (Q634): the same 500 ms stand-in for the pin's
     // timer (BotManager.cs 161-162, 190-193), reading the poses `step_avatars`
     // integrated above and advancing waypoints, waits and follows.

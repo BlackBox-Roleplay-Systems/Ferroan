@@ -521,6 +521,27 @@ pub fn mount_root_and_status(
         .fallback(not_found)
 }
 
+/// The mount for the listener serving a map image connector (Q30): the same
+/// root and status routers as [`mount_root_and_status`], but the answer for a
+/// path no route claimed is the router the caller passes — the pin's dispatch
+/// and its `HandleRequest` tail — rather than the unknown-path page. axum
+/// keeps one fallback per router and `.fallback(not_found)` replaces any
+/// fallback already on the router, so the map dispatch joins as the fallback
+/// itself; merged among the routers it would both lose to this page and, on a
+/// second such merge, panic the startup (Q821).
+pub fn mount_root_and_status_with_fallback(
+    router: Router,
+    config: &Config,
+    root: RootDispatch,
+    routes: StatusRoutes,
+    fallback: Router,
+) -> Router {
+    router
+        .merge(root.into_router())
+        .merge(status_router(config, routes))
+        .fallback_service(fallback)
+}
+
 /// `BaseHttpServer.SendHTML404` (1961-1973): the status, the content type and
 /// the page a request for a path this server has no handler for gets
 /// (1744-1747). The content type carries no charset, as the pin's does not.

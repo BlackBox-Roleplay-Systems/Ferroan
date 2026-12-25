@@ -57,18 +57,23 @@
 //! the failure document (`GroupsServiceRobustConnector.cs` 245-250). The
 //! handler turns either kind of error into that document.
 //!
-//! The two parts of `GroupsService.cs` 106-167 that are not service behavior
-//! over the wire — the `groups import flotsam` console command
+//! Of the two parts of `GroupsService.cs` 106-167 that are not service behavior
+//! over the wire, the `groups import flotsam` console command
 //! (`RegisterImportCommand` 119-148, whose `FlotsamGroupsImport` is a row of
-//! its own) and the 24-hour cleanup timer (150-165, whose two statements the
-//! store already carries as `delete_old_notices` and `delete_old_invites`) —
-//! are not ported; `docs/found/Q33e.md` records both.
+//! its own) is still not ported, and `docs/found/Q33e.md` records it. The
+//! 24-hour cleanup timer (150-165) is ported as of Q824: `cleanup.rs` runs the
+//! two statements the stores carry as `delete_old_notices` and
+//! `delete_old_invites`, and [`GroupsService::start_cleanup`] is what
+//! `groups/open.rs` starts on the service it builds.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::backend::GroupsStoreBackend;
+use super::cleanup::{CLEANUP_INTERVAL, Cleanup};
 use super::model::{
     BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData, RoleData,
     RoleMembershipData, omv_uuid_ctor, parse_u64,
@@ -80,6 +85,14 @@ use crate::griduser::{GridUser, GridUserStore};
 
 /// `groups.reply-rows`: rows in one groups reply. The pin has no cap.
 pub const REPLY_ROWS: usize = 4096;
+
+/// `groups.notice-list-rows`: the notices one `GETNOTICES` reply answers before
+/// Ferroan keeps its newest and reports the hit (Q824). The pin has no cap —
+/// `GetGroupNotices` answers every notice `RetrieveNotices` returned, in the
+/// order the store gave it — so this is the one groups reply that answers past
+/// its bound instead of failing, and the reason it is not [`REPLY_ROWS`]: one
+/// id carries one kind and one action, and this one is soft and truncates.
+const NOTICE_ROWS: usize = 4096;
 
 /// `UUID.Zero.ToString()`, which `GetGroupMembers` 328 compares the requester
 /// with to decide whether to check visibility.
@@ -288,10 +301,14 @@ impl BanData {
 /// 84-90). The connector loads its own `IGridUserData` plugin instance, so
 /// this is a second pool over the same database, as in Robust.
 pub struct GroupsService {
-    store: GroupsStoreBackend,
+    store: Arc<GroupsStoreBackend>,
     griduser: GridUserStore,
     groups_closer: ferroan_db::PoolCloser,
     user_closer: ferroan_db::PoolCloser,
+    /// The retention pass `groups/open.rs` starts and nothing else does. `None`
+    /// on a service a test builds, so no test leaks a task and no test's
+    /// database is written to by a timer it did not ask for.
+    cleanup: Option<Cleanup>,
 }
 
 impl GroupsService {
@@ -299,10 +316,31 @@ impl GroupsService {
         let groups_closer = store.closer();
         let user_closer = griduser.closer();
         Self {
-            store,
+            store: Arc::new(store),
             griduser,
             groups_closer,
             user_closer,
+            cleanup: None,
+        }
+    }
+
+    /// `GroupsService.cs` 150-165: start the once-a-day retention pass.
+    ///
+    /// Only `groups/open.rs` calls this. The pin starts its timer in the
+    /// constructor a connector runs, and that constructor is what
+    /// [`GroupsService::new`] plus this stands in for, so a service a test
+    /// builds from two pools has no timer and no task.
+    pub fn start_cleanup(self) -> Self {
+        self.start_cleanup_after(CLEANUP_INTERVAL)
+    }
+
+    /// The pass on an interval the caller names, so a test watches one run
+    /// instead of a day. [`GroupsService::start_cleanup`] is the production
+    /// entry and names [`CLEANUP_INTERVAL`].
+    pub(crate) fn start_cleanup_after(self, interval: Duration) -> Self {
+        Self {
+            cleanup: Some(Cleanup::start(Arc::clone(&self.store), interval)),
+            ..self
         }
     }
 
@@ -310,9 +348,44 @@ impl GroupsService {
     /// database leaves no handle behind, which Windows removal needs
     /// (docs/TESTING.md). Closing a pool twice is harmless: the second close
     /// waits for a pool that already holds no connection.
+    ///
+    /// A retention pass is stopped before either pool, and waited for: the pass
+    /// runs its two statements over the groups pool, and closing the pool under
+    /// a statement that is still running would answer that statement with an
+    /// error the pass would then log as a failure of the retention rather than
+    /// as part of the shutdown.
     pub async fn close(&self) {
+        if let Some(cleanup) = &self.cleanup {
+            cleanup.stop().await;
+        }
         self.groups_closer.clone().close().await;
         self.user_closer.clone().close().await;
+    }
+
+    /// Test-only: whether [`GroupsService::close`] stopped the retention pass
+    /// this service started. `false` both for a stopped pass and for a service
+    /// with none, which is the answer a test that started no pass should read.
+    ///
+    /// The store cannot answer this. `close` stops the pass and then closes the
+    /// pool the pass runs over, and a statement against a closed pool fails, so
+    /// rows a leaked pass would have taken look untouched either way; the task
+    /// handle is what is left to read.
+    #[cfg(test)]
+    pub(crate) fn retention_pass_stopped(&self) -> bool {
+        self.cleanup
+            .as_ref()
+            .is_some_and(|cleanup| cleanup.stopped())
+    }
+
+    /// Test-only: whether this service carries a retention pass at all, which
+    /// is what tells the open in `groups/open.rs` from a service a test built
+    /// by hand. [`GroupsService::retention_pass_stopped`] answers `false` for
+    /// both, so it alone cannot witness that the production open starts the
+    /// pass; the pair is what a test reads to tell an attached pass that is
+    /// running from one that was never attached.
+    #[cfg(test)]
+    pub(crate) fn retention_pass_attached(&self) -> bool {
+        self.cleanup.is_some()
     }
 
     pub fn store(&self) -> &GroupsStoreBackend {
@@ -398,7 +471,8 @@ impl GroupsService {
     }
 
     /// `GetGroupMembers` (302-380): a fixed number of statements whatever the
-    /// group's size, with the visibility filter an outsider's request gets.
+    /// group's size, with the visibility filter an outsider's request gets, and
+    /// with no cap of the service's on how many members it answers (Q824).
     pub async fn group_members(
         &self,
         requesting_agent_id: &str,
@@ -411,10 +485,11 @@ impl GroupsService {
         // `RetrieveRoles` answering null means something is wrong with this
         // group; the Ferroan store answers an empty set instead, which the
         // membership read below refuses the same way.
-        let members = bound(
-            self.store.retrieve_members(group_id).await?,
-            "group-members",
-        )?;
+        //
+        // The member list carries no count of the service's (Q824): the pin
+        // answers every member of the group, and the two store bounds that do
+        // reach this read are `groups.store-rows` and `groups.store-row-bytes`.
+        let members = self.store.retrieve_members(group_id).await?;
         if members.is_empty() {
             return Ok(Vec::new());
         }
@@ -502,7 +577,6 @@ impl GroupsService {
 
             out.push(record);
         }
-        bound_rows(out.len(), "group-members")?;
         Ok(out)
     }
 
@@ -525,7 +599,8 @@ impl GroupsService {
     }
 
     /// `GetGroupRoleMembers` (472-482) through `_GetGroupRoleMembers`
-    /// (1099-1136): an outsider sees only the members of a visible role.
+    /// (1099-1136): an outsider sees only the members of a visible role, and
+    /// the list carries no cap of the service's (Q824).
     pub async fn group_role_members(
         &self,
         requesting_agent_id: &str,
@@ -551,10 +626,10 @@ impl GroupsService {
                 .collect();
         }
 
-        let rows = bound(
-            self.store.retrieve_roles_members(group_id).await?,
-            "role-members",
-        )?;
+        // The role-member list carries no count of the service's (Q824), so a
+        // group whose members each hold two roles answers all of it; the store's
+        // two bounds are what a very large group meets.
+        let rows = self.store.retrieve_roles_members(group_id).await?;
         let mut out = Vec::with_capacity(rows.len());
         for entry in rows {
             if !in_group && !visible.contains(&entry.role_id) {
@@ -565,7 +640,6 @@ impl GroupsService {
                 member_id: entry.principal_id,
             });
         }
-        bound_rows(out.len(), "role-members")?;
         Ok(out)
     }
 
@@ -762,18 +836,30 @@ impl GroupsService {
         }))
     }
 
-    /// `GetGroupNotices` (907-922).
+    /// `GetGroupNotices` (907-922), which answers the group's notices and, past
+    /// [`NOTICE_ROWS`], the newest of them with a readout instead of the failure
+    /// document the other five numbered reads answer (Q824).
     pub async fn notices(&self, group_id: Uuid) -> Result<Vec<NoticeRecord>, GroupsError> {
-        let rows = bound(
-            self.store.retrieve_notices(group_id).await?,
-            "group-notices",
-        )?;
+        let rows = self.store.retrieve_notices(group_id).await?;
         let mut out = Vec::with_capacity(rows.len());
-        for data in rows {
-            out.push(notice_record(&data)?);
+        for data in &rows {
+            out.push(notice_record(data)?);
         }
-        bound_rows(out.len(), "group-notices")?;
-        Ok(out)
+        if out.len() <= NOTICE_ROWS {
+            return Ok(out);
+        }
+        let observed = out.len();
+        let kept = newest_notices(out, NOTICE_ROWS);
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::GROUPS_NOTICE_LIST_ROWS,
+            kind: ferroan_diag::Kind::Soft,
+            configured: NOTICE_ROWS as u64,
+            observed: observed as u64,
+            action: ferroan_diag::Action::Truncate,
+            route: "group-notices",
+            agent_id: None,
+        });
+        Ok(kept)
     }
 
     // ------------------------------------------------------------ the writes
@@ -2260,7 +2346,9 @@ fn count(value: i64) -> Result<i32, GroupsError> {
 }
 
 /// `groups.reply-rows`: refuse a reply that would carry more than the cap,
-/// before its rows are built.
+/// before its rows are built. The notice list does not come through here (Q824):
+/// `notices` truncates and reports under `groups.notice-list-rows` instead, so
+/// what this covers is the five reads that answer the failure document.
 pub(crate) fn bound_rows(len: usize, context: &'static str) -> Result<(), GroupsError> {
     if len > REPLY_ROWS {
         ferroan_diag::refuse(
@@ -2277,9 +2365,36 @@ pub(crate) fn bound_rows(len: usize, context: &'static str) -> Result<(), Groups
     Ok(())
 }
 
+/// The `limit` newest of `records`, in the order the store returned them.
+///
+/// Newest is the notice's own `TMStamp`, the Unix seconds [`NoticeRecord`]
+/// carries as `timestamp`. The pin sorts nothing: `GetGroupNotices` walks the
+/// `NoticeData[]` `RetrieveNotices` returned and numbers it in that order, and
+/// no backend's `RetrieveNotices` carries an `ORDER BY`, so that order is the
+/// database's. A tie — two notices stored in the same second, which a `uint`
+/// stamp makes ordinary — is broken on the store's own index, so the answer
+/// never depends on the sort being stable.
+fn newest_notices(records: Vec<NoticeRecord>, limit: usize) -> Vec<NoticeRecord> {
+    let mut order: Vec<usize> = (0..records.len()).collect();
+    order.sort_unstable_by(|&left, &right| {
+        records[right]
+            .timestamp
+            .cmp(&records[left].timestamp)
+            .then(left.cmp(&right))
+    });
+    order.truncate(limit);
+    // Back into the store's order, which is the order a list at or under the
+    // cap is answered in and the order the pin's list would have been in.
+    order.sort_unstable();
+    order.iter().map(|&index| records[index].clone()).collect()
+}
+
 /// The rows one store read answered, bounded before the reply is built from
 /// them. The store's own bounds count rows and text per read (Q577), not
 /// reply rows, so the count is checked here, where the reply rows are named.
+/// The member and role-member lists do not come through here (Q824): the pin
+/// answers every member and every role membership of a group, so what those two
+/// lists carry is the store's bound and nothing of the service's.
 fn bound<T>(rows: Vec<T>, context: &'static str) -> Result<Vec<T>, GroupsError> {
     bound_rows(rows.len(), context)?;
     Ok(rows)

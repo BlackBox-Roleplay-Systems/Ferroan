@@ -7,9 +7,10 @@
 //! stores, the agent preferences service, the raw avatar service, the offline
 //! IM service, the viewer
 //! bake read, the Groups V2 store on SQLite, the Null, MySQL and PostgreSQL
-//! regions stores, the grid service, the SQLite profiles store, and the
-//! inventory service's reads, writes and `POST /xinventory` forms over the
-//! SQLite, MySQL and PostgreSQL inventory stores.
+//! regions stores, the grid service, the map image service and its shared
+//! tile folder, the SQLite profiles store, and the inventory service's reads,
+//! writes and `POST /xinventory` forms over the SQLite, MySQL and PostgreSQL
+//! inventory stores.
 //!
 //! `ferroan-robust` serves a service when its ini section is present, or when
 //! the ini's connector list names it, and on the port that list gives it
@@ -19,7 +20,8 @@
 //! `cargo xtask live compare accounts`. Authentication HTTP is compared with
 //! `cargo xtask live compare auth`. Friends and mute-list HTTP are compared
 //! with `fixtures/friends` and `fixtures/mutelist`. Inventory service reads
-//! are compared with `fixtures/inventory`.
+//! are compared with `fixtures/inventory`. Map image HTTP is replayed from
+//! `fixtures/mapimage`.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -41,6 +43,7 @@ pub mod groups;
 pub mod inventory;
 pub mod library;
 pub mod login;
+pub mod mapimage;
 pub mod mutelist;
 pub mod offlineim;
 pub mod presence;
@@ -75,6 +78,7 @@ pub use groups::{
 };
 pub use inventory::{InventoryError, InventoryHttp};
 pub use login::{LoginError, LoginHttp, LoginSetup};
+pub use mapimage::{MapImageError, MapImageHttp, MapImageService, ServiceError};
 pub use mutelist::MuteListHttp;
 pub use offlineim::{OfflineImError, OfflineImHttp};
 pub use presence::PresenceHttp;

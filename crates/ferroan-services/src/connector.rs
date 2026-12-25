@@ -195,7 +195,12 @@ pub fn require_http(config: &Config) -> Result<(), String> {
     }
 }
 
-fn config_bool(config: &Config, section: &str, key: &str, default: bool) -> Result<bool, String> {
+pub(crate) fn config_bool(
+    config: &Config,
+    section: &str,
+    key: &str,
+    default: bool,
+) -> Result<bool, String> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };

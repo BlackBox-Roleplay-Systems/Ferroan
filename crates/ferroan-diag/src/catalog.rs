@@ -34,6 +34,24 @@ pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
+pub const MAPIMAGE_POST_BODY: &str = "mapimage.post-body";
+pub const MAPIMAGE_DATA_BYTES: &str = "mapimage.data-bytes";
+pub const MAPIMAGE_IMAGE_SIZE: &str = "mapimage.image-size";
+pub const MAPIMAGE_COORDS: &str = "mapimage.coords";
+pub const MAPIMAGE_GET_FILE_NAME: &str = "mapimage.get-file-name";
+pub const MAPIMAGE_TILE_FILE_BYTES: &str = "mapimage.tile-file-bytes";
+pub const MAPIMAGE_ZOOM_QUEUE: &str = "mapimage.zoom-queue";
+pub const MAPIMAGE_GET_WAIT: &str = "mapimage.get-wait";
+/// The header walk's marker-iteration cap (`MAX_MARKER_SEGMENTS`, Q30). The
+/// pin leaves the 256x256 test to Skia's `DecodeBounds` and bounds nothing,
+/// while the port re-reads the markers itself, so a malformed file's walk
+/// stops here instead of running on; the answer is the pin's — the water or
+/// missing-tile fallback — and the readout is what tells that fallback apart
+/// from a file that simply is not a maptile. The route names the service and
+/// not one handler, because both the served GET and the zoom worker's
+/// read-back reach the walk. The observed value is the cap plus one: the walk
+/// stops at the cap, so the file's true marker count is unknown past it.
+pub const MAPIMAGE_MARKER_SEGMENTS: &str = "mapimage.marker-segments";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -210,6 +228,23 @@ pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
+/// Bytes one terrain download's viewer file name may carry
+/// (`terrain.download-name-bytes`, Q737). `HandleTerrainRequest`
+/// (`EstateManagementModule.cs` 1858-1891 at Pin10 `7dbaf74dd6`) hands the
+/// viewer's own `download filename` text to `SendInitiateDownload`, which
+/// fills the `InitiateDownload.ViewerFilename` `Variable 1` field with
+/// `Utils.StringToBytes` — the one-argument overload of TB298's shape, with
+/// no length limit — into a field whose one length byte cannot carry past
+/// 255, so the widest name that can arrive (255 bytes, the `(260)`
+/// parameter being itself a `Variable 1`) would write a count of 256 under
+/// a length byte of 0. The download's own file is named by `SimFilename`,
+/// the random Xfer key the same handler registers, and the viewer name only
+/// tells that viewer what to save the bytes as, so Ferroan cuts at the
+/// field's width and reports it under this id rather than refusing the
+/// download the way `xfer-upload.name-bytes` refuses an upload whose name
+/// would run under a cut. Charged on the cut, under the route
+/// `terrain-download`.
+pub const TERRAIN_DOWNLOAD_NAME_BYTES: &str = "terrain.download-name-bytes";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -518,6 +553,12 @@ pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 /// reason: the grids that call this one are other grids, and the body arrives
 /// from outside the trust boundary `ControlPlaneAccess` draws.
 pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
+/// The notices one `GETNOTICES` reply answers before Ferroan keeps its newest
+/// and reports the rest (Q824). [`GROUPS_REPLY_ROWS`] bounds the same 4,096 and
+/// refuses past it; this id is separate because what the notice list does past
+/// its cap is not a refusal but a readout beside a list of the newest notices,
+/// and one id carries one kind and one action.
+pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
@@ -542,6 +583,35 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// no transaction id, so the next packet of a refused transaction is a first
 /// packet and clears again.
 pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
+/// Access and ban rows one parcel may hold when `ClientOnParcelEjectUser`
+/// bans its target (Q658a). The pin places no cap on this path either:
+/// `LandManagementModule.ClientOnParcelEjectUser`
+/// (`LandManagementModule.cs` 2618-2627) builds a `LandAccessEntry` carrying
+/// the target's id, `AccessList.Ban` and `Expires = 0` and adds it to
+/// `land.LandData.ParcelAccessList`, and `LandData.cs` 574-584 is a plain
+/// property over one field, so nothing counts the list — no count, limit or
+/// eviction appears on the path. The handler's gates are the target's presence
+/// (2598-2600), the target's administratorship (2603) and the caller's parcel
+/// power or its own administratorship (2607-2610), and none of them bounds
+/// what a parcel accumulates: the entry is a fresh row every time, with no
+/// flags-equality find and no replace, so one eject with the lowest bit set
+/// adds one row however many times the same caller repeats it. That is the
+/// shape `region.parcel-access-update`'s transaction resend has, and this path
+/// shares the update path's other half too — the pin's `Add` fires no
+/// `TriggerLandObjectUpdated`, so the row lives only as long as the region's
+/// land objects, and Ferroan queues no store for it either. Ferroan bounds one
+/// parcel's stored list at the 65,536 `region.parcel-access` (the region load),
+/// `oar.parcel-access` (the archive load) and `region.parcel-access-update`
+/// (the live update) already use, and an eject that would take a parcel past it
+/// still moves its target and still sends both alerts, because 2614-2616 run
+/// before the ban at 2618, and stores no row. Unlike the update path this cap
+/// does not reap first: `removed_by_expiry` reaps on the update path because a
+/// viewer's resend inside its 30 s window is a common writer and one expired
+/// row standing would refuse it forever, while reaching 65,536 rows here takes
+/// 65,536 power-gated eject packets against one parcel, by which point every
+/// writer of that parcel is already at its room. `docs/found/Q658a.md` records
+/// the divergence from the pin.
+pub const REGION_PARCEL_ACCESS_EJECT: &str = "region.parcel-access-eject";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Land removals the frame's pending queue holds at once (Q224). One entry is
 /// one parcel's global id, waiting for the region task to run the pin's

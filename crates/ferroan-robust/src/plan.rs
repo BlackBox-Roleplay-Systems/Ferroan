@@ -9,8 +9,8 @@
 //! Each connector is handed the server its own entry names
 //! (`MainServer.GetHttpServer`, `MainServer.cs` 375-400), so a route lives on
 //! one listener's handler table and no other's, and the shipped
-//! `GridServer.ini.example` uses two: `${Const|PublicPort}` (8002) for login
-//! and grid info, `${Const|PrivatePort}` (8003) for the rest, with
+//! `GridServer.ini.example` uses two: `${Const|PublicPort}` (8002) for login,
+//! grid info and map get, `${Const|PrivatePort}` (8003) for the rest, with
 //! `[Network] port` the private one (158).
 //!
 //! [`plan`] is the whole decision, made once for the configuration: the ports,
@@ -25,7 +25,7 @@
 use ferroan_config::Config;
 use ferroan_services::connector::{Selection, selected};
 use ferroan_services::{
-    appearance, bakes, estate, experience, groups, inventory, login, offlineim,
+    appearance, bakes, estate, experience, groups, inventory, login, mapimage, offlineim,
 };
 
 use crate::status;
@@ -57,11 +57,12 @@ const PROFILES_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserProfilesConnec
 ///
 /// The section and the module string are each service's own constants, so a
 /// connector cannot drift from the list the pin reads. The two simple-stream
-/// connectors are [`status`]'s, and the nine connectors the services crate
+/// connectors are [`status`]'s, and the twelve connectors the services crate
 /// gates further (`[AuthType]`, `AllowllHTTPRequestIn`, the section's own
 /// module) carry theirs — the hypergrid groups connector among them, reading
 /// the `[Groups]` section [`groups::CONNECTOR`] reads under a module name of
-/// its own.
+/// its own, and the three map image connectors, which share the one
+/// `[MapImageService]` section their single `open` reads.
 pub const SERVICES: &[(&str, &str, &str)] = &[
     ("AssetService", "AssetService", ASSET_CONNECTOR),
     (
@@ -119,14 +120,21 @@ pub const SERVICES: &[(&str, &str, &str)] = &[
     ),
     ("HeloService", status::HELO_SECTION, status::HELO_CONNECTOR),
     ("LoginService", login::SECTION, login::CONNECTOR),
+    ("MapAddService", mapimage::SECTION, mapimage::ADD_CONNECTOR),
+    (
+        "MapRemoveService",
+        mapimage::SECTION,
+        mapimage::REMOVE_CONNECTOR,
+    ),
+    ("MapGetService", mapimage::SECTION, mapimage::GET_CONNECTOR),
 ];
 
 /// The connectors the shipped examples name on `${Const|PublicPort}`: grid info
-/// 114 and login 119 of `GridServer.ini.example`, the commented lines for open
-/// id 117, appearance 139, map get 126 and user profiles 142 there, and the
+/// 114, login 119 and map get 126 of `GridServer.ini.example`, the commented
+/// lines for open id 117, appearance 139 and user profiles 142 there, and the
 /// hypergrid groups connector `GridServer.HG.ini.example` 162 comments on that
-/// port. Open id and map get are not services this build serves. Every other
-/// connector the shipped list names is on `${Const|PrivatePort}`
+/// port. Open id is not a service this build serves. Every other connector the
+/// shipped list names is on `${Const|PrivatePort}`
 /// (109-113, 115, 118, 120-125, 147), which is the split [`Plan::mixed`] reads.
 pub const PUBLIC: &[&str] = &[
     "GridInfoService",
@@ -134,6 +142,7 @@ pub const PUBLIC: &[&str] = &[
     "AppearanceService",
     "UserProfilesService",
     "HgGroupsService",
+    "MapGetService",
 ];
 
 /// The listeners one configuration opens and what each one serves.

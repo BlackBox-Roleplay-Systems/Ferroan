@@ -111,6 +111,16 @@
 //! line (140) and `[Network] port` (168) are `${Const|PrivatePort}`, so the two
 //! connectors answer on two listeners and not one.
 //!
+//! The three map image connectors (Q30) are rows of the same table: each is
+//! served on the listener its own entry names, `MapImageHttp::open` reads the
+//! `[MapImageService]` section's keys, the shard gate and the grid check for
+//! the port it is given, and the grid handle the grid block stashes is passed
+//! on when the section and the `GridService` key both ask for it. A map
+//! listener answers the paths no other route claimed with the pin's dispatch
+//! tail rather than the unknown-path page the other listeners answer with, so
+//! its router joins that listener as its fallback
+//! (`docs/found/Q821.md`).
+//!
 //! The user profiles service (`ferroan_services::profiles`, Q34f) serves
 //! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its
 //! eighteen names on — when its entry is listed and `[UserProfilesService]` is
@@ -146,8 +156,8 @@ use ferroan_services::root::RootDispatch;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
     EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, HgGroupsHttp,
-    InventoryHttp, LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
-    authorization_router, listen_address, network_port, open_authorization,
+    InventoryHttp, LoginHttp, LoginSetup, MapImageHttp, MuteListHttp, OfflineImHttp, PresenceHttp,
+    ProfilesHttp, authorization_router, listen_address, network_port, open_authorization,
 };
 
 use ferroan_robust::plan::Plan;
@@ -164,15 +174,22 @@ fn main() -> ExitCode {
     }
 }
 
-/// One listener: the routers merged onto it and the `/` table its connectors
-/// registered on. The pin's one server holds one handler table
-/// (`BaseHttpServer.cs` 659-693), so a connector's `/` methods join the table
-/// of the port its entry names and of no other.
+/// One listener: the routers merged onto it, the `/` table its connectors
+/// registered on, and — for a listener that serves a map image connector — the
+/// router answering the paths nobody else claimed. The pin's one server holds
+/// one handler table (`BaseHttpServer.cs` 659-693), so a connector's `/`
+/// methods join the table of the port its entry names and of no other.
 #[derive(Default)]
 struct Listener {
     /// The connectors' routers, in the order they were opened.
     routers: Vec<Router>,
     root: RootDispatch,
+    /// The map image dispatch of the three connectors' entries, when this
+    /// listener serves one. It answers the port's unmatched paths itself, so
+    /// it joins the listener as that listener's fallback and not as one of
+    /// `routers`: axum keeps one fallback per router, and the mount's
+    /// unknown-path page would replace it.
+    map_fallback: Option<Router>,
 }
 
 /// Every listener this process opens, in the order [`Plan`] gives them:
@@ -209,6 +226,14 @@ impl Listeners {
     /// Merge one connector's router onto the listener its entry names.
     fn merge(&mut self, port: u16, router: Router) {
         self.listener(port).routers.push(router);
+    }
+
+    /// The map image router answering `port`'s unmatched paths — the pin's
+    /// dispatch tail — as this listener's fallback. One port serving two of
+    /// the three connectors' entries opens one router for both, so a listener
+    /// takes this once.
+    fn map_fallback(&mut self, port: u16, router: Router) {
+        self.listener(port).map_fallback = Some(router);
     }
 
     /// One `/` arm on `port`'s table. The arms are applied in the order this
@@ -306,6 +331,20 @@ fn run() -> Result<(), String> {
         let login = plan.port("LoginService");
         let grid_info = plan.port("GridInfoService");
         let helo = plan.port("HeloService");
+        // The three map image connectors (Q30), read through the same plan the
+        // rest of the block walks. The shipped ini carries the add and get
+        // entries at `GridServer.ini.example` 125 and 126; the mount block
+        // below opens one router per distinct listener their entries name, and
+        // two of them can name one.
+        let map_add = plan.port("MapAddService");
+        let map_remove = plan.port("MapRemoveService");
+        let map_get = plan.port("MapGetService");
+        let mut map_mounts: Vec<u16> = Vec::new();
+        for candidate in [map_add, map_remove, map_get].into_iter().flatten() {
+            if !map_mounts.contains(&candidate) {
+                map_mounts.push(candidate);
+            }
+        }
         let mut listeners = Listeners::new(&plan);
         if plan
             .selections
@@ -313,7 +352,7 @@ fn run() -> Result<(), String> {
             .all(|(_, selection)| selection.port().is_none())
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService, MapImageService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -330,6 +369,7 @@ fn run() -> Result<(), String> {
         let mut shared_auth = None;
         let mut shared_grid_user = None;
         let mut shared_grid = None;
+        let mut shared_mapimage_grid = None;
         let mut shared_presence = None;
         let mut shared_avatar = None;
         let mut shared_inventory = None;
@@ -673,6 +713,12 @@ fn run() -> Result<(), String> {
                     .await
                     .map_err(|error| error.to_string())?,
             };
+            // The map image connectors' grid check (Q30): the pin's
+            // `MapAddServerConnector` loads its own `GridService` from the
+            // plugin path; this build serves it in-process, so the handle
+            // this block opens is stashed for the map image block below to
+            // take.
+            shared_mapimage_grid = Some(http.service().clone());
             // The six console commands the pin's `GridService` constructor
             // registers when console commands are not suppressed
             // (`GridService.cs` 92–135), on this process's remote console.
@@ -689,6 +735,23 @@ fn run() -> Result<(), String> {
             pools = pools.grid(http.clone());
             listeners.merge(mount, http.into_router());
             tracing::info!("ferroan-robust: grid service on {listen}:{mount}");
+        }
+        for mount in map_mounts {
+            // The map image connectors (Q30), each on the listener the plan
+            // gives its entry. `open` reads the section's `LocalServiceModule`,
+            // the shard gate and the grid check for the port it is given,
+            // taking a clone of the grid handle the block above stashed — a
+            // clone because two entries can name one listener and each open
+            // asks for the handle. The router answers its port's unmatched
+            // paths itself, so it joins the listener as that listener's
+            // fallback and not as one of the merged routers: axum keeps one
+            // fallback per router, and the mount's unknown-path page would
+            // replace it (`status::mount_root_and_status_with_fallback`).
+            let http = MapImageHttp::open(config, mount, shared_mapimage_grid.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+            listeners.map_fallback(mount, http.into_router());
+            tracing::info!("ferroan-robust: map image service on {listen}:{mount}");
         }
         if let Some(mount) = agentprefs {
             let http = AgentPreferencesHttp::open(config)
@@ -847,17 +910,31 @@ fn run() -> Result<(), String> {
             // The root dispatch and the status routes are mounted last,
             // together: `/` has one owner per listener, and every service
             // router above has already been merged, so nothing here can
-            // collide with a connector's own path.
-            router = status::mount_root_and_status(router, config, taken.root, routes);
+            // collide with a connector's own path. The map image router,
+            // when this listener serves one, joins as the mount's fallback:
+            // it answers the port's unmatched paths itself, and a fallback
+            // already on a router is replaced by the next one set.
+            router = match taken.map_fallback {
+                Some(fallback) => status::mount_root_and_status_with_fallback(
+                    router,
+                    config,
+                    taken.root,
+                    routes,
+                    fallback,
+                ),
+                None => status::mount_root_and_status(router, config, taken.root, routes),
+            };
             router = status::with_request_counts(router, meters.clone());
             let listener = TcpListener::bind((listen, mount))
                 .await
                 .map_err(|error| error.to_string())?;
             // One line per listener: the address it binds, the port, and the
             // routes on it — the connectors whose entry names this port, and the
-            // remote console when `ConsolePort` wires it here. Every listener
-            // answers a path it serves no route for with the pin's unknown-path
-            // answer, which the mount above put on it.
+            // remote console when `ConsolePort` wires it here. Listeners serving
+            // no map image connector answer a path they serve no route for with
+            // the pin's unknown-path answer, which the mount above put on it;
+            // the map listeners answer with their dispatch's own tail instead
+            // (`Listener::map_fallback`).
             let console_here = console_mounted && plan.console_port == mount;
             let mut served = plan.on(mount);
             if console_here {
