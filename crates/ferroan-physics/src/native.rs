@@ -678,7 +678,7 @@ pub(crate) struct SceneSettings {
     /// settings (`JoltPhysicsBackend.cs` 2102–2103) — a field Jolt 5.6 does
     /// not enforce while stepping, so the cut is the only enforcement.
     pub(crate) body_max_angular_speed: f32,
-    /// `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs` 154–155): the speed cap a
+    /// `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs` 97): the speed cap a
     /// constant force (an attachment's `llSetForce` on its wearer) is limited
     /// to, as a prim under `llSetForce` meets the engine's body cap
     /// (`JoltPhysicsBackend.cs` 4472, `ForceSpeedCap`). The shipped value is
@@ -797,7 +797,7 @@ impl SceneSettings {
     }
 
     /// The same settings with `[Jolt] BodyMaxLinearSpeed` as given
-    /// (`JoltConfig.cs` 154–155), the speed cap a constant force is limited to.
+    /// (`JoltConfig.cs` 97), the speed cap a constant force is limited to.
     pub(crate) fn with_body_max_linear_speed(self, body_max_linear_speed: f32) -> Self {
         Self {
             body_max_linear_speed,
@@ -35994,7 +35994,7 @@ mod tests {
     const HOVER_STOP_AT: f64 = 16.0;
 
     /// Q174 (P3.26): the harness's `avatar-force-across`
-    /// (`AvatarForceScenarios.cs` 137-141) — an avatar put 100 m over level
+    /// (`AvatarForceScenarios.cs` 137-139) — an avatar put 100 m over level
     /// ground at (60, 60), not flying, whose attachment's `llSetForce` pushes it
     /// east with its own mass times [`FORCE_ACROSS`] in the region axes
     /// (`local: false`, 127), and which falls for 4 s.

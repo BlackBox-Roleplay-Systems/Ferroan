@@ -571,7 +571,7 @@ pub fn rotate_by_quaternion(value: [f32; 3], q: [f32; 4]) -> [f32; 3] {
 #[must_use]
 pub fn add_force(force: [f32; 3], mass: f32, character_valid: bool) -> Option<[f32; 3]> {
     // C# guards `if (_character.IsValid && _mass > 0f)` (`JoltCharacter.cs`
-    // 468). The negated `_mass > 0f` is the form that rejects a NaN mass, as a
+    // 469). The negated `_mass > 0f` is the form that rejects a NaN mass, as a
     // NaN fails that guard there too (`NaN > 0f` is false).
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !finite3(force) || !character_valid || !(mass > 0.0) {
@@ -618,7 +618,7 @@ impl ConstantForce {
         }
         self.force = force;
         self.local = local;
-        // As `add_force`: the negated `_mass > 0f` (`JoltCharacter.cs` 494)
+        // As `add_force`: the negated `_mass > 0f` (`JoltCharacter.cs` 493)
         // rejects a NaN mass, which fails that guard there too.
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !character_valid || !(mass > 0.0) {
@@ -697,7 +697,7 @@ pub struct HoverRequest {
 }
 
 /// The hover state an attachment's `llSetHoverHeight` leaves on the wearer
-/// (`JoltCharacter.cs` 501-505): the height, the tau, which base it reads and
+/// (`JoltCharacter.cs` 502-505): the height, the tau, which base it reads and
 /// whether it is active. The actor starts at a zero height, a zero tau, the
 /// ground base and inactive, so hover is off until it is asked on.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
