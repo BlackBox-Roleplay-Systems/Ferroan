@@ -29,9 +29,12 @@
 //! revision and every count below.
 //!
 //! **One leg of the walk is not reproduced, and it is measured.** 954-955 reads
-//! `sp.Environment` before it asks the region for one, and the only writer of
-//! that field in the tree is `osReplaceAgentEnvironment` (`OSSL_Api.cs` 6209,
-//! 6228, 6233) — a script call this port does not have. Two of the seven rigs
+//! `sp.Environment` before it asks the region for one. That field has four
+//! writers in the tree, `MakeChildAgent` (`ScenePresence.cs` 1778) and
+//! `osReplaceAgentEnvironment` (`OSSL_Api.cs` 6209, 6228, 6233), and three of
+//! the four write `null`: the only one that can make the test pass is 6228, a
+//! script call this port does not have, and `MakeChildAgent` is a region path
+//! that only clears. Two of the seven rigs
 //! freeze an environment onto a presence instead of onto a cell, so the pin
 //! answers from the presence and the walk's `source` reads `presence`; those
 //! legs are excluded from the arithmetic comparison and their size is pinned by
@@ -954,9 +957,11 @@ fn the_three_lookup_sources_each_answer_their_own_environment() {
 }
 
 /// The one leg the port cannot reproduce, measured rather than assumed. 954-955
-/// reads `sp.Environment` before the lookup, and the only writer of that field in
-/// the tree is `osReplaceAgentEnvironment` (`OSSL_Api.cs` 6209, 6228, 6233), so
-/// the walk here always takes the lookup. Three viewer-steps in the recording took
+/// reads `sp.Environment` before the lookup. The field's four writers in the tree
+/// are `MakeChildAgent` (`ScenePresence.cs` 1778) and `osReplaceAgentEnvironment`
+/// (`OSSL_Api.cs` 6209, 6228, 6233), and three of the four write `null`, so the
+/// walk here always takes the lookup: the only writer that can leave a value is a
+/// script call this port does not have, and `MakeChildAgent` clears. Three viewer-steps in the recording took
 /// the presence's own environment instead, and in each of those rigs the preset
 /// answers a different fraction — so the pin's left branch really changed the
 /// answer, and excluding those legs is not excluding legs that would have matched

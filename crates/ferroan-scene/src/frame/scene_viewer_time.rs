@@ -27,21 +27,27 @@
 //   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
 //     (UpdateEnvTime 931-939, UpdateClientsSunTime 941-984,
 //       OnAvatarEnteringNewParcel 916-929, the estate gate 921 and the
-//       `0x8000` branch 926, and the lookups 987-1010 and the day-fraction
-//       getter 1013-1018 they read through)
+//       `0x8000` branch 926, the lookups 987-994 and 997-1004 and the
+//       day-fraction getter 1013-1018 they read through)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendViewerTime 3350-3365, the packet both forms ride)
 //   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
 //     (ForEachRootScenePresence 1449-1466, the root filter the walk runs over)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs
 //     (GetNumberOfClients 5963-5966, the empty-region return at 943)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//     (the `Environment` setter 91-111 and `MakeChildAgent`'s clear at 1778,
+//       two of the four writers of the field 954-955 tests)
+//   Source/OpenSim.Region.ScriptEngine.Shared/Api/OSSL_Api.cs
+//     (osReplaceAgentEnvironment 6195-6238, the field's other three writers at
+//       6209, 6228 and 6233, and the only one of the four that writes a value)
 //   Source/OpenSim.Framework/Util.cs
-//     (GetTimeStamp 3676-3681, the gate's clock; UnixTimeSinceEpochSecs
-//       1135-1140, the day fraction's; UnixTimeSinceEpoch_uS 1150-1154, the
+//     (GetTimeStamp 3678-3681, the gate's clock; UnixTimeSinceEpochSecs
+//       1136-1140, the day fraction's; UnixTimeSinceEpoch_uS 1150-1154, the
 //       packet's first field)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
-//     (AddRegion 152-172 subscribing `OnAvatarEnteringNewParcel` at 169 and
-//       EventManagerOnClientMovement 536-554 raising the trigger at 553 — the
+//     (AddRegion 152-182 subscribing `OnAvatarEnteringNewParcel` at 169 and
+//       EventManagerOnClientMovement 536-554 raising the trigger at 550-551 — the
 //       order the parcel-entry handler runs in, and the one this file's call
 //       site reproduces)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -53,7 +59,8 @@
 //! the parcel-entry handler the region's movement note raises. The arithmetic
 //! — the gate's clock, the four-branch remap, the packet — is
 //! [`crate::viewer_time`], and `frame.rs` carries only the `mod` line, the
-//! [`Request::ViewerDelivery`] variant and its arm, and the two call sites.
+//! [`Request::ViewerDelivery`] variant, its arm and the parcel-crossing call
+//! site inside `note_parcel_crossings`, while the tick's is `run.rs`'s.
 //!
 //! **The gate runs on the region's clock and the pin's field owns it.**
 //! `m_framets` (73) stays on [`EnvironmentModule`](crate::EnvironmentModule)
@@ -65,7 +72,7 @@
 //! see the hoist below.
 //!
 //! **One hoist, and it is the only divergence.** The pin runs the gate first
-//! and the empty-region return inside `UpdateClientsSunTime` (943-946), so an
+//! and the empty-region return inside `UpdateClientsSunTime` (943-944), so an
 //! unpopulated region still advances `m_framets` every 2.5 s. This file checks
 //! `viewers.is_empty()` first and returns without touching the module, which
 //! is what makes the delivery cost the frame nothing when no viewer is there
@@ -82,13 +89,17 @@
 //! records the same two for the same reason — and `IsNPC` (950) seats no
 //! viewer, so an NPC never reaches the word: `viewer_order` iterates the
 //! viewers map and a presence with no open circuit answers
-//! [`is_open`](Scene::is_open)'s false. `sp.Environment` (952) is the one the
-//! pin's `??` reads first and the one this port cannot read: it is written only
-//! by `SetEnvironmentSettings` (`EnvironmentModule.cs` 721) and
-//! `osReplaceAgentEnvironment`, both P5.80f's and Q463's, so the `??` always
-//! takes its right side and the walk goes to `GetEnvironment` for every viewer.
+//! [`is_open`](Scene::is_open)'s false. `sp.Environment` (954-955) is the one
+//! the pin's null test reads first and the one this port cannot read. The field
+//! has four writers in the tree — `MakeChildAgent` (`ScenePresence.cs` 1778)
+//! and `osReplaceAgentEnvironment` (`OSSL_Api.cs` 6209, 6228 and 6233) — and
+//! three of the four write `null`, so the one that can make the test pass is
+//! 6228, a script call and not a region path; `MakeChildAgent` is a region
+//! path and only clears, undoing what 6228 set and never setting anything
+//! itself. The test therefore always falls through here and the walk goes to
+//! `GetEnvironment` for every viewer.
 //! [docs/found/Q569e.md](../../../../docs/found/Q569e.md) records that too,
-//! with the field it will need when Q5.80f lands.
+//! with the field it will need when Q569f lands.
 //!
 //! **The day fraction reads one instant per delivery.** `GetDayFractionTime`
 //! (1013-1018) takes `Util.UnixTimeSinceEpochSecs` inside the method and so
@@ -120,9 +131,9 @@ impl TerrainFrame {
     /// wiring bug, as `handshake_builder`'s own field comment says.
     ///
     /// The default until then is `None`, and both the delivery and the
-    /// parcel-entry handler answer it as no wiring: the pin's two subscribers
-    /// do not exist before `RegionLoaded` (208-209) and before `AddRegion`
-    /// (108-116) has attached the event queue.
+    /// parcel-entry handler answer it as no wiring: `RegionLoaded` reads the
+    /// event queue at 130 and attaches both subscribers at 208-209, so neither
+    /// exists before a region has loaded.
     pub fn set_viewer_delivery(
         &self,
         delivery: ViewerDelivery,
@@ -139,25 +150,25 @@ impl Scene {
     /// the tick is Ferroan's `OnFrame` (D6).
     ///
     /// The order is the pin's with the one hoist the module doc records: the
-    /// empty-region return (943-946) first, because taking the guard to run a
+    /// empty-region return (943-944) first, because taking the guard to run a
     /// double subtraction on a region with no viewer is the cost the row's
-    /// brief rules out; then the gate (932-938); then the walk (946-983).
+    /// brief rules out; then the gate (933-938); then the walk (948-983).
     pub(super) fn update_env_time(&self) {
-        // 943-946, hoisted. `GetNumberOfClients` is `m_clientManager.Count`
+        // 943-944, hoisted. `GetNumberOfClients` is `m_clientManager.Count`
         // (Scene.cs 5963-5966), the attached viewers, and this frame's
         // counterpart of an attached viewer is an entry in `viewers`.
         if self.viewers.is_empty() {
             return;
         }
-        // The two closures the walk reads (924's `GetViewerCaps` and 928's
-        // queue) and the module `GetEnvironment` (987-1001) reads through.
+        // The two closures the walk reads (962's `GetViewerCaps` and 928's
+        // queue) and the module `GetEnvironment` (997-1004) reads through.
         let Some(delivery) = self.viewer_delivery.as_ref() else {
             return;
         };
         let Some(shared) = self.environment.clone() else {
             return;
         };
-        // 932: `Util.GetTimeStamp()`, read once and used by both 934 and 938.
+        // 933: `Util.GetTimeStamp()`, read once and used by both 934 and 938.
         let now = gate_clock();
         // The guard is held across the walk, which reads the module's stored
         // row and default for every viewer; `blocking_lock` and not a mutable
@@ -165,13 +176,13 @@ impl Scene {
         // `blocking_lock_mut`, and the guard's own `DerefMut` is what makes
         // `advance_framets`'s write at 938 possible.
         let mut module = shared.blocking_lock();
-        // 934-938: the gate. `false` is 936's return and leaves the clock.
+        // 933-938: the gate. `false` is 935's return and leaves the clock.
         if !module.advance_framets(now) {
             return;
         }
-        // The day fraction's clock (1015), one reading for the delivery.
+        // The day fraction's clock (1016), one reading for the delivery.
         let wall = unix_time_since_epoch_secs(self.wall_now());
-        // 946: `ForEachRootScenePresence` (SceneGraph.cs 1449-1466), whose own
+        // 948: `ForEachRootScenePresence` (SceneGraph.cs 1449-1466), whose own
         // filter drops a child agent and a deleted presence, and whose delegate
         // runs each body inside a `try`/`catch` that logs and moves on. Nothing
         // here can throw — the lookups answer `Option` and the arithmetic is
@@ -197,11 +208,11 @@ impl Scene {
         delivery: &ViewerDelivery,
         wall: f64,
     ) {
-        // 950-952: the position, then `sp.Environment ?? GetEnvironment(x, y)`.
-        // The left side has no counterpart here (the module doc records why),
-        // so the lookup is the whole of the `??`; a region whose module has not
-        // loaded answers `None` from it and the pin's `GetDayFractionTime(null)`
-        // would throw, so this viewer is skipped and the walk goes on.
+        // 953-957: the position, then `sp.Environment` where it is not null and
+        // the lookup where it is. The left side has no counterpart here (the
+        // module doc records why), so the lookup is the whole of the choice; a
+        // module that has not loaded answers `None`, where the pin's
+        // `GetDayFractionTime(null)` would throw, so the walk goes on.
         let Some(position) = self.presences.get(agent).map(|avatar| avatar.pose.position) else {
             return;
         };
@@ -212,18 +223,18 @@ impl Scene {
         else {
             return;
         };
-        // 954: `GetDayFractionTime(VEnv)` (1013-1018).
+        // 959: `GetDayFractionTime(VEnv)` (1013-1018).
         let day_frac = module.get_day_fraction_time(&environment, wall);
-        // 956-957: `client.GetViewerCaps()` and the `0x8000` test.
+        // 961-964: `client.GetViewerCaps()` and the `0x8000` test.
         let word = self.delivery_word(agent, delivery);
         if word & VIEWER_ADV_ENV != 0 {
-            // 958-967: the advanced form, whose whole arithmetic is 966's
+            // 964-968: the advanced form, whose whole arithmetic is 966's
             // multiply and whose packet leaves on the same call as the legacy
             // form's.
             self.send_viewer_packet(agent, advanced_sun_phase(day_frac));
             return;
         }
-        // 969-982: the legacy form's remap, clamp and multiply, then the same
+        // 970-982: the legacy form's remap, clamp and multiply, then the same
         // packet. The two branches share one send because the pin's two
         // `SendViewerTime` calls (966 and 982) differ only in the phase.
         self.send_viewer_packet(agent, legacy_sun_phase(day_frac));
@@ -231,7 +242,7 @@ impl Scene {
 
     /// `client.SendViewerTime(Vector3.Zero, sunphase)` (966, 982): the packet
     /// [`crate::viewer_time::viewer_time_message`] builds, with the
-    /// microsecond reading `SendViewerTime` takes at 3352 per call and not once
+    /// microsecond reading `SendViewerTime` takes at 3354 per call and not once
     /// per delivery, so two viewers in one walk carry the two instants the pin
     /// gave them.
     fn send_viewer_packet(&self, agent: &Uuid, sun_phase: f32) {
@@ -239,7 +250,7 @@ impl Scene {
         self.send(agent, AvatarPacket::ViewerTime(Box::new(message)));
     }
 
-    /// `client.GetViewerCaps()` (924, 957) for the installed wiring: the same
+    /// `client.GetViewerCaps()` (925, 962) for the installed wiring: the same
     /// three inputs [`Scene::viewer_word`] reads for Q569d's spec — the feed's
     /// handshake flags, the region's viewer-cache setting and the caps
     /// registration — and the same builder. The two are written out twice
@@ -261,7 +272,7 @@ impl Scene {
     /// `OnAvatarEnteringNewParcel` (916-929), raised from the parcel crossing
     /// the region's movement note detects. The pin raises the trigger from
     /// `LandManagementModule.EventManagerOnClientMovement` (536-554, the raise
-    /// at 553) and the module subscribes at 209; Ferroan's
+    /// at 550-551) and the module subscribes at 209; Ferroan's
     /// [`note_parcel_crossings`](super::note_parcel_crossings) is both the
     /// raiser and the subscriber, so the call site is inside that loop.
     ///
@@ -271,8 +282,8 @@ impl Scene {
     /// second half is answered structurally: an NPC seats no viewer, so it is
     /// absent from `viewers` and `is_open` refuses it. 921 reads the live
     /// estate model, [`region_info`](Scene::region_info)'s `estate` half, whose
-    /// `allow_environment_override` is `EstateSettings.AllowEnviromentOverride`
-    /// (`EstateSettings.cs` 242, the column's spelling) and defaults false.
+    /// `allow_environment_override` is `EstateSettings.AllowEnvironmentOverride`
+    /// (`EstateSettings.cs` 243, over the misspelled field at 242) and is false.
     /// 926 is the same `0x8000` test the walk's advanced branch makes, and 928
     /// is the event the walk's `0x4000` branch queues: `WindlightRefreshEvent`
     /// with the pin's literal `1` for the interpolation, on the viewer's own
@@ -283,9 +294,9 @@ impl Scene {
         if !self.region_info.estate.allow_environment_override {
             return;
         }
-        // 923-925: the client and its word. A presence with no open circuit has
+        // 924-925: the client and its word. A presence with no open circuit has
         // no client to ask, and the pin's null `ControllingClient` would throw
-        // at 924 — the silent return Q569d's forced form answers the same way.
+        // at 925 — the silent return Q569d's forced form answers the same way.
         if !self.is_open(&agent) {
             return;
         }

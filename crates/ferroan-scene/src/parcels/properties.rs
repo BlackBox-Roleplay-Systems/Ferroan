@@ -199,13 +199,16 @@ impl ParcelRegion {
     /// `ScenePresence.EnvironmentVersion` is declared `-1`
     /// (`ScenePresence.cs` 89) and the only writers of it are the
     /// `Environment` setter's three arms (`ScenePresence.cs` 101, 105, 107),
-    /// which P5.80f's `SetEnvironmentSettings` and Q463's
-    /// `osReplaceAgentEnvironment` reach; nothing on this side writes it yet,
-    /// so every element this builds carries the declaration. `0` was the same
-    /// answer observationally — `LLClientView.cs` 6874 tests `> 0` and both
-    /// literals fail it — and not the same answer in the field: a reader
-    /// comparing this against the pin, and the first writer comparing its own
-    /// assignment against what it replaced, both want the declared value.
+    /// which the pin reaches from `MakeChildAgent`'s clear at 1778 and from
+    /// Q463's `osReplaceAgentEnvironment` (`OSSL_Api.cs` 6209, 6228, 6233), and
+    /// not from P5.80f's `SetEnvironmentSettings`, which tests
+    /// `sp.Environment` at 742 and refuses a presence that has one; nothing on
+    /// this side writes it yet, so every element this builds carries the
+    /// declaration. `0` was the same answer observationally — `LLClientView.cs`
+    /// 6874 tests `> 0` and both literals fail it — and not the same answer in
+    /// the field: a reader comparing this against the pin, and the first writer
+    /// comparing its own assignment against what it replaced, both want the
+    /// declared value.
     /// `docs/found/Q569e.md` records the finding Q569 left here.
     pub fn element(self, prims: PrimCounts) -> ParcelPropertiesSend {
         ParcelPropertiesSend {

@@ -30,11 +30,11 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendViewerTime 3350-3365, the packet this file builds)
 //   Source/OpenSim.Framework/Util.cs
-//     (GetTimeStamp 3676-3681 with TimeStampClockPeriod 154, the gate's clock;
+//     (GetTimeStamp 3678-3681 with TimeStampClockPeriod 154, the gate's clock;
 //       UnixTimeSinceEpoch_uS 1150-1154, the packet's first field)
 //   OpenMetaverse.Types/Utils.cs at libopenmetaverse
 //     a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
-//     (PI 40, TWO_PI 41, the float Clamp 87-91 the remap ends in)
+//     (PI 40, TWO_PI 41, the float Clamp 87-90 the remap ends in)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -49,7 +49,7 @@
 //!
 //! Every number here is the pin's and is transcribed, not re-derived: the
 //! three legacy constants are `SendViewerTime`'s own literals
-//! (`LLClientView.cs` 3357-3361), and the two π constants are
+//! (`LLClientView.cs` 3358-3360), and the two π constants are
 //! `OpenMetaverse.Types/Utils.cs`'s `PI` (40) and `TWO_PI` (41), the latter
 //! already transcribed as `crate::viewer_environment::TWO_PI` for Q569b's
 //! geometry and reused here rather than written a second time.
@@ -64,15 +64,15 @@ use crate::light_share::ViewerCapsState;
 use crate::viewer_environment::TWO_PI;
 
 /// `Utils.PI` (`OpenMetaverse.Types/Utils.cs` 40): `MathF.PI`, the f32 nearest
-/// π, `0x40490fdb`. The legacy form's last step multiplies by it (978);
+/// π, `0x40490fdb`. The legacy form's last step multiplies by it (980);
 /// [`TWO_PI`] is `Utils.TWO_PI` (41), `MathF.PI * 2.0f` — the same mantissa
 /// with the exponent raised by one, which is exact in binary floating point
 /// and why `crate::viewer_environment::TWO_PI`'s `0x40c90fdb` is this constant
 /// doubled and not a second reading of π.
 pub(crate) const PI: f32 = std::f32::consts::PI;
 
-/// `if (now - m_framets < 2.5)` (`EnvironmentModule.cs` 934), the comment at
-/// 936 naming it a configuration option the pin never made one. Seconds, on
+/// `if (now - m_framets < 2.5)` (`EnvironmentModule.cs` 934), whose own trailing
+/// comment names it a configuration option the pin never made one. Seconds, on
 /// the monotonic clock [`gate_clock`] reads, and the only place the number
 /// appears in the pin: 934's comparison and nothing else.
 pub const GATE_SECONDS: f64 = 2.5;
@@ -90,10 +90,10 @@ pub const SEC_PER_YEAR: u32 = 158_400;
 /// The sun direction both call sites pass. `SendViewerTime(Vector3.Zero, …)`
 /// at `EnvironmentModule.cs` 966 (the advanced form) and 982 (the legacy
 /// form) — the pin's only two callers, so the field is never anything else,
-/// and 3353's parameter is a formality the module never exercises.
+/// and 3350's parameter is a formality the module never exercises.
 pub const SUN_DIRECTION: glam::Vec3 = glam::Vec3::ZERO;
 
-/// `viewertime.TimeInfo.SunAngVelocity = Vector3.Zero; //legacy` (3356): the
+/// `viewertime.TimeInfo.SunAngVelocity = Vector3.Zero; //legacy` (3358): the
 /// pin's comment over its own zero.
 pub const SUN_ANG_VELOCITY: glam::Vec3 = glam::Vec3::ZERO;
 
@@ -104,24 +104,27 @@ pub fn advanced_sun_phase(day_frac: f32) -> f32 {
     day_frac * TWO_PI
 }
 
-/// The legacy form's phase: the four-branch remap (970-977), the clamp (978)
-/// and the multiply by π (978), in the pin's order.
+/// The legacy form's phase: the four-branch remap (970-977), the clamp (979)
+/// and the multiply by π (980), in the pin's order.
 ///
 /// The branch order is the pin's and not a partition of `[0, 1]`: 970 takes
-/// `dayFrac <= 0.25f` first, so the third branch at 972 only ever sees a
-/// fraction in `(0.25, 0.75]`, and the fourth at 974 the rest of `(0.25,
-/// 0.75]`. The clamp at 978 resolves to `Utils.Clamp(float, float, float)`
-/// (`Utils.cs` 87-91) — a `float` first argument, an `int` zero and a `float`
-/// two are only convertible to that overload without a narrowing cast — whose
-/// body is `(value < max) ? (value > min ? value : min) : max`. It cannot bite
+/// `dayFrac <= 0.25f` first and 972 takes `> 0.75f`, so the third branch at
+/// 974 only ever sees `[0.333333, 0.75]` and the fourth at 976 the rest of it,
+/// `(0.25, 0.333333)`. The clamp at 979 is `Utils.Clamp(float, float, float)`
+/// (`Utils.cs` 87-90), the overload this call resolves to of the three the
+/// class declares: the `int` one at 113 is out on a `float` argument, and the
+/// `double` one at 100 loses the first, where `float` to `float` is an identity
+/// conversion and `float` to `double` is not. Its body is
+/// `(value < max) ? (value > min ? value : min) : max`. It cannot bite
 /// on any fraction `GetDayFractionTime` (1013-1018) answers, since that
 /// clamps to `[0, 1]` and all four branches land inside `[0, 2)`; it is
 /// transcribed because the pin has it and because a day-length or offset that
 /// made the clamp live would have to fail the same way here.
 ///
-/// `3f * dayFrac` is an f32 multiply at both 973 and 975 and the two adds at
-/// 971 and 976 are f32 adds: every step is single precision, as the pin's
-/// local `float dayFrac` is.
+/// `3f * dayFrac` is an f32 multiply at both 975 and 977, and the four steps
+/// beside them — `+= 1.5f` at 971, `+= 0.5f` at 973, `- 1f` at 975 and `+ 1f`
+/// at 977 — are three f32 adds and a subtraction: every step is single
+/// precision, as the pin's local `float dayFrac` is.
 pub fn legacy_sun_phase(day_frac: f32) -> f32 {
     let mut phase = if day_frac <= 0.25 {
         day_frac + 1.5
@@ -142,7 +145,7 @@ pub fn legacy_sun_phase(day_frac: f32) -> f32 {
 
 /// `SendViewerTime`'s packet (`LLClientView.cs` 3350-3365) with the phase the
 /// caller computed: the six `TimeInfo` fields in the template's order
-/// (`message_template.msg` 3406-3414), the three legacy constants and the two
+/// (`message_template.msg` 3409-3414), the three legacy constants and the two
 /// zero vectors the pin writes, and `usec_since_start` from
 /// [`unix_micros`].
 ///
@@ -193,7 +196,7 @@ pub fn unix_micros(now: WallNow) -> u64 {
 }
 
 /// The clock `UpdateEnvTime`'s gate reads: `Util.GetTimeStamp()`
-/// (`Util.cs` 3676-3681), `Stopwatch.GetTimestamp() * TimeStampClockPeriod`,
+/// (`Util.cs` 3678-3681), `Stopwatch.GetTimestamp() * TimeStampClockPeriod`,
 /// where the period is `1.0 / Stopwatch.Frequency` (154). On .NET that
 /// stopwatch is `clock_gettime(CLOCK_MONOTONIC)` — **seconds since the machine
 /// booted**, not since the process or the region started — and the origin is
@@ -208,7 +211,7 @@ pub fn unix_micros(now: WallNow) -> u64 {
 /// `UNIX_EPOCH`, about 1.8 × 10⁹ s — because the origin is the property the
 /// resets need and `UNIX_EPOCH` is the only origin Rust names. It is also the
 /// origin the pin's day-fraction clock uses (`Util.UnixTimeSinceEpochSecs`,
-/// 1135-1140), so the module's two clocks share one. The substitution costs
+/// 1136-1140), so the module's two clocks share one. The substitution costs
 /// monotonicity and nothing else the gate reads: a step forward makes the gate
 /// fire a delivery early, which is idempotent, and a step backward by more
 /// than [`GATE_SECONDS`] stops it firing until the clock passes the reading

@@ -2217,7 +2217,7 @@ impl State {
                 AvatarPacket::SetFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
                 // `SendViewerTime` (Q569e) sets both header fields by hand over
                 // a packet class the template marks `Trusted Unencoded`
-                // (`message_template.msg` 3404): `Header.Reliable = false`
+                // (`message_template.msg` 3406): `Header.Reliable = false`
                 // (`LLClientView.cs` 3362) and `Header.Zerocoded = true`
                 // (3363), then `OutPacket(viewertime,
                 // ThrottleOutPacketType.Task)` (3364). So this arm overrides
