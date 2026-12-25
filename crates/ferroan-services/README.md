@@ -192,19 +192,28 @@ at Pin10, and then answer as the pin answers. `RegionURI` reads its text
 through a port of the libopenmetaverse `osUTF8Slice` window and classifies a
 host with a port of `Uri.CheckHostName` and the three address helpers behind
 it (`grid/host_name.rs`), so the accept and refuse sets are the pin's rather
-than a guess at them. Hypergrid map search stays off before P1.14 (D201): a
-host-bearing URI answers as C# answers a non-local host, null from the two
-single lookups and an empty list from the search, and `AllowHypergridMapSearch`
-is read at open and warned about when it is true rather than acted on. The two
+than a guess at them. Hypergrid map search turns on with the linker
+(`D-Q37a2a-the-map-search-turns-on-with-the-linker`): a host-bearing URI
+resolves its DNS, the linker answers whether that host is this grid's, the
+answer is written back into the URI, and a host that is not this grid's
+searches the stored map and links the region while `AllowHypergridMapSearch` is
+on. With the setting off, a host-bearing URI answers as C# answers a non-local
+host, null from the two single lookups and an empty list from the search (D201,
+whose answers stand and whose mechanism Q37a2a withdrew). The two
 handlers differ in how they read: `GetRegionByName` and `GetLocalRegionByName`
 use a type test, so a repeated `NAME` never reaches the service, while
 `GetRegionsByName` uses `ToString()`, so the same body arrives as the list's
 type name and the parser reads that as a host. `MAX` keeps its declared zero
 when it is absent or unparsable, and a `MAX` of 0 on an exact match asks the
-pin for `RemoveAt(-1)`, which is the bare failure document. The three
+pin for `RemoveAt(-1)`, which is the bare failure document — and that order
+needs a store holding the match alone, since a miss the store answered first
+leaves `count` at 1 and the guard false. The three
 `!HasRegionName` branches read `GetDefaultRegions` (`GridService.cs` 776–790),
-and a URI that is valid without a region name has a host, so before P1.14 none
-of them is reachable; its `RegionOnline` filter and its `defregs[0]` refusal are
+and a URI that is valid without a region name has a host, so they are reachable
+only for a host the linker answers as this grid's, whose write-back clears the
+host bit; a test that witnesses them plants a flagged list of its own, because
+the Null provider's flag lists come from the process-wide `Instance`. Its
+`RegionOnline` filter and its `defregs[0]` refusal are
 covered by a store double rather than by the oracle. Three bounds the
 pin does not have report through [docs/LIMITS.md](../../docs/LIMITS.md):
 `grid.name-bytes` (8,192, the `NAME` before the parse) and `grid.search-max`
@@ -261,6 +270,14 @@ lines and the type name; the Ferroan closure logs and answers those lines
 three REST routes and the root XML-RPC `get_grid_info` — is served by
 `ferroan-robust` and recorded in `fixtures/grid/gridinfo.json`; its row is
 the robust crate's README.
+
+### Gatekeeper and hypergrid
+
+A link between two grids is seen from both sides. Inbound, `grid/gatekeeper.rs` ports `GatekeeperService.cs`'s constructor (78–213), `LinkLocalRegion` (234–282) and `GetHyperlinkRegion` (284–324) and the three `HypergridHandlers` over them, and `ferroan-robust` answers `link_region` and `get_region` on the root dispatch when `[GatekeeperService]` is configured (`GatekeeperServerConnector.cs` 89–90 registers the pair with `keepAlive: false`). Outbound, `grid/gatekeeper_connector.rs` ports `GatekeeperServiceConnector.cs`: `link_region` posts to a region's `ServerURI` and reads the seven `out` parameters back (73–159), and `get_hyperlink_region` posts `get_region` to a gatekeeper and rebuilds a `GridRegion` from the reply (218–347). The second has no caller in this build — at the pin its live callers are the region's own hypergrid modules, and the login service's read of it sits inside a commented-out method — and that is recorded rather than filled. The pin's quirks are reproduced rather than repaired: `return true` outside `if (success)` (158), the `(Hashtable)` cast outside the `try` (115, 257), one `try` over every member read so a throw aborts the rest (120–148, 262–332), and a failed `TryParse` writing its zero (143). The UUID reads carry the pin's measured grammars from `dotnet.rs` — `parse_uuid` for the five `UUID.TryParse` sites (the gatekeeper's and the linker's `ScopeID`, the request's `region_uuid`, the two replies' `uuid`) and `parse_uuid_ctor` for the `agent_id` the pin reads with `UUID.Parse` — not Rust's `Uuid::parse_str`, which refuses a space-padded value the pin resolves and accepts a brace or URN form the pin refuses. The descriptor the map search and the `link-region` command split into an address and a name (`build_hg_region_uri`, the port of `Util.cs` 528–641) reads its port under the same rule through `parse_i32` — the strip `int.TryParse` answers and the friends fixture records — so a U+00A0-padded port is the region name the pin answers and a trailing NUL is the port it accepts, where Rust's `trim`/`from_str` answer the reverse of each.
+
+`grid/hypergrid_linker.rs` ports `HypergridLinker.cs` and is what the three URI lookups reach: it answers whether a host is this grid's over the `GridInfo` in `ferroan-config`, links a region across drawing the coordinate the way 141 and 156 do, stores the hyperlink row with the flags `Hyperlink + NoDirectLogin + RegionOnline`, 512 + 8 + 4 = 524 (496), and answers `GetMapImage`'s null-asset-service arm (507–510). The tile fetch is not ported, because this crate holds no asset service, so a linked region's `TerrainImage` is always the pin's placeholder (163–167 of the connector); the map tile directory is read and never created; and the five-minute `dnscache` behind `ResolveDNS` is not ported, every lookup being bounded instead. Two bounds stand where the pin has none and report through [docs/LIMITS.md](../../docs/LIMITS.md): `hypergrid.reply-bytes` (64 KiB against the pin's 250 MiB response buffer, `WebUtil.cs` 298) and `hypergrid.dns-seconds` (10 s on a lookup the pin runs with no deadline). Both keep the pin's own ten redirects and its 10 s call deadline, so a redirect into this server's own network is still followed: TB431 records that, TB432 the two certificate checks the pin's defaults leave off, and TB433 the `NullReferenceException` the pin throws from `IsLocalGrid` on a default configuration where Ferroan answers `false`.
+
+The evidence is [fixtures/hg-baseline](../../fixtures/hg-baseline/README.md), recorded by `cargo xtask live hg-pair` from two grids of the harness that link to each other both ways at Pin10. Its `gatekeeper` section carries three `link_region` probes per grid — a known name, an unknown name and an empty name — with the pin's own request and reply bytes, and no `get_region` probe at all; `get_region`'s reply is therefore checked against the pin's hashtable and no capture witnesses its bytes, which is an open point of the row and not a gap closed here. `tests/gatekeeper_registration.rs` in `ferroan-robust` drives both arms of the section gate through the binary, one ini with `[GatekeeperService]` and one without.
 
 ### Authorization and authentication
 

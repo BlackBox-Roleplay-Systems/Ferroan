@@ -303,28 +303,81 @@ pub fn method_not_found_message(method: &str) -> String {
     format!("Requested method [{method}] not found")
 }
 
+/// Which of the pin's two XML-RPC serializers writes, and the two spellings
+/// that tell them apart on a capture.
+///
+/// Both live inside `Library/xmlrpc.dll`, which ships as a prebuilt library at
+/// the pin with no source, so the difference is read off the bodies the
+/// fixture holds rather than off either writer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    /// `XmlRpcResponseSerializer`: an element with no content is self-closed,
+    /// so the CLR null is `<value />` and an empty string is `<string />`.
+    /// `fixtures/hg-baseline/baselines.json`'s six gatekeeper replies carry
+    /// both — the empty `region_image` in the two refusal documents.
+    Response,
+    /// `XmlRpcRequestSerializer`: an empty string is `<string></string>` and a
+    /// null is `<nil/>`. The six `link_region` request bodies the same fixture
+    /// carries write the empty one, the empty-name probe among them, and
+    /// `fixtures/login/flow/god-kill-request.xml` is a second captured request
+    /// body. Neither carries an empty array or a date, so those two spellings
+    /// below follow the empty-string rule and no capture witnesses them.
+    Request,
+}
+
 /// The bytes `XmlRpcResponseSerializer` writes into an unformatted
 /// `XmlTextWriter` on `UTF8NoBOM`: the declaration, then the response, with
 /// struct members in ordinal key order.
 pub fn serialize_reply(body: &ReplyBody) -> Vec<u8> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse>");
     match body {
-        ReplyBody::Param(value) => write_param(&mut out, value),
+        ReplyBody::Param(value) => write_param(&mut out, value, Writer::Response),
         ReplyBody::Fault { code, message } => {
             let fault = XmlValue::struct_of(vec![
                 ("faultCode".into(), XmlValue::Int(*code)),
                 ("faultString".into(), XmlValue::Text(message.clone())),
             ]);
-            write_param(&mut out, &fault);
+            write_param(&mut out, &fault, Writer::Response);
         }
     }
     out.push_str("</methodResponse>");
     out.into_bytes()
 }
 
-fn write_param(out: &mut String, value: &XmlValue) {
+/// The bytes a `methodCall` carries on the wire: the declaration, the method
+/// name and the `<param>` values in order. The client half of the pair
+/// [`serialize_reply`] writes, and the request the outbound hypergrid
+/// connector sends.
+///
+/// The pin's own request serializer is not source at the pin — `xmlrpc.dll`
+/// ships as a prebuilt library under `Library/` — so the shape this writes is
+/// the one the pin's handlers parsed and answered, and [`Writer::Request`]
+/// names the two captures it is read from. An empty parameter list writes the
+/// self-closing `<params />`, the form the same fixture's `get_grid_info` step
+/// carries and its C# answered.
+pub fn serialize_call(method: &str, params: &[XmlValue]) -> Vec<u8> {
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall>");
+    out.push_str("<methodName>");
+    escape_text(method, &mut out);
+    out.push_str("</methodName>");
+    if params.is_empty() {
+        out.push_str("<params />");
+    } else {
+        out.push_str("<params>");
+        for param in params {
+            out.push_str("<param>");
+            write_value_element(&mut out, param, Writer::Request);
+            out.push_str("</param>");
+        }
+        out.push_str("</params>");
+    }
+    out.push_str("</methodCall>");
+    out.into_bytes()
+}
+
+fn write_param(out: &mut String, value: &XmlValue, writer: Writer) {
     out.push_str("<params><param>");
-    write_value_element(out, value);
+    write_value_element(out, value, writer);
     out.push_str("</param></params>");
 }
 
@@ -339,21 +392,38 @@ fn write_param(out: &mut String, value: &XmlValue) {
 /// `event_notifications`, whose two empty arrays every recorded login reply
 /// carries). [`parse_value`] reads `<value />` back as the nil it is, so the
 /// writer and the reader agree; the `<nil/>` the request fixtures carry is the
-/// deserializer's input grammar and not this writer's output.
-fn write_value_element(out: &mut String, value: &XmlValue) {
-    if matches!(value, XmlValue::Nil) {
+/// deserializer's input grammar and not this writer's output, and
+/// [`Writer::Request`] writes it because that is the request side's own form.
+fn write_value_element(out: &mut String, value: &XmlValue, writer: Writer) {
+    if matches!(value, XmlValue::Nil) && writer == Writer::Response {
         out.push_str("<value />");
         return;
     }
     out.push_str("<value>");
-    write_typed_value(out, value);
+    write_typed_value(out, value, writer);
     out.push_str("</value>");
 }
 
 /// The content of a `<value>` that is not the null.
-fn write_typed_value(out: &mut String, value: &XmlValue) {
+fn write_typed_value(out: &mut String, value: &XmlValue, writer: Writer) {
     match value {
         XmlValue::Text(text) => {
+            // The two serializers spell an empty string differently and both
+            // spellings are captured: the response writer self-closes, as the
+            // `<value />` above and the `<array><data /></array>` below both
+            // show, and `fixtures/hg-baseline/baselines.json` records it for a
+            // string — the gatekeeper's two refusal replies carry the empty
+            // `region_image` as `<string />`; the request writer writes the
+            // empty pair, and the same fixture's six `link_region` bodies
+            // carry `<string></string>` for the empty-name probe.
+            if text.is_empty() {
+                out.push_str(if writer == Writer::Response {
+                    "<string />"
+                } else {
+                    "<string></string>"
+                });
+                return;
+            }
             out.push_str("<string>");
             escape_text(text, out);
             out.push_str("</string>");
@@ -383,16 +453,26 @@ fn write_typed_value(out: &mut String, value: &XmlValue) {
             escape_text(text, out);
             out.push_str("</dateTime.iso8601>");
         }
-        // Unreachable: [`write_value_element`] self-closes a null and returns
-        // before it gets here. The arm keeps the match exhaustive.
-        XmlValue::Nil => {}
+        // The response writer self-closes a null and returns before it gets
+        // here, so this arm is the request side's `<nil/>`, the form
+        // `fixtures/login/request-types.xml` carries and no captured request
+        // body witnesses.
+        XmlValue::Nil => {
+            if writer == Writer::Request {
+                out.push_str("<nil/>");
+            }
+        }
         XmlValue::Array(items) => {
             if items.is_empty() {
-                out.push_str("<array><data /></array>");
+                out.push_str(if writer == Writer::Response {
+                    "<array><data /></array>"
+                } else {
+                    "<array><data></data></array>"
+                });
             } else {
                 out.push_str("<array><data>");
                 for item in items {
-                    write_value_element(out, item);
+                    write_value_element(out, item, writer);
                 }
                 out.push_str("</data></array>");
             }
@@ -407,7 +487,7 @@ fn write_typed_value(out: &mut String, value: &XmlValue) {
                 out.push_str("<member><name>");
                 escape_text(key, out);
                 out.push_str("</name>");
-                write_value_element(out, &members[key]);
+                write_value_element(out, &members[key], writer);
                 out.push_str("</member>");
             }
             out.push_str("</struct>");
@@ -556,6 +636,61 @@ pub fn parse_call(bytes: &[u8]) -> Result<Call, XmlRpcError> {
         }
     }
     Ok(Call { method, params })
+}
+
+/// Decode a `methodResponse` body: the client half of [`serialize_reply`], and
+/// the reply the outbound hypergrid connector reads.
+///
+/// Tranquillity's `xmlrpc.dll` writes a fault as an ordinary parameter — a
+/// struct of exactly `faultCode` and `faultString` — and not as a `<fault>`
+/// element (TB257), so `IsFault` is a shape test on the decoded value and not
+/// an element name. This answers the same [`ReplyBody`] the writer takes, which
+/// is what keeps the two directions one grammar.
+///
+/// `XmlRpcResponse.Value` holds one object, so the first `<param>` is the reply
+/// and a further one is not read. The caller bounds the bytes: the document
+/// parser bounds nesting at `llsd.xml-depth` and the connector bounds the body
+/// under `hypergrid.reply-bytes`.
+pub fn parse_response(bytes: &[u8]) -> Result<ReplyBody, XmlRpcError> {
+    let root = xml::parse(bytes)?;
+    if root.name != "methodResponse" {
+        return Err(XmlRpcError::Bad("the root element is not methodResponse"));
+    }
+    let parameters = root
+        .child("params")
+        .ok_or(XmlRpcError::Bad("a methodResponse has no params"))?;
+    let mut value = None;
+    for param in parameters.elements() {
+        if param.name != "param" {
+            return Err(XmlRpcError::Bad("a params child is not param"));
+        }
+        if value.is_some() {
+            break;
+        }
+        let element = param
+            .child("value")
+            .ok_or(XmlRpcError::Bad("a param has no value"))?;
+        value = Some(parse_value(element)?);
+    }
+    let value = value.ok_or(XmlRpcError::Bad("a methodResponse carries no param"))?;
+    Ok(fault_of(value))
+}
+
+/// The shape test `IsFault` makes: a struct of exactly two members, `faultCode`
+/// an integer and `faultString` a string. Anything else is the parameter the
+/// reply carries.
+fn fault_of(value: XmlValue) -> ReplyBody {
+    if let XmlValue::Struct(members) = &value
+        && members.len() == 2
+        && let (Some(XmlValue::Int(code)), Some(XmlValue::Text(message))) =
+            (members.get("faultCode"), members.get("faultString"))
+    {
+        return ReplyBody::Fault {
+            code: *code,
+            message: message.clone(),
+        };
+    }
+    ReplyBody::Param(value)
 }
 
 /// The deserializer's string rule as `request-strings.json` maps its
@@ -814,6 +949,36 @@ mod tests {
         assert!(text.contains("<name>faultCode</name><value><i4>-32603</i4></value>"));
         assert!(text.contains("<name>faultString</name><value><string>Requested method [m] from 192.0.2.10 threw exception: boom</string></value>"));
         assert!(!text.contains("<fault>"));
+    }
+
+    #[test]
+    fn a_fault_shape_needs_exactly_two_members() {
+        // TB257 records the two members `xmlrpc.dll` writes for a fault. The
+        // count is the shape test's own, so a third member leaves the value a
+        // parameter and the connector reads it as a table.
+        let envelope = |members: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>{members}</struct></value></param></params></methodResponse>"
+            )
+        };
+        let member = |name: &str, value: &str| {
+            format!("<member><name>{name}</name><value>{value}</value></member>")
+        };
+        let two = member("faultCode", "<i4>-32603</i4>")
+            + &member("faultString", "<string>boom</string>");
+        let three = two.clone() + &member("extra", "<i4>1</i4>");
+
+        match parse_response(envelope(&two).as_bytes()).expect("a fault") {
+            ReplyBody::Fault { code, message } => {
+                assert_eq!(code, -32603);
+                assert_eq!(message, "boom");
+            }
+            other => panic!("not a fault: {other:?}"),
+        }
+        match parse_response(envelope(&three).as_bytes()).expect("a parameter") {
+            ReplyBody::Param(XmlValue::Struct(members)) => assert_eq!(members.len(), 3),
+            other => panic!("not a parameter: {other:?}"),
+        }
     }
 
     #[test]
@@ -1222,5 +1387,93 @@ mod tests {
         assert_eq!(parse_int32("21\0 "), Err(Int32Error::Format));
         assert_eq!(parse_int32("\u{0}7"), Err(Int32Error::Format));
         assert_eq!(parse_int32("7\u{0}5"), Err(Int32Error::Format));
+    }
+
+    /// The client half's own round trip: what [`serialize_call`] writes and
+    /// [`parse_response`] reads back, with the two spellings an empty
+    /// parameter list and a fault carry. The recorded request body the pin's
+    /// own handler answered is compared against this writer in the crate that
+    /// sends it.
+    #[test]
+    fn the_call_and_response_writers_read_each_other() {
+        let call = serialize_call(
+            "link_region",
+            &[XmlValue::struct_of(vec![(
+                "region_name".to_owned(),
+                XmlValue::Text("No Such Region".to_owned()),
+            )])],
+        );
+        assert_eq!(
+            String::from_utf8(call.clone()).expect("UTF-8"),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>\
+             link_region</methodName><params><param><value><struct><member>\
+             <name>region_name</name><value><string>No Such Region</string>\
+             </value></member></struct></value></param></params></methodCall>"
+        );
+        assert_eq!(parse_call(&call).expect("a call").method, "link_region");
+
+        // The empty parameter list is the self-closing form the fixture's
+        // `get_grid_info` step carries and its C# answered.
+        let empty = serialize_call("get_grid_info", &[]);
+        assert!(
+            empty.ends_with(b"<params /></methodCall>"),
+            "the empty parameter list: {}",
+            String::from_utf8_lossy(&empty)
+        );
+
+        // The one difference a capture witnesses between the two serializers,
+        // both halves of it: the request's empty string is the empty pair, and
+        // the response's is the self-closing one. Both witnesses are in
+        // `fixtures/hg-baseline/baselines.json` — the empty-name `link_region`
+        // request body carries `<string></string>` and the two refusal replies
+        // carry the empty `region_image` as `<string />`.
+        let name = XmlValue::struct_of(vec![(
+            "region_name".to_owned(),
+            XmlValue::Text(String::new()),
+        )]);
+        let request = serialize_call("link_region", std::slice::from_ref(&name));
+        assert!(
+            String::from_utf8_lossy(&request).contains("<string></string>"),
+            "the request writer did not write the empty pair: {}",
+            String::from_utf8_lossy(&request)
+        );
+        let response = serialize_reply(&ReplyBody::Param(name));
+        assert!(
+            String::from_utf8_lossy(&response).contains("<string />"),
+            "the response writer did not self-close the empty string: {}",
+            String::from_utf8_lossy(&response)
+        );
+
+        let reply = serialize_reply(&ReplyBody::Param(XmlValue::struct_of(vec![(
+            "result".to_owned(),
+            XmlValue::Text("True".to_owned()),
+        )])));
+        match parse_response(&reply).expect("a reply") {
+            ReplyBody::Param(value) => assert_eq!(
+                value.member("result"),
+                Some(&XmlValue::Text("True".to_owned()))
+            ),
+            other => panic!("not a parameter: {other:?}"),
+        }
+
+        // The fault shape `xmlrpc.dll` writes as an ordinary parameter (TB257),
+        // through the writer's own fault arm, which is the shape the connector's
+        // `IsFault` read tests.
+        let fault = serialize_reply(&ReplyBody::method_not_found("link_region"));
+        match parse_response(&fault).expect("a fault") {
+            ReplyBody::Fault { code, message } => {
+                assert_eq!(code, METHOD_NOT_FOUND_CODE);
+                assert_eq!(message, method_not_found_message("link_region"));
+            }
+            other => panic!("not a fault: {other:?}"),
+        }
+
+        // A root that is not `methodResponse` fails on its own: the body below
+        // would parse if the root were not checked.
+        assert!(parse_response(
+            b"<methodCall><params><param><value><i4>1</i4></value></param></params></methodCall>"
+        )
+        .is_err());
+        assert!(parse_response(b"<?xml version=\"1.0\"?><methodResponse />").is_err());
     }
 }
