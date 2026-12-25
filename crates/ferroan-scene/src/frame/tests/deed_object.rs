@@ -28,7 +28,7 @@
 
 use super::*;
 
-use crate::object_owner::{DEED_STEPS, GOD_STEPS, powers};
+use crate::object_owner::powers;
 use crate::xml::blank_item;
 
 /// The estate owner the test region's one parcel carries. It is not the
@@ -186,6 +186,15 @@ fn post(scene: &mut Scene, agent: Uuid, owner_id: Uuid, group_id: Uuid, local_id
 /// it. `revise_steps` (`prim_update.rs` 451–481) writes the old CRC plus the
 /// branch's steps, so the difference between two readings is exactly the
 /// steps that branch took.
+///
+/// The three tests below compare that difference against the pin's own counts
+/// written as literals — one for the deed, two for the administrator's
+/// set-owner — and not against `object_owner::DEED_STEPS` and
+/// `object_owner::GOD_STEPS`. Those constants are what `OwnerPlan::steps`
+/// returns and what the store then adds, so comparing against them would let
+/// the implementation and the test move together and leave both wrong; the
+/// literals are read off `SceneObjectPart.cs` 3404 and 4224 and are the only
+/// witness either count has.
 fn part_of(scene: &Scene, local_id: u32) -> (Arc<ObjectPart>, u32) {
     let view = scene.objects.view(local_id).unwrap();
     let crc = match view.update.as_ref() {
@@ -265,10 +274,11 @@ fn a_member_deeds_a_linked_prim_and_the_group_owns_every_part() {
             "5655 narrowed part {local_id}"
         );
         assert_eq!(part.group_mask, 0, "5657 zeroed part {local_id}");
-        // 3635 → `ScheduleGroupForFullUpdate` (4047–4063) → 3404, once.
+        // 3635 → `ScheduleGroupForFullUpdate` (4047–4063) → 3404, once: the
+        // deed branch never reaches `SetGroup`, so 4224 does not run.
         assert_eq!(
             crc.wrapping_sub(old_crc),
-            DEED_STEPS,
+            1,
             "3635 stepped part {local_id} once"
         );
     }
@@ -392,9 +402,12 @@ fn an_administrator_naming_an_owner_moves_owner_group_and_contents() {
         // named, and this one named none, so the linkset is un-grouped. The
         // branch carries no permission check of its own.
         assert_eq!(part.group_id, Uuid::nil(), "3607 un-groups part {local_id}");
+        // 3607's `SetGroup` reaches 6606's `SceneObjectPart.SetGroup`
+        // (4217–4230), which increments at 4224, and 3617's schedule
+        // increments again at 3404.
         assert_eq!(
             crc.wrapping_sub(old_crc),
-            GOD_STEPS,
+            2,
             "4224 then 3404 stepped part {local_id} twice"
         );
     }
@@ -457,11 +470,7 @@ fn two_prims_of_one_linkset_count_once_and_an_id_the_region_lacks_is_skipped() {
     let (_, old_crc) = before;
     assert_eq!(part.owner_id, GROUP, "the branch ran once");
     assert_eq!(part.inventory_serial, Some(1), "259 ran once, not twice");
-    assert_eq!(
-        crc.wrapping_sub(old_crc),
-        DEED_STEPS,
-        "3635 ran once, not twice"
-    );
+    assert_eq!(crc.wrapping_sub(old_crc), 1, "3635 ran once, not twice");
     assert_eq!(full_updates(&feed).len(), 2, "one offer per part, once");
     // The missing id contributes no block, and the repeated id contributes
     // one rather than two.

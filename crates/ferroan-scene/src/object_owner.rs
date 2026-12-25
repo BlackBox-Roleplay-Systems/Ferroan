@@ -35,7 +35,7 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (SetOwnerId 3190–3206, SetGroup 6597–6617,
 //      ScheduleGroupForFullUpdate 4047–4063, TriggerOwnerOrGroupChanged
-//      409–420)
+//      410–421)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (SetGroup 4217–4230, ApplyNextOwnerPermissions 5645–5657,
 //      ScheduleFullUpdate 3399–3414)
