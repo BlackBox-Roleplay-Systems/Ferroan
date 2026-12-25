@@ -157,9 +157,9 @@ impl Scene {
     /// pin's comment carries). The door's answer is ignored, as at 3932: a
     /// refused point reports through the limit's own readout and the script
     /// hears nothing either way. The point narrows into the door's `u8` from
-    /// the call's `i32` where the pin casts to `uint`; a negative or
-    /// above-255 value truncates and the pin's own bound refuses it either
-    /// way, the logged number differing (found notes). The pin resolves the
+    /// the call's `i32` where the pin casts to `uint`, and costs nothing: 632's
+    /// mask keeps the low seven bits inside `resolve_point` ahead of 671-675's
+    /// bound, so 129 wears at Chest in both. The pin resolves the
     /// group once (`m_host.ParentGroup`) and reads its owner at 3923 and its
     /// `IsAttachment` at 3925; `describe` carries both and the root in one
     /// read, and its `attachment` field is the registry test

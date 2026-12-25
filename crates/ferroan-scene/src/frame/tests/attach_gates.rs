@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 //! Q478's (P4.G9.4) attach gates and list answers the recording's rig cannot
-//! reach, driven at the handler: the detach's five later gates, and the options
-//! form's positive entries.
+//! reach, driven at the handler: the detach's five later gates, the options
+//! form's positive entries, and the two attach forms' own arguments and
+//! refusals.
 //!
-//! Both halves are a first-pass review's findings against
-//! `src/frame/scene_script_attach.rs`, and both are measured against the
-//! recording rather than assumed. `fixtures/script-oracle/attach.lsl` runs its
-//! one `llDetachFromAvatar()` at line 48, before the first
+//! Every case here answers a review finding against
+//! `src/frame/scene_script_attach.rs`, and each is measured against the
+//! recording or the pin's text rather than assumed.
+//! `fixtures/script-oracle/attach.lsl` runs its one `llDetachFromAvatar()` at
+//! line 48, before the first
 //! `llAttachToAvatar(CHEST)` at line 50, so the three plain-form sections reach
 //! only the not-worn gate at `LSLSystemAPI.cs` 4015, and the other two batteries
 //! never detach at all. Of the four options-form reads the three batteries make,
@@ -39,6 +41,12 @@
 //! directions, and the tail is the pin Q571h's landing has to keep. The options
 //! form's three reads are observable in both directions too: the entries, their
 //! order, and each half of 10359's disjunction beside 10351-10353's key test.
+//! The two attach forms are observable in both directions too, and in a way the
+//! recording cannot be: 3932 and 3968 answer the pin's ignored value either way,
+//! so the wear and the point the group lands on are the witness, and the temp
+//! form's non-owner refusal is a shout no battery reaches, which is why this file
+//! seats the second agent and holds it.
+//!
 //! The dispatch arms are not re-witnessed here — the recording's replay drives
 //! all seven through the engine and the frame's own match table — so each call
 //! names its handler and carries the id the binding posts.
@@ -173,6 +181,23 @@ fn detach_call(part: Uuid, item: Option<Uuid>) -> SceneCall {
 /// The detach's call over the fixture's own row.
 fn fixture_detach_call(part: Uuid) -> SceneCall {
     detach_call(part, Some(Uuid::from_u128(GATES_SCRIPT_ITEM)))
+}
+
+/// One of the two attach forms' call: the part the script belongs to, the item
+/// its permissions hang off, and the one integer argument the pin casts to
+/// `uint` at 3932 and 3968. Neither form reads an avatar of its own — 3928 and
+/// 3959 read the granter's presence — so the call names no wearer and the case
+/// seats one.
+fn attach_form_call(func: i32, part: Uuid, point: i32) -> SceneCall {
+    gate_call(
+        func,
+        part,
+        Some(Uuid::from_u128(GATES_SCRIPT_ITEM)),
+        SceneArgs {
+            ints: vec![point],
+            ..SceneArgs::default()
+        },
+    )
 }
 
 /// The options form's call: the avatar the read names as its first text argument,
@@ -431,5 +456,113 @@ fn the_options_form_lists_every_public_group_when_no_pair_names_a_point() {
         )),
         keys(&[root_uuid(&scene, roots[0]), root_uuid(&scene, roots[1])]),
         "10351-10353 skips a pair whose key is not FilterInclude, so the set is empty"
+    );
+}
+
+// ── The two attach forms (Q478) ──────────────────────────────────────────────
+
+/// 3932's `(uint)attach_point` against 632's mask. The argument is an `i32` and
+/// the door takes a byte, so the question is which value 632 sees: a narrowing
+/// keeps the low eight bits and 632 keeps the low seven of them, so the two
+/// agree for every argument the LSL door can carry, and 129 reaches the bound as
+/// 1 — Chest, under `LastValid` — and wears, exactly as the pin's own 129 does.
+/// A review reading took the narrowing for a divergence and this case is the
+/// measurement that answers it: the mask runs inside `resolve_point` ahead of
+/// 671-675's bound and not after it, so no argument lands where the packet
+/// door's own mask at 1486 would not have. The wear is the witness and not the
+/// answer, because 3932 ignores what the door returns.
+#[test]
+fn the_attach_point_reaches_the_mask_the_way_the_pins_does() {
+    let (mut scene, _feed, _save) =
+        attach_scene(vec![script_group(FIRST_GROUP, wearer(), ATTACH_PERM)]);
+    let part = Uuid::from_u128(FIRST_GROUP);
+    let root = root_of_uuid(&scene, part);
+    assert!(
+        !scene.objects.is_attachment(root),
+        "the group starts unworn, so 3925's gate is not what wears it"
+    );
+    assert_eq!(
+        scene.scene_attach_to_avatar(&attach_form_call(SCENE_ATTACH_TO_AVATAR, part, 129)),
+        SceneAnswer::Value(SceneValue::Void),
+        "3932 answers the pin's ignored value"
+    );
+    assert!(
+        scene.objects.is_attachment(root),
+        "129 masks to 1 at 632 and wears, as the pin's own 129 does"
+    );
+    assert_eq!(
+        scene.objects.attachment_point(root),
+        CHEST,
+        "and it lands on the point the mask left, not on the argument"
+    );
+}
+
+/// The same walk from the other side. 200 is inside a byte, so no narrowing can
+/// decide it: 632 leaves 72, which is above `LastValid` and 671-675 refuses, and
+/// the pin refuses the same 72. The case pins the mask and the bound together,
+/// and with the wear above it brackets 632 from both sides.
+#[test]
+fn the_attach_point_above_the_bound_is_refused_after_the_mask() {
+    let (mut scene, _feed, _save) =
+        attach_scene(vec![script_group(FIRST_GROUP, wearer(), ATTACH_PERM)]);
+    let part = Uuid::from_u128(FIRST_GROUP);
+    let root = root_of_uuid(&scene, part);
+    assert_eq!(
+        scene.scene_attach_to_avatar(&attach_form_call(SCENE_ATTACH_TO_AVATAR, part, 200)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the refusal is the module's own and 3932 ignores it either way"
+    );
+    assert!(
+        !scene.objects.is_attachment(root),
+        "632 leaves 72, above LastValid, so 671-675 refuses and nothing is worn"
+    );
+}
+
+/// 3962-3966: the temp form's non-owner leg, the loudest answer the row adds and
+/// the one no recorded section reaches — every battery's group is worn by its own
+/// owner and `attach_replay.rs` says so outright, so deleting the leg left the
+/// whole suite green. A grant the second agent made with the permission, that
+/// agent present and not a child agent, and a group whose owner is someone else:
+/// the pin asks `GiveToTempWearer` (3977-4010), whose only false cause is the
+/// missing transfer right at 3979 and whose true half is an owner transfer this
+/// row does not carry, so the wearer hears the pin's own `ScriptShoutError` text
+/// with the throttle's 15 ms (269-273) and nothing changes. The text is written
+/// out from the pin and not built by `script_error_shout`, so a paraphrase fails
+/// here, and the group is asserted unworn after, so a port that shouted and then
+/// wore would fail too.
+#[test]
+fn the_temp_form_refuses_a_wearer_who_is_not_the_owner() {
+    let granter = Uuid::from_u128(NON_OWNER);
+    let (mut scene, _feed, _save) =
+        attach_scene(vec![script_group(FIRST_GROUP, granter, ATTACH_PERM)]);
+    // 3959-3960 reads the granter's presence, so the leg is unreachable without
+    // one, and a child agent answers the same silence: the seat is the one
+    // `frame/tests/detach.rs` gives its own second agent.
+    scene.presences.insert(
+        granter,
+        Avatar::new(granter, pose_at([64.0, 64.0, 25.0]), false),
+    );
+    let part = Uuid::from_u128(FIRST_GROUP);
+    let root = root_of_uuid(&scene, part);
+    assert!(
+        !scene.objects.is_attachment(root),
+        "3956 refuses a group already worn, so the case starts unworn"
+    );
+    assert_eq!(
+        scene.scene_attach_to_avatar_temp(&attach_form_call(
+            SCENE_ATTACH_TO_AVATAR_TEMP,
+            part,
+            CHEST as i32
+        )),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 15,
+            shout: Some("Script error: llAttachToAvatarTemp: No permission to transfer".to_owned()),
+        },
+        "3962-3966 refuses a wearer who is not the owner, and says so"
+    );
+    assert!(
+        !scene.objects.is_attachment(root),
+        "and the refusal wears nothing"
     );
 }

@@ -59,9 +59,10 @@
 //!   group's owner when the wearer is not it; Ferroan's store has no owner
 //!   transfer to carry, so the handler answers the pin's
 //!   `"llAttachToAvatarTemp: No permission to transfer"` for every non-owner
-//!   wearer (found notes bullet 2). No section here runs one: the wearer is the
+//!   wearer (found notes bullet 3). No section here runs one: the wearer is the
 //!   part's owner in every section, which is the state the plain form's 3923
-//!   gate requires anyway.
+//!   gate requires anyway. `attach_gates.rs` holds it, seating that second agent
+//!   and asserting the shout and the group still unworn.
 //! - The child-agent branches (3929, 5095 and 10347). This rig has no child
 //!   agent, so the pin never takes them; `frame/tests/attach.rs` holds the
 //!   wearer-side rules they belong to.

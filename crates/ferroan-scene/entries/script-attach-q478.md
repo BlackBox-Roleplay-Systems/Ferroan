@@ -48,7 +48,20 @@ replacing 10359's second clause with `false` passes every section. The frame tes
 wear two groups at Chest, the second with the append bit so Q571c's wear-replace
 leaves both there, and take the entries and the order from 10356–10360's walk.
 
-Each of the eight was then mutated against, every leg restoring the handler from a
+The two attach forms carry the rest. 3932 and 3968 cast the point argument to
+`uint` and let 632's mask strip bit 7 inside `AttachObjectInternal`, while
+Ferroan's door takes a `u8` and `resolve_point` applies the same mask ahead of
+671–675's bound, so a narrowing keeps the low seven bits the mask would have kept
+and the two agree for every argument the LSL door can carry: 129 reaches both as
+Chest and wears, 200 reaches both as 72 and is refused. A review reading took the
+narrowing for a divergence and the wear is the measurement that answers it, since
+3932 ignores what the door returns and the point the group lands on is the only
+witness. 3962–3966's non-owner leg is the row's loudest answer and no battery
+reaches it, every recorded group being worn by its own owner, so the frame test
+seats the second agent, hangs the grant on it, and asserts the pin's own
+`ScriptShoutError` text with the throttle's 15 ms beside the group still unworn.
+
+Each of the eleven was then mutated against, every leg restoring the handler from a
 pristine copy and re-hashing it afterwards, and the battery splits in two by what
 the handler's answers can show. Dropping the shout reddens
 `the_detach_shouts_when_the_grant_holds_no_attach_permission`, and moving 4023–4024
@@ -58,11 +71,18 @@ the owner. Removing the point set's `points.Contains` half reddens
 whole clause false reddens that one and
 `the_options_form_lists_every_public_group_when_no_pair_names_a_point` beside it;
 and making the set match every point reddens
-`the_options_form_lists_nothing_for_a_point_nobody_is_worn_at`.
+`the_options_form_lists_nothing_for_a_point_nobody_is_worn_at`. Dropping 632's
+mask reddens `the_attach_point_reaches_the_mask_the_way_the_pins_does` and leaves
+the 200 case green, because 200 is refused with or without it, so dropping
+671–675's bound is what reddens
+`the_attach_point_above_the_bound_is_refused_after_the_mask`. Dropping 3962–3966's
+leg, and paraphrasing the text it shouts, each redden
+`the_temp_form_refuses_a_wearer_who_is_not_the_owner`, the second of the two
+proving the text is the pin's own and not a string the handler builds for itself.
 
-And two of the eight prove nothing observable today, which is why the module says
+And two of the eleven prove nothing observable today, which is why the module says
 so in its own doc rather than leaving it to be discovered. Dropping 4023–4024's
-granter gate or 4027–4028's wearer gate leaves all eight green: every refusal in
+granter gate or 4027–4028's wearer gate leaves all eleven green: every refusal in
 that body answers the same silent void, so no answer distinguishes one of those
 states from another and the shout is the only one that does. They are
 characterization pins for the landing that makes 4029's tail do something, and that
