@@ -592,6 +592,41 @@ async fn a_uuid_that_does_not_parse_leaves_the_zero() {
     assert_eq!(report.link.region_id, Uuid::nil());
 }
 
+/// The pin's `UUID.TryParse` (124) strips surrounding ASCII spaces, so a padded
+/// `uuid` resolves where Rust's `Uuid::parse_str` refuses and the zero would
+/// stand for the linked region's id.
+#[tokio::test]
+async fn a_space_padded_link_table_uuid_resolves_under_the_pins_rule() {
+    let padded = format!(" {REGION_B} ");
+    let recorder = Recording::reply(string_reply(
+        "True",
+        &[("uuid", padded.as_str()), ("handle", "7")],
+    ));
+    let report = link_region(&recorder, GATEKEEPER_A, NAMES[0])
+        .await
+        .expect("a padded uuid is read");
+    assert!(report.linked);
+    assert_eq!(
+        report.link.region_id,
+        Uuid::parse_str(REGION_B).expect("the fixture's uuid")
+    );
+}
+
+/// The same read on the `get_region` reply's `uuid` member (276): a padded value
+/// resolves onto the row instead of leaving `region_id` at the zero.
+#[tokio::test]
+async fn a_space_padded_region_reply_uuid_resolves_under_the_pins_rule() {
+    let padded = format!(" {REGION_B} ");
+    let recorder = Recording::reply(region_reply_with("true", "uuid", &text(padded.as_str())));
+    let answer = get_hyperlink_region(&recorder, GATEKEEPER_B, Uuid::nil(), Uuid::nil(), None)
+        .await
+        .expect("a padded uuid is read");
+    assert_eq!(
+        answer.region.map(|region| region.region_id),
+        Some(Uuid::parse_str(REGION_B).expect("the fixture's uuid"))
+    );
+}
+
 /// A nil member is the CLR null the pin's `!= null` tests see, so it is a skipped
 /// read and not a cast.
 #[tokio::test]

@@ -685,3 +685,36 @@ fn a_space_padded_scope_id_resolves_under_the_pins_rule() {
         Uuid::parse_str("00000000-0000-0000-0000-000000000001").expect("a uuid")
     );
 }
+
+/// `request_get_region` reads the two uuid members under the pin's two
+/// grammars (164–173): `region_uuid` through `UUID.TryParse`, which resolves a
+/// space-padded value Rust's `Uuid::parse_str` refuses into the zero, and
+/// `agent_id` through `UUID.Parse`, the constructor rule, which reads the body
+/// and ignores a tail the parser would refuse.
+#[test]
+fn the_get_region_request_uuids_carry_the_pins_grammars() {
+    let mut members = indexmap::IndexMap::new();
+    members.insert(
+        "region_uuid".to_owned(),
+        XmlValue::Text(" 00000000-0000-0000-0000-000000000001 ".to_owned()),
+    );
+    members.insert(
+        "agent_id".to_owned(),
+        XmlValue::Text("00000000-0000-0000-0000-000000000002 tail".to_owned()),
+    );
+    let call = RootCall {
+        params: vec![XmlValue::Struct(members)],
+        peer: "127.0.0.1:9010".parse().expect("an address"),
+        marked: false,
+        xff: None,
+    };
+    let request = request_get_region(&call).expect("a struct param");
+    assert_eq!(
+        request.region_uuid,
+        Uuid::parse_str("00000000-0000-0000-0000-000000000001").expect("a uuid")
+    );
+    assert_eq!(
+        request.agent_id,
+        Uuid::parse_str("00000000-0000-0000-0000-000000000002").expect("a uuid")
+    );
+}
