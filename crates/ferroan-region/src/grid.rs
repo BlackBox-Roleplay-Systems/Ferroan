@@ -1635,7 +1635,15 @@ fn parse_region_server(map: &FieldMap) -> Option<RegionServer> {
     // `m_serverURI` null and the getter builds the host form; a present cell
     // takes the trailing-`/` rule, and the empty cell becomes `"/"` rather
     // than the built form, because the getter tests the field the setter has
-    // already written.
+    // already written. A cell the reply carries as null is the absent case and
+    // not a third one, which is why `Field::Null` shares this arm rather than
+    // falling to the refusal below: the setter's own guard at 163-167 answers a
+    // null value with `String.Empty` instead of dereferencing it, and the
+    // getter's `IsNullOrEmpty` test at 153 then builds the host form, so
+    // refusing the row here would diverge from the pin. No reply can carry one
+    // today — the reply parser's `read_children` constructs `Field::Map` and
+    // `Field::Str` alone, an empty element being `Field::Str("")` — so the half
+    // is a forward guard.
     let server_uri = match map.get("serverURI") {
         None | Some(Field::Null) => built_server_uri(&external_host, http_port),
         Some(Field::Str(text)) if text.is_empty() => "/".to_owned(),
@@ -2259,7 +2267,9 @@ mod tests {
     /// The estate connector's row read (Q725): the three addressing cells the
     /// `GridRegion` setter and getter produce, and the whole constructor's
     /// acceptance around them. Every cell here is a string, the way the
-    /// reply's parser yields it.
+    /// reply's parser yields it, with one exception: the `Field::Null` row,
+    /// which no reply can carry and which is here so the arm that answers it
+    /// is guarded rather than merely unreachable.
     #[test]
     fn parse_region_server_reads_the_addressing_cells() {
         let str_field = |text: &str| Field::Str(text.to_owned());
@@ -2379,6 +2389,31 @@ mod tests {
             .expect("a readable row");
         assert_eq!(padded.http_port, 0);
         assert_eq!(padded.server_uri, "http://127.0.0.1/");
+        // The empty `serverIP` cell is not the empty `serverURI` cell: it stays
+        // empty, so the built form carries no host and the dedup set holds a
+        // `:port` with nothing before it. Neither is a refusal — the request is
+        // what fails, on a url with no host in it.
+        let no_host = parse_region_server(&map_with(
+            &[
+                ("serverIP", str_field("")),
+                ("serverHttpPort", str_field("8080")),
+            ],
+            &[],
+        ))
+        .expect("a readable row");
+        assert_eq!(no_host.external_host, "");
+        assert_eq!(no_host.server_uri, "http://:8080/");
+        assert_eq!(no_host.dedup_url(), ":8080");
+        // A `serverURI` the reply carries as null is the absent case and not a
+        // third one: the pin's setter guards a null value at 163-167 and writes
+        // `String.Empty` rather than dereferencing it, so the getter's
+        // `IsNullOrEmpty` test builds the host form. Refusing the row here would
+        // diverge from the pin. No reply can carry a null today, since the reply
+        // parser yields `Field::Map` and `Field::Str` alone, so this is a forward
+        // guard in the same place the non-string cells' refusals above are.
+        let null_uri = parse_region_server(&map_with(&[("serverURI", Field::Null)], &[]))
+            .expect("a null cell is the absent case and reads");
+        assert_eq!(null_uri.server_uri, "http://127.0.0.1/");
         // A port above 65535 is still the uint TryParse reads: the getter
         // builds with it and the request fails, as the pin's does.
         assert_eq!(
