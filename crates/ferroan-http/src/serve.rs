@@ -948,10 +948,7 @@ mod tests {
         // and the walk is reset for a third request.
         io.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
         assert_eq!(io.phase, Phase::KeepAlive);
-        assert!(
-            !io.scan.done,
-            "the walk was not reset for the next request"
-        );
+        assert!(!io.scan.done, "the walk was not reset for the next request");
     }
 
     #[test]
