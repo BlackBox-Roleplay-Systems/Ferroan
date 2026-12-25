@@ -1085,8 +1085,8 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// The reply bound's own row, on the listener the row above uses: a
-    /// neighbour answering past 65,536 bytes is refused with the
+    /// The reply bound's own row, on a loopback listener of its own and not the
+    /// row above's: a neighbour answering past 65,536 bytes is refused with the
     /// `estate.post-reply-bytes` readout, and one answering exactly at the bound
     /// is read and answered. The bound is the running body length against
     /// `next > limit` (`ferroan-http`'s `bounded_response_bytes`), so 65,536 body
