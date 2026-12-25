@@ -204,7 +204,8 @@ use crate::http_request::{
 // The instant-message door's own error shares the remote-data door's name, and
 // the remote-data handler above matches its own, so this one is aliased.
 use crate::instant_message::{
-    DoorError as InstantMessageDoorError, InstantMessageDoor, OutboundMessage, bucket, cap_message,
+    DoorError as InstantMessageDoorError, InstantMessageDoor, OffRegionResult, OffRegionSendDoor,
+    OutboundMessage, bucket, cap_message,
 };
 use crate::inventory_rez;
 use crate::inventory_transfer;
@@ -3276,6 +3277,23 @@ pub(crate) enum Request {
         ids: Vec<u32>,
         reply: oneshot::Sender<()>,
     },
+    /// Install the door the give's off-region branch hands a stored copy's
+    /// message to (Q666), or remove it with `None`.
+    OffRegionSendDoor {
+        door: Option<Arc<dyn OffRegionSendDoor>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// The pin's callback answering `false` for an off-region give's message
+    /// (Q666): the giver's `SendAlertMessage` at `InventoryTransferModule.cs`
+    /// 268. The door's seat posts it from whatever thread the pin's own callback
+    /// runs on — the XML-RPC worker for the grid send
+    /// (`MessageTransferModule.cs` 183, 455-464, 540, 547, 595, 600) — so the
+    /// frame raises the alert on its loop and the door never waits on the wire.
+    /// No answer: the giver is not told whether the alert was raised, as
+    /// [`Self::GiveDone`] is not answered.
+    OffRegionUndelivered {
+        giver: Uuid,
+    },
     /// `ParcelAccessListRequest` (Q651). The answer follows the two queued
     /// `ParcelAccessListReply` packets.
     ParcelAccessList {
@@ -5346,6 +5364,28 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::InstantMessageDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the door the give's off-region branch hands a stored copy's
+    /// message to (Q666, `InventoryTransferModule.cs` 260-271). `None` removes
+    /// it, and the branch then sends nothing and alerts nobody, which is the
+    /// pin's `m_TransferModule != null` guard at 263.
+    ///
+    /// Nothing installs one yet. The region's `MessageTransfer`
+    /// (`crates/ferroan-region/src/instant_message.rs`, Q331) is the sender this
+    /// door is meant to wrap and it is the one P4.30 built, so this row adds no
+    /// second sender; what is missing is a region-wide transfer module to wrap,
+    /// and the transport row that mounts it owns that. Until then the frame runs
+    /// the pin's null-module case on the off-region branch, and the give's
+    /// stored copy reaches nobody but the giver's own alert is never raised.
+    /// `docs/found/Q666.md` records the gap.
+    pub fn set_off_region_send_door(
+        &self,
+        door: Option<Arc<dyn OffRegionSendDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::OffRegionSendDoor { door, reply })?;
         Ok(answer)
     }
 
@@ -10790,6 +10830,22 @@ fn answer(
         Request::Objects { agent, ids, reply } => {
             scene.request_objects(agent, &ids);
             let _ = reply.send(());
+        }
+        Request::OffRegionSendDoor { door, reply } => {
+            scene.off_region_send = door;
+            let _ = reply.send(());
+        }
+        Request::OffRegionUndelivered { giver } => {
+            // 268: `client.SendAlertMessage` is `LLClientView.cs` 3186-3223,
+            // which builds an `AlertMessage` packet with an empty `AlertInfo` on
+            // the task throttle and prepends no `/` — unlike the
+            // `AgentAlertMessage` the refusals at 234 and 183 go through
+            // (3232-3240), and unlike those alerts, which the frame sends as
+            // `AgentAlert`.
+            scene.send(
+                &giver,
+                AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
+            );
         }
         Request::ParcelAccessList {
             agent,
@@ -17264,8 +17320,8 @@ impl Scene {
     /// queue and then the rewritten instant message, in that order, so the copy
     /// is in their inventory before the message names it. A recipient outside
     /// the region needs the region instant-message sender (P4.30, P5.35), which
-    /// this row does not have, so it is logged and nothing is sent — as the pin
-    /// does when it has no transfer module either.
+    /// Q666 hands the stored copy's message to through
+    /// [`Self::hand_off_region`], alerting the giver when that send fails.
     fn deliver_give(
         &self,
         job: inventory_transfer::GiveJob,
@@ -17311,11 +17367,9 @@ impl Scene {
             self.send(&job.offer.sender, AvatarPacket::AgentAlert(text));
         }
         if !self.presences.contains_key(&job.offer.recipient) {
-            tracing::info!(
-                "ferroan-scene: the offered folder {} was copied to {} but they are not in the region; the off-region send is P5.35",
-                given.folder.id,
-                job.offer.recipient
-            );
+            // 260-271: the folder is stored, so the message goes to the region's
+            // transfer module and the giver is alerted only if it fails.
+            self.hand_off_region(&job, given.folder.id);
             return;
         }
         // 213: the walk's packets, each already carrying the recipient's agent
@@ -17341,7 +17395,8 @@ impl Scene {
     }
 
     /// A copy the service stored, for a recipient the frame can see. The
-    /// presence test is the pin's `recipientAgent != null` (240 and 254).
+    /// presence test is the pin's `recipientAgent != null` (240 and 254); a
+    /// recipient outside the region takes the branch at 260-271 instead.
     fn deliver_given_offer(
         &self,
         job: inventory_transfer::GiveJob,
@@ -17349,11 +17404,10 @@ impl Scene {
     ) {
         let offer = &job.offer;
         if !self.presences.contains_key(&offer.recipient) {
-            tracing::info!(
-                "ferroan-scene: the offered item {} was copied to {} but they are not in the region; the off-region send is P5.35",
-                copy.id,
-                offer.recipient
-            );
+            // 260-271: the copy is already stored, so the message goes to the
+            // region's transfer module and the giver is alerted only if the
+            // send fails.
+            self.hand_off_region(&job, copy.id);
             return;
         }
         // 241: the bulk update goes to the recipient's own queue, with the
@@ -17374,6 +17428,53 @@ impl Scene {
             &offer.recipient,
             AvatarPacket::InstantMessage(Box::new(message)),
         );
+    }
+
+    /// `InventoryTransferModule.cs` 260-271 (Q666): the recipient is outside the
+    /// region and the copy is already stored, so the message goes to the region's
+    /// transfer module and the giver hears from it only when the module's callback
+    /// answers `false` (265-269).
+    ///
+    /// A door that is not installed sends nothing and alerts nothing, which is
+    /// the pin's `m_TransferModule != null` guard at 263. The pin logs nothing on
+    /// this branch either, so this does not: the giver's own alert, or its
+    /// absence, is the whole observable, and a region with no messaging module
+    /// answers exactly as the pin does.
+    fn hand_off_region(&self, job: &inventory_transfer::GiveJob, copy_id: Uuid) {
+        let Some(door) = self.off_region_send.as_ref() else {
+            return;
+        };
+        let message = inventory_transfer::off_region_message(
+            job,
+            copy_id,
+            self.im_region_id,
+            self.im_parent_estate_id,
+        );
+        // The pin's send is `void` and its callback runs later — for the grid send
+        // on the XML-RPC worker (`MessageTransferModule.cs` 183, 455-464, 540,
+        // 547, 595, 600) — so the answer is not taken from this call. The seat
+        // posts it back onto the frame, whose request channel is unbounded and so
+        // never blocks the door, and `Request::OffRegionUndelivered` raises 268 on
+        // the loop. An `OnUndeliveredMessage` handler running before the callback
+        // does not change the answer (193-199), so nothing here asks whether a
+        // region has one installed.
+        let result = OffRegionResult::new({
+            let frame_tx = self.frame_tx.clone();
+            let giver = job.offer.sender;
+            move |success| {
+                if success {
+                    return;
+                }
+                // A frame that stopped has no loop to raise the alert on and the
+                // giver has gone with it, so the send failing is not a line the
+                // pin does not log either.
+                let _ = frame_tx.send(Request::OffRegionUndelivered { giver });
+            }
+        });
+        // `Err` is a bound the region refused and reported under its own limit id.
+        // The pin's module bounds nothing, so that answer has no pin path and runs
+        // no callback: the giver hears nothing, and the readout already says why.
+        let _ = door.send(&message, result);
     }
 
     /// Queue one element on an agent's event queue, as `emit_parcel` does for
@@ -17400,9 +17501,11 @@ impl Scene {
     /// `scene.GetScenePresence(new UUID(im.toAgentID))` does. A giver in the
     /// region gets the message unchanged and the copy is never touched — the
     /// accept leaves it where the offer put it. A giver outside needs the
-    /// region instant-message sender (P4.30, P5.35), which this row does not
-    /// have, so it is logged and nothing is sent — as the pin does when it has
-    /// no transfer module either.
+    /// region instant-message sender, which P5.35 (Q666) handed the *give's*
+    /// off-region arm at 260-271 and not this path: the row names 260-271 and
+    /// the grid arm 413-513, and an accept's forward is 280-290, so this stays
+    /// logged and sends nothing — as the pin does when it has no transfer
+    /// module either.
     fn deliver_response_forward(&self, job: &inventory_transfer::ResponseJob) {
         let Some(forward) = job.forward.as_ref() else {
             // An accept always carries the forward; a job without one has
@@ -17411,7 +17514,7 @@ impl Scene {
         };
         if !self.presences.contains_key(&job.giver) {
             tracing::info!(
-                "ferroan-scene: {} answered an offer but {} is not in the region; the off-region send is P5.35",
+                "ferroan-scene: {} answered an offer but {} is not in the region; the response forward has no off-region sender",
                 job.actor,
                 job.giver
             );
@@ -32924,9 +33027,12 @@ impl Scene {
     /// the [`Scene::terrain_modify`] gate keeps the pin's shape (Q382's note
     /// on this field).
     ///
-    /// The point branch (1380-1431) is [`crate::terrain_brush::point_brush`].
-    /// The flood branch (1433-1534) — a packet whose corners differ — is
-    /// P5.18l (Q728); until it lands, a non-point packet changes nothing.
+    /// The point branch (1380-1431) is [`crate::terrain_brush::point_brush`]
+    /// and the flood branch (1433-1533) — a packet whose corners differ — is
+    /// [`crate::terrain_brush::flood_brush`]. The split is the pin's own
+    /// `if (north == south && east == west)` at 1380; a NaN corner fails every
+    /// comparison, so it takes the flood arm and the flood's own guard at
+    /// 1439-1440 refuses it there.
     fn apply_modify_terrain(
         &mut self,
         agent: Uuid,
@@ -32968,6 +33074,8 @@ impl Scene {
             let god = self.is_god(agent);
             if input.north == input.south && input.east == input.west {
                 self.paint_point_brush(agent, god, input, &mut *map);
+            } else {
+                self.paint_flood_brush(agent, god, input, &mut *map);
             }
             // The `finally` (1537-1541): the stamp reads the clock again
             // after the block ran, and the guard's drop releases the lock on
@@ -33040,6 +33148,129 @@ impl Scene {
         // `m_log.LogDebug("Unknown terrain brush type " + action)` (1430).
         if !outcome.known_action {
             tracing::debug!("Unknown terrain brush type {}", input.action);
+        }
+    }
+
+    /// The flood branch's world (`TerrainModule.cs` 1433-1533): the one
+    /// permission asked for the parcel the packet names, that parcel's own
+    /// cell bitmap, and the same baked baseline and estate limits the point
+    /// branch takes.
+    ///
+    /// `may_parcel_terraform` is `CanTerraformLand(user, new Vector3(-1, -1,
+    /// parcelLocalID))` (1487), asked **once** for the whole selection and not
+    /// per cell as the point branch asks its own (1409). The pin resolves that
+    /// position through its own encoding (`PermissionsModule.cs` 2043-2053):
+    /// an id at or above 0 with both of X and Y below 0 reaches
+    /// `GetLandObject(id)`, and a lower one — every id but the -1, which
+    /// takes the other arm and never reaches this — reaches
+    /// `GetLandObjectClippedXY(-1, -1)`, the parcel at the region's
+    /// south-west cell. [`crate::parcels::ParcelMap::by_local_id`] is the
+    /// first and [`crate::parcels::ParcelMap::at_metres_clipped`] the second, so the fold asks whichever
+    /// parcel each one names; a region with no parcel map answers no parcel,
+    /// which 2055-2056 refuses.
+    ///
+    /// `parcel` is `m_scene.LandChannel.GetLandObject(parcelLocalID)`
+    /// (1490-1492) and nothing clipped: an id the land channel does not hold
+    /// answers `None`, and the branch returns before a single cell is marked.
+    /// Its bitmap is the region's own cell grid filtered to the parcels whose
+    /// local id it names, because `LandObject.LandBitmap` is kept in step with
+    /// that grid by every mutation — `SetLandBitmap` (1342-1346) into
+    /// `ForceUpdateLandInfo` (1188-1192), and the load path's
+    /// `SetLandBitmapFromByteArray` (1195-1198) — so a cell naming this id is
+    /// exactly a set bit of it. The one place the two can part company is a
+    /// bitmap the wire decoded through `ConvertBytesToLandBitmap`'s legacy
+    /// 512-byte branch (1651-1711); docs/found/Q728.md records it.
+    fn paint_flood_brush(
+        &self,
+        agent: Uuid,
+        god: bool,
+        input: &crate::terrain_brush::BrushInput,
+        map: &mut Heightmap,
+    ) {
+        let Some(baked) = self.baked.as_ref() else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let administrator = self.is_administrator(agent);
+        let estate_staff = self
+            .parcels
+            .as_ref()
+            .is_some_and(|parcels| parcels.is_estate_staff(agent));
+        let block_terraform = self.region_info.settings.block_terraform;
+        // The pin's limits are the RegionSettings doubles read straight into
+        // floats (`TerrainModule.cs` 1081-1082).
+        let raise_limit = self.region_info.settings.terrain_raise_limit as f32;
+        let lower_limit = self.region_info.settings.terrain_lower_limit as f32;
+        let parcels = self.parcels.clone();
+        let permissions = self.permission_mode;
+        let local_id = input.parcel_local_id;
+        let ask = |parcel: Option<&crate::parcels::Parcel>| -> bool {
+            crate::parcels::edit::can_terraform_land(
+                agent,
+                &|group| groups.get(&group).copied(),
+                administrator,
+                estate_staff,
+                permissions,
+                parcel,
+                block_terraform,
+            )
+        };
+        // The `parcelLocalID == -1` arm's per-cell ask (1477): the selection's
+        // own metres through the clipped lookup, the same fold
+        // [`Self::paint_point_brush`] takes at 1409.
+        let may_cell_terraform = |x: i32, y: i32| -> bool {
+            ask(parcels
+                .as_ref()
+                .and_then(|map| map.at_metres_clipped(x as f32, y as f32)))
+        };
+        let may_parcel_terraform = |id: i32| -> bool {
+            ask(parcels.as_ref().and_then(|map| {
+                if id >= 0 {
+                    map.by_local_id(id)
+                } else {
+                    map.at_metres_clipped(-1.0, -1.0)
+                }
+            }))
+        };
+        // 1494-1515's `parcel.GetLandBitmap()`, whose two bounds are the
+        // region's grid: `LandObject.cs` 346-360 allocates the bitmap at
+        // `regionSize / LandUnit` on both axes for every parcel, not at the
+        // parcel's own extent, so a parcel's bitmap is the whole region's and
+        // only its cells are set.
+        let (cells_x, cells_y) = parcels.as_ref().map_or((0, 0), |map| map.extents());
+        let filled = |px: i32, py: i32| -> bool {
+            parcels
+                .as_ref()
+                .and_then(|map| map.at_cell(px as usize, py as usize))
+                .is_some_and(|parcel| parcel.local_id == local_id)
+        };
+        let parcel = parcels
+            .as_ref()
+            .and_then(|map| map.by_local_id(local_id))
+            .map(|_| crate::terrain_brush::ParcelCells {
+                cells_x,
+                cells_y,
+                filled: &filled,
+            });
+        let outcome = crate::terrain_brush::flood_brush(
+            input,
+            &mut crate::terrain_brush::BrushWorld {
+                map,
+                baked,
+                may_terraform: &may_cell_terraform,
+                god,
+                raise_limit,
+                lower_limit,
+            },
+            &crate::terrain_brush::FloodWorld {
+                may_terraform: &may_parcel_terraform,
+                parcel,
+            },
+        );
+        // `m_log.LogDebug("Unknown terrain flood type " + action)` (1531):
+        // the flood branch's own line, not the point branch's (1430).
+        if !outcome.known_action {
+            tracing::debug!("Unknown terrain flood type {}", input.action);
         }
     }
 
@@ -35649,6 +35880,9 @@ mod tests {
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
+        // so a completion posted here goes nowhere, as the queues above do.
+        let (frame_tx, _frame_hold) = mpsc::channel::<Request>();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -35730,6 +35964,8 @@ mod tests {
             http_shard: "OpenSim".to_owned(),
             http_in_flight_throttle: true,
             instant_message: None,
+            off_region_send: None,
+            frame_tx,
             dialog_door: None,
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
@@ -59699,6 +59935,9 @@ mod tests {
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
+        // so a completion posted here goes nowhere, as the queues above do.
+        let (frame_tx, _frame_hold) = mpsc::channel::<Request>();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -59787,6 +60026,8 @@ mod tests {
             http_shard: "OpenSim".to_owned(),
             http_in_flight_throttle: true,
             instant_message: None,
+            off_region_send: None,
+            frame_tx,
             dialog_door: None,
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
@@ -70556,7 +70797,8 @@ mod tests {
 
     /// A point raise brush at the fixture's default size: strength 4 (the
     /// pin's `seconds` is the amplitude), size 4, the four corners equal —
-    /// the point branch's test.
+    /// the point branch's test — and the parcel id `-1`, which is what a
+    /// viewer's point block carries and which the point branch never reads.
     fn point_raise(at: f32) -> crate::terrain_brush::BrushInput {
         crate::terrain_brush::BrushInput {
             action: crate::terrain_brush::effects::RAISE,
@@ -70567,7 +70809,28 @@ mod tests {
             west: at,
             south: at,
             east: at,
+            parcel_local_id: -1,
         }
+    }
+
+    /// A flood block (Q728): a rectangular selection by its four corners and
+    /// the parcel id the packet names. The corners differ, so the pin's point
+    /// test (1380) is false and the flood branch (1433) is the road; the raise
+    /// is [`point_raise`]'s, strength 4, so every marked cell answers 25 on a
+    /// map at 21.
+    fn flood_box(
+        west: f32,
+        north: f32,
+        south: f32,
+        east: f32,
+        local_id: i32,
+    ) -> crate::terrain_brush::BrushInput {
+        let mut input = point_raise(west);
+        input.north = north;
+        input.south = south;
+        input.east = east;
+        input.parcel_local_id = local_id;
+        input
     }
 
     /// A frame with the 256 m map at 21 and one parcel covering the region
@@ -70576,10 +70839,22 @@ mod tests {
     /// in [`crate::terrain_brush`]; these tests prove the path from a posted
     /// packet to the viewer's feed.
     fn brush_frame(estate: Uuid) -> TerrainFrame {
+        brush_frame_with(crate::parcels::test_parcel_cover(estate, 0))
+    }
+
+    /// The same frame over a parcel map the caller builds. The flood's named
+    /// arm needs a region whose parcels differ: [`brush_frame`]'s single
+    /// whole-region parcel names every cell of its bitmap, so naming it paints
+    /// exactly what `parcelLocalID -1` paints and no frame test can tell the
+    /// two arms apart. [`crate::parcels::ParcelMap::test_east_west`] is the
+    /// two-parcel map: local id 1 owns the metres below 128 and local id 2 the
+    /// rest, so the named arm's `x >> 2` walk (1501, 1506) has a border inside
+    /// a selection that spans it to stop at.
+    fn brush_frame_with(parcels: crate::parcels::ParcelMap) -> TerrainFrame {
         let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
         TerrainFrame::with_object_settings(
             Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
-            Some(crate::parcels::test_parcel_cover(estate, 0)),
+            Some(parcels),
             Arc::default(),
             None,
             PhysicsScaleLimits::default(),
@@ -70695,19 +70970,17 @@ mod tests {
         );
     }
 
-    /// The unknown action's debug line (1428-1431): the pin logs
-    /// `"Unknown terrain brush type " + action` and changes nothing. The
-    /// apply runs synchronously on the test thread under a capturing
-    /// subscriber, the way the closed-give-queue test drives its drop, so
-    /// the line is asserted rather than claimed.
-    #[test]
-    fn the_frame_logs_the_unknown_terrain_action_and_paints_nothing() {
+    /// One `ModifyTerrain` post applied synchronously on the test thread under
+    /// a capturing subscriber, the way the closed-give-queue test drives its
+    /// drop, with the lines it emitted and the map it left. The apply runs on
+    /// this thread, so the line is asserted rather than claimed.
+    fn unknown_post(
+        agent: Uuid,
+        blocks: Vec<crate::terrain_brush::BrushInput>,
+    ) -> (String, Heightmap) {
         let mut scene = bare_scene();
         scene.baked = Some(Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]));
-        let agent = Uuid::from_u128(0x624_0005);
         let mut map = Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]);
-        let mut unknown = point_raise(16.0);
-        unknown.action = 7;
         let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -70715,10 +70988,7 @@ mod tests {
             .finish();
         ferroan_testkit::log_capture::with_default(subscriber, || {
             apply_inbound(
-                Inbound::ModifyTerrain {
-                    agent,
-                    blocks: vec![unknown],
-                },
+                Inbound::ModifyTerrain { agent, blocks },
                 &mut scene,
                 Some(&mut map),
             );
@@ -70730,9 +71000,26 @@ mod tests {
                 .clone(),
         )
         .expect("the subscriber formats UTF-8");
+        (out, map)
+    }
+
+    /// The point branch's unknown action (1382 with its `else` at 1428-1431):
+    /// the pin logs `"Unknown terrain brush type " + action` and changes
+    /// nothing. The action is tested before the bounds (1382 before 1388), so a
+    /// brush outside the region still logs its line.
+    #[test]
+    fn the_frame_logs_the_unknown_terrain_action_and_paints_nothing() {
+        let agent = Uuid::from_u128(0x624_0005);
+        let mut unknown = point_raise(16.0);
+        unknown.action = 7;
+        let (out, map) = unknown_post(agent, vec![unknown]);
         assert!(
             out.contains("Unknown terrain brush type 7"),
             "the frame logged the pin's line; what it emitted was: {out}"
+        );
+        assert!(
+            !out.contains("Unknown terrain flood type"),
+            "the point's line is not the flood's; what it emitted was: {out}"
         );
         assert!(
             map.cells().iter().all(|cell| *cell == 20.0),
@@ -70741,25 +71028,53 @@ mod tests {
         assert!(!map.any_patch_tainted(), "and tainted nothing");
     }
 
-    /// The point branch's test (1380) is what sends a packet down the other
-    /// road, and the other road is P5.18l (Q728): until the flood port lands a
-    /// block whose corners differ changes no cell and queues no patch
-    /// (`apply_modify_terrain`). Its stamp is not conditional either — the
-    /// pin's `finally` (1537-1541) re-stamps for every block the handler took
-    /// the lock for, an early return inside the flood branch included (1440,
-    /// 1488, 1492) — so the window the dropped block opened refuses the point
-    /// block that follows it. Both halves are this row's code and both are
-    /// pinned here until Q728 replaces the drop with the flood paint.
+    /// The flood branch's own line for the same action (1435 with its `else` at
+    /// 1529-1532): `"Unknown terrain flood type " + action`. A block whose
+    /// corners differ takes this road, and the action is tested there before the
+    /// selection's bounds too (1435 before 1439-1440), so the line is the
+    /// flood's whichever selection the block carries.
     #[test]
-    fn a_non_point_block_paints_nothing_and_its_window_refuses_the_next() {
+    fn the_frame_logs_the_unknown_flood_and_paints_nothing() {
+        let agent = Uuid::from_u128(0x624_0005);
+        let mut unknown = point_raise(16.0);
+        unknown.north = 20.0;
+        unknown.action = 7;
+        let (out, map) = unknown_post(agent, vec![unknown]);
+        assert!(
+            out.contains("Unknown terrain flood type 7"),
+            "the frame logged the pin's flood line; what it emitted was: {out}"
+        );
+        assert!(
+            !out.contains("Unknown terrain brush type"),
+            "the flood's line is not the point's; what it emitted was: {out}"
+        );
+        assert!(
+            map.cells().iter().all(|cell| *cell == 20.0),
+            "the unknown flood changed nothing"
+        );
+        assert!(!map.any_patch_tainted(), "and tainted nothing");
+    }
+
+    /// The point branch's test (1380) is what sends a packet down the other
+    /// road, and that road is the flood branch (1433-1533), which Q728 ports.
+    /// A block whose corners differ is no longer dropped: it floods its own
+    /// bound box. Its stamp is not conditional either — the pin's `finally`
+    /// (1537-1541) re-stamps for every block the handler took the lock for, an
+    /// early return inside the flood branch included (1440, 1488, 1492) — so
+    /// the window the flood block opened refuses the point block that follows
+    /// it. This row's code is the split, the flood's paint and the stamp; the
+    /// flood's own mask, its six effects and its clamps are the fixture
+    /// replay's, the 21 flood rows of `every_case_matches_the_pin`.
+    #[test]
+    fn a_non_point_block_floods_its_box_and_its_window_refuses_the_next() {
         let estate = Uuid::from_u128(0x624_0006);
         let frame = brush_frame(estate);
         let (_local_id, feed, _seeds) = attach(&frame, estate);
         // The baseline on this same frame: the point brush paints, its four
         // patches reach the feed and the height read sees the raised centre
         // cell (21 + strength, the cos-sphere's centre factor being 1). Without
-        // it the two negative assertions below could pass on a frame that never
-        // paints and a read that never sees a paint.
+        // it the assertions below could pass on a frame that never paints and a
+        // read that never sees a paint.
         frame
             .modify_terrain(estate, vec![point_raise(128.0)])
             .unwrap();
@@ -70779,27 +71094,217 @@ mod tests {
         // window it stamps refuses, one post so the frame applies them
         // microseconds apart as one packet's per-block events are. The single
         // differing axis is what pins the operator: a fold written `||` would
-        // still call this a point brush and paint it.
+        // still call this a point brush and paint a nine-by-nine sphere at 100
+        // instead of a one-column box.
         let mut flood = point_raise(100.0);
         flood.north = 104.0;
         frame
             .modify_terrain(estate, vec![flood, point_raise(60.0)])
             .unwrap();
         wait_frames(&frame, 5);
-        assert!(
-            feed.take_terrain_patches(usize::MAX).is_empty(),
-            "the non-point block painted nothing, and the point block after it \
-             fell inside the window the non-point block stamped"
-        );
+        // The flood's box is `west..=east` by `south..=north` after plain
+        // truncation toward zero (1445-1448) — one column, five rows deep here,
+        // and the brush size plays no part — and `RaiseArea` (RaiseArea.cs
+        // 39-48, the write at 45) adds the strength to every marked cell: 21 + 4.
         assert_eq!(
             frame.ground(100.0, 100.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the flood's box is painted, its first row"
+        );
+        assert_eq!(
+            frame.ground(100.0, 104.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the flood's box runs to its north edge"
+        );
+        assert_eq!(
+            frame.ground(100.0, 105.0).unwrap().blocking_wait().unwrap(),
             21.0,
-            "the non-point block's own centre cell is untouched"
+            "the cell past the flood's north edge is untouched"
+        );
+        assert_eq!(
+            frame.ground(101.0, 100.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the cell past the flood's east edge is untouched"
+        );
+        // One patch holds the whole box — x 100 and y 100..=104 all fall in
+        // (96, 96) — and the point block the window refused taints nothing.
+        assert_eq!(
+            feed.take_terrain_patches(usize::MAX).len(),
+            1,
+            "the flood block taints the one patch its box falls in"
         );
         assert_eq!(
             frame.ground(60.0, 60.0).unwrap().blocking_wait().unwrap(),
             21.0,
             "the point block the window refused is untouched"
+        );
+    }
+
+    /// The flood's named arm at the frame (1485-1515), which no frame test
+    /// before this one ran: every other post here carries `parcelLocalID -1`,
+    /// so the packet's own id had never been shown to reach
+    /// [`Scene::paint_flood_brush`], choose [`crate::parcels::ParcelMap::by_local_id`]
+    /// over the clipped lookup, and then walk that parcel's cells through the
+    /// region's grid. One geometry, two selections, the id the only thing that
+    /// moves: naming the west parcel paints the west part of the box and leaves
+    /// the east part standing, and naming the east parcel does the reverse.
+    /// Neither arm passes for the other on this map, and neither would on
+    /// [`brush_frame`]'s whole-region parcel, whose bitmap names every cell.
+    #[test]
+    fn a_flood_naming_one_parcel_paints_only_its_cells() {
+        let estate = Uuid::from_u128(0x728_0001);
+        let parcels = || crate::parcels::ParcelMap::test_east_west(estate, 0);
+        // The selection spans the border: x 100..=160 by y 100..=120, so the
+        // box holds the west parcel's last 28 columns and the east parcel's
+        // first 33. The 4 m cell of a metre is `x >> 2` (1501), so the border
+        // at metre 128 is cell 32 and the two arms meet inside the box.
+        let frame = brush_frame_with(parcels());
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        frame
+            .modify_terrain(estate, vec![flood_box(100.0, 120.0, 100.0, 160.0, 1)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            frame.ground(110.0, 110.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the named parcel's own cell inside the box is raised"
+        );
+        assert_eq!(
+            frame.ground(127.0, 110.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the named parcel's last metre is raised"
+        );
+        assert_eq!(
+            frame.ground(128.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the other parcel's first metre, inside the same box, is not"
+        );
+        assert_eq!(
+            frame.ground(160.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the box's east edge is in the other parcel and is not"
+        );
+        assert_eq!(
+            frame.ground(110.0, 100.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the box's south edge is raised"
+        );
+        assert_eq!(
+            frame.ground(110.0, 120.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the box's north edge is raised"
+        );
+        assert_eq!(
+            frame.ground(110.0, 121.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the metre past the north edge is not"
+        );
+        // The painted metres are x 100..=127 by y 100..=120, and a 16 m patch
+        // is `x / 16 + (y / 16) * patches_x` (height.rs), so the viewer's feed
+        // carries four of them — x origins 96 and 112, y origins 96 and 112 —
+        // and none of the east half's.
+        assert_eq!(
+            feed.take_terrain_patches(usize::MAX).len(),
+            4,
+            "the named parcel's four patches reach the viewer"
+        );
+        // A second frame, not a second block on this one: the flood's own
+        // window (1537-1541) would refuse it, and the point above proves what
+        // the paint is only because the baseline is this frame's.
+        let east_frame = brush_frame_with(parcels());
+        let (_local_id, east_feed, _seeds) = attach(&east_frame, estate);
+        east_frame
+            .modify_terrain(estate, vec![flood_box(100.0, 120.0, 100.0, 160.0, 2)])
+            .unwrap();
+        wait_frames(&east_frame, 5);
+        assert_eq!(
+            east_frame
+                .ground(128.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            25.0,
+            "the east parcel's first metre is raised when it is the named one"
+        );
+        assert_eq!(
+            east_frame
+                .ground(160.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            25.0,
+            "the box's east edge is raised when the east parcel is named"
+        );
+        assert_eq!(
+            east_frame
+                .ground(110.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            21.0,
+            "the west parcel, inside the same box, is not"
+        );
+        assert_eq!(
+            east_frame
+                .ground(127.0, 110.0)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            21.0,
+            "the west parcel's last metre is not"
+        );
+        // x 128..=160 folds into three x origins — 128, 144 and 160 — by the
+        // same two y origins: six patches, none of them the west half's.
+        assert_eq!(
+            east_feed.take_terrain_patches(usize::MAX).len(),
+            6,
+            "the east parcel's six patches reach the viewer"
+        );
+    }
+
+    /// The flood's other return for a named id (1490-1492): a parcel the land
+    /// channel does not hold marks no cell and taints no patch. The estate
+    /// owner clears the pin's `GenericEstatePermission` short circuit
+    /// (`PermissionsModule.cs` 2035-2036) before any lookup, so
+    /// [`crate::parcels::edit::can_terraform_land`] answers yes for an id the
+    /// region holds nothing of — the same order Ferroan's fold takes, its
+    /// `estate_staff || administrator` check preceding its own `let Some(parcel)
+    /// else return false` — and the refusal is the branch's own
+    /// `GetLandObject(parcelLocalID)` miss and no permission's. docs/found/Q728.md
+    /// records the return and the correction it forces: the fixture's
+    /// `flood-parcel-id-missing` row reaches the same return through the other
+    /// door, its id being `-5`, so the permission resolves the clipped
+    /// south-west parcel — the owner's, admitted by the owner check at
+    /// 2065-2066 — and the branch's own `GetLandObject(-5)` then finds nothing.
+    /// A non-negative id could not show that for that row's actor; an estate
+    /// manager can, because 2035-2036 answers before any lookup, and no
+    /// recorded flood row combines the two — the branch's one estate row,
+    /// `flood-raise-estate-manager`, names no id and so takes the `-1` arm.
+    #[test]
+    fn a_flood_naming_a_parcel_the_map_does_not_hold_paints_nothing() {
+        let estate = Uuid::from_u128(0x728_0002);
+        let frame = brush_frame_with(crate::parcels::ParcelMap::test_east_west(estate, 0));
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        // The region holds local ids 1 and 2 and the box is the one the test
+        // above paints with; id 3 is in neither, and `by_local_id` answers
+        // `None` for it, so `paint_flood_brush` hands the branch no parcel.
+        frame
+            .modify_terrain(estate, vec![flood_box(100.0, 120.0, 100.0, 160.0, 3)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            frame.ground(110.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the west half of the box is untouched"
+        );
+        assert_eq!(
+            frame.ground(140.0, 110.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the east half of the box is untouched"
+        );
+        assert!(
+            feed.take_terrain_patches(usize::MAX).is_empty(),
+            "and no patch reached the viewer"
         );
     }
 
@@ -71006,6 +71511,12 @@ mod tests {
         west: f32,
         south: f32,
         east: f32,
+        /// The block's `LocalID`, the event's tenth argument
+        /// (`LLClientView.cs` 9306). The bake rows' brushes are all points and
+        /// the point branch never reads it, so the value is carried and unused;
+        /// it is here so a flood row this test is ever pointed at posts the id
+        /// the pin saw instead of an invented `-1`.
+        local_id: i32,
     }
 
     /// The pin the fixture was generated at, the terrain_brush replay's own
@@ -71105,6 +71616,7 @@ mod tests {
             west: spec.west,
             south: spec.south,
             east: spec.east,
+            parcel_local_id: spec.local_id,
         }
     }
 
@@ -78491,6 +79003,843 @@ mod tests {
             recipient_feed.take_avatar_packets(64).is_empty(),
             "the halted job sends the recipient no packet and no message"
         );
+    }
+
+    /// Q666: how a door answers, which is the whole of what the frame can observe
+    /// about the region's side. The pin's send returns `void` —
+    /// `SendInstantMessage(GridInstantMessage im, MessageResultNotification
+    /// result, ...)` at `IMessageTransferModule.cs` 49 — so the answer is not a
+    /// return value, and the shapes below are the outcomes the pin's module
+    /// produces.
+    #[derive(Clone, Copy)]
+    enum OffRegionAnswer {
+        /// `result(true)` on the calling thread: a root presence in one of the
+        /// module's scenes, a remembered child agent, or a hypergrid region whose
+        /// `grid_instant_message` said `success == "TRUE"`
+        /// (`MessageTransferModule.cs` 140-184).
+        Delivered,
+        /// `result(false)` on the calling thread, with no undelivered handler
+        /// installed (204).
+        Undeliverable,
+        /// The `OnUndeliveredMessage` handler runs and *then* `result(false)`,
+        /// the order `HandleUndeliverableMessage` keeps (193-199). A handler does
+        /// not replace the callback, so a region with offline messages installed
+        /// still alerts its giver at 268.
+        HandlerThenUndeliverable,
+        /// The door takes the message and answers nothing, leaving the seat with
+        /// the test. This is the pin's grid send: the callback runs later, on the
+        /// XML-RPC worker (183, 455-464, 540, 547, 595, 600), after the send
+        /// returned.
+        Hold,
+        /// The callback never runs, which is the pin's zero-`toAgentID` return
+        /// before it calls back (143-144) and not the handler path above.
+        Silent,
+        /// A bound the region refused, which the pin has no path for and which
+        /// runs no callback.
+        Bound,
+    }
+
+    /// Q666: a door the off-region branch hands a stored copy's message to. It
+    /// records every message and answers the way its [`OffRegionAnswer`] says.
+    struct OffRegionSpy {
+        sent: Mutex<Vec<OutboundMessage>>,
+        /// What the door did, in order: the hand-off, the undelivered handler
+        /// when the answer was the pin's, and the answer the callback carried.
+        log: Mutex<Vec<&'static str>>,
+        /// The seat of a [`OffRegionAnswer::Hold`] hand-off, for the test to
+        /// answer once the send has returned.
+        pending: Mutex<Option<OffRegionResult>>,
+        answer: OffRegionAnswer,
+    }
+
+    impl OffRegionSpy {
+        fn new(answer: OffRegionAnswer) -> Arc<Self> {
+            Arc::new(Self {
+                sent: Mutex::new(Vec::new()),
+                log: Mutex::new(Vec::new()),
+                pending: Mutex::new(None),
+                answer,
+            })
+        }
+
+        /// Every message the branch handed this door, in order.
+        fn taken(&self) -> Vec<OutboundMessage> {
+            std::mem::take(
+                &mut *self
+                    .sent
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()),
+            )
+        }
+
+        /// What the door did, in order.
+        fn log(&self) -> Vec<&'static str> {
+            std::mem::take(&mut *self.log.lock().unwrap_or_else(|poison| poison.into_inner()))
+        }
+
+        /// The seat a held hand-off left behind, taken once.
+        fn take_pending(&self) -> Option<OffRegionResult> {
+            self.pending
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take()
+        }
+    }
+
+    impl OffRegionSendDoor for OffRegionSpy {
+        fn send(
+            &self,
+            message: &OutboundMessage,
+            result: OffRegionResult,
+        ) -> Result<(), crate::instant_message::DoorError> {
+            self.note("send");
+            self.sent
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(message.clone());
+            match self.answer {
+                OffRegionAnswer::Delivered => self.answered(result, true),
+                OffRegionAnswer::Undeliverable => self.answered(result, false),
+                OffRegionAnswer::HandlerThenUndeliverable => {
+                    // `OfflineMessageModule.cs` 227-232 stores the offer and
+                    // returns; `MessageTransferModule.cs` 195 raises the handler
+                    // and 195-199 then calls the callback, whose `false` is every
+                    // dialog but `MessageFromAgent`, which an inventory offer is
+                    // not.
+                    self.note("handler");
+                    self.answered(result, false);
+                }
+                OffRegionAnswer::Hold => {
+                    *self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner()) = Some(result);
+                }
+                OffRegionAnswer::Silent => {}
+                OffRegionAnswer::Bound => {
+                    return Err(crate::instant_message::DoorError::Bound);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl OffRegionSpy {
+        /// One line of what the door did, in order.
+        fn note(&self, what: &'static str) {
+            self.log
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(what);
+        }
+
+        /// Record the answer the door is about to give, then run the callback,
+        /// so the log is the whole of what the door did and not only the steps
+        /// before the answer: a test that reads the order of its entries reads
+        /// the order the door kept, handler and answer alike. The note goes in
+        /// before the call because the call is what can raise the alert a test
+        /// waits for, and an entry appended after it could still be missing by
+        /// the time the wait returns.
+        fn answered(&self, result: OffRegionResult, success: bool) {
+            self.note(if success {
+                "callback-true"
+            } else {
+                "callback-false"
+            });
+            result.call(success);
+        }
+    }
+
+    /// A frame for the Q666 off-region tests, built the way
+    /// `an_inventory_offer_travels_from_the_queue_to_the_viewer` builds its own:
+    /// a giver logged in, the instant-message region installed, the door
+    /// installed when the test has one, and the giver's feed drained of the
+    /// login's own packets.
+    fn off_region_setup(
+        sender: Uuid,
+        door: Option<Arc<dyn OffRegionSendDoor>>,
+    ) -> (TerrainFrame, Arc<ViewerFeed>) {
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(sender)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_sender_id, sender_feed, _) = attach(&frame, sender);
+        login(&frame, sender, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .set_im_region(Uuid::from_u128(0x666_0060))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        if let Some(door) = door {
+            frame
+                .set_off_region_send_door(Some(door))
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+        }
+        sender_feed.take_avatar_packets(64);
+        (frame, sender_feed)
+    }
+
+    /// Q666's stored copy: the source `an_inventory_offer_travels_from_the_queue
+    /// _to_the_viewer` gives its worker, copied for `recipient` under `copy_id`.
+    /// The copy is what the pin has already stored by 260, which is why the
+    /// off-region arm can hand the message over without asking the scene
+    /// anything further.
+    fn off_region_copy(
+        sender: Uuid,
+        recipient: Uuid,
+        asset_id: Uuid,
+        creator: Uuid,
+        object_folder: Uuid,
+        copy_id: Uuid,
+    ) -> crate::inventory_transfer::GiveCopy {
+        use crate::inventory_transfer::{CopyInput, GiveSource, copy_item};
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+        let source = GiveSource {
+            asset_id,
+            name: "Given Item".into(),
+            description: "a description".into(),
+            asset_type: 6,
+            inv_type: 6,
+            current_permissions: PERM_ALL_AND_EXPORT,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            base_permissions: PERM_ALL_AND_EXPORT,
+            group_permissions: 0,
+            flags: 256,
+            creator_id: creator.to_string(),
+            creator_data: String::new(),
+            owner: sender,
+        };
+        copy_item(
+            &source,
+            &CopyInput {
+                recipient,
+                sender,
+                folder: object_folder,
+                propagate: true,
+                bypass: false,
+                id: copy_id,
+                creation_date: 1_700_000_456,
+            },
+        )
+        .expect("an item the sender owns and may copy copies")
+    }
+
+    /// An offer packet with Q666's own text, as the pin's rig sends it.
+    fn off_region_offer(
+        recipient: Uuid,
+        bucket: Vec<u8>,
+    ) -> crate::inventory_transfer::OfferPacket {
+        crate::inventory_transfer::OfferPacket {
+            recipient,
+            from_name: "Giver Resident".into(),
+            message: "here you go".into(),
+            position: [120.0, 130.0, 25.0],
+            from_group: false,
+            bucket,
+        }
+    }
+
+    /// Queue one offer and read the job the worker would answer. The inbox is
+    /// the caller's because [`TerrainFrame::give_inbox`] hands one receiver to
+    /// the region's worker once, so a test that drives two offers on one frame
+    /// holds it across both.
+    fn off_region_job(
+        frame: &TerrainFrame,
+        inbox: &mut tokio::sync::mpsc::Receiver<crate::inventory_transfer::GiveJob>,
+        sender: Uuid,
+        offer: crate::inventory_transfer::OfferPacket,
+    ) -> crate::inventory_transfer::GiveJob {
+        frame.offer_item(sender, offer).unwrap();
+        inbox.try_recv().expect("the admitted offer is queued")
+    }
+
+    /// Q666, an item: a recipient the frame has never heard of, which is the
+    /// pin's `recipientAgent == null` at 254 and so its off-region arm at
+    /// 260-271. The copy is already stored, so the message goes to the region's
+    /// sender and nothing reaches a feed — no bulk update (241), no instant
+    /// message (250-257) — and the giver hears nothing, because 268 alerts only
+    /// when the callback answered false.
+    ///
+    /// The recipient state the row names as "unknown" is the one this covers;
+    /// "offline" and "in another region" are the same state to the frame, which
+    /// reads `presences` alone, and the two tests below take them in turn. What
+    /// tells them apart is the region's side: the hand-off carries the giver's
+    /// own region id, because the pin builds the `GridInstantMessage` in the
+    /// sending region, and the recipient's region is the transfer module's to
+    /// resolve.
+    #[test]
+    fn an_off_region_item_offer_hands_the_copy_to_the_sender_and_alerts_nobody() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let stranger = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::Delivered);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(stranger, bucket),
+        );
+        let stamp = job.timestamp;
+        let copy = off_region_copy(sender, stranger, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let sent = wait_for_give("the off-region hand-off", || {
+            let taken = door.taken();
+            (!taken.is_empty()).then_some(taken)
+        });
+        assert_eq!(sent.len(), 1, "260-271 hands the message over once");
+        let message = &sent[0];
+        assert_eq!(message.from_agent_id, sender, "the giver is the sender");
+        assert_eq!(message.to_agent_id, stranger, "254's null recipient");
+        assert_eq!(message.dialog, 4, "InventoryOffered, unchanged");
+        assert!(!message.from_group);
+        assert_eq!(message.from_agent_name, "Giver Resident");
+        assert_eq!(message.message, "here you go");
+        assert_eq!(message.position, [120.0, 130.0, 25.0]);
+        assert_eq!(
+            message.im_session_id, copy_id,
+            "243: the session is the copy's own id, not the packet's"
+        );
+        assert_eq!(
+            message.offline, 0,
+            "262: the off-region branch writes 0, as 256 does"
+        );
+        assert_eq!(message.timestamp, stamp, "the frame's own stamp");
+        assert_eq!(
+            message.region_id,
+            Uuid::from_u128(0x666_0060),
+            "the sending region's own id, which the recipient's region is not"
+        );
+        // The recording's own value for the estate's parent, read out of the
+        // fixture rather than taken from the constant the frame fills, as the
+        // Q625 test does: comparing against the constant only proves the frame
+        // copied it.
+        let give_fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/give/cases.json"))
+                .expect("the give fixture parses");
+        assert_eq!(
+            message.parent_estate_id,
+            give_fixture["defaultParentEstateId"]
+                .as_u64()
+                .expect("the recording carries the pin's own initialiser") as u32,
+            "EstateSettings.cs 80's value"
+        );
+        assert_eq!(
+            message.binary_bucket,
+            [vec![6u8], copy_id.as_bytes().to_vec()].concat(),
+            "250-252: the asset type byte back and the copy's id"
+        );
+        assert_eq!(message.binary_bucket.len(), 17);
+
+        // 241 and 250-257 are the in-region branch's, and 268 answers nothing
+        // when the callback said true.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            sender_feed.take_avatar_packets(64).is_empty(),
+            "a delivered hand-off alerts nobody and queues no element"
+        );
+    }
+
+    /// Q666, an item, the send failed: the giver's `SendAlertMessage` at 268,
+    /// whose text is the pin's literal and whose packet is an `AlertMessage`
+    /// (`LLClientView.cs` 3186-3223) and not the modal `AgentAlertMessage` the
+    /// refusals use (3232-3240). The recipient here has a viewer entry and no
+    /// presence — attached and never logged in — which is the frame's "offline"
+    /// state and the same branch the pin takes at 254.
+    ///
+    /// The answer is the callback's and not the send's: `HandleUndeliverableMessage`
+    /// with no handler installed calls `result(false)`
+    /// (`MessageTransferModule.cs` 204), and `IMessageTransferModule.cs` 43-45
+    /// says that is what happens whenever delivery fails unless the dialog is
+    /// `MessageFromAgent`. The test below that installs a handler is the other
+    /// half of the same rule.
+    #[test]
+    fn an_off_region_item_offer_alerts_the_giver_when_the_sender_says_undeliverable() {
+        use crate::inventory_transfer::{GiveOutcome, OFF_REGION_SAVED};
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let offline = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::Undeliverable);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+        // A stored viewer and no presence: the gate reads presences and a send
+        // reads viewers, so a branch that reached a send without the gate would
+        // land on this feed.
+        let (_offline_id, offline_feed, _) = attach(&frame, offline);
+        offline_feed.take_avatar_packets(64);
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(offline, bucket),
+        );
+        let copy = off_region_copy(sender, offline, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let alerts = wait_for_give("the giver's alert", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::Alert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        // The literal is written here and not read from the drive's constant,
+        // so a change there fails this.
+        assert_eq!(alerts, "User not online. Inventory has been saved");
+        assert_eq!(
+            alerts, OFF_REGION_SAVED,
+            "and the constant the frame sends is that literal"
+        );
+        let sent = door.taken();
+        assert_eq!(sent.len(), 1, "the hand-off happened once");
+        assert_eq!(sent[0].im_session_id, copy_id);
+        std::thread::sleep(Duration::from_millis(100));
+        let rest = sender_feed.take_avatar_packets(64);
+        assert!(
+            rest.is_empty(),
+            "268 raises one alert and no modal one beside it: {rest:?}"
+        );
+        assert!(
+            offline_feed.take_avatar_packets(64).is_empty(),
+            "the recipient in no region hears nothing from the frame"
+        );
+    }
+
+    /// Q666, the review's first finding: a region that has offline messages
+    /// installed. `OfflineMessageModule.RegionLoaded` subscribes an
+    /// `OnUndeliveredMessage` handler (`OfflineMessageModule.cs` 114) and its
+    /// handler stores an `InventoryOffered` and returns (227-232); the transfer
+    /// module then calls the callback anyway, `result(true)` only for
+    /// `MessageFromAgent` (0) and `result(false)` for every other dialog
+    /// (`MessageTransferModule.cs` 193-199), and an inventory offer is dialog 4.
+    /// So the handler's presence cannot cost the giver its alert at 268, and the
+    /// contract that told a door to answer "the callback never ran" for this path
+    /// had the region dropping the row's alert on every region that installs
+    /// offline messages.
+    #[test]
+    fn an_off_region_offer_alerts_the_giver_even_when_an_undelivered_handler_ran() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let offline = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::HandlerThenUndeliverable);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+        let (_offline_id, offline_feed, _) = attach(&frame, offline);
+        offline_feed.take_avatar_packets(64);
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(offline, bucket),
+        );
+        let copy = off_region_copy(sender, offline, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let alerts = wait_for_give("the giver's alert", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::Alert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(alerts, "User not online. Inventory has been saved");
+        // The door's record of the pair `MessageTransferModule.cs` 195-199
+        // keeps — raise the event, then call `result` — so the log carries the
+        // handler and the answer the alert came from, in that order. The order
+        // is the door's to keep and not the frame's to observe: what the frame
+        // observes is the alert above, which is the claim this row is about.
+        assert_eq!(
+            door.log(),
+            vec!["send", "handler", "callback-false"],
+            "the undelivered handler ran, then the callback answered false, and the alert is none the weaker for it"
+        );
+        assert!(
+            offline_feed.take_avatar_packets(64).is_empty(),
+            "the handler is the region's own business and reaches no feed"
+        );
+    }
+
+    /// Q666, the review's second finding: the answer arrives after the send
+    /// returned, from a thread the frame did not call. The pin's `SendInstantMessage`
+    /// is `void` and its grid send's callback runs on the XML-RPC worker
+    /// (`MessageTransferModule.cs` 183, 455-464, 540, 547, 595, 600), so a door
+    /// that answered through its own return could not report the pin's failure
+    /// without blocking the frame on the wire — and the trait forbids blocking.
+    /// The door here takes the message and leaves the seat with the test; the
+    /// giver hears nothing while the callback has not run, and the alert lands
+    /// once a thread of its own answers `false`.
+    #[test]
+    fn an_off_region_offer_alerts_the_giver_when_the_callback_answers_after_the_send() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let offline = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::Hold);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+        let (_offline_id, offline_feed, _) = attach(&frame, offline);
+        offline_feed.take_avatar_packets(64);
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(offline, bucket),
+        );
+        let copy = off_region_copy(sender, offline, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let sent = wait_for_give("the off-region hand-off", || {
+            let taken = door.taken();
+            (!taken.is_empty()).then_some(taken)
+        });
+        assert_eq!(sent.len(), 1, "260-271 hands the message over once");
+        assert_eq!(sent[0].im_session_id, copy_id);
+        // The send returned and the callback has not run, so the giver hears
+        // nothing: this is the window the pin's worker answers in, and the one a
+        // synchronous contract could not describe.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            sender_feed.take_avatar_packets(64).is_empty(),
+            "an unanswered hand-off alerts nobody"
+        );
+
+        let result = door
+            .take_pending()
+            .expect("a held hand-off leaves the seat for the test");
+        let worker = std::thread::spawn(move || result.call(false));
+        let alerts = wait_for_give("the giver's alert", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::Alert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        worker.join().expect("the answering thread did not panic");
+        assert_eq!(alerts, "User not online. Inventory has been saved");
+        assert!(
+            offline_feed.take_avatar_packets(64).is_empty(),
+            "the recipient in no region hears nothing from the frame"
+        );
+    }
+
+    /// Q666, the one path that skips the callback: a zero `toAgentID`, which the
+    /// pin returns on before it calls back (`MessageTransferModule.cs` 143-144).
+    /// The giver hears nothing, and this — and not the `OnUndeliveredMessage`
+    /// path, which calls the callback with `false` after raising the event
+    /// (193-199) — is what "the callback never ran" now names.
+    #[test]
+    fn an_off_region_offer_whose_callback_never_runs_alerts_nobody() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let absent = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::Silent);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(&frame, &mut inbox, sender, off_region_offer(absent, bucket));
+        let copy = off_region_copy(sender, absent, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let sent = wait_for_give("the hand-off with no callback", || {
+            let taken = door.taken();
+            (!taken.is_empty()).then_some(taken)
+        });
+        assert_eq!(sent.len(), 1, "the branch still hands the message over");
+        assert_eq!(door.log(), vec!["send"], "and runs no handler");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            sender_feed.take_avatar_packets(64).is_empty(),
+            "a callback that never ran raises no alert at 268"
+        );
+    }
+
+    /// Q666, a folder: the same hand-off, with the folder's id in the bucket
+    /// (209's session and 250-252's rewrite) and the per-item refusal alerts the
+    /// give raised inside `GiveInventoryFolder` (1512, 1578) still delivered to
+    /// the giver first, as `deliver_folder_given` does before the presence gate.
+    /// The recipient is a viewer the frame holds and never saw log in, which is
+    /// as close as the frame comes to the row's "in another region".
+    #[test]
+    fn an_off_region_folder_offer_hands_the_folder_and_keeps_its_refusal_alerts() {
+        use crate::iar::{FolderContents, IarFolderContents, PushFolder, folder_packets};
+        use crate::inventory_transfer::{FolderCopy, FolderGiven, GiveOutcome};
+
+        /// Nothing sits under the copied folder, so the walk is one packet.
+        struct NoContents;
+        impl IarFolderContents for NoContents {
+            fn folder_content(&mut self, _agent: Uuid, _folder: Uuid) -> FolderContents {
+                FolderContents::default()
+            }
+        }
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let elsewhere = Uuid::from_u128(0x666_0002);
+        let given_folder = Uuid::from_u128(0x666_0080);
+        let transaction = Uuid::from_u128(0x666_0090);
+        let door = OffRegionSpy::new(OffRegionAnswer::Delivered);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+        let (_elsewhere_id, elsewhere_feed, _) = attach(&frame, elsewhere);
+        elsewhere_feed.take_avatar_packets(64);
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 8; // AssetType.Folder
+        bucket[1..].copy_from_slice(given_folder.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(elsewhere, bucket),
+        );
+
+        let root = PushFolder {
+            id: given_folder,
+            parent: Uuid::nil(),
+            type_: 6,
+            name: "GivenFolder".into(),
+        };
+        frame
+            .give_done(
+                job,
+                GiveOutcome::FolderGiven(FolderGiven {
+                    folder: FolderCopy {
+                        id: given_folder,
+                        parent: Uuid::nil(),
+                        type_: 6,
+                        name: "GivenFolder".into(),
+                        version: 1,
+                    },
+                    packets: folder_packets(elsewhere, &root, &mut NoContents, transaction),
+                    alerts: vec!["Item doesn't have the Transfer permission.".into()],
+                }),
+            )
+            .unwrap();
+
+        // 200's refusal reaches the giver before the hand-off, which is not a
+        // send to a feed and so is not ordered against it here.
+        let alert = wait_for_give("the per-item refusal", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(alert, "Item doesn't have the Transfer permission.");
+        let sent = wait_for_give("the folder hand-off", || {
+            let taken = door.taken();
+            (!taken.is_empty()).then_some(taken)
+        });
+        assert_eq!(sent.len(), 1, "the folder is handed over once");
+        assert_eq!(sent[0].to_agent_id, elsewhere);
+        assert_eq!(sent[0].im_session_id, given_folder, "209");
+        assert_eq!(
+            sent[0].binary_bucket,
+            [vec![8u8], given_folder.as_bytes().to_vec()].concat(),
+            "250-252 over the folder's own id"
+        );
+        assert_eq!(sent[0].offline, 0, "262");
+        std::thread::sleep(Duration::from_millis(100));
+        let rest = sender_feed.take_avatar_packets(64);
+        assert!(
+            !rest.iter().any(|packet| matches!(
+                packet,
+                AvatarPacket::Alert(_)
+                    | AvatarPacket::BulkUpdate(_)
+                    | AvatarPacket::InstantMessage(_)
+            )),
+            "a delivered folder hand-off sends the giver no alert, no walk and no \
+             message: {rest:?}"
+        );
+        assert!(
+            elsewhere_feed.take_avatar_packets(64).is_empty(),
+            "the folder's walk packets stay with the branch that has the recipient"
+        );
+    }
+
+    /// Q666, no door installed: the pin's `m_TransferModule != null` guard at
+    /// 263, which is the shipped region's state until a row mounts a region-wide
+    /// transfer module. The branch sends nothing and alerts nobody — the copy is
+    /// stored and the giver is not told, exactly as the pin leaves it.
+    #[test]
+    fn an_off_region_offer_with_no_sender_installed_sends_and_alerts_nothing() {
+        use crate::inventory_transfer::{FolderCopy, FolderGiven, GiveOutcome};
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let absent = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let given_folder = Uuid::from_u128(0x666_0080);
+        // No door at all: `off_region_setup` installs nothing, which is the
+        // frame's own default and the pin's null module.
+        let (frame, sender_feed) = off_region_setup(sender, None);
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(&frame, &mut inbox, sender, off_region_offer(absent, bucket));
+        let copy = off_region_copy(sender, absent, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+        // The folder arm takes the same branch, so it is driven on the same
+        // frame: the guard is one test's worth of proof, not two.
+        let mut folder_bucket = vec![0u8; 17];
+        folder_bucket[0] = 8; // AssetType.Folder
+        folder_bucket[1..].copy_from_slice(given_folder.as_bytes());
+        let folder_job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(absent, folder_bucket),
+        );
+        frame
+            .give_done(
+                folder_job,
+                GiveOutcome::FolderGiven(FolderGiven {
+                    folder: FolderCopy {
+                        id: given_folder,
+                        parent: Uuid::nil(),
+                        type_: 6,
+                        name: "GivenFolder".into(),
+                        version: 1,
+                    },
+                    packets: Vec::new(),
+                    alerts: Vec::new(),
+                }),
+            )
+            .unwrap();
+
+        // The bounded window, not a fixed sleep: a send that reached a feed
+        // would land inside it.
+        feed_takes_no_packet("the giver with no sender installed", &sender_feed);
+    }
+
+    /// Q666, a bound the region refused: the door answers it `Err` with
+    /// `DoorError::Bound`, which runs no callback, and 268 alerts only on a
+    /// callback answering `false` — so a refusal raises nothing. The pin bounds
+    /// nothing and this answer has no pin path; the readout is the limit's own,
+    /// reported where the bound is hit and not on the giver's feed.
+    #[test]
+    fn an_off_region_send_the_sender_refuses_alerts_nobody() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let absent = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::Bound);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(&frame, &mut inbox, sender, off_region_offer(absent, bucket));
+        let copy = off_region_copy(sender, absent, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        // The door ran, so the hand-off is the observable; the alert is not.
+        let sent = wait_for_give("the refused hand-off", || {
+            let taken = door.taken();
+            (!taken.is_empty()).then_some(taken)
+        });
+        assert_eq!(sent.len(), 1, "the branch still hands the message over");
+        std::thread::sleep(Duration::from_millis(100));
+        feed_takes_no_packet("the giver of a refused send", &sender_feed);
     }
 
     /// Q625: the frame's own bound on admitted offers. C# has no queue — the
