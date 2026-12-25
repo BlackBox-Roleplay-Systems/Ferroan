@@ -24,6 +24,12 @@ default
         llSay(0, "conv-string-overflow " + (string)llGetListLength(envValues) + " " + llDumpList2String(envValues, "|"));
         envValues = llGetEnvironment(<12.5,12.5,23>, ["-2147483648"]);
         llSay(0, "conv-string-negative " + (string)llGetListLength(envValues) + " " + llDumpList2String(envValues, "|"));
+        envValues = llGetEnvironment(<12.5,12.5,23>, [llBase64ToString("CzIwMA==")]);
+        llSay(0, "conv-string-vertical-tab " + (string)llGetListLength(envValues) + " " + llDumpList2String(envValues, "|"));
+        envValues = llGetEnvironment(<12.5,12.5,23>, [llBase64ToString("MjAwCw==")]);
+        llSay(0, "conv-string-vertical-tab-trail " + (string)llGetListLength(envValues) + " " + llDumpList2String(envValues, "|"));
+        envValues = llGetEnvironment(<12.5,12.5,23>, [llBase64ToString("woUyMDA=")]);
+        llSay(0, "conv-string-nel " + (string)llGetListLength(envValues) + " " + llDumpList2String(envValues, "|"));
         envValues = llGetEnvironment(<12.5,12.5,23>, [<1,2,3>]);
         llSay(0, "conv-vector " + (string)llGetListLength(envValues) + " " + llDumpList2String(envValues, "|"));
         envValues = llGetEnvironment(<12.5,12.5,23>, [<1,2,3,0>]);
@@ -42,5 +48,7 @@ default
         llSay(0, "conv-value-overflow " + (string)envCode + " " + llDumpList2String(llGetEnvironment(<200.5,12.5,23>, [200, 201]), "|"));
         envCode = llSetEnvironment(<12.5,12.5,23>, [200, <1,2,3>]);
         llSay(0, "conv-value-vector " + (string)envCode + " " + llDumpList2String(llGetEnvironment(<200.5,12.5,23>, [200, 201]), "|"));
+        envCode = llSetEnvironment(<12.5,12.5,23>, [200, llBase64ToString("CzE0NDAw")]);
+        llSay(0, "conv-value-vertical-tab " + (string)envCode + " " + llDumpList2String(llGetEnvironment(<200.5,12.5,23>, [200, 201]), "|"));
     }
 }

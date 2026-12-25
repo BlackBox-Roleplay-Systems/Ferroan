@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q462's recording, replayed: all 71 of its cases driven through the frame's
+//! Q462's recording, replayed: all 75 of its cases driven through the frame's
 //! own request channel and compared against the answer the pin gave.
 //!
 //! [`super::environment_replay`] pins the half the recording cannot carry — the
@@ -611,8 +611,8 @@ fn env_rec_cases() -> Vec<EnvCase> {
     }
     assert_eq!(
         cases.len(),
-        71,
-        "the cases file carries {} cases, not 71",
+        75,
+        "the cases file carries {} cases, not 75",
         cases.len()
     );
     cases
@@ -696,6 +696,31 @@ fn env_parse_element(text: &str) -> ListValue {
         .and_then(|rest| rest.strip_suffix('"'))
     {
         return ListValue::Text(inner.as_bytes().to_vec());
+    }
+    // An element the script spells as a call, `llBase64ToString("…")`, which is
+    // the only route to a string the LSL lexer cannot write as a literal:
+    // `LSL.g4`'s `STRING_LITERAL` (263-265) and `ESC_SEQ` (267-270) allow
+    // `\t`, `\n`, `\"` and `\\` inside one and offer no escape for U+000B, so
+    // the pin's own `llBase64ToString` (`LSLSystemAPI.cs` 15819) puts a
+    // vertical tab in front of `Convert.ToInt32`. The decode here is the
+    // **request** — what the engine hands the handler is the decoded text —
+    // and no expectation is decoded from anything: the answer is the `said`
+    // line the pin recorded beside this case, and a literal this parser cannot
+    // read is a panic and not a refusal. Only the request side ever sees the
+    // call; the dump side reads the pin's answers, which are numbers or an
+    // empty list.
+    if let Some(encoded) = trimmed
+        .strip_prefix("llBase64ToString(\"")
+        .and_then(|rest| rest.strip_suffix("\")"))
+    {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let bytes = STANDARD
+            .decode(encoded)
+            .unwrap_or_else(|error| panic!("a base64 element is not base64: {error}"));
+        // The pin's U+FFFD-to-? replace at 15819 has nothing to act on: every
+        // element this set records decodes to valid UTF-8, and one that did
+        // not would be a case this file does not carry.
+        return ListValue::Text(bytes);
     }
     if let Some(inner) = trimmed
         .strip_prefix('<')
@@ -1160,7 +1185,7 @@ fn env_rec_say(text: &str) -> (String, String, String) {
 
 // ── The replay ──────────────────────────────────────────────────────────────
 
-/// The row's pass criterion, driven end to end: all 71 recorded cases through
+/// The row's pass criterion, driven end to end: all 75 recorded cases through
 /// the frame's own request channel, in the pin's order, over the pin's rig,
 /// compared against the answers the pin recorded.
 ///
@@ -1357,8 +1382,8 @@ fn the_recording_replays_every_case_against_the_frame() {
     }
 
     assert_eq!(
-        driven, 71,
-        "the replay drove {driven} cases, and the recording carries 71"
+        driven, 75,
+        "the replay drove {driven} cases, and the recording carries 75"
     );
     // The replay's own writers reached the admit path. A setter that stopped
     // calling `admit_environment_store` would still answer every recorded return

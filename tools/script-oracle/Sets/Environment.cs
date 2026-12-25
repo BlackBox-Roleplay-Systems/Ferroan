@@ -173,6 +173,26 @@
 // `Util.Encoding.CastToInt`, whose body is not in the pin's `Source/` and whose
 // answer is therefore not claimed) — a string that overflows, and a vector and
 // a rotation, each of which throws `InvalidCastException`.
+// **The whitespace set that conversion trims is measured, not assumed.**
+// `NumberStyles.Integer` trims U+0009 through U+000D and U+0020, and U+000B is
+// one of the six — the one Rust's `char::is_ascii_whitespace` does not carry,
+// so a port that trims with that predicate refuses a string the pin parses.
+// `char::is_whitespace` is the other wrong answer: it takes the eleven Unicode
+// spaces `Convert.ToInt32` throws `FormatException` on. All seventeen were
+// measured on the toolchain's own runtime (SDK 10.0.114, runtime 10.0.15,
+// en-US), and three cases record the pin's answers through
+// `llBase64ToString` (`LSLSystemAPI.cs` 15819): a leading vertical tab, a
+// trailing one, and U+0085, which is the guard against over-widening. That
+// function is the route because `LSL.g4`'s `ESC_SEQ` (267-270) offers no
+// escape for a vertical tab inside a string literal, and `Sets/Base64.cs`
+// 61-77 is the recorded precedent for it. `conv-value-vertical-tab` is the same fact on the
+// setter's value conversion, and its value moves the read-back, so the
+// recording witnesses the pin *taking* a padded number and not merely
+// surviving one. docs/found/Q462.md bullet 17 carries the sweep;
+// `frame.rs`'s `parse_detail_int` (Q496) is the in-repo precedent for the
+// six-point trim, and `xmlrpc.rs`'s `trim_pin_whitespace` (Q568) explains why
+// *its* five-point set is right for the XML-RPC deserializer's own route and
+// this one is not.
 // **The nested-list element has no line and cannot have one:** the pin's own
 // compiler refuses the literal before any script runs.
 // `TypesVisitor.VisitListLiteralExpr` (`Source/InWorldz.Phlox/Compiler/
@@ -562,13 +582,13 @@ internal static partial class Program
 
     /// <summary>
     /// The `Convert.ToInt32` conversion at 20821 and 20917 over the element
-    /// shapes an LSL list can carry. The first thirteen read: the getter's
+    /// shapes an LSL list can carry. The first sixteen read: the getter's
     /// `default` at 20890 shouts the converted number, so the shout is the
     /// witness of the conversion and the returned list is its other half. The
     /// fourteenth shape a list can carry, a list, is not among them: the pin's
     /// compiler refuses the literal at `TypesVisitor.cs` 852-853, so no script
     /// can put one in and the file's prose carries the reason. The
-    /// last six write: the value conversion at 20925 and 20937 sits under
+    /// last seven write: the value conversion at 20925 and 20937 sits under
     /// `catch { }` at 20932 and 20941, so a shape that throws leaves the field
     /// as it was and `changed` false.
     /// </summary>
@@ -598,6 +618,24 @@ internal static partial class Program
         EnvironmentGet("conv-string-empty", EnvironmentAtParcelText, "[\"\"]"),
         EnvironmentGet("conv-string-overflow", EnvironmentAtParcelText, "[\"2147483648\"]"),
         EnvironmentGet("conv-string-negative", EnvironmentAtParcelText, "[\"-2147483648\"]"),
+        // The whitespace set `NumberStyles.Integer` trims, which is six code
+        // points — U+0009 through U+000D and U+0020 — and Rust's
+        // `char::is_ascii_whitespace` carries five of them, dropping U+000B,
+        // while `char::is_whitespace` is far wider, taking the eleven Unicode
+        // spaces `Convert.ToInt32` refuses. The grammar offers no escape for a
+        // vertical tab inside a string literal (`LSL.g4`'s `STRING_LITERAL`
+        // 263-265 and `ESC_SEQ` 267-270 allow `\t`, `\n`, `\"` and `\\` and
+        // nothing else), so `llBase64ToString`
+        // (`LSLSystemAPI.cs` 15819) is the route, and the base64 is what makes
+        // the case reproducible: the pin decodes it, UTF-8-decodes the bytes
+        // and hands `Convert.ToInt32` the result, so the recorded answer is the
+        // pin's own over a vertical tab. Leading and trailing are separate
+        // facts, and the last case is the guard against over-widening: U+0085
+        // is a Unicode space, `Convert.ToInt32` throws `FormatException` on it,
+        // 20822 skips the element and the shout never happens.
+        EnvironmentGet("conv-string-vertical-tab", EnvironmentAtParcelText, "[llBase64ToString(\"CzIwMA==\")]"),
+        EnvironmentGet("conv-string-vertical-tab-trail", EnvironmentAtParcelText, "[llBase64ToString(\"MjAwCw==\")]"),
+        EnvironmentGet("conv-string-nel", EnvironmentAtParcelText, "[llBase64ToString(\"woUyMDA=\")]"),
         // A vector and a rotation each throw InvalidCastException and are
         // refused. A nested list would be the third, but the pin's compiler
         // refuses the literal itself — "A list can not contain another list",
@@ -617,6 +655,13 @@ internal static partial class Program
         EnvironmentWrite("conv-value-hex", EnvironmentAtParcelText, "[200, \"0x1F\"]"),
         EnvironmentWrite("conv-value-overflow", EnvironmentAtParcelText, "[200, 1.0e30]"),
         EnvironmentWrite("conv-value-vector", EnvironmentAtParcelText, "[200, <1,2,3>]"),
+        // The value side of the same conversion, at 20925 and 20937 under
+        // `catch { }`. The value is 14400 and not the 28800 the three cases
+        // above it left, so the read-back moves and the recording witnesses the
+        // pin *taking* a vertical-tab-padded value rather than merely surviving
+        // one: 28800 would have read back a fourth time, which is also what a
+        // refused write reads.
+        EnvironmentWrite("conv-value-vertical-tab", EnvironmentAtParcelText, "[200, llBase64ToString(\"CzE0NDAw\")]"),
     };
 
     /// <summary>One section's run: the cases, and the part whose owner the gate asks about.</summary>
