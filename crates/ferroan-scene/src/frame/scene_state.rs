@@ -434,6 +434,26 @@ pub(super) struct Scene {
     /// until a stored row is installed, so a region with no telehub answers no
     /// group allow, as the pin's `IsNotZero` guard does.
     pub(super) telehub_object: Uuid,
+    /// `RegionInfo.RegionSettings.l_SpawnPoints` (Q743), the connected
+    /// telehub's spawn points, in the order the store returned them and the
+    /// order `spawnpoint remove` addresses. Each is a yaw, a pitch and a
+    /// distance relative to the telehub object, not a region coordinate
+    /// (`RegionSettings.cs` 32–55, 486–517), and `SendTelehubInfo` (2424–2427)
+    /// turns each into a world direction with `GetLocation(Vector3.Zero,
+    /// Quaternion.Identity)` before the packet carries it.
+    ///
+    /// Empty while [`Self::telehub_object`] is nil, which is the pin's state
+    /// after `Disconnect` (TelehubManager.cs 57–65) and before any `Connect`
+    /// (48–54): `Connect` clears the list first and then sets the object, so
+    /// the two fields are never half-applied by a command that ran. The region
+    /// installs the stored row's list once at startup, beside the object.
+    ///
+    /// The pin's `AddSpawnPoint` (495–498) has no cap; Ferroan bounds this list
+    /// at [`crate::settings::MAX_SPAWN_POINTS`] and reports
+    /// `region.spawn-points`, the id the store load and the settings writer
+    /// already bound, and refuses the add past it (docs/limits/
+    /// region.spawn-points.md).
+    pub(super) spawn_points: Vec<crate::settings::SpawnPoint>,
     /// `RegionInfo.RegionSettings.AllowLandResell`, which
     /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
     /// a stored row is installed: the pin's field initializer is true
