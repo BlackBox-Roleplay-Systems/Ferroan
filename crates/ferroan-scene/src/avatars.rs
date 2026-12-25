@@ -309,6 +309,22 @@ pub enum AvatarPacket {
     /// task category (3037); the circuit carries it with the other avatar
     /// packets, plain and not reliable, as it does `SimStats`.
     Xfer(crate::xfer::XferChunk),
+    /// `InitiateDownload` (Q737, P5.18e): the terrain download's opening
+    /// packet, built by the frame for the one viewer who asked.
+    /// `HandleTerrainRequest` (`EstateManagementModule.cs` 1858-1891) saves
+    /// the region's terrain to an in-memory `terrain.raw`, registers it with
+    /// the Xfer manager under a fresh name and calls `SendInitiateDownload`
+    /// (`LLClientView.cs` 6068-6075), which carries the requesting agent in
+    /// `AgentData.AgentID`, the Xfer file's name in `FileData.SimFilename`
+    /// and the viewer's own file name in `FileData.ViewerFilename`. C# writes
+    /// it with `OutPacket` on the `Asset` category, reliable and not
+    /// zero-coded (the template marks 403 `Unencoded` and the packet class
+    /// sets no header field); the pin's category is one this circuit does not
+    /// model, so the task outbox carries it as it carries `CreateUpdate`
+    /// (Q213, Q683). The viewer reads the Xfer name from it and asks for the
+    /// file with a `RequestXfer`, whose chunks ride this same feed as
+    /// [`AvatarPacket::Xfer`].
+    InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// parcel access and ban lists, built by the frame for the requesting
     /// viewer (`LandObject.SendAccessList` 1075-1113,

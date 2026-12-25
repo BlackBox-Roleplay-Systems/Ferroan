@@ -216,6 +216,16 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::BakeTerrain = call {
                 return bake_terrain(&frame, estate_gate.clone(), agent);
             }
+            // Q737: `terrain`/`download filename` joins the same routed calls.
+            // Its gate is the packet's `CanIssueEstateCommand` at 11236 — the
+            // download's only one, since `HandleTerrainRequest`
+            // (`EstateManagementModule.cs` 1858-1891) runs no owner gate,
+            // unlike the bake's `TerrainModule.cs` 1551 — and it runs here,
+            // where the staff state lives, before the frame sees the call. The
+            // viewer's file name rides the post for the frame to echo back.
+            if let SceneCall::RequestTerrain(client_filename) = call {
+                return request_terrain(&frame, estate_gate.clone(), agent, client_filename);
+            }
             if let SceneCall::SetRegionDebug(debug) = call {
                 return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
             }

@@ -302,6 +302,12 @@ pub(super) fn scene_call_with_address(
         SceneCall::ParcelObjectOwners { local_id } => {
             queued(frame.parcel_object_owners(agent, local_id))
         }
+        SceneCall::ParcelFreeze { flags, target } => {
+            queued(frame.parcel_freeze(agent, flags, target))
+        }
+        SceneCall::ParcelEject { flags, target } => {
+            queued(frame.parcel_eject(agent, flags, target))
+        }
         SceneCall::ParcelDwellRequest { local_id } => {
             queued(frame.parcel_dwell_request(agent, local_id))
         }
@@ -486,6 +492,16 @@ pub(super) fn scene_call_with_address(
             // this dispatcher does not carry. The arm keeps the match
             // exhaustive and refuses if it is reached directly, where
             // neither gate has run and the bake would write unasked.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::RequestTerrain(_) => {
+            // The same routing for Q737's `terrain`/`download filename`: the
+            // packet's gate (LLClientView.cs 11236, the download's only one —
+            // `HandleTerrainRequest` runs no owner gate) runs in the
+            // login-scene closure, which this dispatcher does not carry. The
+            // arm keeps the match exhaustive and refuses if it is reached
+            // directly, where the gate has not run and the terrain would be
+            // saved and offered to a viewer who never asked.
             SceneAnswer::Ready(Err(SceneRefused))
         }
         // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no
