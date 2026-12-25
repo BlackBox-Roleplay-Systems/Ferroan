@@ -9935,10 +9935,11 @@ fn answer(
             // land in the presence the pin builds its appearance into, and the
             // entry leaves either way so the map holds nothing for an agent no
             // longer in flight. An arrival for an agent the scene already holds
-            // replays the rows rather than replacing the model, which moves
-            // each record to the end of its point instead of duplicating it:
-            // the rows carry no asset id, so the model carries them on rather
-            // than refusing them (`AppearanceAttachments::load`).
+            // replays the rows rather than replacing the model: each key's
+            // clear lifts the appends the pass before it left at that raw
+            // point, so a point the new reply clears does not stay populated,
+            // and a point the reply does not name keeps its records
+            // (`AppearanceAttachments::load`).
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
                 avatar.appearance_attachments.load(&rows);
             }
@@ -11744,10 +11745,13 @@ fn answer(
         }
         Request::StoredAttachmentRows { agent, reply } => {
             // The presence's own model, projected to the rows the region
-            // posted: a record a service row produced carries a nil asset
-            // (`IAvatarService.cs` 408), the field `StoredAttachment` does not
-            // repeat. An agent with no presence answers empty, which is the
-            // shape an arrival that drained nothing leaves.
+            // posted: every record a model holds is a worn item, so every
+            // projected row carries `Some` — a clear row (`item: None`) is a
+            // write the reader emits and the model never keeps. A record a
+            // service row produced carries a nil asset (`IAvatarService.cs`
+            // 411), the field `StoredAttachment` does not repeat. An agent
+            // with no presence answers empty, which is the shape an arrival
+            // that drained nothing leaves.
             let _ = reply.send(
                 scene
                     .presences
@@ -11759,7 +11763,7 @@ fn answer(
                             .into_iter()
                             .map(|record| crate::attachments::StoredAttachment {
                                 point: record.point,
-                                item: record.item,
+                                item: Some(record.item),
                             })
                             .collect()
                     })

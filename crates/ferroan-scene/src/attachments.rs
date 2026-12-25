@@ -99,26 +99,37 @@ use uuid::Uuid;
 /// The region parses these off the `getavatar` reply
 /// (`ferroan_region::avatar::stored_from_map`) and posts them to the frame
 /// between the viewer's attach and the arrival that builds the presence, which
-/// replays them into the model (Q571e). The pin's reader clears the raw point
-/// before the appends (399); that removal finds nothing on the appearance a
-/// presence is built with, so a row carries the appends alone.
+/// replays them into the model (Q571e). Every key whose suffix parses
+/// contributes a clear row ahead of its appends: the pin's reader does
+/// `SetAttachment(point, UUID.Zero, UUID.Zero)` per key (406) before the id
+/// loop, and that removal takes the map key as given (645–646), so a later
+/// key at the same raw point deletes the earlier key's appends — the "empty
+/// and extended slots" fixture keeps `…0032` alone at point 5. A flat list
+/// of append rows cannot express that, which is why [`Self::item`] is an
+/// `Option`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredAttachment {
     /// The point the row's key names, as `Int32.TryParse` reads the key
-    /// suffix (398): the raw value, which the replay masks with the append bit
-    /// the way the pin's `SetAttachment(point | 0x80, ...)` (408) does. A key
+    /// suffix (402): the raw value, which the replay masks with the append bit
+    /// the way the pin's `SetAttachment(point | 0x80, ...)` (411) does. A key
     /// whose suffix does not parse contributes no row, as the pin's failed
     /// `TryParse` skips the whole key.
     pub point: i32,
-    /// The worn item. An id that does not parse contributes no row, as the
-    /// pin's inner `UUID.TryParse` (407) skips it and keeps the rest.
+    /// The worn item, or `None` for the pin's per-key clear row (406): the
+    /// replay writes that through `set_attachment`'s nil-item branch at the
+    /// raw point (645–646), which removes the map key and lifts the appends
+    /// an earlier key left under it. `Some` is an append row — the pin's
+    /// inner `UUID.TryParse` (410) answered true for the id and
+    /// `SetAttachment(point | 0x80, id, UUID.Zero)` (411) writes it; an id
+    /// that does not parse contributes no row, as the pin's `TryParse` skips
+    /// it and keeps the rest.
     ///
     /// The pin's record also carries an asset id, and the service writes
-    /// `UUID.Zero` for it (408): the asset is not stored beside the item, so a
+    /// `UUID.Zero` for it (411): the asset is not stored beside the item, so a
     /// row read back has none, and `frame/scene_detach.rs`'s `set_attachment`
     /// carries an existing nil-asset record on rather than refusing it. This
     /// type does not repeat a field that is the same nil value on every row.
-    pub item: Uuid,
+    pub item: Option<Uuid>,
 }
 
 /// `AttachmentsModule.RegionLoaded`'s gate warning (119), verbatim: the typo

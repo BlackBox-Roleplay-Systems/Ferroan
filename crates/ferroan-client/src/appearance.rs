@@ -141,10 +141,12 @@ pub struct StoredAppearance {
     pub visual_params: Option<Vec<u8>>,
     pub height: Option<f32>,
     /// The `_ap_` rows the same method reads into the appearance's attachment
-    /// half (`IAvatarService.cs` 397–413), in the order the reply's keys read
-    /// and each value's ids read within one. Q571e carries them to the
-    /// presence the arrival builds; the look above carries none, as at the pin
-    /// where the two lists are separate (`ScenePresence.cs` 300).
+    /// half (`IAvatarService.cs` 397–413), in the order the reply's keys read:
+    /// each key whose suffix parses contributes its clear row (`item: None`,
+    /// 406) and then one row per id that parses within the value (410–411).
+    /// Q571e carries them to the presence the arrival builds; the look above
+    /// carries none, as at the pin where the two lists are separate
+    /// (`ScenePresence.cs` 300).
     pub attachments: Vec<ferroan_scene::attachments::StoredAttachment>,
 }
 

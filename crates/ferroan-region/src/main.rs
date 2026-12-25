@@ -13238,7 +13238,7 @@ mod tests {
 
         let row = |point: i32, item: &str| ferroan_scene::attachments::StoredAttachment {
             point,
-            item: Uuid::parse_str(item).unwrap(),
+            item: Some(Uuid::parse_str(item).unwrap()),
         };
         assert_eq!(
             frame

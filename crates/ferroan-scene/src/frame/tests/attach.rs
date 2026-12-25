@@ -2002,7 +2002,7 @@ fn the_attach_outcomes_match_the_attach_oracle() {
 // --- the stored rows an arrival drains (Q571e) -------------------------------
 
 /// An item id a stored `_ap_` row carries. The service's own record also holds
-/// an asset id and writes `UUID.Zero` for it (`AttachmentsModule.cs` 408),
+/// an asset id and writes `UUID.Zero` for it (`IAvatarService.cs` 411),
 /// which is why [`crate::attachments::StoredAttachment`] repeats no such field
 /// and why every record below reads back with a nil asset.
 fn stored_row_item(tail: u128) -> Uuid {
@@ -2012,7 +2012,7 @@ fn stored_row_item(tail: u128) -> Uuid {
 fn stored_row(point: i32, tail: u128) -> crate::attachments::StoredAttachment {
     crate::attachments::StoredAttachment {
         point,
-        item: stored_row_item(tail),
+        item: Some(stored_row_item(tail)),
     }
 }
 
@@ -2117,7 +2117,7 @@ fn an_arrival_drains_the_rows_the_region_posted() {
             (4, stored_row_item(0x00a1), Uuid::nil()),
             (5, stored_row_item(0x00a2), Uuid::nil()),
         ],
-        "the presence the arrival built wears both rows, the asset nil as the service writes it (408)"
+        "the presence the arrival built wears both rows, the asset nil as the service writes it (411)"
     );
 }
 
