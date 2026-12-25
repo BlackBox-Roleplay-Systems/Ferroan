@@ -1299,8 +1299,11 @@ pub(crate) struct CrossStart {
 }
 
 /// The region's X and Y size, for `CrossAsyncCompleted`'s clamp and the
-/// Q466a `llMoveToTarget` clamp (`World.RegionInfo.RegionSizeX/Y`, the
-/// 256 m stand-in both reads).
+/// Q466a `llMoveToTarget` clamp. The pin reads `World.RegionInfo.RegionSizeX/Y`
+/// (`LSLSystemAPI.cs` 2353) and both clamps here read this constant instead:
+/// `ferroan-scene` carries no region identity, and the configuration refuses
+/// any size but 256 m, so the two agree on every region Ferroan will start.
+/// `D-Q466a-move-to-target-clamps-a-constant-edge` records the departure.
 pub(crate) const REGION_EDGE: [f32; 2] = [256.0, 256.0];
 
 /// `Utils.Clamp(value, 0.5f, size - 0.5f)`. A NaN stays NaN, as in C#.
