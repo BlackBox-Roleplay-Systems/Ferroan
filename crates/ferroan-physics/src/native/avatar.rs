@@ -5589,6 +5589,39 @@ mod tests {
         (max_linear, carries, caps)
     }
 
+    /// The character fixture's hover-bounds family: the two constants the hover
+    /// spring acts within, reflected off the pin's `JoltPhysicsBackend` by the file
+    /// oracle. Result-only, as `parse_force_carry`'s are, so nothing pairs them, and
+    /// `hex_one` is what makes a row of the wrong field count a failure rather than a
+    /// skip.
+    fn parse_hover_bounds(text: &str) -> (f32, f32) {
+        let mut tau_floor = f32::NAN;
+        let mut speed_cap = f32::NAN;
+        let mut saw_floor = false;
+        let mut saw_cap = false;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            match key {
+                "hover_tau_floor" => {
+                    assert!(!saw_floor, "two hover_tau_floor lines");
+                    tau_floor = hex_one(&rest, "hover_tau_floor");
+                    saw_floor = true;
+                }
+                "hover_speed_cap" => {
+                    assert!(!saw_cap, "two hover_speed_cap lines");
+                    speed_cap = hex_one(&rest, "hover_speed_cap");
+                    saw_cap = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_floor, "the fixture's hover_tau_floor line");
+        assert!(saw_cap, "the fixture's hover_speed_cap line");
+        (tau_floor, speed_cap)
+    }
+
     /// Q174's second finding: a constant force's fading arm, the cap's cut and
     /// the cap's fallback constant had no recording and no unit test. Neither
     /// record channel reaches a fade — `avatar-force-across` falls and
@@ -5706,6 +5739,43 @@ mod tests {
                 "the capped vector, {where_}"
             );
         }
+    }
+
+    /// Q174's third gap, which this round's own review found and the first pass did
+    /// not: the hover spring's two bounds are constants and no recording fires
+    /// either arm. [`MIN_HOVER_TAU`] is the floor [`hover_velocity`] acts the stored
+    /// tau against through [`at_least`], the pin's `MathF.Max`
+    /// (`JoltPhysicsBackend.cs` 4407), and [`MAX_HOVER_SPEED`] the vertical speed it
+    /// caps at, dropping the spring's carry when it does (4420-4424). The harness
+    /// acts its hover at tau 0.5 s (`AvatarForceScenarios.cs` 38, written at 91),
+    /// more than eleven times that floor, so the larger is always the stored tau and
+    /// the floor never wins; and the two hover recordings peak at 5.54 m/s across
+    /// their 418 state rows, a factor of nine under the cap, so it is never reached.
+    /// The spring is an instance method over the record and the controller, so no
+    /// reflection invokes it the way `AdvanceForceCarry` and `CapLength` are invoked
+    /// for the carry. What these two rows witness is therefore the constants and not
+    /// arms: a port holding either value wrong reddens them, while a port that
+    /// dropped the floor or the cap altogether answers what the recordings hold
+    /// either way, and the entry file records that.
+    #[test]
+    fn the_hover_bounds_are_the_pins() {
+        let text = include_str!("../../../../fixtures/jolt-file/character/result.txt");
+        assert!(
+            text.lines()
+                .any(|line| line == "source JoltPhysicsBackend.cs 4383 4386"),
+            "the fixture's source line for the two bounds"
+        );
+        let (tau_floor, speed_cap) = parse_hover_bounds(text);
+        assert_eq!(
+            tau_floor.to_bits(),
+            MIN_HOVER_TAU.to_bits(),
+            "the spring's tau floor, two physics frames of the pin's own 45 Hz step"
+        );
+        assert_eq!(
+            speed_cap.to_bits(),
+            MAX_HOVER_SPEED.to_bits(),
+            "the spring's vertical speed cap"
+        );
     }
 
     /// A record with nothing but its carry set, for [`relax_arrival_carry`],

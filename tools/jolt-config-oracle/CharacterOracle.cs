@@ -40,6 +40,7 @@ static class CharacterOracle
         run.ForceCases();
         run.HoverCases();
         run.ForceCarryCases();
+        run.HoverBoundsCases();
         return new Texts(run.Calls.ToString(), run.Result.ToString());
     }
 
@@ -684,6 +685,34 @@ static class CharacterOracle
             CapLen(cap, new Vector3(0f, 0f, 500f), maxLinear);
         }
 
+        // Q174's third gap, which this round's own review found: the hover spring's
+        // two bounds are constants and no recording reaches either. MinHoverTau
+        // (4383) is the floor HoverVelocity's spring acts the stored tau against,
+        // through MathF.Max (4407), and MaxHoverSpeed (4386) is the vertical speed
+        // it caps at, dropping the spring's carry when it does (4420-4424). Both
+        // are `internal const`, so reflection reads them with no native engine, as
+        // it reads JoltMaxLinearSpeed above. The recorded hover steps never fire
+        // either arm - they act on tau 0.5, more than eleven times a floor of two
+        // physics frames, and their 418 state rows peak at 5.54 m/s against a cap
+        // of 50 - and the spring itself is an instance method over the record and
+        // the controller, so no reflection invokes it the way AdvanceForceCarry
+        // and CapLength are invoked above.
+        // What these two rows witness is therefore the constants and not the arms:
+        // a port with either value wrong is told apart, and a port that dropped the
+        // floor or the cap altogether is not. Result-only lines, like the carry's.
+        internal void HoverBoundsCases()
+        {
+            // Both are internal rather than public, so NonPublic is what finds them.
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            Result.Append("source JoltPhysicsBackend.cs 4383 4386\n");
+            Result.Append("hover_tau_floor ")
+                .Append(Hex(FloatConst(typeof(JoltPhysicsBackend), "MinHoverTau", flags)))
+                .Append('\n');
+            Result.Append("hover_speed_cap ")
+                .Append(Hex(FloatConst(typeof(JoltPhysicsBackend), "MaxHoverSpeed", flags)))
+                .Append('\n');
+        }
+
         void ForceCarry(MethodInfo advance, Vector3 v, Vector3 a, float tau, float h)
         {
             Vector3 outv = (Vector3)Invoke(advance, null, new object[] { v, a, tau, h });
@@ -766,6 +795,19 @@ static class CharacterOracle
         static MethodInfo Require(Type type, string name, BindingFlags flags)
         {
             return type.GetMethod(name, flags) ?? throw new InvalidOperationException(name + " was not found");
+        }
+
+        // A float constant, read off its field rather than compiled into the oracle,
+        // so the row below records the pin's value and not a copy of it. A field
+        // that is missing, not a literal, or not a float is an error rather than a
+        // row that records nothing.
+        static float FloatConst(Type type, string name, BindingFlags flags)
+        {
+            FieldInfo field = type.GetField(name, flags)
+                ?? throw new InvalidOperationException(name + " was not found");
+            if (!field.IsLiteral || field.FieldType != typeof(float))
+                throw new InvalidOperationException(name + " is not a float constant");
+            return (float)field.GetRawConstantValue();
         }
 
         static object Invoke(MethodInfo method, object host, object[] args)

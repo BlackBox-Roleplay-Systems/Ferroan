@@ -217,7 +217,13 @@ hanging, and the harness holds no scenario that flies or stands under a
 force, so those laws are pinned off the methods themselves. Their two
 `source` lines are written beside those rows and not in the header, which
 two documents cite by row number. `native/avatar.rs` replays them bit for
-bit at the port's two fades and at the no-fade branch. `ForceSpeedCap`'s
+bit at the port's two fades and at the no-fade branch. It also reflects
+the backend's two `internal const` hover bounds, `MinHoverTau` (4383) and
+`MaxHoverSpeed` (4386), which no recording fires: the harness acts tau 0.5
+(`AvatarForceScenarios.cs` 38) against a floor of two physics frames, and
+the hover recordings' 418 state rows peak at 5.54 m/s against a cap of 50.
+Those rows are the constants themselves; the spring that acts them is an
+instance method and cannot be invoked that way. `ForceSpeedCap`'s
 configured-cap branch and `FinishForceCarry`'s settled-zero cut (4501) take
 a backend instance and the record, so no reflection reaches them and both
 stay unwitnessed. Heartbeat and native code are not
