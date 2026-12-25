@@ -7773,13 +7773,13 @@ pub(crate) struct FerroanSceneArgs {
 
 // The shim fills this block and `scene_arm` decodes it through this
 // definition, so the two mirrors' layouts are one contract held in two
-// languages: a field that moves on one side only leaves the other reading a
-// neighbour's bytes, and the script gets a wrong argument rather than a
+// languages: a field that moves on one side only would leave the other
+// reading a neighbour's bytes and the script a wrong argument, not a
 // failed build. `executor.cpp` asserts the same size and the same fifteen
-// offsets below its struct; these are the numbers this crate computes, and a
-// widening that reaches one mirror and not the other breaks both builds.
-// Q511a moved the seven fields from `vector_count` on and grew the block from
-// 232 to 248 bytes.
+// offsets below its struct; these are the numbers this crate computes, and
+// a widening that reaches one mirror and not the other fails that side's
+// build, which is what stops the two disagreeing. Q511a moved the seven
+// fields from `vector_count` on and grew the block from 232 to 248 bytes.
 const _: () = assert!(std::mem::size_of::<FerroanSceneArgs>() == 248);
 const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_ptr) == 0);
 const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_len) == 32);
