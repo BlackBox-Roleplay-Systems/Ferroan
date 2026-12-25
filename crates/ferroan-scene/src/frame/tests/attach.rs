@@ -2523,9 +2523,12 @@ fn a_single_rez_of_an_item_the_appearance_already_holds_answers_nothing() {
     );
 }
 
-/// 763–764's `if (!Enabled) return null;`, which runs ahead of the debug line
-/// and of the already-worn test, so a region with no module answers nothing for
-/// any item whether or not the appearance holds it.
+/// 763–764's `if (!Enabled) return null;`, which runs ahead of the debug line,
+/// of the already-worn test and of the `RezObject` the internal builds at 1303.
+/// The item rezzed is one the appearance does **not** hold, and that is what
+/// makes the reading 763's: rezzed the row this test posted instead, 777–794
+/// would answer the same `None` a few lines later, and a method that had lost
+/// 763's return would still pass it.
 #[test]
 fn a_single_rez_with_no_module_answers_nothing() {
     let mut scene = pre_arrival_scene();
@@ -2534,8 +2537,9 @@ fn a_single_rez_with_no_module_answers_nothing() {
     assert!(!scene.attachments.enabled(), "nothing installed the module");
 
     assert!(
-        single_rez(&mut scene, wearer(), stored_row_item(0x00a1), 5).is_none(),
-        "763's return is the first thing the method does"
+        single_rez(&mut scene, wearer(), stored_row_item(0x00b2), 5).is_none(),
+        "763's return is the first thing the method does, and it refuses an item \
+         777–794 would let through to the 1303 RezObject"
     );
 }
 
