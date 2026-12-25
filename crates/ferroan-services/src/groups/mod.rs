@@ -132,4 +132,9 @@ pub use store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
 // `fixtures/groups/hg-groups.json` renders a connector answer through these
 // and not through a second copy of the key list: the two copies could then
 // disagree with each other and both match a fixture nobody checks (Q37f1).
+// The region's remote connector builds the PUTGROUP body with the pin's own
+// record form (Q748): `GroupsServiceRemoteConnector.cs` 95 and 125 call
+// `GroupsDataUtils.GroupRecord(ExtendedGroupRecord)` before they add
+// `RequestingAgentID`, `OP` and `METHOD`, and `wire.rs`'s header names this
+// region-side connector as the reader the other eight forms belong to.
 pub use wire::{group_record, members_record, role_members_record, roles_record};
