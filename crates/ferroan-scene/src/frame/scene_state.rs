@@ -544,6 +544,16 @@ pub(super) struct Scene {
     /// that puts its message on the wire (P4.30 leaves both pending, and
     /// `docs/found/Q369.md` records the deferral).
     pub(super) instant_message: Option<Arc<dyn InstantMessageDoor>>,
+    /// The door the give's off-region branch hands a stored copy's message to
+    /// (Q666, `InventoryTransferModule.cs` 260-271). `None` is the pin's
+    /// null-module case at 263: the branch sends nothing and raises no alert,
+    /// because the copy is already stored and nothing can tell the giver
+    /// otherwise. It wraps the same region transfer module
+    /// [`Self::instant_message`] reaches, and the region installs it through
+    /// [`TerrainFrame::set_off_region_send_door`]; nothing installs one until a
+    /// row mounts a region-wide transfer module (Q331 left both pending, and
+    /// `docs/found/Q666.md` records the gap).
+    pub(super) off_region_send: Option<Arc<dyn OffRegionSendDoor>>,
     /// The dialog door the `llDialog`, `llTextBox`, `llLoadURL` and
     /// `llMapDestination` handlers reach the region's dialog module and the
     /// avatar circuits through (Q367). `None` is the pin's null-module case

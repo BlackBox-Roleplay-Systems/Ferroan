@@ -129,7 +129,16 @@ static class Program
         bool FolderChild = false,
         bool ChildDeniedType = false,
         bool TopItemNoTransfer = false,
-        bool NoRecipientRoot = false);
+        bool NoRecipientRoot = false,
+        // Q666 (P5.35): the off-region branch (InventoryTransferModule.cs
+        // 260-271) hands the stored copy's message to `IMessageTransferModule`
+        // and alerts the giver when its callback answers false (268). The rig's
+        // fake always answered true, so that arm had never been recorded; this
+        // flag is what the two off-region cases below set to make it observable.
+        // It stands in for the real module's own answer, which is
+        // `HandleUndeliverableMessage` (MessageTransferModule.cs 185-205) when
+        // no presence, child agent or hypergrid region can take the message.
+        bool TransferFails = false);
 
     static readonly Case[] Cases =
     [
@@ -229,6 +238,19 @@ static class Program
         new("given-sale") { SalePrice = 75, SaleType = 2 },
         // The recipient outside the region: the off-region branch.
         new("recipient-absent") { Present = false },
+        // Q666: the same branch as `recipient-absent` above, with the transfer
+        // module answering false instead of true — which is what
+        // `HandleUndeliverableMessage` (MessageTransferModule.cs 185-205)
+        // answers when no presence, child agent or hypergrid region can take the
+        // message. The two cases are the callback's two answers over one branch,
+        // and the pair is what pins 268: the case above records no alert and this
+        // one records it. The callback at 265-269 then alerts the giver at
+        // 268. The copy is already stored (230), so the alert says the inventory
+        // has been saved and the recording shows it: `transferred` carries the
+        // rewritten bucket and the copy's session id, and `alerts` carries the
+        // `AlertMessage` text, which is not the `/`-prefixed `AgentAlertMessage`
+        // the refusals above use (LLClientView.cs 3186-3231 against 3232-3240).
+        new("recipient-absent-send-fails") { Present = false, TransferFails = true },
         // The text the bulk update's osUTF8 holders cut (477-478): 255 bytes
         // of UTF-8 on a character boundary, and no terminator.
         new("given-long-name") { ItemName = new string('n', 300), ItemDescription = new string('d', 300) },
@@ -298,6 +320,19 @@ static class Program
         // 211-214 / 254: the recipient outside the region gets no walk and the
         // message goes to the transfer module.
         new("folder-absent") { GiveFolder = true, Present = false, FolderChild = true },
+        // Q666: the folder branch's off-region send failing. The copy is the new
+        // folder (208-209), so the alert's "inventory has been saved" names a
+        // folder and its walked items rather than one item, and the recorded
+        // `transferred` bucket carries the folder's id at offset 1 with the
+        // folder's asset type byte (250-252) — the same rewrite the item branch
+        // makes, over a different copy.
+        new("folder-absent-send-fails")
+        {
+            GiveFolder = true,
+            Present = false,
+            FolderChild = true,
+            TransferFails = true,
+        },
     ];
 
     // Q665 (P5.34): the accept and decline arms (InventoryTransferModule.cs
@@ -578,6 +613,10 @@ static class Program
         public List<InventoryItemBase> CreateUpdates { get; } = [];
         public List<uint> CallbackIds { get; } = [];
         public UUID? BulkTransaction;
+
+        // Q666: what the rig's `IMessageTransferModule` fake answers the
+        // off-region branch's callback with (265-269).
+        public bool TransferFails;
     }
 
     /// <summary>One folder's items and subfolders, in storage order.</summary>
@@ -597,7 +636,7 @@ static class Program
         scene.Permissions.OnPropagatePermissions += () => c.Propagate;
         scene.Permissions.OnBypassPermissions += () => c.Bypass;
 
-        var rig = new Rig { Scene = scene };
+        var rig = new Rig { Scene = scene, TransferFails = c.TransferFails };
         var items = new Dictionary<UUID, InventoryItemBase>();
         if (!c.MissingItem)
         {
@@ -1019,11 +1058,20 @@ static class Program
         creation_date = item.CreationDate,
     };
 
+    /// <summary>
+    /// The rig's `IMessageTransferModule`. Q666: the fake answers the
+    /// off-region branch's callback (265-269) with the case's own flag, because
+    /// the real module answers `false` through `HandleUndeliverableMessage`
+    /// (`MessageTransferModule.cs` 185-205) when nothing can take the message
+    /// and that answer is what makes the giver's alert at 268 reachable. Every
+    /// case before Q666 took the flag's default and the fake answered `true`,
+    /// so the alert had never been recorded.
+    /// </summary>
     static object Transfer(Rig rig, GridInstantMessage im, MessageResultNotification result)
     {
         rig.Calls.Add("transferSend");
         rig.Transferred.Add(im);
-        result(true);
+        result(!rig.TransferFails);
         return null;
     }
 

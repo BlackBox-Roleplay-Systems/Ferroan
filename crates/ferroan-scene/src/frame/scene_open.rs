@@ -387,6 +387,7 @@ impl TerrainFrame {
             http_shard,
             http_in_flight_throttle,
             instant_message: None,
+            off_region_send: None,
             dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),

@@ -211,6 +211,60 @@ pub trait InstantMessageDoor: Send + Sync {
     fn send(&self, message: &OutboundMessage) -> Result<(), DoorError>;
 }
 
+/// What the pin's callback at `InventoryTransferModule.cs` 265-269 answered
+/// (Q666). The give's off-region arm hands the stored copy's message to the
+/// same region transfer module [`InstantMessageDoor`] reaches, and the only
+/// thing the frame does with the answer is decide whether the giver is alerted
+/// at 268.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffRegionSend {
+    /// The callback ran with `true`: a root presence in one of the module's
+    /// scenes, a remembered child agent, or a hypergrid region whose
+    /// `grid_instant_message` answered `success == "TRUE"`
+    /// (`MessageTransferModule.cs` 140-184). The giver hears nothing.
+    Delivered,
+    /// The callback ran with `false` (185-205 with no undelivered handler
+    /// installed): the giver's `SendAlertMessage` at 268, whose text
+    /// `SendAlertMessage` sends as an `AlertMessage` packet and not as an
+    /// `AgentAlertMessage` — `LLClientView.cs` 3186-3231 at Pin10 prepends no
+    /// `/`, unlike 3232-3240.
+    Undeliverable,
+    /// The callback never ran, and so the giver hears nothing. Three paths reach
+    /// this and the frame treats them alike: the pin's zero-recipient return,
+    /// which answers before it calls back (`MessageTransferModule.cs` 140-141);
+    /// the `OnUndeliveredMessage` path, which raises that event instead of the
+    /// callback (185-205 with a handler installed); and a Ferroan bound the
+    /// module refused and reported under its own limit id, which has no pin
+    /// equivalent because the pin's module bounds nothing.
+    NoCallback,
+}
+
+/// The hand-off the give's off-region arm makes
+/// (`InventoryTransferModule.cs` 260-271 at Pin10, Q666).
+///
+/// It reaches the same region transfer module [`InstantMessageDoor`] does. It
+/// is a second door and not a second method on that one because the two call
+/// sites read different things out of the pin's single callback: Q369's
+/// `llInstantMessage` body passes an empty callback (`LSLSystemAPI.cs` 1710)
+/// and so has no answer to carry, while this arm's callback is the giver's
+/// alert. [`OutboundMessage`] is shared and is field for field the region's
+/// `GridInstantMessage`, so the region implements both over one
+/// `MessageTransfer` and adds no second sender.
+///
+/// Like [`InstantMessageDoor::send`], the implementation runs on the frame
+/// thread and must not block. The pin's `SendInstantMessage` is
+/// fire-and-forget and its callback arrives later from the XML-RPC worker
+/// (`MessageTransferModule.cs` 455-464), so a door that waited for the wire
+/// would stall the frame for something the pin does not wait for.
+pub trait OffRegionSendDoor: Send + Sync {
+    /// `IMessageTransferModule.SendInstantMessage(im, result => ...)`
+    /// (`IMessageTransferModule.cs` 49 at Pin10) with the callback at 265-269.
+    /// `Err` is [`DoorError::Bound`], a Ferroan cap the module refused; the pin's
+    /// module bounds nothing, so that answer has no pin path and the readout is
+    /// the limit's own.
+    fn send(&self, message: &OutboundMessage) -> Result<OffRegionSend, DoorError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
