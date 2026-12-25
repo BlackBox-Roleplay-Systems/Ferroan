@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -23,8 +24,11 @@ using OpenSim.Framework.Servers;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.CoreModules.Avatar.Dialog;
 using OpenSim.Region.CoreModules.World.Land;
+using OpenSim.Region.CoreModules.World.Serialiser;
+using OpenSim.Region.CoreModules.World.Terrain;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.Framework.Scenes.Serialization;
 using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
 // System.Globalization also carries a RegionInfo; the fixture means the pin's.
@@ -121,6 +125,19 @@ static class Program
 
     static int Main(string[] args)
     {
+        // The Q734 direction-A readings: the pin's own remote-admin bodies
+        // against a file the Rust side wrote. They answer one JSON object on
+        // stdout and never touch the fixtures, so they dispatch before the
+        // generate/verify grammar below — the shape tools/oar-save-oracle's
+        // `load-terrain` has.
+        if (args.Length == 4 && args[0] == "load-heightmap"
+            && args[2] == "--revision" && args[3].Length == 40 && args[3].All(Uri.IsHexDigit))
+            return LoadHeightmapMode(args[1], args[3]);
+        if (args.Length == 5 && args[0] == "load-xml"
+            && (args[2] == "1" || args[2] == "2")
+            && args[3] == "--revision" && args[4].Length == 40 && args[4].All(Uri.IsHexDigit))
+            return LoadXmlMode(args[1], args[2], args[4]);
+
         var writing = false;
         var revision = "";
         var fixtures = "";
@@ -138,6 +155,8 @@ static class Program
         if (fixtures.Length == 0 || revision.Length == 0)
         {
             Console.Error.WriteLine("usage: RemoteAdminOracle generate|verify <dir> --revision <sha>");
+            Console.Error.WriteLine("       RemoteAdminOracle load-heightmap <file> --revision <sha>");
+            Console.Error.WriteLine("       RemoteAdminOracle load-xml <file> <1|2> --revision <sha>");
             return 2;
         }
         if (!Directory.Exists(fixtures))
@@ -191,9 +210,10 @@ static class Program
             ["create-region.json"] = Json(CreateRegionCases(revision)),
             ["messages.json"] = Json(MessageCases(revision)),
             ["reset-land.json"] = Json(ResetLandCases(revision)),
+            ["user-exists.json"] = Json(UserExistsCases(revision)),
             // Last on purpose: it pins the culture and restores it in a finally,
             // and every section above it records what the ambient culture writes.
-            ["user-exists.json"] = Json(UserExistsCases(revision)),
+            ["xml-heightmap.json"] = Json(XmlHeightmapCases(revision)),
         };
         var failed = false;
         foreach (var (name, bytes) in outputs)
@@ -3590,6 +3610,1164 @@ static class Program
         {
             CultureInfo.CurrentCulture = ambientCulture;
             CultureInfo.CurrentUICulture = ambientUICulture;
+        }
+    }
+
+    // --------------------------------------------------------- xml heightmap
+
+    /// <summary>The password every xml-heightmap case carries, the one <see cref="MsgCall"/> embeds.</summary>
+    const string HeightmapPassword = "s3cret-pass";
+
+    /// <summary>The log lines the xml-heightmap cases capture, installed before the first host builds.</summary>
+    static readonly CapturingLoggerFactory s_heightmapLogs = new();
+
+    /// <summary>
+    /// The x coordinate the next scene is set up at. Every scene registers with
+    /// the grid service its <c>SceneHelpers</c> carries and two regions at one
+    /// loc overlap, so each scene gets its own x, as
+    /// <c>tools/terrain-formats-oracle</c> gives each of its scenes one; the
+    /// counter resets at the start of the section, and the region handle a
+    /// saved document carries comes from it. <c>SetupScene</c> takes the pair
+    /// as <c>uint</c>, so the counter is one too.
+    /// </summary>
+    static uint s_heightmapSceneX = 1000;
+
+    /// <summary>The kitted host's region name; the request's region member names it.</summary>
+    const string KittedRegion = "Q734 Terrain";
+
+    /// <summary>The bare host's region name: a scene no module was installed on.</summary>
+    const string BareRegion = "Q734 Bare";
+
+    /// <summary>The served host's region name, from which the two served documents are written.</summary>
+    const string ServedRegion = "Q734 Server";
+
+    /// <summary>The owner every seeded group belongs to.</summary>
+    const string SeedOwner = "00000000-0000-0000-0000-0000000000aa";
+
+    /// <summary>
+    /// The CreationDate every seeded part carries. The constructor
+    /// <c>SceneHelpers</c> builds its parts with stamps it from the wall clock
+    /// (SceneObjectPart.cs 485) and both serializers write it
+    /// (SceneObjectSerializer.cs 1712), so without the pin every saved
+    /// document carries the minute the fixture ran and no two runs agree.
+    /// 1735689600 is 2025-01-01T00:00:00Z.
+    /// </summary>
+    const int SeedCreationDate = 1735689600;
+
+    /// <summary>
+    /// The group and part uuids the seeds carry, exactly: the tails
+    /// <c>SceneHelpers.CreateSceneObject</c> builds them from (718-735). A
+    /// recorded group whose root is one of these is a seed or a v2 load of a
+    /// served or a Ferroan-written document; any other root is a regenerated
+    /// id, and the recording tokenizes it the way the create recording
+    /// tokenizes a generated region id.
+    /// </summary>
+    static readonly string[] SeededGroupIds =
+    [
+        "00000000-0000-0000-0000-000000000010",
+        "00000000-0000-0000-0000-000000000011",
+        "00000000-0000-0000-0000-000000000020",
+        "00000000-0000-0000-0000-000000000021",
+        "00000000-0000-0000-0000-000000000030",
+    ];
+
+    /// <summary>The region id the two "unknown region" cases name: a valid form, no scene behind it.</summary>
+    const string AbsentRegionId = "00000691-0000-4000-8000-0000000000ee";
+
+    /// <summary>One case's world: the scene, the plugin the call runs against, and the terrain module the kitted host installed.</summary>
+    sealed class HeightmapHost
+    {
+        public Scene Scene;
+        public object Plugin;
+        public TerrainModule Terrain;
+    }
+
+    /// <summary>
+    /// One case: its label, the registered method it posts and the plugin body
+    /// that body reaches, the host kind it runs on, the input files written
+    /// under the case's directory before the call, the channel prefilled onto
+    /// the scene, the save the call is measured against, and the request
+    /// members built from the case's directory and its scene.
+    /// </summary>
+    sealed class HeightmapCase
+    {
+        public string Label = "";
+        public string Method = "";
+        public string Body = "";
+        public string Host = "kitted";
+        public string[] Inputs = [];
+        public string Prefill = "";
+        public string PreStep = "";
+        public Func<string, Scene, string> Members = (_, _) => "";
+    }
+
+    /// <summary>
+    /// <c>xml-heightmap.json</c>: the four P5.77a bodies —
+    /// <c>XmlRpcLoadHeightmapMethod</c> (<c>RemoteAdminPlugin.cs</c> 483-519),
+    /// <c>XmlRpcSaveHeightmapMethod</c> (521-556), <c>XmlRpcLoadXMLMethod</c>
+    /// (1829-1881) and <c>XmlRpcSaveXMLMethod</c> (1883-1932) — run through the
+    /// plugin's own <c>InvokeXmlRpcMethod</c> (215-242) against real pinned
+    /// scenes, so the heightmap load and save the terrain module answers
+    /// (TerrainModule.cs 355-428 and 434-478, through its loaders and
+    /// <c>WebUtil.OpenHttpStream</c> 402-423 for a URL) and the two document
+    /// loads and saves the serialiser reaches (SceneXmlLoader.cs 44-240) all
+    /// come from the pin. Each case builds a fresh world, posts one request
+    /// struct and records the reply's bytes and members, the log lines the pin
+    /// wrote, the channel or the groups the scene holds afterwards, and every
+    /// file the call wrote under the case's directory.
+    ///
+    /// <para>
+    /// The URL cases fetch from a loopback file server this section runs, so
+    /// the fetch and its failure texts — the 404, the empty body, the query
+    /// string kept in the file type — are the pin's own <c>WebUtil</c>'s and
+    /// not a reading of it, and every target it saw is recorded at the root.
+    /// The bounds Ferroan's fetch copies are the pin's: the 250 MiB response
+    /// buffer and the 100 s timeout <c>WebUtil</c> sets on its client.
+    /// </para>
+    ///
+    /// <para>
+    /// The run is under the fixed en-US culture the file carries and restores
+    /// in a finally, and every seeded part's CreationDate is pinned, so a
+    /// saved document is the same bytes on every run. A group's root uuid is a
+    /// seeded tail exactly when it is one of the seeded set and
+    /// <c>&lt;uuid&gt;</c> with its version nibble only otherwise, because a
+    /// v1 load regenerates every id (<c>ResetIDs</c>) and a v2 load keeps the
+    /// ids its document carries; the variant nibble of a regenerated uuid is
+    /// random over 8, 9, a and b, so recording it would make two runs of the
+    /// same pin disagree.
+    /// </para>
+    /// </summary>
+    static JsonNode XmlHeightmapCases(string revision)
+    {
+        var ambientCulture = CultureInfo.CurrentCulture;
+        var ambientUICulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_heightmapLogs;
+
+            // ServerUtils.LoadPlugin resolves the bare assembly names against
+            // the process directory — the same call
+            // tools/terrain-formats-oracle carries before it builds a
+            // SceneHelpers — and the fixtures path Main was given is absolute,
+            // so this is safe before the first host builds.
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            s_heightmapSceneX = 1000;
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+            };
+            var runDir = Path.Combine(Path.GetTempPath(), "ferroan-q734-" + Path.GetRandomFileName());
+            Directory.CreateDirectory(runDir);
+
+            // The served documents, from the pin's own writers over one seeded
+            // scene: v1 the way SavePrimsToXml writes it, and v2 the group text
+            // SaveGroupToXml2 answers per group — the same serializer call
+            // SavePrimListToXml2 makes at 210 — inside the shell
+            // SavePrimsToXml2 writes around them; case 22 measures the pin's
+            // own save writing that complete document.
+            var served = BuildHost("served");
+            SeedGroups(served.Scene, "Q734C", 0x30);
+            byte[] servedV1 = SaveV1Document(served.Scene, runDir);
+            byte[] servedV2 = SaveV2Document(served.Scene);
+
+            var inputs = new (string Name, byte[] Bytes)[]
+            {
+                ("pattern.r32", PatternBody(256)),
+                ("big.r32", PatternBody(512)),
+                ("pattern.xyz", PatternBody(256)),
+                ("scene-v1.xml", servedV1),
+                ("scene-v2.xml", servedV2),
+                ("v2-as-v1.xml", servedV2),
+                ("v1-as-v2.xml", servedV1),
+                ("broken.xml", Encoding.UTF8.GetBytes("<scene>\n<SceneObjectGroup>\n")),
+                ("zero.xml", []),
+            };
+            var inputNodes = new JsonObject();
+            foreach (var (name, bytes) in inputs)
+            {
+                var node = new JsonObject
+                {
+                    ["bytes"] = bytes.Length,
+                    ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+                };
+                if (name.EndsWith(".xml", StringComparison.Ordinal))
+                    node["text"] = Encoding.UTF8.GetString(bytes);
+                inputNodes[name] = node;
+            }
+            root["inputs"] = inputNodes;
+
+            using var server = new Q734FileServer(FreePort(), new Dictionary<string, byte[]>
+            {
+                ["/body.r32"] = PatternBody(256),
+                ["/big.r32"] = PatternBody(512),
+                ["/empty.r32"] = [],
+                ["/scene-v1.xml"] = servedV1,
+                ["/scene-v2.xml"] = servedV2,
+            });
+            server.Start();
+
+            var caseNodes = new JsonArray();
+            var index = 0;
+            foreach (var spec in HeightmapCaseList(server.BaseUrl))
+            {
+                index++;
+                caseNodes.Add(RunHeightmapCase(runDir, index, inputs, spec));
+            }
+            root["cases"] = caseNodes;
+
+            var targets = new JsonArray();
+            foreach (string target in server.Targets)
+                targets.Add(target);
+            root["http_targets"] = targets;
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = ambientCulture;
+            CultureInfo.CurrentUICulture = ambientUICulture;
+        }
+    }
+
+    /// <summary>One case: the registered name, the body it reaches, and its host, inputs and members.</summary>
+    static HeightmapCase Case(string method, string label, string host, Func<string, Scene, string> members,
+        string[] inputs = null, string prefill = "", string preStep = "") => new()
+    {
+        Method = method,
+        Body = method switch
+        {
+            "admin_load_heightmap" => "XmlRpcLoadHeightmapMethod",
+            "admin_save_heightmap" => "XmlRpcSaveHeightmapMethod",
+            "admin_load_xml" => "XmlRpcLoadXMLMethod",
+            "admin_save_xml" => "XmlRpcSaveXMLMethod",
+            _ => throw new InvalidOperationException($"{method} is not one of the four P5.77a bodies"),
+        },
+        Label = label,
+        Host = host,
+        Members = members,
+        Inputs = inputs ?? [],
+        Prefill = prefill,
+        PreStep = preStep,
+    };
+
+    /// <summary>
+    /// The 48 cases, in the order they run: the 16 heightmap loads (a file
+    /// against every face the load body and the terrain module answer, a URL
+    /// against the pin's own fetch, the bare scene, and the checks), the five
+    /// heightmap saves, the six document saves and the 21 document loads (the
+    /// pin's own saved documents, the served documents over http and file, the
+    /// cross-format pairs, the malformed and the empty documents, the bare
+    /// scene, and the checks). The cases that stop at a check carry no inputs:
+    /// the file is never read.
+    /// </summary>
+    static IEnumerable<HeightmapCase> HeightmapCaseList(string baseUrl)
+    {
+        // The heightmap load: a file path replaces the channel and a URL loads
+        // through the same module — LoadHeightmap (2665-2698) decides which by
+        // the shape of the caller's string — but the pin's URL stream cannot be
+        // sized: WebUtil's HttpResponseStream.Length throws NotSupportedException
+        // (WebUtil.cs 457), RAW32.LoadStream reads s.Length before any cell
+        // (RAW32.cs 122-152), and the loader dispatch catches only
+        // NotImplementedException (TerrainModule.cs 461-465). So the two RAW32
+        // URL cases answer that fault rather than a merge, whatever the body's
+        // length, and the query-string case answers the no-loader text of the
+        // same dispatch.
+        yield return Case("admin_load_heightmap", "a matching file replaces the channel", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_name", KittedRegion),
+            ["pattern.r32"]);
+        yield return Case("admin_load_heightmap", "a wrong-size file is refused by the size gate", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "big.r32")) + Str("region_name", KittedRegion),
+            ["big.r32"]);
+        yield return Case("admin_load_heightmap", "a missing file is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-such.r32")) + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "an extension no loader holds is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.xyz")) + Str("region_name", KittedRegion),
+            ["pattern.xyz"]);
+        yield return Case("admin_load_heightmap", "a url raw32 load answers the stream's own fault", "kitted",
+            (_, _) => Str("filename", baseUrl + "/body.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url that answers 404 is refused", "kitted",
+            (_, _) => Str("filename", baseUrl + "/missing.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url that answers an empty body is refused", "kitted",
+            (_, _) => Str("filename", baseUrl + "/empty.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url query string is part of the file type", "kitted",
+            (_, _) => Str("filename", baseUrl + "/body.r32?x=1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url bigger than the region answers the same fault", "kitted",
+            (_, _) => Str("filename", baseUrl + "/big.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a scene without a terrain module refuses the load", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_name", BareRegion),
+            ["pattern.r32"]);
+        yield return Case("admin_load_heightmap", "a missing filename is refused", "kitted",
+            (_, _) => Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "an empty filename is refused", "kitted",
+            (_, _) => Str("filename", "") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "no region member is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")));
+        yield return Case("admin_load_heightmap", "an unknown region id is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_id", AbsentRegionId));
+        yield return Case("admin_load_heightmap", "an unknown region name is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_name", "No Such Region"));
+        yield return Case("admin_load_heightmap", "the region id arm resolves the same scene", "kitted",
+            (dir, scene) => Str("filename", Path.Combine(dir, "pattern.r32"))
+                + Str("region_id", scene.RegionInfo.RegionID.ToString()),
+            ["pattern.r32"]);
+
+        // The heightmap save: the channel as it stands goes out under the
+        // caller's file name, and the extension no saver holds and the
+        // directory that does not exist both answer success with the pin's own
+        // error lines — TerrainModule.SaveToFile (406-428) swallows the
+        // IOException and falls through to the extension list.
+        yield return Case("admin_save_heightmap", "a prefilled channel saves as raw32", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.r32")) + Str("region_name", KittedRegion),
+            prefill: "pattern");
+        yield return Case("admin_save_heightmap", "an extension no saver holds answers success and logs the list", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xyz")) + Str("region_name", KittedRegion));
+        yield return Case("admin_save_heightmap", "a directory that does not exist is logged and answered success", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-dir", "out.r32")) + Str("region_name", KittedRegion));
+        yield return Case("admin_save_heightmap", "a scene without a terrain module refuses the save", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.r32")) + Str("region_name", BareRegion));
+        yield return Case("admin_save_heightmap", "a missing filename is refused", "kitted",
+            (_, _) => Str("region_name", KittedRegion));
+
+        // The document save: version 1 is the default and writes the full
+        // document; version 2 writes the full document too — the
+        // XmlTextWriter over the stream (190) is never disposed, but it writes
+        // through, so the groups reach the file and run together inside the
+        // shell; an unknown version, an integer version and a nil version each
+        // answer their own fault.
+        yield return Case("admin_save_xml", "version one is the default and writes the full document", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v1.xml")) + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "version two writes the full document with its groups run together", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "an unknown version is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xml"))
+                + Str("xml_version", "3") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "an integer version is a cast fault", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xml"))
+                + Raw("xml_version", "<i4>2</i4>") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "a nil version is the unknown format", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xml"))
+                + Raw("xml_version", "<nil/>") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "a missing filename is refused", "kitted",
+            (_, _) => Str("xml_version", "1") + Str("region_name", KittedRegion));
+
+        // The document load: the pin's own saved documents reload — v1
+        // regenerating every id, v2 keeping the ones the document carries, so
+        // v2's reload meets the ids the scene already holds and refuses both
+        // groups as duplicates while still answering loaded; a missing file
+        // answers its own text per version; the served documents load over
+        // http, v1 through the gate at SceneXmlLoader.cs 47 that an "https:"
+        // name does not match and v2 through XmlTextReader's own uri handling;
+        // a file:// url loads under v2; the cross-format pairs answer their
+        // readers' own shapes — v1 demands the RootPart wrapper a v2 document
+        // lacks and the load dies on the null its reader answers, v2 gathers
+        // SceneObjectPart nodes at any depth (SceneObjectSerializer.cs 287) and
+        // loads a v1 document whole; the malformed and the empty documents each
+        // answer what the pin's own parsers answer.
+        yield return Case("admin_load_xml", "version one reloads the saved document with fresh ids", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            preStep: "save-v1");
+        yield return Case("admin_load_xml", "version two reloads its own document and the scene refuses the duplicates", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            preStep: "save-v2");
+        yield return Case("admin_load_xml", "a missing file is refused for version one", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-such-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "a missing file is refused for version two", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-such-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version one fetches an http url", "kitted",
+            (_, _) => Str("filename", baseUrl + "/scene-v1.xml")
+                + Str("xml_version", "1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version one refuses an https url", "kitted",
+            (_, _) => Str("filename", baseUrl.Replace("http://", "https://") + "/scene-v1.xml")
+                + Str("xml_version", "1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version two fetches an http url", "kitted",
+            (_, _) => Str("filename", baseUrl + "/scene-v2.xml")
+                + Str("xml_version", "2") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version two loads a file url scheme", "kitted",
+            (dir, _) => Str("filename", "file://" + Path.Combine(dir, "scene-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["scene-v2.xml"]);
+        yield return Case("admin_load_xml", "version one of a version two document is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "v2-as-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            ["v2-as-v1.xml"]);
+        yield return Case("admin_load_xml", "version two of a version one document is loaded and placed", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "v1-as-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["v1-as-v2.xml"]);
+        yield return Case("admin_load_xml", "a malformed document is refused for version one", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "broken.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            ["broken.xml"]);
+        yield return Case("admin_load_xml", "a malformed document is refused for version two", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "broken.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["broken.xml"]);
+        yield return Case("admin_load_xml", "a zero-byte document is refused for version one", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "zero.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            ["zero.xml"]);
+        yield return Case("admin_load_xml", "a zero-byte document is refused for version two", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "zero.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["zero.xml"]);
+        yield return Case("admin_load_xml", "a scene without a serialiser loads nothing and answers true", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", BareRegion),
+            ["scene-v1.xml"]);
+        yield return Case("admin_save_xml", "a scene without a serialiser saves nothing and answers true", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", BareRegion));
+        yield return Case("admin_load_xml", "a missing filename is refused", "kitted",
+            (_, _) => Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "no region member is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")));
+        yield return Case("admin_load_xml", "an unknown region id is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")) + Str("region_id", AbsentRegionId));
+        yield return Case("admin_load_xml", "an unknown region name is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")) + Str("region_name", "No Such Region"));
+        yield return Case("admin_load_xml", "a non-uuid region id is a cast fault", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")) + Str("region_id", "not-a-uuid"));
+    }
+
+    /// <summary>
+    /// One case: the world, the inputs, the prefill and the pre-step, one
+    /// request through the plugin's own dispatch, and the reply, the logs, the
+    /// channel or the groups, and the files the call wrote.
+    /// </summary>
+    static JsonObject RunHeightmapCase(
+        string runDir, int index,
+        (string Name, byte[] Bytes)[] inputs, HeightmapCase spec)
+    {
+        var dir = Path.Combine(runDir, index.ToString("00") + "-" + Slug(spec.Label));
+        Directory.CreateDirectory(dir);
+        var host = BuildHost(spec.Host);
+        var scene = host.Scene;
+
+        var inputMap = inputs.ToDictionary(input => input.Name, input => input.Bytes);
+        foreach (string name in spec.Inputs)
+            File.WriteAllBytes(Path.Combine(dir, name), inputMap[name]);
+        if (spec.Prefill == "pattern")
+        {
+            ITerrainChannel channel = scene.Heightmap;
+            for (var x = 0; x < channel.Width; x++)
+                for (var y = 0; y < channel.Height; y++)
+                    channel[x, y] = (y * channel.Width + x) / 65536f;
+        }
+
+        string preStepName = spec.PreStep switch
+        {
+            "save-v1" => "out-v1.xml",
+            "save-v2" => "out-v2.xml",
+            _ => null,
+        };
+        JsonNode preSaved = null;
+        if (preStepName is not null)
+        {
+            string path = Path.Combine(dir, preStepName);
+            if (spec.PreStep == "save-v1")
+                SceneXmlLoader.SavePrimsToXml(scene, path);
+            else
+                SceneXmlLoader.SavePrimsToXml2(scene, path);
+            byte[] preBytes = File.ReadAllBytes(path);
+            preSaved = new JsonObject
+            {
+                ["name"] = preStepName,
+                ["bytes"] = preBytes.Length,
+                ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(preBytes)),
+                ["text"] = Encoding.UTF8.GetString(preBytes),
+            };
+        }
+
+        byte[] body = MsgCall(spec.Method, spec.Members(dir, scene));
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+        s_heightmapLogs.Lines.Clear();
+        var reply = InvokeBody(host.Plugin, request, caller, spec.Body);
+        var bytes = Serialize(reply);
+        string sceneId = scene.RegionInfo.RegionID.ToString();
+        string normText = NormalizeCaseText(Encoding.UTF8.GetString(bytes), dir, sceneId);
+
+        var node = new JsonObject
+        {
+            ["label"] = spec.Label,
+            ["method"] = spec.Method,
+            ["host"] = spec.Host,
+            ["request"] = NormalizeCaseText(Encoding.UTF8.GetString(body), dir, sceneId),
+            ["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(normText)),
+            ["reply"] = normText,
+            ["reply_members"] = NormalizeCaseNode(Members(reply), dir, sceneId),
+            ["logs"] = NormalizedLogNode(s_heightmapLogs, dir, sceneId),
+        };
+        if (spec.Method.Contains("heightmap", StringComparison.Ordinal))
+            node["channel"] = ChannelNode(scene);
+        if (spec.Method.EndsWith("_xml", StringComparison.Ordinal))
+            node["groups"] = GroupNodes(scene);
+        if (spec.Method == "admin_save_heightmap" || spec.Method == "admin_save_xml")
+            node["files"] = SavedFiles(spec, dir, preStepName);
+        if (preSaved is not null)
+            node["pre_saved"] = preSaved;
+        return node;
+    }
+
+    /// <summary>
+    /// One case's world. The kitted host is the tools/terrain-formats-oracle
+    /// construction: a SceneHelpers scene carrying the pinned TerrainModule and
+    /// SerialiserModule through SetupSceneModules, so the plugin's bodies reach
+    /// the same module interfaces the region host registers, and the scene's
+    /// channel is the pinhead island `Scene.LoadWorldMap` builds from the
+    /// `[Terrain]` default before any module is installed — deterministic, a
+    /// pure formula (TerrainChannel.cs 553-570) — which `AddRegion` adopts.
+    /// The bare host is the same scene with no module at all — the face the
+    /// pin's "terrain module not available" and its serialiser-less no-ops
+    /// answer on. The served host carries only the scene the two served
+    /// documents are written from.
+    ///
+    /// <para>
+    /// Every host builds its own <c>SceneHelpers</c>: the grid registry the
+    /// setup registers the region with belongs to the helper, and a second
+    /// scene of one name under one helper is the "Duplicate region name"
+    /// <c>RegisterRegionWithGrid</c> throws — the messages section's two
+    /// "Ferroan Neighbour" scenes coexist only because each carries its own
+    /// helper. The x the scene takes comes from the counter above for the same
+    /// reason the messages section varies it: the region handle a saved
+    /// document carries.
+    /// </para>
+    /// </summary>
+    static HeightmapHost BuildHost(string kind)
+    {
+        var helpers = new SceneHelpers();
+        var name = kind switch
+        {
+            "kitted" => KittedRegion,
+            "bare" => BareRegion,
+            _ => ServedRegion,
+        };
+        var scene = helpers.SetupScene(name, UUID.Random(), s_heightmapSceneX++, 1000);
+        var host = new HeightmapHost { Scene = scene };
+        if (kind == "served")
+            return host;
+        // The two groups every case host carries, at the tails
+        // SeededGroupIds lists: the XML cases round-trip content rather than an
+        // empty skeleton, and the heightmap cases carry groups they never look
+        // at. The served host takes its own group at the call site instead.
+        SeedGroups(scene, "Q734A", 0x10);
+        SeedGroups(scene, "Q734B", 0x20);
+        var manager = new SceneManager();
+        manager.Add(scene);
+        var plugin = Plugin(HeightmapPassword, []);
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, new FixtureApplication(manager));
+        host.Plugin = plugin;
+        if (kind == "kitted")
+        {
+            host.Terrain = new TerrainModule();
+            SceneHelpers.SetupSceneModules(scene, host.Terrain, new SerialiserModule());
+        }
+        return host;
+    }
+
+    /// <summary>
+    /// One seeded group of two parts, and the two pins every part needs for
+    /// the saved documents to agree between runs: the CreationDate the
+    /// constructor stamps from the wall clock (SceneObjectPart.cs 485), and
+    /// the local ids — the scene's allocator is seeded from Random.Shared at
+    /// construction (Scene.cs 870), so AttachToScene (2385-2404) hands the
+    /// parts different ids every run, and both serializers write LocalId and
+    /// the children's ParentID off them. Each part takes the scene's uuid
+    /// tail plus its link number, which the pin counts from 1, and each child
+    /// takes the root's id as its parent while the root's own parent stands
+    /// at 0, as an unattached root's does.
+    /// </summary>
+    static void SeedGroups(Scene scene, string prefix, int uuidTail)
+    {
+        var group = SceneHelpers.AddSceneObject(scene, 2, new UUID(SeedOwner), prefix, uuidTail);
+        SceneObjectPart root = group.RootPart;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            part.CreationDate = SeedCreationDate;
+            part.LocalId = (uint)(uuidTail + part.LinkNum);
+        }
+        foreach (SceneObjectPart part in group.Parts)
+            if (!ReferenceEquals(part, root))
+                part.ParentID = root.LocalId;
+    }
+
+    /// <summary>The pin's own v1 writer over the scene, as its bytes.</summary>
+    static byte[] SaveV1Document(Scene scene, string runDir)
+    {
+        string path = Path.Combine(runDir, "scene-v1.xml");
+        SceneXmlLoader.SavePrimsToXml(scene, path);
+        return File.ReadAllBytes(path);
+    }
+
+    /// <summary>
+    /// The full-fidelity v2 text: SaveGroupToXml2 flushes its writer and
+    /// answers the group's XML (SceneXmlLoader.cs 108-125) — the same
+    /// serializer call SavePrimListToXml2 makes per group (210) — concatenated
+    /// inside the document shell SavePrimsToXml2 writes around them. Case 22
+    /// measures the pin's own save writing this complete document: its
+    /// XmlTextWriter (190) is never disposed, but it writes through to the
+    /// stream.
+    /// </summary>
+    static byte[] SaveV2Document(Scene scene)
+    {
+        var text = new StringBuilder();
+        text.Append("<scene>\n");
+        foreach (SceneObjectGroup group in scene.GetSceneObjectGroups())
+            text.Append(SceneXmlLoader.SaveGroupToXml2(group, new Dictionary<string, object>()));
+        text.Append("</scene>\n");
+        return Encoding.UTF8.GetBytes(text.ToString());
+    }
+
+    /// <summary>
+    /// A RAW32 body of `side * side` cells whose cell at file order i is
+    /// `i / 65536f` — every value exact in binary, so the bytes the pin writes,
+    /// the bytes the prefill fills and the bytes the Rust side rebuilds from
+    /// the same rule are one array under three names, and the recorded digest
+    /// ties them together without the fixture carrying a megabyte of base64.
+    /// </summary>
+    static byte[] PatternBody(int side)
+    {
+        int cells = side * side;
+        var bytes = new byte[cells * 4];
+        for (var i = 0; i < cells; i++)
+            BitConverter.GetBytes(i / 65536f).CopyTo(bytes, i * 4);
+        return bytes;
+    }
+
+    /// <summary>
+    /// The twelve probe cells every recorded channel answers, across the
+    /// island and the pattern alike and at the corners, so a load that wrote
+    /// one cell too few or a merge that clipped at the wrong edge moves a
+    /// recorded cell.
+    /// </summary>
+    static readonly (int X, int Y)[] ProbeCells =
+    [
+        (0, 0), (255, 0), (0, 255), (255, 255), (128, 64), (1, 1),
+        (64, 128), (127, 127), (200, 55), (55, 200), (3, 250), (250, 3),
+    ];
+
+    /// <summary>
+    /// The scene's channel after the call, or null when the scene has none:
+    /// its dimensions, the digest of every cell in y-major order as its float
+    /// bits — the order ferroan_scene::Heightmap keeps — and the probe cells'
+    /// bits, which are machine- and culture-independent where a float's text
+    /// is not.
+    /// </summary>
+    static JsonNode ChannelNode(Scene scene)
+    {
+        ITerrainChannel channel = scene.Heightmap;
+        if (channel is null)
+            return null;
+        using var buffer = new MemoryStream();
+        for (var y = 0; y < channel.Height; y++)
+            for (var x = 0; x < channel.Width; x++)
+                buffer.Write(BitConverter.GetBytes(channel[x, y]));
+        var node = new JsonObject
+        {
+            ["width"] = channel.Width,
+            ["height"] = channel.Height,
+            ["digest"] = Convert.ToHexStringLower(SHA256.HashData(buffer.ToArray())),
+        };
+        var cells = new JsonArray();
+        foreach ((int x, int y) in ProbeCells)
+        {
+            if (x >= channel.Width || y >= channel.Height)
+                continue;
+            cells.Add(new JsonObject
+            {
+                ["x"] = x,
+                ["y"] = y,
+                ["bits"] = BitConverter.SingleToUInt32Bits(channel[x, y]),
+            });
+        }
+        node["cells"] = cells;
+        return node;
+    }
+
+    /// <summary>The scene's groups in recording order: name, then root uuid, both ordinal.</summary>
+    static IEnumerable<SceneObjectGroup> SortedGroups(Scene scene) => scene
+        .GetSceneObjectGroups()
+        .OrderBy(group => group.Name, StringComparer.Ordinal)
+        .ThenBy(group => group.RootPart.UUID.ToString(), StringComparer.Ordinal);
+
+    /// <summary>
+    /// The scene's groups after the call: name, part count, and the root —
+    /// the seeded tails exactly, a regenerated one as <c>&lt;uuid&gt;</c> with
+    /// its version nibble only. The variant nibble stays out: both
+    /// <c>UUID.Random</c> (the package the pin's UUID comes from) and the Rust
+    /// side's <c>Uuid::new_v4</c> answer a version-4 uuid, whose version nibble
+    /// is the constant 4 but whose variant nibble is random over 8, 9, a and b,
+    /// so recording it would make the fixture differ between two runs of the
+    /// same pin.
+    /// </summary>
+    static JsonNode GroupNodes(Scene scene)
+    {
+        var node = new JsonArray();
+        foreach (var group in SortedGroups(scene))
+        {
+            string root = group.RootPart.UUID.ToString();
+            var entry = new JsonObject { ["name"] = group.Name, ["parts"] = group.Parts.Length };
+            if (SeededGroupIds.Contains(root))
+                entry["root"] = root;
+            else
+            {
+                entry["root"] = "<uuid>";
+                entry["version"] = root[14].ToString();
+            }
+            node.Add(entry);
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// The scene's groups with every root exact, for the two direction-A
+    /// readings, where the groups come from a file the Rust side wrote and its
+    /// own test knows every uuid in it.
+    /// </summary>
+    static JsonNode ExactGroups(Scene scene) => new JsonArray(SortedGroups(scene)
+        .Select(group => (JsonNode)new JsonObject
+        {
+            ["name"] = group.Name,
+            ["parts"] = group.Parts.Length,
+            ["root"] = group.RootPart.UUID.ToString(),
+        }).ToArray());
+
+    /// <summary>
+    /// Every file the case's directory holds that the call itself wrote: the
+    /// inputs are excluded, and so is the pre-step's document, which the case's
+    /// own pre_saved node carries.
+    /// </summary>
+    static JsonNode SavedFiles(HeightmapCase spec, string dir, string preStepName)
+    {
+        var files = new JsonArray();
+        foreach (string name in Directory.GetFiles(dir)
+                     .Select(Path.GetFileName)
+                     .Where(name => !spec.Inputs.Contains(name) && name != preStepName)
+                     .OrderBy(name => name, StringComparer.Ordinal))
+            files.Add(FileNode(name, Path.Combine(dir, name)));
+        return files;
+    }
+
+    /// <summary>
+    /// One recorded file: its name, the case-relative path, whether it exists,
+    /// and — when it does — its length, its digest and, for a document and
+    /// never a heightmap body, its text.
+    /// </summary>
+    static JsonObject FileNode(string name, string path)
+    {
+        var node = new JsonObject { ["name"] = name, ["path"] = "<case>/" + name };
+        if (File.Exists(path))
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            node["exists"] = true;
+            node["bytes"] = bytes.Length;
+            node["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            if (name.EndsWith(".xml", StringComparison.Ordinal))
+                node["text"] = Encoding.UTF8.GetString(bytes);
+        }
+        else
+        {
+            node["exists"] = false;
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// One case's recorded text through the case's normalizations: the case's
+    /// own directory becomes <c>&lt;case&gt;</c>, the file server's port
+    /// becomes <c>&lt;port&gt;</c>, the case scene's random id becomes
+    /// <c>&lt;scene-id&gt;</c>, and the build's own source paths become
+    /// <c>&lt;scratch&gt;</c> and <c>&lt;nuget&gt;</c>, the last two the same
+    /// rewrites the create recording uses.
+    /// </summary>
+    static string NormalizeCaseText(string text, string caseDir, string sceneId)
+    {
+        if (caseDir.Length > 0)
+            text = text.Replace(caseDir, "<case>");
+        // The bare host:port, so a message that carries the server's address
+        // without a scheme — a socket exception's "Connection refused
+        // (127.0.0.1:<port>)", say — normalizes like a URL's does.
+        text = Regex.Replace(text, @"(127\.0\.0\.1:)\d+", "$1<port>");
+        if (sceneId.Length > 0)
+            text = text.Replace(sceneId, "<scene-id>");
+        text = Regex.Replace(text, @"[^\s()]*\.scratch/oracle-sources", "<scratch>");
+        text = Regex.Replace(text, @"[^\s()]*\.nuget/packages", "<nuget>");
+        return text;
+    }
+
+    /// <summary>The same normalization over every string a recorded node carries.</summary>
+    static JsonNode NormalizeCaseNode(JsonNode node, string caseDir, string sceneId)
+    {
+        switch (node)
+        {
+            case null:
+                return null;
+            case JsonArray array:
+                var items = new JsonArray();
+                foreach (JsonNode value in array)
+                    items.Add(NormalizeCaseNode(value, caseDir, sceneId));
+                return items;
+            case JsonObject obj:
+                var result = new JsonObject();
+                foreach ((string key, JsonNode value) in obj)
+                    result[key] = NormalizeCaseNode(value, caseDir, sceneId);
+                return result;
+            case JsonValue value when value.TryGetValue<string>(out var text):
+                return JsonValue.Create(NormalizeCaseText(text, caseDir, sceneId));
+            default:
+                // A detached copy: the original is still parented and the
+                // caller assigns the result into a fresh object. JsonNode has
+                // no Clone, so a non-string value round-trips through its text.
+                return JsonNode.Parse(node.ToJsonString());
+        }
+    }
+
+    /// <summary>The captured log lines as level and text pairs.</summary>
+    static JsonNode LogNode(CapturingLoggerFactory logs)
+    {
+        var node = new JsonArray();
+        foreach ((string level, string text) in logs.Lines)
+            node.Add(new JsonObject { ["level"] = level, ["text"] = text });
+        return node;
+    }
+
+    /// <summary>The captured log lines through the case's normalization.</summary>
+    static JsonNode NormalizedLogNode(CapturingLoggerFactory logs, string caseDir, string sceneId)
+    {
+        var node = new JsonArray();
+        foreach ((string level, string text) in logs.Lines)
+            node.Add(new JsonObject { ["level"] = level, ["text"] = NormalizeCaseText(text, caseDir, sceneId) });
+        return node;
+    }
+
+    /// <summary>
+    /// The case's directory name: its label lower-cased with every run of
+    /// non-alphanumerics one dash, so the directory says which case it is.
+    /// </summary>
+    static string Slug(string label)
+    {
+        var text = new StringBuilder();
+        var dash = false;
+        foreach (char c in label)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                text.Append(char.ToLowerInvariant(c));
+                dash = false;
+            }
+            else if (!dash && text.Length > 0)
+            {
+                text.Append('-');
+                dash = true;
+            }
+        }
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The loopback file server the URL cases fetch from: one route per path,
+    /// every other path a 404, an explicit zero-length body for the empty
+    /// route, and every request's target recorded. It is the Rust replay's mock
+    /// server's twin — the same routes and the same <c>&lt;port&gt;</c>
+    /// normalization — so a recorded URL fetch is a fetch the pin's own
+    /// <c>WebUtil.OpenHttpStream</c> (402-423) made.
+    /// </summary>
+    sealed class Q734FileServer : IDisposable
+    {
+        readonly HttpListener m_listener;
+        readonly Thread m_thread;
+        readonly Dictionary<string, byte[]> m_routes;
+        readonly List<string> m_targets = [];
+
+        public int Port { get; }
+
+        public string BaseUrl => $"http://127.0.0.1:{Port}";
+
+        public IReadOnlyList<string> Targets
+        {
+            get { lock (m_targets) return m_targets.ToArray(); }
+        }
+
+        public Q734FileServer(int port, Dictionary<string, byte[]> routes)
+        {
+            Port = port;
+            m_routes = routes;
+            m_listener = new HttpListener();
+            m_listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            m_thread = new Thread(Loop) { IsBackground = true };
+        }
+
+        /// <summary>
+        /// Starts the listener, then the serving thread. The listener first:
+        /// <c>GetContext</c> on a listener that has not been started throws, and
+        /// the loop's catch would end the thread with nothing bound to the port,
+        /// so every fetch the cases make would answer connection refused.
+        /// </summary>
+        public void Start()
+        {
+            m_listener.Start();
+            m_thread.Start();
+        }
+
+        void Loop()
+        {
+            while (m_listener.IsListening)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = m_listener.GetContext();
+                }
+                catch (Exception)
+                {
+                    return; // Dispose stopped the listener
+                }
+                try
+                {
+                    Serve(context);
+                }
+                catch (Exception)
+                {
+                    // A client that hung up mid-reply: the case's own fetch
+                    // answers whatever the server managed to send.
+                }
+            }
+        }
+
+        void Serve(HttpListenerContext context)
+        {
+            lock (m_targets)
+                m_targets.Add(context.Request.RawUrl);
+            string path = context.Request.Url.AbsolutePath;
+            if (m_routes.TryGetValue(path, out byte[] body))
+            {
+                context.Response.StatusCode = 200;
+                context.Response.ContentType = path.EndsWith(".xml", StringComparison.Ordinal)
+                    ? "text/xml"
+                    : "application/octet-stream";
+                context.Response.ContentLength64 = body.Length;
+                context.Response.OutputStream.Write(body, 0, body.Length);
+            }
+            else
+            {
+                context.Response.StatusCode = 404;
+                context.Response.ContentLength64 = 0;
+            }
+            context.Response.Close();
+        }
+
+        public void Dispose()
+        {
+            m_listener.Stop();
+            m_listener.Close();
+            if (!m_thread.Join(TimeSpan.FromSeconds(10)))
+                throw new InvalidOperationException("the xml-heightmap file server thread did not stop");
+        }
+    }
+
+    /// <summary>
+    /// Why the revision the caller named is not the one these observations were
+    /// built from, or <see langword="null"/> when it is. The root is the one
+    /// baked into this assembly at build time — the csproj carries it as
+    /// metadata because the xtask passes its prepared scratch clone as the
+    /// build's root — and it, the pin <c>docs/REFERENCES.md</c> records for
+    /// OpenSim-Tranquillity, and that checkout's own <c>HEAD</c> must agree,
+    /// the guard tools/oar-save-oracle's readings carry.
+    /// </summary>
+    static string ReferenceMismatch(string revision)
+    {
+        string root = typeof(Program).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+        if (string.IsNullOrEmpty(root))
+            return "the assembly carries no FerroanRef metadata; build it from the project, not a copied output";
+        if (!Path.IsPathFullyQualified(root))
+            return $"the reference root {root} is not an absolute path";
+        string pin;
+        try
+        {
+            pin = ReferencePins.Revision("OpenSim-Tranquillity");
+        }
+        catch (Exception error)
+        {
+            return error.Message;
+        }
+        if (revision != pin)
+            return $"--revision {revision} is not the pin docs/REFERENCES.md records for OpenSim-Tranquillity, {pin}";
+        string checkout = Path.Combine(root, "OpenSim-Tranquillity");
+        if (!Directory.Exists(checkout))
+            return $"the reference root names no OpenSim-Tranquillity checkout at {checkout}";
+        string head = Git(checkout, "rev-parse", "HEAD");
+        if (head is null)
+            return $"could not read the revision of {checkout}";
+        return head == pin
+            ? null
+            : $"{checkout} is at {head}, so the sources compiled are not the pin {pin} this reading would be labelled with";
+    }
+
+    /// <summary>
+    /// The Q734 direction-A reading for a heightmap: the pin's own
+    /// <c>XmlRpcLoadHeightmapMethod</c> (483-519) through
+    /// <c>InvokeXmlRpcMethod</c> against a kitted host — a SceneHelpers scene
+    /// carrying the pinned TerrainModule — loading the file the Rust side
+    /// wrote. One JSON object on stdout: the reply's bytes and members, the
+    /// channel the scene holds afterwards, and the log lines the pin wrote.
+    /// </summary>
+    static int LoadHeightmapMode(string file, string revision)
+    {
+        string mismatch = ReferenceMismatch(revision);
+        if (mismatch is not null)
+        {
+            Console.Error.WriteLine("remote-admin: " + mismatch);
+            return 2;
+        }
+        if (!File.Exists(file))
+        {
+            Console.Error.WriteLine($"remote-admin: missing heightmap {file}");
+            return 2;
+        }
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        var realOut = Console.Out;
+        // The pinned test stack writes its setup lines to stdout, and the
+        // reading's contract is one JSON object on stdout alone, so the scene
+        // build and the body call run with stdout discarded and the reading is
+        // written once it is restored.
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            var logs = new CapturingLoggerFactory();
+            LoggerProvider.LoggerFactory = logs;
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            var scene = new SceneHelpers().SetupScene(KittedRegion, UUID.Random(), 1000, 1000);
+            SceneHelpers.SetupSceneModules(scene, new TerrainModule());
+            var manager = new SceneManager();
+            manager.Add(scene);
+            var plugin = Plugin(HeightmapPassword, []);
+            typeof(RemoteAdminPlugin)
+                .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(plugin, new FixtureApplication(manager));
+            var request = Parse(MsgCall(
+                "admin_load_heightmap",
+                Str("filename", file),
+                Str("region_name", KittedRegion)));
+            var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+            request.Params.Add(caller);
+            request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+            request.Params.Add(null);
+            var reply = InvokeBody(plugin, request, caller, "XmlRpcLoadHeightmapMethod");
+            var bytes = Serialize(reply);
+            var result = new JsonObject
+            {
+                ["file"] = Path.GetFullPath(file),
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply_members"] = Members(reply),
+                ["channel"] = ChannelNode(scene),
+                ["logs"] = LogNode(logs),
+            };
+            Console.SetOut(realOut);
+            Console.WriteLine(result.ToJsonString());
+            return 0;
+        }
+        finally
+        {
+            Console.SetOut(realOut);
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
+        }
+    }
+
+    /// <summary>
+    /// The Q734 direction-A reading for a scene document: the pin's own
+    /// <c>XmlRpcLoadXMLMethod</c> (1829-1881) through <c>InvokeXmlRpcMethod</c>
+    /// against a kitted host carrying the pinned SerialiserModule, loading the
+    /// file the Rust side wrote under <c>xml_version</c>. One JSON object on
+    /// stdout: the reply's bytes and members, the groups the scene holds
+    /// afterwards — every root exact, because the document is the Rust side's
+    /// own and its test knows every uuid in it — and the log lines.
+    /// </summary>
+    static int LoadXmlMode(string file, string version, string revision)
+    {
+        string mismatch = ReferenceMismatch(revision);
+        if (mismatch is not null)
+        {
+            Console.Error.WriteLine("remote-admin: " + mismatch);
+            return 2;
+        }
+        if (!File.Exists(file))
+        {
+            Console.Error.WriteLine($"remote-admin: missing document {file}");
+            return 2;
+        }
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        var realOut = Console.Out;
+        // The pinned test stack writes its setup lines to stdout, and the
+        // reading's contract is one JSON object on stdout alone, so the scene
+        // build and the body call run with stdout discarded and the reading is
+        // written once it is restored.
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            var logs = new CapturingLoggerFactory();
+            LoggerProvider.LoggerFactory = logs;
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            var scene = new SceneHelpers().SetupScene(KittedRegion, UUID.Random(), 1000, 1000);
+            SceneHelpers.SetupSceneModules(scene, new SerialiserModule());
+            var manager = new SceneManager();
+            manager.Add(scene);
+            var plugin = Plugin(HeightmapPassword, []);
+            typeof(RemoteAdminPlugin)
+                .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(plugin, new FixtureApplication(manager));
+            var request = Parse(MsgCall(
+                "admin_load_xml",
+                Str("filename", file),
+                Str("xml_version", version),
+                Str("region_name", KittedRegion)));
+            var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+            request.Params.Add(caller);
+            request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+            request.Params.Add(null);
+            var reply = InvokeBody(plugin, request, caller, "XmlRpcLoadXMLMethod");
+            var bytes = Serialize(reply);
+            var result = new JsonObject
+            {
+                ["file"] = Path.GetFullPath(file),
+                ["version"] = version,
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply_members"] = Members(reply),
+                ["groups"] = ExactGroups(scene),
+                ["logs"] = LogNode(logs),
+            };
+            Console.SetOut(realOut);
+            Console.WriteLine(result.ToJsonString());
+            return 0;
+        }
+        finally
+        {
+            Console.SetOut(realOut);
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
         }
     }
 
