@@ -57,18 +57,23 @@
 //! the failure document (`GroupsServiceRobustConnector.cs` 245-250). The
 //! handler turns either kind of error into that document.
 //!
-//! The two parts of `GroupsService.cs` 106-167 that are not service behavior
-//! over the wire — the `groups import flotsam` console command
+//! Of the two parts of `GroupsService.cs` 106-167 that are not service behavior
+//! over the wire, the `groups import flotsam` console command
 //! (`RegisterImportCommand` 119-148, whose `FlotsamGroupsImport` is a row of
-//! its own) and the 24-hour cleanup timer (150-165, whose two statements the
-//! store already carries as `delete_old_notices` and `delete_old_invites`) —
-//! are not ported; `docs/found/Q33e.md` records both.
+//! its own) is still not ported, and `docs/found/Q33e.md` records it. The
+//! 24-hour cleanup timer (150-165) is ported as of Q824: `cleanup.rs` runs the
+//! two statements the stores carry as `delete_old_notices` and
+//! `delete_old_invites`, and [`GroupsService::start_cleanup`] is what
+//! `groups/open.rs` starts on the service it builds.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::backend::GroupsStoreBackend;
+use super::cleanup::{CLEANUP_INTERVAL, Cleanup};
 use super::model::{
     BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData, RoleData,
     RoleMembershipData, omv_uuid_ctor, parse_u64,
@@ -296,10 +301,14 @@ impl BanData {
 /// 84-90). The connector loads its own `IGridUserData` plugin instance, so
 /// this is a second pool over the same database, as in Robust.
 pub struct GroupsService {
-    store: GroupsStoreBackend,
+    store: Arc<GroupsStoreBackend>,
     griduser: GridUserStore,
     groups_closer: ferroan_db::PoolCloser,
     user_closer: ferroan_db::PoolCloser,
+    /// The retention pass `groups/open.rs` starts and nothing else does. `None`
+    /// on a service a test builds, so no test leaks a task and no test's
+    /// database is written to by a timer it did not ask for.
+    cleanup: Option<Cleanup>,
 }
 
 impl GroupsService {
@@ -307,10 +316,31 @@ impl GroupsService {
         let groups_closer = store.closer();
         let user_closer = griduser.closer();
         Self {
-            store,
+            store: Arc::new(store),
             griduser,
             groups_closer,
             user_closer,
+            cleanup: None,
+        }
+    }
+
+    /// `GroupsService.cs` 150-165: start the once-a-day retention pass.
+    ///
+    /// Only `groups/open.rs` calls this. The pin starts its timer in the
+    /// constructor a connector runs, and that constructor is what
+    /// [`GroupsService::new`] plus this stands in for, so a service a test
+    /// builds from two pools has no timer and no task.
+    pub fn start_cleanup(self) -> Self {
+        self.start_cleanup_after(CLEANUP_INTERVAL)
+    }
+
+    /// The pass on an interval the caller names, so a test watches one run
+    /// instead of a day. [`GroupsService::start_cleanup`] is the production
+    /// entry and names [`CLEANUP_INTERVAL`].
+    pub(crate) fn start_cleanup_after(self, interval: Duration) -> Self {
+        Self {
+            cleanup: Some(Cleanup::start(Arc::clone(&self.store), interval)),
+            ..self
         }
     }
 
@@ -318,9 +348,33 @@ impl GroupsService {
     /// database leaves no handle behind, which Windows removal needs
     /// (docs/TESTING.md). Closing a pool twice is harmless: the second close
     /// waits for a pool that already holds no connection.
+    ///
+    /// A retention pass is stopped before either pool, and waited for: the pass
+    /// runs its two statements over the groups pool, and closing the pool under
+    /// a statement that is still running would answer that statement with an
+    /// error the pass would then log as a failure of the retention rather than
+    /// as part of the shutdown.
     pub async fn close(&self) {
+        if let Some(cleanup) = &self.cleanup {
+            cleanup.stop().await;
+        }
         self.groups_closer.clone().close().await;
         self.user_closer.clone().close().await;
+    }
+
+    /// Test-only: whether [`GroupsService::close`] stopped the retention pass
+    /// this service started. `false` both for a stopped pass and for a service
+    /// with none, which is the answer a test that started no pass should read.
+    ///
+    /// The store cannot answer this. `close` stops the pass and then closes the
+    /// pool the pass runs over, and a statement against a closed pool fails, so
+    /// rows a leaked pass would have taken look untouched either way; the task
+    /// handle is what is left to read.
+    #[cfg(test)]
+    pub(crate) fn retention_pass_stopped(&self) -> bool {
+        self.cleanup
+            .as_ref()
+            .is_some_and(|cleanup| cleanup.stopped())
     }
 
     pub fn store(&self) -> &GroupsStoreBackend {

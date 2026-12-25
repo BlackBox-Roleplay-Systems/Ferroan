@@ -124,7 +124,11 @@ async fn open_service(config: &Config) -> Result<GroupsService, GroupsOpenError>
     let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
     let griduser = GridUserStore::new(user_pool, &user_realm)?;
 
-    Ok(GroupsService::new(store, griduser))
+    // `GroupsService.cs` 150-165: the connector's constructor starts the
+    // once-a-day retention pass, and this is the constructor both connectors
+    // run, so the pass starts here and not in `GroupsService::new`, which a
+    // test also calls.
+    Ok(GroupsService::new(store, griduser).start_cleanup())
 }
 
 /// `GroupsServiceLocalConnectorModule.Init` (64-68): what a standalone region

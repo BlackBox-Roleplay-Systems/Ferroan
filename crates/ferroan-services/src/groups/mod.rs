@@ -66,9 +66,18 @@
 //! half of the file is ported with it and not mounted: the Ferroan region's
 //! client has no groups cache to forget from, and the cache wrapper and the
 //! region's `Listen` are P5.31b (Q770).
+//!
+//! The retention pass is Q824: `cleanup.rs` is the timer `GroupsService.cs`
+//! 150-165 starts in the constructor a connector runs, and the first thing
+//! outside a test that calls the three stores' `delete_old_notices` and
+//! `delete_old_invites` — `docs/found/Q33e.md` scoped the timer out when it
+//! ported the rest of that constructor. On PostgreSQL the pin's own statements
+//! fail there and remove nothing (TB266); the statements the port issues work,
+//! and the difference is `D-Q824`.
 
 mod backend;
 mod change_notice;
+mod cleanup;
 mod http;
 mod model;
 mod mysql;
