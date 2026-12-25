@@ -1094,6 +1094,85 @@ async fn inventory_store_bounds_the_uuid_cells_of_both_tables() {
     );
 }
 
+/// A NULL in a text column is the empty string, and the row still decodes.
+///
+/// `XInventoryStore`'s schema carries no `NOT NULL` on `folderName`,
+/// `inventoryName`, `inventoryDescription` or `creatorID`, so a seed written
+/// outside the store leaves one and a folder with a NULL name is unreadable
+/// while one item's NULL name is not visible on the wire at all. No store
+/// operation writes such a row — the pin's own `Store` refuses a null field
+/// before it binds — so this is the shape a raw seed or an import leaves.
+/// `docs/found/Q826.md` records what each backend's pin does with the same cell.
+#[tokio::test]
+async fn inventory_store_reads_a_null_text_cell_as_the_empty_string() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let raw = fixture.raw().await;
+    wipe(&raw).await;
+
+    // One item whose three text cells are NULL, and every column the decode
+    // reads as an integer or a uuid a value it can answer, so the only thing
+    // this observes is the text reading.
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, 1, NULL, NULL, 0, 0, 0, NULL, 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(ASSET)
+    .bind(ZERO)
+    .bind(ITEM_ONE)
+    .bind(ROOT)
+    .bind(AGENT)
+    .bind(ZERO)
+    .execute(&raw)
+    .await
+    .expect("insert the NULL-text item");
+
+    // And one folder whose name is NULL, which is the case that fails a login.
+    sqlx::query(
+        "INSERT INTO inventoryfolders (folderName, type, version, folderID, agentID, \
+         parentFolderID) VALUES (NULL, 0, 0, ?, ?, ?)",
+    )
+    .bind(CHILD)
+    .bind(AGENT)
+    .bind(ROOT)
+    .execute(&raw)
+    .await
+    .expect("insert the NULL-name folder");
+
+    let item = one_item(&store, "inventoryID", ITEM_ONE).await;
+    assert_eq!(
+        item.inventory_name,
+        String::new(),
+        "a NULL inventoryName is the empty string"
+    );
+    assert_eq!(
+        item.inventory_description,
+        String::new(),
+        "a NULL inventoryDescription is the empty string"
+    );
+    assert_eq!(
+        item.creator_id,
+        String::new(),
+        "a NULL creatorID is the empty string, which `creator_fields` already reads as no group"
+    );
+
+    let folder = one_folder(&store, "folderID", CHILD).await;
+    assert_eq!(
+        folder.folder_name,
+        String::new(),
+        "a NULL folderName is the empty string, so the folder reads instead of failing"
+    );
+    assert_eq!(
+        folder.parent_folder_id,
+        uuid(ROOT),
+        "and the row around it is intact"
+    );
+}
+
 /// `cargo xtask inventory cross sqlite` runs this with `FERROAN_INVENTORY_ORACLE`
 /// and `FERROAN_INVENTORY_CROSS=1` set. Rust writes rows and the pinned plugin
 /// reads them, then the plugin writes and Rust reads, then each reads what the
@@ -2686,9 +2765,11 @@ fn assert_items(reply: &Value, rows: &[Item]) {
 }
 
 /// One item row written behind the store, so a case can put a NULL where the
-/// decode refuses and read it back. The four columns the fixture declares
-/// `NOT NULL` with a `DEFAULT` are left out of the column list and take their
-/// default, which is the shape a deployment that wrote outside the store leaves.
+/// decode refuses and read it back, and a NULL in a text cell and see what the
+/// store reads. The four columns the fixture declares `NOT NULL` with a
+/// `DEFAULT` are left out of the column list and take their default, which is
+/// the shape a deployment that wrote outside the store leaves.
+#[allow(clippy::too_many_arguments)]
 async fn seed_item_pg(
     pool: &sqlx::postgres::PgPool,
     id: &str,
@@ -2697,6 +2778,8 @@ async fn seed_item_pg(
     asset_type: Option<i32>,
     sale_type: Option<i16>,
     group_owned: Option<bool>,
+    description: Option<&str>,
+    creator: Option<&str>,
 ) {
     sqlx::query(
         "INSERT INTO inventoryitems (\"inventoryID\", \"assetID\", \"assetType\", \
@@ -2704,8 +2787,7 @@ async fn seed_item_pg(
          \"inventoryNextPermissions\", \"inventoryCurrentPermissions\", \"invType\", \
          \"creatorID\", \"salePrice\", \"saleType\", \"creationDate\", \"groupID\", \
          \"groupOwned\", \"flags\") \
-         VALUES ($1, $2, $3, $4, $5, $6, 'description', 0, 0, 1, 'creator', 0, $7, 0, \
-         $8, $9, 0)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 1, $8, 0, $9, 0, $10, $11, 0)",
     )
     .bind(Uuid::parse_str(id).expect("the item identifier"))
     .bind(asset_id)
@@ -2713,6 +2795,8 @@ async fn seed_item_pg(
     .bind(uuid(ROOT))
     .bind(uuid(AGENT))
     .bind(name)
+    .bind(description)
+    .bind(creator)
     .bind(sale_type)
     .bind(Uuid::nil())
     .bind(group_owned)
@@ -2723,8 +2807,9 @@ async fn seed_item_pg(
 
 /// One raw row read back by its own identifier, and the refusal it must answer
 /// naming the column that is NULL. Each NULL is on a row of its own, because the
-/// decode stops at the first refusal and a row carrying four would prove only
-/// the first of them.
+/// decode stops at the first refusal and a row carrying three would prove only
+/// the first of them. A NULL text cell is not this case; `cell_text` reads it as
+/// the empty string and the row decodes.
 async fn assert_null_refuses(store: &super::pgsql::PostgresInventoryStore, id: &str, column: &str) {
     match store.get_items(&["inventoryID"], &[id]).await {
         Err(StoreError::Row(text)) => assert!(
@@ -2764,9 +2849,11 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
     const FLAG_NULL: &str = "77777777-4444-4444-8444-444444444453";
     const UUID_NULL: &str = "77777777-4444-4444-8444-444444444454";
 
-    // The four columns whose NULL refuses the row, text, integer, smallint and
-    // boolean, each on a row of its own so the refusal names the column and no
-    // second NULL hides behind the first.
+    // The four text columns are not a refusal on any backend: each NULL reads
+    // as the empty string, so one row carries all four and no second NULL hides
+    // behind the first. The pin throws on this row instead —
+    // `PGSQLGenericTableHandler.cs` 301-304 hands `SetValue` the `DBNull` with
+    // no guard — so the divergence is observable on both sides.
     seed_item_pg(
         &raw,
         TEXT_NULL,
@@ -2775,9 +2862,36 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
         Some(1),
         Some(0),
         Some(false),
+        None,
+        None,
     )
     .await;
-    assert_null_refuses(&store, TEXT_NULL, "inventoryName").await;
+    let text_null = one_item_pg(&store, "inventoryID", TEXT_NULL).await;
+    assert_eq!(
+        text_null.inventory_name,
+        String::new(),
+        "a NULL inventoryName is the empty string"
+    );
+    assert_eq!(
+        text_null.inventory_description,
+        String::new(),
+        "a NULL inventoryDescription is the empty string"
+    );
+    assert_eq!(
+        text_null.creator_id,
+        String::new(),
+        "a NULL creatorID is the empty string"
+    );
+    assert_eq!(
+        text_null.asset_id,
+        uuid(ASSET),
+        "and the same row's cells the store could read are intact"
+    );
+
+    // The three columns whose NULL still refuses the row — integer, smallint and
+    // boolean, each read by `cell_int`, `cell_small` and `cell_flag` — each on a
+    // row of its own so the refusal names the column and no second NULL hides
+    // behind the first.
     seed_item_pg(
         &raw,
         TYPE_NULL,
@@ -2786,6 +2900,8 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
         None,
         Some(0),
         Some(false),
+        Some("description"),
+        Some("creator"),
     )
     .await;
     assert_null_refuses(&store, TYPE_NULL, "assetType").await;
@@ -2797,6 +2913,8 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
         Some(1),
         None,
         Some(false),
+        Some("description"),
+        Some("creator"),
     )
     .await;
     assert_null_refuses(&store, SALE_NULL, "saleType").await;
@@ -2808,6 +2926,8 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
         Some(1),
         Some(0),
         None,
+        Some("description"),
+        Some("creator"),
     )
     .await;
     assert_null_refuses(&store, FLAG_NULL, "groupOwned").await;
@@ -2824,6 +2944,8 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
         Some(1),
         Some(0),
         Some(false),
+        Some("description"),
+        Some("creator"),
     )
     .await;
     let nilled = one_item_pg(&store, "inventoryID", UUID_NULL).await;

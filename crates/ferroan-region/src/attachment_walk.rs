@@ -224,12 +224,22 @@ async fn walk(frame: Arc<TerrainFrame>, inventory: InventoryClient, agent: Uuid)
         | AttachmentWalk::Npc => return,
         AttachmentWalk::Walk { items } => items,
     };
+    // Project the walk's rows to (point, item) pairs: the item is an option
+    // because the reader's parse emits the pin's clear rows (406) beside
+    // stored ones, but the door projects every model record as a stored item
+    // and the model never keeps a clear, so no row here carries None. The
+    // projection keeps the id list, the loop's rows and the fetch's answers
+    // in step as one list.
+    let rows: Vec<(i32, Uuid)> = items
+        .iter()
+        .filter_map(|row| row.item.map(|item| (row.point, item)))
+        .collect();
     // 489–493's id list, in the rows' own order. An empty list is 495 over a
     // zero-length array, which answers an empty collection and walks nothing.
-    if items.is_empty() {
+    if rows.is_empty() {
         return;
     }
-    let ids: Vec<Uuid> = items.iter().map(|row| row.item).collect();
+    let ids: Vec<Uuid> = rows.iter().map(|(_, item)| *item).collect();
     let asked = ids.len();
     // 495–497: `GetMultipleItems`, and the null answer's return. A transport
     // failure is the same return: the pin's connector answers null on an
@@ -260,25 +270,25 @@ async fn walk(frame: Arc<TerrainFrame>, inventory: InventoryClient, agent: Uuid)
             "ferroan-region: the attachment fetch for {agent} answered {answered} of {asked} items; the rest stay in the appearance"
         );
     }
-    for (row, answer) in items.iter().zip(fetched.iter()) {
+    for ((point, row_item), answer) in rows.iter().zip(fetched.iter()) {
         let Some(item) = answer else {
             // 502–507: the item the inventory does not hold.
-            let missing = row.item;
+            let missing = *row_item;
             tracing::error!(
                 "[ATTACHMENTS MODULE]: inventory item {missing} not found, removing from {agent} appearance"
             );
-            lift(&frame, agent, row).await;
+            lift(&frame, agent, *point, *row_item).await;
             continue;
         };
         // 508–513: the item another avatar holds. `InventoryAccessModule`'s
         // `RezObject` 924 — `item.Owner = remoteClient.AgentId` — has not run
         // for this item yet, so the owner is the one the inventory answered with.
         if item.owner != agent {
-            let foreign = row.item;
+            let foreign = *row_item;
             tracing::error!(
                 "[ATTACHMENTS MODULE]: inventory item {foreign} has wrong owner, removing from {agent} appearance"
             );
-            lift(&frame, agent, row).await;
+            lift(&frame, agent, *point, *row_item).await;
             continue;
         }
         // 522–541: the internal, whose 1303 `RezObject` is the worker's. 534
@@ -290,7 +300,7 @@ async fn walk(frame: Arc<TerrainFrame>, inventory: InventoryClient, agent: Uuid)
         // 632 inside it.
         let request = RezObjectRequest {
             agent,
-            item_id: row.item,
+            item_id: *row_item,
             group: Uuid::nil(),
             ray_start: [0.0; 3],
             ray_end: [0.0; 3],
@@ -298,7 +308,7 @@ async fn walk(frame: Arc<TerrainFrame>, inventory: InventoryClient, agent: Uuid)
             ray_end_is_intersection: true,
             rez_selected: false,
             attachment: Some(AttachmentRez {
-                point: (row.point & i32::from(attachments::POINT_MASK)) as u8,
+                point: (*point & i32::from(attachments::POINT_MASK)) as u8,
                 append: true,
             }),
         };
@@ -311,7 +321,7 @@ async fn walk(frame: Arc<TerrainFrame>, inventory: InventoryClient, agent: Uuid)
         // 1311–1323. The arm stays because that call is `pub` and answers a
         // `Result`, and a refusal it gains must not stop the loop's other rows.
         if let Err(error) = frame.rez_object(request) {
-            let refused = row.item;
+            let refused = *row_item;
             tracing::warn!(
                 "ferroan-region: attachment item {refused} was not posted for {agent}: {error}"
             );
@@ -322,13 +332,13 @@ async fn walk(frame: Arc<TerrainFrame>, inventory: InventoryClient, agent: Uuid)
 /// 505 and 511's `sp.Appearance.RemoveAttachment(attachPoint, itemID)`. The pin
 /// drops the answer, and so does this: a row the appearance no longer holds is
 /// the same lift.
-async fn lift(frame: &TerrainFrame, agent: Uuid, row: &attachments::StoredAttachment) {
-    match frame.remove_stored_attachment(agent, row.point, row.item) {
+async fn lift(frame: &TerrainFrame, agent: Uuid, point: i32, item: Uuid) {
+    match frame.remove_stored_attachment(agent, point, item) {
         Ok(pending) => {
             let _ = pending.wait().await;
         }
         Err(error) => {
-            let stuck = row.item;
+            let stuck = item;
             tracing::warn!(
                 "ferroan-region: the appearance row for item {stuck} was not lifted for {agent}: {error}"
             );

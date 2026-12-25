@@ -28,7 +28,7 @@
 //   Source/OpenSim.Services.Connectors/Avatar/AvatarServicesConnector.cs (GetAvatar)
 //   Source/OpenSim.Services.Interfaces/IAvatarService.cs (ToAvatarAppearance)
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
-//   KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -134,18 +134,24 @@ fn stored_from_map(data: &FieldMap) -> Result<StoredAppearance, AvatarError> {
 }
 
 /// `ToAvatarAppearance`'s attachment read (397–413), the half of the stored
-/// appearance beside the two fields above: every `_ap_<point>` key contributes
-/// one row per comma-separated id that parses, in the reply's key order and
-/// each value's id order. A key with no prefix, a suffix that is not a number
-/// and an id that is not a uuid are each skipped where the pin's `TryParse`
-/// guards skip them, and a value the pin's dictionary could not hold (a list
-/// or a map) reads as no ids.
+/// appearance beside the two fields above: every `_ap_<point>` key whose
+/// suffix parses contributes a clear row (`item: None`) and then one row per
+/// comma-separated id that parses, in the reply's key order and each value's
+/// id order. A key with no prefix, a suffix that is not a number and an id
+/// that is not a uuid are each skipped where the pin's `TryParse` guards skip
+/// them, and a value the pin's dictionary could not hold (a list or a map)
+/// reads as no rows, the clear included.
 ///
-/// The pin clears the raw point before the appends (406,
-/// `SetAttachment(point, UUID.Zero, UUID.Zero)`). That removal lifts nothing
-/// off the appearance the service is building, so the rows carry the appends
-/// alone and the frame's replay writes them through the model's one write
-/// path (`AppearanceAttachments::load`, Q571e).
+/// The pin clears the raw point before each key's appends (406,
+/// `SetAttachment(point, UUID.Zero, UUID.Zero)`), and that removal lands on
+/// the appearance the service is building: a later key at the same raw point
+/// takes the map key as given (`AvatarAppearance.cs` 645–646) and deletes the
+/// earlier key's appends — the "empty and extended slots" fixture keeps
+/// `…0032` alone at point 5. The rows carry the clear so the frame's replay
+/// lifts what the pin lifts, through the model's one write path
+/// (`AppearanceAttachments::load`, Q571e); the clear lands on a presence that
+/// already holds rows too, because `Request::Arrive` replays onto the
+/// existing model.
 ///
 /// What bounds the count is the reply and the service behind it: `getavatar`
 /// reads under `grid`'s 1 MiB service-reply cap, and a service that is
@@ -162,9 +168,16 @@ fn parse_attachments(data: &FieldMap) -> Vec<StoredAttachment> {
         let Ok(text) = field_text(value) else {
             continue;
         };
+        // 406: the clear goes in ahead of the key's own appends, so a later
+        // key at the same raw point lifts the appends an earlier key left
+        // (AvatarAppearance.cs 645–646).
+        rows.push(StoredAttachment { point, item: None });
         for id in text.split(',') {
             if let Some(item) = stored_id(id) {
-                rows.push(StoredAttachment { point, item });
+                rows.push(StoredAttachment {
+                    point,
+                    item: Some(item),
+                });
             }
         }
     }
@@ -183,20 +196,18 @@ fn stored_point(key: &str) -> Option<i32> {
         .ok()
 }
 
-/// OpenMetaverse's `UUID.TryParse` (410): leading ASCII spaces are accepted
-/// and the first uuid is read, 36 characters when the ninth is the hyphen and
-/// 32 when it is not, so text past those takes no part in the parse. The
-/// avatar service's own read of these keys parses them the same way, and a
-/// value that is not a uuid at all is skipped where the pin's `TryParse`
-/// answers false.
+/// OpenMetaverse's `UUID.TryParse` (410): ASCII spaces around the uuid are
+/// accepted and nothing else is — every character past the 36 of the hyphen
+/// form or the 32 of the compact one has to be a space (`UUID.cs` 873–882,
+/// 1006–1012), so a value carrying a tail the parse does not answer true for
+/// is skipped where the pin's `TryParse` answers false. The avatar service's
+/// own read of these keys is the same rule (`try_id`, in `ferroan-services`).
 fn stored_id(text: &str) -> Option<Uuid> {
-    let text = text.trim_start_matches(' ');
-    let len = if text.as_bytes().get(8) == Some(&b'-') {
-        36
-    } else {
-        32
-    };
-    Uuid::parse_str(text.get(..len)?).ok()
+    let text = text.trim_matches(' ');
+    if !matches!(text.len(), 32 | 36) {
+        return None;
+    }
+    Uuid::parse_str(text).ok()
 }
 
 fn field_text(field: &Field) -> Result<String, AvatarError> {
@@ -271,6 +282,8 @@ mod tests {
         Uuid::parse_str(text).unwrap()
     }
 
+    /// Each key contributes its clear row (406) ahead of the appends its own
+    /// ids parse to (411), in the reply's key order and each value's id order.
     #[test]
     fn stored_attachment_rows_read_in_reply_order() {
         let xml = concat!(
@@ -286,15 +299,23 @@ mod tests {
             vec![
                 StoredAttachment {
                     point: 4,
-                    item: stored_item("11111111-1111-1111-1111-111111111111"),
+                    item: None,
                 },
                 StoredAttachment {
                     point: 4,
-                    item: stored_item("22222222-2222-2222-2222-222222222222"),
+                    item: Some(stored_item("11111111-1111-1111-1111-111111111111")),
+                },
+                StoredAttachment {
+                    point: 4,
+                    item: Some(stored_item("22222222-2222-2222-2222-222222222222")),
                 },
                 StoredAttachment {
                     point: 6,
-                    item: stored_item("33333333-3333-3333-3333-333333333333"),
+                    item: None,
+                },
+                StoredAttachment {
+                    point: 6,
+                    item: Some(stored_item("33333333-3333-3333-3333-333333333333")),
                 },
             ]
         );
@@ -304,7 +325,8 @@ mod tests {
     fn a_stored_attachment_key_or_id_that_does_not_parse_is_skipped() {
         // The pin's guards: a suffix that is not a number skips the whole key
         // (402), a key of the prefix alone is outside the read (398), and an id
-        // that is not a uuid skips that id and keeps the rest (410).
+        // that is not a uuid skips that id and keeps the rest (410). The key
+        // that parses still carries its clear row (406).
         let xml = concat!(
             "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
             "<_ap_>11111111-1111-1111-1111-111111111111</_ap_>",
@@ -316,30 +338,133 @@ mod tests {
         let stored = parse_appearance(&reply).unwrap();
         assert_eq!(
             stored.attachments,
-            vec![StoredAttachment {
-                point: 5,
-                item: stored_item("11111111-1111-1111-1111-111111111111"),
-            }]
+            vec![
+                StoredAttachment {
+                    point: 5,
+                    item: None,
+                },
+                StoredAttachment {
+                    point: 5,
+                    item: Some(stored_item("11111111-1111-1111-1111-111111111111")),
+                },
+            ]
         );
     }
 
     #[test]
-    fn a_stored_attachment_id_reads_the_first_uuid_and_ignores_trailing_text() {
-        // OpenMetaverse reads the first uuid of the text and takes no part in
-        // what follows it, which is what `UUID.TryParse` (410) answers.
+    fn a_stored_attachment_id_reads_a_uuid_and_rejects_trailing_text() {
+        // `UUID.TryParse` (410) accepts spaces around the uuid and every
+        // character past the 36 of the hyphen form, or the 32 of the compact
+        // one, has to be a space (`UUID.cs` 873–882, 1006–1012), so a tail
+        // the parse does not answer true for is skipped, not read past.
         assert_eq!(
             stored_id("  11111111-1111-1111-1111-111111111111tail"),
-            Some(stored_item("11111111-1111-1111-1111-111111111111"))
+            None
         );
         assert_eq!(
             stored_id("11111111111111111111111111111111"),
             Some(stored_item("11111111-1111-1111-1111-111111111111"))
         );
         assert_eq!(stored_id("11111111-1111-1111-1111-11111111111"), None);
+        assert_eq!(
+            stored_id("  11111111-1111-1111-1111-111111111111  "),
+            Some(stored_item("11111111-1111-1111-1111-111111111111"))
+        );
         assert_eq!(stored_point("_ap_ 7"), Some(7));
         assert_eq!(stored_point("_ap_-2"), Some(-2));
         assert_eq!(stored_point("_ap_"), None);
         assert_eq!(stored_point("VisualParams"), None);
+    }
+
+    #[test]
+    fn the_uuid_parsing_fixture_case_keeps_only_the_id_that_parses() {
+        // `fixtures/avatar/appearance.json`, "UUID parsing": `_ap_5` holds
+        // `00000000-0000-4000-8000-00000000002asuffix, 00000000-0000-4000-8000-00000000002b `
+        // and the recorded appearance keeps `…02b` alone at point 5: the rows
+        // carry the key's clear (406) ahead of the one id that parses (411).
+        let xml = concat!(
+            "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+            "<_ap_5>00000000-0000-4000-8000-00000000002asuffix, 00000000-0000-4000-8000-00000000002b </_ap_5>",
+            "</result></ServerResponse>"
+        );
+        let reply = ferroan_http::parse_xml_response(xml).unwrap();
+        let stored = parse_appearance(&reply).unwrap();
+        assert_eq!(
+            stored.attachments,
+            vec![
+                StoredAttachment {
+                    point: 5,
+                    item: None,
+                },
+                StoredAttachment {
+                    point: 5,
+                    item: Some(stored_item("00000000-0000-4000-8000-00000000002b")),
+                },
+            ]
+        );
+    }
+
+    /// `fixtures/avatar/appearance.json`, "empty and extended slots": `_ap_5`
+    /// holds `…0005,…0006` and `_ap_05` holds `…0032`. Both suffixes parse as
+    /// 5, and each key carries its clear row (406), so the replay lifts the
+    /// first key's appends and the recorded appearance keeps `…0032` alone at
+    /// point 5.
+    #[test]
+    fn the_empty_and_extended_slots_fixture_keys_carry_their_clear_rows() {
+        let xml = concat!(
+            "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+            "<_ap_5>00000000-0000-4000-8000-000000000005,00000000-0000-4000-8000-000000000006</_ap_5>",
+            "<_ap_05>00000000-0000-4000-8000-000000000032</_ap_05>",
+            "</result></ServerResponse>"
+        );
+        let reply = ferroan_http::parse_xml_response(xml).unwrap();
+        let stored = parse_appearance(&reply).unwrap();
+        assert_eq!(
+            stored.attachments,
+            vec![
+                StoredAttachment {
+                    point: 5,
+                    item: None,
+                },
+                StoredAttachment {
+                    point: 5,
+                    item: Some(stored_item("00000000-0000-4000-8000-000000000005")),
+                },
+                StoredAttachment {
+                    point: 5,
+                    item: Some(stored_item("00000000-0000-4000-8000-000000000006")),
+                },
+                StoredAttachment {
+                    point: 5,
+                    item: None,
+                },
+                StoredAttachment {
+                    point: 5,
+                    item: Some(stored_item("00000000-0000-4000-8000-000000000032")),
+                },
+            ]
+        );
+    }
+
+    /// The clear (406) runs per key once the suffix parses and before the id
+    /// loop, so a key whose ids all fail still lifts the raw point on the
+    /// replay.
+    #[test]
+    fn a_key_whose_ids_do_not_parse_still_carries_its_clear_row() {
+        let xml = concat!(
+            "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+            "<_ap_7>not-a-uuid</_ap_7>",
+            "</result></ServerResponse>"
+        );
+        let reply = ferroan_http::parse_xml_response(xml).unwrap();
+        let stored = parse_appearance(&reply).unwrap();
+        assert_eq!(
+            stored.attachments,
+            vec![StoredAttachment {
+                point: 7,
+                item: None,
+            }]
+        );
     }
 
     #[test]

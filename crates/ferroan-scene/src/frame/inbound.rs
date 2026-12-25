@@ -953,6 +953,21 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// The owner viewer's own circuit address, the one
+    /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
+    /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
+    /// viewer's circuit opened from, held whole so the port the circuit saw is
+    /// not lost on the way; the pin's read is the `.Address` half alone, as a
+    /// string. Q374a carries it from the circuit into the presence at the arrival
+    /// (`Request::SetViewerAddress`); it follows the presence through crossing
+    /// and goes with it at logout. The pin's `llSetContentType` HTML case
+    /// re-stores `text/html` only when this equals the request's trimmed
+    /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
+    /// address is the circuit's peer and nothing else. Q374's predicate is the
+    /// first reader, so this part only writes the field and the gate keeps a
+    /// non-test build quiet (docs/found/Q374a.md).
+    pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
 /// The tests' two-argument entry: a post with no heightmap, as every post
@@ -1487,6 +1502,7 @@ impl Avatar {
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,
+            viewer_address: None,
         }
     }
 }

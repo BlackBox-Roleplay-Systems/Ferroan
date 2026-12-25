@@ -83,7 +83,8 @@ fn install_attach_module(
 /// gate's false arm, which the already-worn case cannot reach because the pin's
 /// 1973–1975 arm is read ahead of it; the ownership, god, friend and group arms
 /// of the method itself are Q212's take tests and this row does not repeat them.
-fn wearer() -> Uuid {
+/// `pub(super)` because Q478's `attach_gates` seats the same wearer.
+pub(super) fn wearer() -> Uuid {
     Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_0004)
 }
 
@@ -93,13 +94,16 @@ fn other_agent(tail: u128) -> Uuid {
 
 /// The item id a worn group carries. Non-zero, because 720 lifts only a group
 /// that came out of an inventory and a temp attachment's is zero.
-fn worn_item() -> Uuid {
+/// `pub(super)` because Q478's `attach_gates` admits the same groups.
+pub(super) fn worn_item() -> Uuid {
     Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_00a1)
 }
 
 /// One admitted group: a two-prim box the wearer owns. `from_item` is the
-/// inventory item id 720's guard tests and 751 reads.
-fn attach_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
+/// inventory item id 720's guard tests and 751 reads. `pub(super)` because
+/// Q478's `attach_gates` admits the same group and hangs its script row off the
+/// root.
+pub(super) fn attach_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
     let mut root = crate::xml::blank_part();
     root.uuid = Uuid::from_u128(uuid_tail);
     root.name = "Box".to_owned();
@@ -187,8 +191,9 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
 
 /// The attach scene: the wearer seated on land they hold, the module installed
 /// and every group admitted. The save channel is handed out so a case can read
-/// the queue the appearance write arms.
-fn attach_scene(
+/// the queue the appearance write arms. `pub(super)` because Q478's
+/// `attach_gates` opens on the same scene.
+pub(super) fn attach_scene(
     groups: Vec<crate::ObjectGroup>,
 ) -> (
     Scene,
@@ -221,7 +226,8 @@ fn one_group_scene() -> (
 
 /// The packet-112 post, the way the circuit's arm reaches it: the local id, the
 /// packet's point with its append bit still on, and the circuit's agent.
-fn attach_post(scene: &mut Scene, agent: Uuid, local_id: u32, point: u8) {
+/// `pub(super)` because Q478's `attach_gates` wears through the same door.
+pub(super) fn attach_post(scene: &mut Scene, agent: Uuid, local_id: u32, point: u8) {
     apply(
         Inbound::ObjectAttach {
             agent,
@@ -234,8 +240,9 @@ fn attach_post(scene: &mut Scene, agent: Uuid, local_id: u32, point: u8) {
 
 /// A group's root local id, resolved through the scene rather than assumed:
 /// the allocation counter is the scene's own and a case that guessed it would
-/// be reading the allocator and not the attach path.
-fn root_of_uuid(scene: &Scene, uuid: Uuid) -> u32 {
+/// be reading the allocator and not the attach path. `pub(super)` because
+/// Q478's `attach_gates` resolves the same roots.
+pub(super) fn root_of_uuid(scene: &Scene, uuid: Uuid) -> u32 {
     scene
         .objects
         .root_of_uuid(uuid)
@@ -372,10 +379,16 @@ fn attachment_hits() -> u64 {
 }
 
 /// The count of `region.attachment-point` refusals reported with the `refuse`
-/// action, which is 671–675's readout. No test needs [`bound_guard`] for this
-/// one: the oracle replay's sixteen cases ask points 0, 1 and 2 — 129 in one,
-/// which 1485–1486's append bit and 632's mask both reduce to 1 — so the only
-/// driver of this id in the binary is the test below.
+/// action, which is 671–675's readout. The case below reads the delta, so every
+/// other case that drives this id takes [`bound_guard`]: without it a refusal
+/// lands inside the measuring window and the delta reads high. Q478's
+/// `attach_gates::the_attach_point_above_the_bound_is_refused_after_the_mask`
+/// asks 200, which is 72 at 632's mask and above `LastValid`, and reads no delta;
+/// `attach_replay::the_granted_section_matches_the_phlox_recording` replays the
+/// script oracle's `attach` recording, whose battery attaches at `BAD`, one past
+/// `LastValid`, and reads none either. Q571c's attachments-oracle replay drives
+/// `region.attachments` and not this one: its cases ask points 0, 1 and 2, and
+/// 129 in one reduces to 1 under both 1485–1486's append bit and 632's mask.
 fn attachment_point_hits() -> u64 {
     let prefix = "ferroan_limit_hits_total{limit=\"region.attachment-point\",action=\"refuse\"} ";
     ferroan_diag::metrics()
@@ -384,8 +397,9 @@ fn attachment_point_hits() -> u64 {
         .unwrap_or(0)
 }
 
-/// The guard every test that drives a `region.attachments` refusal takes,
-/// because three of them do and two of them read [`attachment_hits`]'s delta.
+/// The guard every test that drives a bound refusal takes, for either id: the
+/// cases that read [`attachment_hits`] or [`attachment_point_hits`]'s delta are
+/// exact only while nothing else causes a refusal of the id they read.
 ///
 /// The counter is process-wide and `ferroan-scene`'s lib test binary runs
 /// `#[test]` fns in parallel, so a test that only *causes* a refusal disturbs a
@@ -395,11 +409,15 @@ fn attachment_point_hits() -> u64 {
 /// the delta as two where one happened. That is not a theory here: the third
 /// test landed without the guard and `the_bound_admits_the_38th_and_refuses_the_39th`
 /// went red on one run of the suite and green on the next. The guard
-/// serialises all three; nothing else in the file reaches the bound, and no
-/// other test module in the binary seats thirty-eight attachments.
+/// serialises all of them, including Q478's `attach_gates` and `attach_replay`
+/// cases, which take it from outside this file; nothing else drives either
+/// id's report, and no other test module in the binary seats thirty-eight
+/// attachments.
 static BOUND_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
+/// `pub(super)` because Q478's `attach_gates` and `attach_replay` cases drive the
+/// point bound from outside this file and have to take the same guard.
+pub(super) fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
     BOUND_GUARD
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -505,6 +523,9 @@ fn the_point_chain_resolves_the_way_the_pins_does() {
 /// afterwards.
 #[test]
 fn a_point_above_last_valid_is_refused_and_reports() {
+    // Q478's `attach_gates` and the replay's `granted` section both cause a
+    // refusal of this same id, so the delta below is exact only under the guard.
+    let _guard = bound_guard();
     let (mut scene, _feed, asked) = scene_with_worn(0);
     let rejected = crate::attachments::LAST_VALID_POINT + 1;
     let before = attachment_point_hits();
@@ -1991,7 +2012,7 @@ fn stored_row_item(tail: u128) -> Uuid {
 fn stored_row(point: i32, tail: u128) -> crate::attachments::StoredAttachment {
     crate::attachments::StoredAttachment {
         point,
-        item: stored_row_item(tail),
+        item: Some(stored_row_item(tail)),
     }
 }
 
@@ -2096,7 +2117,7 @@ fn an_arrival_drains_the_rows_the_region_posted() {
             (4, stored_row_item(0x00a1), Uuid::nil()),
             (5, stored_row_item(0x00a2), Uuid::nil()),
         ],
-        "the presence the arrival built wears both rows, the asset nil as the service writes it (408)"
+        "the presence the arrival built wears both rows, the asset nil as the service writes it (411)"
     );
 }
 

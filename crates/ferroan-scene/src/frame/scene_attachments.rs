@@ -585,7 +585,10 @@ impl Scene {
     /// internal form, with `resumeScripts` false. P2.13f's crossing receiver is
     /// the other caller at the pin, and it arrives off the frame loop, which is
     /// why the bound's re-test sits at the append and not only at 703.
-    fn attach_object(
+    /// `pub(super)` for Q478's script attach forms — the pin's callers at
+    /// `LSLSystemAPI.cs` 3932 and 3968, which reach it through the sibling
+    /// module `scene_script_attach`.
+    pub(super) fn attach_object(
         &mut self,
         agent: Uuid,
         root: u32,
@@ -614,7 +617,7 @@ impl Scene {
 
     /// `AttachmentsModule.AttachObjectInternal` (613–746), in the pin's order.
     ///
-    /// Five of the pin's calls have no Ferroan counterpart at this part and
+    /// Four of the pin's calls have no Ferroan counterpart at this part and
     /// are recorded in [docs/found/Q571c.md](../../../../docs/found/Q571c.md):
     /// `group.DetachFromBackup()` (709), the backup event's subscription, which
     /// Q571a's registry already answers — a seated group leaves the store out
@@ -623,11 +626,12 @@ impl Scene {
     /// row's "not fired" stance (Q649); `DetachSingleAttachmentToInv` (721),
     /// which is Q571d's second part and not landed, so a wear-replaced group is
     /// lifted off the wearer's list and left in the scene rather than rezzed on
-    /// the ground with its inventory row; `CreateScriptInstances`/`ResumeScripts`
-    /// (734–735), which `resumeScripts` false skips here and the ground detach
-    /// already records as having no asynchronous door for the frame thread
-    /// (D6); and `TriggerOnAttach` (743), the `attach` script event, which has
-    /// no Ferroan trigger.
+    /// the ground with its inventory row; and `CreateScriptInstances`/
+    /// `ResumeScripts` (734–735), which `resumeScripts` false skips here and
+    /// the ground detach already records as having no asynchronous door for
+    /// the frame thread (D6). The fifth the list carried — `TriggerOnAttach`
+    /// (743), the `attach` script event — landed with Q478: the tail below
+    /// posts it through `Scene::offer_attach` (`scene_script_attach.rs`).
     ///
     /// The bound is tested twice and the second test is the one that holds. 703
     /// is the pin's own, on the copy `sp.GetAttachments()` took at 677, and
@@ -643,8 +647,9 @@ impl Scene {
     /// path, passes it true and `add_to_inventory` true, which is Q571e's call
     /// at [`Scene::rez_inventory`]. The parameter stays live under its name
     /// because the two halves it selects land in different places — the script
-    /// instances in the worker behind the answer, the `attach` event nowhere —
-    /// and the call site reads which one it asked for.
+    /// instances the true arm selects in the worker behind the answer, the
+    /// `attach` event the false arm selects in the tail below — and the call
+    /// site reads which one it asked for.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn attach_object_internal(
         &mut self,
@@ -653,7 +658,7 @@ impl Scene {
         asked: u8,
         silent: bool,
         add_to_inventory: bool,
-        _resume_scripts: bool,
+        resume_scripts: bool,
         append: bool,
     ) -> bool {
         // 619–626: the sitting avatars' refusal. `GetSittingAvatarsCount` counts
@@ -797,15 +802,26 @@ impl Scene {
         // read above and the append must not queue one.
         //
         // 730–743: `resumeScripts` picks between the script instances and the
-        // `attach` event, and neither half is reachable from here — Ferroan holds
-        // no script event trigger for the frame thread to call (the ground detach
-        // records the same gap for 895), and starting a script is the region's
+        // `attach` event, and the pin fires one or the other, never both: the
+        // `else` runs 743's `TriggerOnAttach(group.LocalId, group.FromItemID,
+        // sp.UUID)` alone, which reaches `PhloxEngine.OnAttach` (1315–1323),
+        // carries the wearer's key alone and drops the item id, and the event
+        // walks to every LSLText item of the prim. The pin fires it behind a
+        // seat that cannot refuse and answers true at 745 whatever the seat
+        // did; Ferroan's seat can, and a group the seat refused is not worn, so
+        // the event rides the seat's answer here (Q478). The instances half has
+        // no counterpart at this tail — starting a script is the region's
         // worker's job, which the frame thread cannot reach without blocking on
-        // it (D6). Q571e's rez path passes true and takes its
-        // `CreateScriptInstances` from the seeds the answer carries, started by
-        // the worker behind this call, which is the pin's own order; the false
-        // arm's event has no counterpart at any caller. (Q571c, Q571e)
-        self.attach_to_agent(agent, root, point, attach_pos, silent)
+        // it (D6; the ground detach records the same gap for 895) — and Q571e's
+        // rez path passes true and takes its `CreateScriptInstances` from the
+        // seeds the answer carries, started by the worker behind this call,
+        // which is the pin's own order. The tail posts the event only on the
+        // false arm, the packet's own shape. (Q571c, Q478, Q571e)
+        let attached = self.attach_to_agent(agent, root, point, attach_pos, silent);
+        if attached && !resume_scripts {
+            self.offer_attach(root, agent);
+        }
+        attached
     }
 
     /// `AttachmentsModule.AttachToAgent` (1122–1181), in the pin's order except
@@ -1199,9 +1215,13 @@ impl Scene {
                     .appearance_attachments
                     .get_attachments()
                     .into_iter()
+                    // The door projects every model record as a stored item:
+                    // the reader's parse emits the pin's clear rows (406)
+                    // beside stored ones, but the model never keeps a clear,
+                    // so the option's None arm is unreachable here.
                     .map(|record| crate::attachments::StoredAttachment {
                         point: record.point,
-                        item: record.item,
+                        item: Some(record.item),
                     })
                     .collect()
             })

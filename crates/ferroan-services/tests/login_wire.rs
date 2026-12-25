@@ -31,6 +31,7 @@ use axum::http::{Request, StatusCode, header};
 use ferroan_config::Config;
 use ferroan_http::{ReplyBody, XmlValue, parse_call, serialize_reply};
 use ferroan_llsd::{from_xml, to_xml};
+use ferroan_services::connector::Selection;
 use ferroan_services::login::{
     Appended, CONNECTOR, FailedLoginResponse, LLLoginHandlers, LoginFuture, LoginHttp, LoginReply,
     LoginRequest, LoginService, LoginSetup, PIN_MODULE, SECTION,
@@ -1990,13 +1991,28 @@ fn the_nini_rows_match_the_recording() {
 // The gating and the refusal: the section-only ini, the listed ini, the
 // listed-without-section error and the refusal that names the module.
 
+/// `Selection::Serve` for login's own section on `port`, written out here
+/// rather than read back from the code under test.
+fn served_on(port: u16) -> Selection {
+    Selection::Serve {
+        port,
+        section: "LoginService".to_owned(),
+    }
+}
+
 #[test]
 fn the_gating_modes_select_the_same_section() {
-    // Section only, no list: present means served.
+    // Section only, no list: present means served, on `[Network] port`.
     let mut config = Config::default();
-    assert!(!LoginSetup::selected(&config, 8002).expect("selected"));
+    assert_eq!(
+        LoginSetup::selected(&config, 8002).expect("selected"),
+        Selection::Off
+    );
     config.set(SECTION, "LocalServiceModule", PIN_MODULE);
-    assert!(LoginSetup::selected(&config, 8002).expect("selected"));
+    assert_eq!(
+        LoginSetup::selected(&config, 8002).expect("selected"),
+        served_on(8002)
+    );
 
     // Listed with the pin's own entry on the network port: served.
     let mut config = Config::default();
@@ -2006,11 +2022,16 @@ fn the_gating_modes_select_the_same_section() {
         "LLLoginServiceInConnector",
         &format!("8002/{CONNECTOR}"),
     );
-    assert!(LoginSetup::selected(&config, 8002).expect("selected"));
+    assert_eq!(
+        LoginSetup::selected(&config, 8002).expect("selected"),
+        served_on(8002)
+    );
     let setup = LoginSetup::open(&config).expect("opened");
     assert_eq!(setup.module, PIN_MODULE);
 
-    // Listed on another port: a second listener this build does not open.
+    // Listed on another port: the route is served there, and that is the
+    // listener the process opens for it (`GridServiceConnectorLoader.cs`
+    // 101-104 asks `MainServer.GetHttpServer` for one).
     let mut config = Config::default();
     config.set(SECTION, "LocalServiceModule", PIN_MODULE);
     config.set(
@@ -2018,7 +2039,10 @@ fn the_gating_modes_select_the_same_section() {
         "LLLoginServiceInConnector",
         &format!("8004/{CONNECTOR}"),
     );
-    assert!(LoginSetup::selected(&config, 8002).is_err());
+    assert_eq!(
+        LoginSetup::selected(&config, 8002).expect("selected"),
+        served_on(8004)
+    );
 
     // Listed but section-less: the pin's own error text.
     let mut config = Config::default();

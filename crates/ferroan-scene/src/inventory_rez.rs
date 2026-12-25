@@ -64,7 +64,10 @@ use ferroan_types::{
 use uuid::Uuid;
 
 use crate::take::{ITEM_FLAG_HAS_MULTIPLE_ITEMS, ITEM_FLAG_SLAM_PERM};
-use crate::xml::{bounded, check_prim_count, read_original, sanitize_xml, unix_now};
+use crate::xml::{
+    bounded, check_prim_count, read_original, read_original_at_first_root_part, sanitize_xml,
+    unix_now,
+};
 use crate::{ObjectGroup, ObjectPart};
 
 /// `InventoryItemFlags.ObjectSlamSale` (libopenmetaverse `InventoryManager.cs` 97).
@@ -262,6 +265,12 @@ pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
 /// one group, a zero offset and the group's own bounding box — and returns
 /// before the coalesced branch. Q571e's attachment rez is the second half of
 /// that test, so a coalesced document rezzed as an attachment is never split.
+/// The pin's `FromOriginalXmlFormat` opens with a forward scan to the first
+/// `RootPart` (`SceneObjectSerializer.cs` 116), so the one group of a
+/// coalesced document taken whole is the first member's: when the root is not
+/// a `SceneObjectGroup` for `read_original` to read, the plan reads the
+/// innermost `SceneObjectGroup` enclosing the first `RootPart`
+/// ([`read_original_at_first_root_part`]) instead of planning zero groups.
 fn objects_to_rez_with(data: &[u8], is_attachment: bool) -> ObjectsToRez {
     let mut out = ObjectsToRez {
         single: true,
@@ -280,7 +289,9 @@ fn objects_to_rez_with(data: &[u8], is_attachment: bool) -> ObjectsToRez {
     };
     let now = unix_now();
     if root.name != "CoalescedObject" || is_attachment {
-        if let Some(group) = read_original(&root, now) {
+        if let Some(group) =
+            read_original(&root, now).or_else(|| read_original_at_first_root_part(&root, now))
+        {
             let (bbox, offset_height) = bounding_box(&group);
             out.groups.push(group);
             out.offsets.push([0.0; 3]);
@@ -1709,19 +1720,18 @@ mod tests {
     /// test witnesses is the branch alone — the plain rez reads the same
     /// document as its two members and the attachment rez does not split it.
     ///
-    /// The group count the coalesced root produces is deliberately not
-    /// witnessed here. Ferroan's single-object branch hands the root to
-    /// `read_original`, which refuses a root that is not a `SceneObjectGroup`
-    /// (`crates/ferroan-scene/src/xml_read.rs`), so Ferroan rezzes nothing — a
-    /// count read off this side's own reader. The pin parks its reader on
-    /// `CoalescedObject` and its `FromOriginalXmlFormat` opens with
-    /// `reader.ReadToFollowing("RootPart")` (`SceneObjectSerializer.cs` 116),
-    /// a forward scan whose reading — the first member as a one-part group and
-    /// the second dropped — is a reading of `XmlTextReader`'s semantics and not
-    /// a witness. Asserting either count would witness this side against
-    /// itself, so the count is left to the oracle's rez round, which P2.13e1
-    /// owes, and the open question is recorded in `docs/found/Q571e.md` rather
-    /// than asserted.
+    /// The pin parks its reader on `CoalescedObject` and its
+    /// `FromOriginalXmlFormat` opens with `reader.ReadToFollowing("RootPart")`
+    /// (`SceneObjectSerializer.cs` 116–118), a forward scan that lands on the
+    /// first member's root. The serializer writes every member's `OtherParts`
+    /// even when it is empty (235–249), so the scan's
+    /// `ReadToFollowing("OtherParts")` stays inside the first member and the
+    /// one group is that member alone, first (`0x91`), with one part. What is
+    /// not witnessed here is a hand-written document whose first member
+    /// carries no `OtherParts`: the pin's reader would then land on a later
+    /// member's `OtherParts`, a composition of `XmlTextReader`'s position
+    /// semantics that the oracle's rez round, which P2.13e1 owes, pins rather
+    /// than this side's own reader.
     #[test]
     fn an_attachment_does_not_split_a_coalesced_document() {
         use crate::xml::{blank_part, to_coalesced_xml};
@@ -1747,6 +1757,21 @@ mod tests {
             whole.single,
             "3158's flag reached the reader: the attachment rez takes the \
              single-object branch and leaves the document unsplit"
+        );
+        assert_eq!(
+            whole.groups.len(),
+            1,
+            "the pin's forward scan to the first `RootPart` yields one group"
+        );
+        assert_eq!(
+            whole.groups[0].parts.len(),
+            1,
+            "the first member stands alone: its `OtherParts` is empty"
+        );
+        assert_eq!(
+            whole.groups[0].parts[0].uuid,
+            Uuid::from_u128(0x91),
+            "the scan lands on the first member, not the second"
         );
     }
 

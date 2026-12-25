@@ -905,10 +905,19 @@ async fn drain<T>(
     Ok(result)
 }
 
+/// A text column, and a NULL cell is the empty string — the same reading
+/// [`super::store`]'s `cell_text` macro gives on the other two backends, and the
+/// same reason: this schema allows NULL in `folderName`, `inventoryName`,
+/// `inventoryDescription` and `creatorID`, no store operation writes one, and a
+/// raw seed's row would otherwise make a folder unreadable. The pin throws on
+/// such a cell here rather than skipping it, as `MySQLGenericTableHandler.cs`
+/// 231-234 does on MySQL; `docs/found/Q826.md` records the difference.
+///
+/// A decode *failure* is not this case and still refuses the row.
 fn cell_text(row: &PgRow, column: &str) -> Result<String, StoreError> {
     match row.try_get::<Option<String>, _>(column) {
         Ok(Some(text)) => Ok(text),
-        Ok(None) => Err(StoreError::Row(format!("{column} is null"))),
+        Ok(None) => Ok(String::new()),
         Err(error) => Err(StoreError::Row(format!("{column}: {error}"))),
     }
 }
