@@ -262,13 +262,14 @@ mod tests {
             !gate.can_issue_estate_command(Uuid::nil()),
             "IsAdministrator and IsEstateManager each reject nil first"
         );
-        // The six words the handler names, the one its `default` takes for a word
-        // it does not know, and the empty one: a packet whose first block carries
-        // no word still answers `Some` from the recognizer
-        // (`crates/ferroan-client/src/estate_owner_message.rs` 1384-1385), so the
-        // region leg can be handed `""`, and the pin's `switch` sends it to the
-        // same `default:` at 1610-1611. The gate at 11274 is asked before any of
-        // the seven is read, which is the half this test carries.
+        // The six words `WORDS` holds — the five the handler's `switch` matches
+        // exactly and the one its `default` takes for a word it does not know —
+        // and the empty one: a packet whose first block carries no word still
+        // answers `Some` from the recognizer, so the region leg can be handed
+        // `""` (`crates/ferroan-client/src/estate_owner_message.rs` 1384-1385),
+        // and the pin's `switch` sends it to the same `default:` at 1610-1611.
+        // The gate at 11274 is asked before any of the seven is read, which is
+        // the half this test carries.
         for word in WORDS.into_iter().chain([""]) {
             let (jobs, mut inbox) = mpsc::channel(WRITE_QUEUE);
             let hold = jobs.clone();
