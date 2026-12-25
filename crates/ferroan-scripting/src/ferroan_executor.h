@@ -311,6 +311,30 @@ extern "C" {
  * draft held 6, which origin/main's Q273a email publishes, and the merge that
  * brought Q809's 14 in renumbered it here. */
 #define FERROAN_HEAD_TARGET_EVENT 15
+/* The attach kind (Q478): the wearer's key, posted by the frame to every
+ * script of the attached prim's lane, as the pin's
+ * `AttachmentsModule.AttachObjectInternal` ends the attach with
+ * `EventManager.TriggerOnAttach(group.LocalId, group.FromItemID, sp.UUID)`
+ * (`AttachmentsModule.cs` 743 at Pin10 7dbaf74dd6, 1170-1189 handing it to
+ * the engine's delegate) and `PhloxEngine.OnAttach` posts it with
+ * `PostObjectEvent(localID, new EventParams("attach", new object[] {
+ * avatarID.ToString() }, s_emptyDetectParams))` (`PhloxEngine.cs`
+ * 1315-1323). The head carries the key's 16 bytes in head_attach_key and
+ * nothing else: the event's detect array is the empty one the pin's post
+ * builds (`s_emptyDetectParams`) and its handler's one parameter is that key
+ * (`event attach( key avatar )`, builtins.txt 1638 at SLua a02d459a). Code
+ * 16 — the chase that left main's Q466 target kind 15 and Q809's
+ * run_time_permissions kind 14 on the merge this round lands on, the
+ * linkset_data, object_rez, http_response, control, changed, link message,
+ * email, dataserver, object event and the timer, listen and remote-data
+ * kinds having taken 0 through 13 before them, and main's the published ones,
+ * so this row takes the next free code, 16. This row's pre-merge draft held
+ * 15, which the target kind publishes, and the merge that brought Q466's 15
+ * in renumbered it here. The engine's own event number for `attach` is 26
+ * (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, the 26th
+ * `X(...)` row); unlike the object-event kind, whose index the head carries,
+ * this kind names one event and the head carries no index. */
+#define FERROAN_HEAD_ATTACH 16
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -448,6 +472,16 @@ extern "C" {
 #define FERROAN_RAN_NOT_AT_TARGET 28
 #define FERROAN_RAN_AT_ROT_TARGET 29
 #define FERROAN_RAN_NOT_AT_ROT_TARGET 30
+/* The attach event (Q478) takes the code after the four target ones, for the
+ * same reason: main's is the published one each time — origin/main's Q466
+ * published 27 through 30 for the four target events — so this row takes the
+ * next free code, 31. This row's pre-merge draft held 27, which the target
+ * events publish, and the merge that brought Q466's four in renumbered it
+ * here. The rows behind it published 4 through 26 first: main's Q272 object
+ * event, Q375 dataserver, Q273a email, Q243 link message, Q507 changed, Q475
+ * control, Q372 http response, Q450c object_rez, Q440 linkset_data, Q474's
+ * two damage events and Q809's run_time_permissions. */
+#define FERROAN_RAN_ATTACH 31
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -764,10 +798,11 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
  * _LISTEN, _REMOTE_DATA, _DATASERVER, _OBJECT_EVENT, _CHANGED, _CONTROL
  * (Q432d), _EMAIL (Q273a), _LINK_MESSAGE (Q243), _HTTP_RESPONSE (Q372),
- * _OBJECT_REZ (Q450c) or _LINKSET_DATA (Q440); a listen head carries its four
- * arguments (head_channel, the name bytes, the 16-byte key, the message
- * bytes), each pointer valid for the call and its length at most
- * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
+ * _OBJECT_REZ (Q450c), _LINKSET_DATA (Q440) or _ATTACH (Q478); a listen
+ * head carries its four arguments (head_channel, the name bytes, the
+ * 16-byte key, the message bytes), each pointer valid for the call and its
+ * length at most FERROAN_EXECUTOR_POST_NAME_BYTES /
+ * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
  * head_rd_idata, the sdata bytes), each pointer valid for the call and its
@@ -809,6 +844,10 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * the 16 bytes valid for the call, and nothing else: a head of that kind
  * whose key is null is refused, as a control head's agent is, and every
  * other kind passes null and the call ignores it.
+ * An attach head (Q478) carries the wearer's key in head_attach_key, the
+ * 16 bytes valid for the call, and nothing else: a head of that kind whose
+ * key is null is refused, as the object_rez head's is, and every other kind
+ * passes null and the call ignores it.
  * A linkset_data head (Q440) carries the store's action code
  * (head_ld_action) and the entry's name and value (head_ld_name,
  * head_ld_value), each pointer valid for the call and its length at most
@@ -867,6 +906,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_hr_body,
                                      size_t head_hr_body_len,
                                      const uint8_t *head_oz_key,
+                                     const uint8_t *head_attach_key,
                                      int32_t head_rtp_mask,
                                      const FerroanTargetHead *head_target,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
