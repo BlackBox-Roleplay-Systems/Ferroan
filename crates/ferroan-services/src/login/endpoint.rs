@@ -25,8 +25,9 @@
 //!
 //! Every answer is the pin's null, which the login's reply reads as "write no
 //! region field" (`LLLoginResponse.cs` 397–413): a blank or null name, an
-//! any-address, a name the resolver does not answer, a port the `IPEndPoint`
-//! constructor refuses, and — Ferroan's own bound, recorded at
+//! any-address, an address spelling D206 refuses past the strict parse
+//! ([`address_spelling`]), a name the resolver does not answer, a port the
+//! `IPEndPoint` constructor refuses, and — Ferroan's own bound, recorded at
 //! `docs/limits/login.endpoint-dns.md` — a lookup that runs past the wait.
 //! The read never throws into the admission's catch at `LLLoginService.cs`
 //! 691–696: the pin's `getEndPoint` catches its lookup's exception at
@@ -204,6 +205,22 @@ where
             self.remember(host, address);
             return endpoint_address(address, port);
         }
+        // The runtime's parse accepts spellings beyond Rust's, and D206 keeps
+        // the stricter parse at this site, so those answer the pin's null here
+        // and are remembered by nothing. They must not reach the resolver: the
+        // system resolver parses several of them numerically (`010.1.1.1` as
+        // `8.1.1.1`, `10` as `0.0.0.10`, `000.000.000.000` as `0.0.0.0`), and
+        // an answer from it would be an address D206 refuses, remembered for
+        // 300 seconds and written into the reply's `sim_ip` by
+        // `FillOutRegionData` (LLLoginResponse.cs 397–413). Only a name that
+        // is not an address spelling is asked of the resolver, and an
+        // any-address a genuine name's lookup answers stays accepted, the
+        // pin's any-check sitting on the `TryParse` arm alone (Util.cs
+        // 1846–1847).
+        if address_spelling(host) {
+            tracing::debug!("the login's endpoint host is an address spelling, not a name");
+            return None;
+        }
         // 1854–1865: the lookup, under Ferroan's wait. A name that does not
         // resolve is not remembered, and neither is one the wait ran out on.
         let answers = match tokio::time::timeout(DNS_WAIT, self.lookup.lookup(host)).await {
@@ -278,6 +295,63 @@ where
     }
 }
 
+/// Whether the text denotes an address and not a host name: one the runtime's
+/// `IPAddress.TryParse` (Util.cs 1844) reads as an address past Rust's strict
+/// `IpAddr` parse, or one a system resolver parses numerically. D206 keeps the
+/// stricter parse at this site, so every text this answers `true` for is one
+/// the pin resolves and Ferroan refuses with the pin's null; the five classes
+/// and their measured values are `docs/found/Q36g1.md`'s 22 December 2026
+/// bullet, and `fixtures/login/endpoint/endpoint.json` records the pin's own
+/// `getEndPoint` answer for the representatives.
+///
+/// The rule is lexical and not a second resolver call, for two reasons: the
+/// runtime's lookup has no numeric-only mode, and a lexical rule answers the
+/// same on every host where the resolver's own accept-set does not — the
+/// measurement behind this is `getaddrinfo`'s on one host, and a registered
+/// cell must not answer differently on another. It errs in the safe direction:
+/// a text it calls an address spelling never reaches the resolver, and no DNS
+/// label carries a colon or a bracket, nor up to four parts that are all digits
+/// or all hex behind `0x`, so no genuine name is refused by it. What the rule
+/// leaves out — a part count past four, an empty part, a sign, a percent sign —
+/// is asked of the resolver like a name, and the resolver leaves each unknown,
+/// so the answer is the same null and no entry is remembered.
+fn address_spelling(host: &str) -> bool {
+    // The IPv6 spellings Rust's parse refused and the bracketed forms beside
+    // them: a colon or a bracket is in no DNS label, and `[::1]`,
+    // `fe80::1%eth0` and `[1.2.3.4]` are the three the resolver leaves unknown
+    // while the runtime's parse reads the first two. A scope id needs no arm of
+    // its own, every one of them carrying a colon.
+    if host.contains([':', '[', ']']) {
+        return true;
+    }
+    // The dotted forms, up to the four parts `inet_aton` and the runtime's
+    // parse both read: every part decimal, or hex behind `0x`. A lone number
+    // is the whole 32-bit value, which is how `10` and `0` answer.
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() <= PARTS && parts.iter().all(|part| numeric_part(part))
+}
+
+/// The most dotted parts an address carries, four as `inet_aton` reads them.
+const PARTS: usize = 4;
+
+/// One dotted part: decimal digits, or hex digits behind a `0x` or `0X`
+/// prefix. The runtime's parse reads a leading zero as octal and the resolver's
+/// the same, and either way the part is a digit run.
+fn numeric_part(part: &str) -> bool {
+    let hex = part
+        .get(..2)
+        .is_some_and(|prefix| prefix == "0x" || prefix == "0X");
+    let digits = if hex { &part[2..] } else { part };
+    !digits.is_empty()
+        && digits.bytes().all(|byte| {
+            if hex {
+                byte.is_ascii_hexdigit()
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+}
+
 /// `Util.getEndPoint(IPAddress, int)` (Util.cs 1820–1833): the
 /// `IPEndPoint` constructor's throw is the null answer, and a port outside
 /// `u16` is the throw a row's internal endpoint port can produce.
@@ -329,6 +403,11 @@ mod tests {
     /// for, so a test can tell a cache hit from a second lookup.
     struct Recording {
         answers: Vec<(String, Vec<IpAddr>)>,
+        /// What the stub answers for a name its table does not hold. Empty by
+        /// default, so a miss is a miss; a test that has to prove the resolver
+        /// was never reached sets one, and an address that would have landed
+        /// then reddens the assertion instead of passing as a miss.
+        fallback: Vec<IpAddr>,
         asks: Mutex<Vec<String>>,
     }
 
@@ -339,8 +418,15 @@ mod tests {
                     .iter()
                     .map(|(host, addresses)| ((*host).to_string(), addresses.to_vec()))
                     .collect(),
+                fallback: Vec::new(),
                 asks: Mutex::new(Vec::new()),
             }
+        }
+
+        /// Set the answer for a name the table does not hold.
+        fn answering_every(&mut self, addresses: &[IpAddr]) -> &mut Self {
+            self.fallback = addresses.to_vec();
+            self
         }
 
         fn asked(&self) -> Vec<String> {
@@ -363,7 +449,7 @@ mod tests {
                     .iter()
                     .find(|(name, _)| *name == owned)
                     .map(|(_, addresses)| addresses.clone())
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| self.fallback.clone())
             })
         }
     }
@@ -447,6 +533,123 @@ mod tests {
             assert_eq!(endpoints.endpoint(host, Some(9001)).await, None);
         }
         assert!(table.asked().is_empty());
+    }
+
+    /// The spellings the runtime's `IPAddress.TryParse` (Util.cs 1844) accepts
+    /// past Rust's strict parse, in the five classes `docs/found/Q36g1.md`'s
+    /// 22 December 2026 bullet measured: the leading-zero octal read octal, the
+    /// shorthand forms, the hex octet, the bracketed IPv6 and the scope-id
+    /// IPv6, beside the four any-address spellings the pin's own check at
+    /// 1846–1847 nulls. D206 keeps the stricter parse, so each answers null
+    /// here — and the stub answers `192.0.2.254` for every name, so one that
+    /// reached the resolver would land an address the decision refuses rather
+    /// than pass as a miss.
+    #[tokio::test]
+    async fn an_address_spelling_answers_null_and_is_never_looked_up() {
+        let mut table = Recording::new(&[]);
+        table.answering_every(&[ipv4(254)]);
+        let endpoints = EndpointResolver::with(&table, Hand::default());
+        let spellings = [
+            "010.1.1.1",
+            "0000010.1.1.1",
+            "0377.0.0.1",
+            "0255.1.1.1",
+            "000.000.000.000",
+            "0.0.0.00",
+            "00.0.0.0",
+            "0",
+            "10",
+            "1",
+            "1.2.3",
+            "127.1",
+            "192.168.1",
+            "4294967295",
+            "0x7f.0.0.1",
+            "0X7F.0.0.1",
+            "0x7f000001",
+            "[::1]",
+            "fe80::1%eth0",
+            "fe80::1%25",
+            // The bracketed form the runtime's parse refuses and the resolver
+            // leaves unknown, so the null is the pin's own; the bracket arm is
+            // what keeps it from a lookup, and this row is its witness.
+            "[1.2.3.4]",
+        ];
+        for host in spellings {
+            assert_eq!(
+                endpoints.endpoint(host, Some(9001)).await,
+                None,
+                "{host} is an address spelling and must not reach the resolver"
+            );
+        }
+        assert!(table.asked().is_empty());
+    }
+
+    /// The other side of [`address_spelling`]: the texts it refuses to call an
+    /// address are asked of the resolver, so a rule widened past the five
+    /// classes reddens here rather than silently answering null for a name.
+    /// The stub answers `192.0.2.254` for every name, so each row below carries
+    /// that address and the ask it made.
+    #[tokio::test]
+    async fn a_text_that_is_not_an_address_spelling_is_still_looked_up() {
+        let mut table = Recording::new(&[]);
+        table.answering_every(&[ipv4(254)]);
+        let endpoints = EndpointResolver::with(&table, Hand::default());
+        let names = [
+            "localhost",
+            "sim.example.org",
+            // Five parts: past the four `inet_aton` and the runtime's parse
+            // both read, so it is a name to both.
+            "1.2.3.4.5",
+            // A numeric first label is a label, and the rest is not numeric.
+            "12345.example.org",
+            // The trailing dot of an FQDN, and a hex prefix with no digits.
+            "example.com.",
+            "0x.example.org",
+            // A sign and an empty part: neither is in the resolver's numeric
+            // grammar, and both are answered by name.
+            "-1",
+            "1..2",
+        ];
+        for name in names {
+            assert_eq!(
+                endpoints.endpoint(name, Some(9001)).await,
+                Some("192.0.2.254:9001".parse().unwrap()),
+                "{name} is a name and must be asked of the resolver"
+            );
+        }
+        assert_eq!(
+            table.asked(),
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Util.cs 1846–1847: the pin's any-check sits on the `TryParse` arm alone,
+    /// so an any-address a genuine name's lookup answers is accepted and
+    /// remembered like every other answer — the resolver's answer is not
+    /// re-checked, and a check added there would null a region a viewer could
+    /// otherwise reach.
+    #[tokio::test]
+    async fn a_name_whose_lookup_answers_the_any_address_stays_accepted() {
+        let any_v4 = IpAddr::from([0_u8, 0, 0, 0]);
+        let table = Recording::new(&[("blackhole.example.org", &[any_v4])]);
+        let endpoints = EndpointResolver::with(&table, Hand::default());
+        for _ in 0..2 {
+            assert_eq!(
+                endpoints
+                    .endpoint("blackhole.example.org", Some(9001))
+                    .await,
+                Some("0.0.0.0:9001".parse().unwrap())
+            );
+        }
+        assert_eq!(
+            table.asked(),
+            vec!["blackhole.example.org".to_string()],
+            "the answer is remembered, as 1880 remembers every answer"
+        );
     }
 
     /// 1820–1833: a port the `IPEndPoint` constructor refuses, and a row with
