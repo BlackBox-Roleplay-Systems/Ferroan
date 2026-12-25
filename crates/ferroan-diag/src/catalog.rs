@@ -512,6 +512,12 @@ pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
+/// The whole `POST /hg-groups` body (Q37f1). `HGGroupsServiceRobustConnector.ProcessRequest`
+/// reads it with a `StreamReader` and no cap, exactly as it reads `POST /groups`,
+/// so this is the same allowance the sibling bound makes and for the same
+/// reason: the grids that call this one are other grids, and the body arrives
+/// from outside the trust boundary `ControlPlaneAccess` draws.
+pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
@@ -536,6 +542,35 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// no transaction id, so the next packet of a refused transaction is a first
 /// packet and clears again.
 pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
+/// Access and ban rows one parcel may hold when `ClientOnParcelEjectUser`
+/// bans its target (Q658a). The pin places no cap on this path either:
+/// `LandManagementModule.ClientOnParcelEjectUser`
+/// (`LandManagementModule.cs` 2618-2627) builds a `LandAccessEntry` carrying
+/// the target's id, `AccessList.Ban` and `Expires = 0` and adds it to
+/// `land.LandData.ParcelAccessList`, and `LandData.cs` 574-584 is a plain
+/// property over one field, so nothing counts the list — no count, limit or
+/// eviction appears on the path. The handler's gates are the target's presence
+/// (2598-2600), the target's administratorship (2603) and the caller's parcel
+/// power or its own administratorship (2607-2610), and none of them bounds
+/// what a parcel accumulates: the entry is a fresh row every time, with no
+/// flags-equality find and no replace, so one eject with the lowest bit set
+/// adds one row however many times the same caller repeats it. That is the
+/// shape `region.parcel-access-update`'s transaction resend has, and this path
+/// shares the update path's other half too — the pin's `Add` fires no
+/// `TriggerLandObjectUpdated`, so the row lives only as long as the region's
+/// land objects, and Ferroan queues no store for it either. Ferroan bounds one
+/// parcel's stored list at the 65,536 `region.parcel-access` (the region load),
+/// `oar.parcel-access` (the archive load) and `region.parcel-access-update`
+/// (the live update) already use, and an eject that would take a parcel past it
+/// still moves its target and still sends both alerts, because 2614-2616 run
+/// before the ban at 2618, and stores no row. Unlike the update path this cap
+/// does not reap first: `removed_by_expiry` reaps on the update path because a
+/// viewer's resend inside its 30 s window is a common writer and one expired
+/// row standing would refuse it forever, while reaching 65,536 rows here takes
+/// 65,536 power-gated eject packets against one parcel, by which point every
+/// writer of that parcel is already at its room. `docs/found/Q658a.md` records
+/// the divergence from the pin.
+pub const REGION_PARCEL_ACCESS_EJECT: &str = "region.parcel-access-eject";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Land removals the frame's pending queue holds at once (Q224). One entry is
 /// one parcel's global id, waiting for the region task to run the pin's
@@ -766,6 +801,18 @@ pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Script-driven environment stores the frame has admitted and the region's
+/// environment worker has not taken yet (`region.environment-stores`, Q462).
+/// `llSetEnvironment` and `llReplaceEnvironment` mutate the environment module's
+/// row and then store it and ask for the light-share refresh
+/// (`LSLSystemAPI.cs` 20949-20953, 20986-20990), neither of which can run on the
+/// frame thread: the refresh's spec carries two closures the region builds and
+/// the scene crate cannot, and the store is a database round trip that would
+/// stall the frame loop. The frame admits a job into its own queue and the
+/// region's worker runs both, a different pressure from `region.info-writes`'s
+/// sixteen human-driven estate writes and the same as `region.settings-saves`'s
+/// four, on a second queue because the two workers hold different handles.
+pub const REGION_ENVIRONMENT_STORES: &str = "region.environment-stores";
 /// Script-driven settings saves the frame has admitted and the region's write
 /// worker has not taken yet (`region.settings-saves`, Q803). The pin's
 /// `RegionSettings.Save()` (`RegionSettings.cs` 120-123) invokes `OnSave`
@@ -1547,6 +1594,61 @@ pub const SCRIPT_CODEC_INFLATE_BYTES: &str = "script.codec-inflate-bytes";
 /// Bytes the shout a killed `iwStringCodec` call parks may hold before the shim's
 /// fixed buffer for it cuts it; the cut reports with the observed length.
 pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";
+
+/// Handles one script may hold across both of its target registries together
+/// (Q466): the pin's own cap, the `handles.Count >= 8` test both
+/// `RegisterRotTargetWaypoint` (6279) and `RegisterTargetWaypoint` (6331) run at
+/// Pin10. The pin evicts the script's oldest handle silently and serves the new
+/// registration; this is Ferroan's readout of that eviction, and a drop and not a
+/// refusal — nothing the script asked for is turned away — because the pin evicts
+/// without telling the script, which learns its handle died only by calling
+/// `llTargetRemove` on it and getting nothing back.
+pub const SCRIPT_TARGETS_PER_SCRIPT: &str = "script.targets-per-script";
+/// Waypoint entries one root's two target registries may hold before the walk's
+/// per-root clone stops being free (Q466): the pin's own eight-per-script cap
+/// times the task-inventory rows one part admits
+/// (`crates/ferroan-scene/src/objects.rs` 143), which is one prim's worth of
+/// scripts at that cap. It is not a maximum the pin implies and not one Ferroan
+/// enforces — the pin bounds no root's waypoints at all, `Scene.cs`
+/// 2048-2058 holding roots and no figure, and a linkset root can hold up to
+/// `MAX_LINKSET_PRIMS` times this figure, because every script in the linkset
+/// registers on its root — so it is a soft high-water mark over the walk's own
+/// count per frame and never a refusal, and it warns only at a scale no region
+/// reaches in ordinary use.
+pub const SCRIPT_TARGETS_PER_OBJECT: &str = "script.targets-per-object";
+/// Roots the region's target walk may carry an entry for (Q466), the root count
+/// bounded by `region.objects` (`crates/ferroan-scene/src/objects.rs` 137). The
+/// pin's `m_groupsWithTargets` carries no count of its own (`Scene.cs`
+/// 2048-2058), so this is Ferroan's bound on the walk list's cardinality and not
+/// the pin's, stated as such in its row: a soft high-water mark over the walk's
+/// own root count per frame, never a refusal, and unreachable in a region the
+/// object cap admits.
+pub const SCRIPT_TARGETS_PER_REGION: &str = "script.targets-per-region";
+/// Posts the target walk may hand the script thread carrying a non-finite
+/// component (Q466). The bound is **zero** and the id is not a capacity: a
+/// reached waypoint whose target position or rotation holds an infinity or a NaN
+/// has its post refused at [`ferroan_scripting::ScriptThread::post_target`],
+/// because the head carries the pair across the C boundary into the engine's
+/// vector and rotation pushes, and the walk reports the refusal here rather than
+/// logging it once a frame per hit. The pin serves the event — `inf <= inf` is
+/// its own answer at `SceneObjectGroup.cs` 6401 and it posts the non-finite pair
+/// through — so this is a divergence and the row records it as one. `configured`
+/// is 0, the bound, and `observed` is 1, the arrival that crossed it; the helper
+/// logs the first in full and counts the rest of the minute.
+pub const SCRIPT_TARGETS_NONFINITE_POST: &str = "script.targets-nonfinite-post";
+/// Posts the target walk could not hand to the script thread because the
+/// thread's command channel is gone (Q466). The bound is **zero** and the id is
+/// not a capacity, in the same family as [`SCRIPT_TARGETS_NONFINITE_POST`]: the
+/// post is dropped, and the walk runs every frame with no rate gate
+/// (`Scene.Update` 1832), so one line per hit would be unbounded and would
+/// carry no id for as long as the region's script worker stays gone while the
+/// scene keeps its handle. The pin answers the same loss with nothing at all:
+/// `PostScriptEvent` returns false once its scheduler is null
+/// (`PhloxEngine.cs` 1779) and the four target handlers discard the answer
+/// (`PhloxEngine.cs` 1560-1580), so the event is dropped in silence.
+/// `configured` is 0, the bound, and `observed` is 1, the arrival that crossed
+/// it; the helper logs the first in full and counts the rest of the minute.
+pub const SCRIPT_TARGETS_UNDELIVERED_POST: &str = "script.targets-undelivered-post";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

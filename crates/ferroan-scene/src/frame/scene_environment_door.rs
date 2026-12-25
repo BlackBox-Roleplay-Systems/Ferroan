@@ -30,7 +30,8 @@ use super::*;
 use ferroan_diag::{Kind, refuse};
 
 use crate::environment_door::{
-    SETTINGS_SAVE_JOBS, SettingsSave, SettingsSaveJob, SharedEnvironment,
+    ENVIRONMENT_STORE_JOBS, EnvironmentStoreJob, SETTINGS_SAVE_JOBS, SettingsSave, SettingsSaveJob,
+    SharedEnvironment,
 };
 
 impl TerrainFrame {
@@ -125,6 +126,21 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
     }
+
+    /// The region's environment worker takes this once and runs each admitted
+    /// store (Q462). The queue is the frame's own and bounded by
+    /// [`ENVIRONMENT_STORE_JOBS`]; the worker it feeds holds the environment's
+    /// `Pool` and the region's `CapsRegistry`, which the settings-save worker
+    /// does not, so the two are separate queues and separate tasks and a store
+    /// never queues behind a viewer's estate write.
+    pub fn environment_store_inbox(
+        &self,
+    ) -> Option<crate::environment_door::EnvironmentStoreInbox> {
+        self.environment_store_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
 }
 
 impl Scene {
@@ -193,6 +209,62 @@ impl Scene {
                 let _ = job
                     .done
                     .map(|done| done.send(Err("the settings-save queue is closed".to_owned())));
+            }
+        }
+    }
+
+    /// The admit behind Q462's two setters, on the frame thread
+    /// (`scene_environment_calls.rs`'s `scene_set_environment` and
+    /// `scene_replace_environment`, at `LSLSystemAPI.cs` 20949-20953 and
+    /// 20986-20990). A **full** queue refuses the store and reports
+    /// `region.environment-stores` before the answer goes back, so a script loop
+    /// cannot grow the queue and a refused store leaves a readout. A **closed**
+    /// one — no worker holds the receiver — warns on the `tracing` registry and
+    /// reports nothing, because a queue with no receiver is not a queue at this
+    /// bound; that is the limits row's own wording for this id and the split the
+    /// two arms below carry. [`Self::admit_settings_save`] holds the same two
+    /// arms for the settings save, on a queue the row writer does not serve.
+    ///
+    /// Neither setter waits on it and neither can. The pin's `StoreOnRegion(env)`
+    /// and `WindlightRefresh(0)` return nothing the LSL call carries, and
+    /// `llSetEnvironment` answers `ENV_OK` whatever they do (20954), so the job
+    /// carries no caller and `done` is `None` on both paths. A row that wants the
+    /// answer — Q463's agent environment, or a viewer-driven store that has to
+    /// report a failure — passes a channel and gets the `Err` the two arms above
+    /// send, exactly as [`TerrainFrame::save_region_settings`] does.
+    ///
+    /// The mutation this follows is already on the module when the job is
+    /// admitted, so the worker reads the stored row back under its own guard and
+    /// not from the job: [`EnvironmentStoreJob`] carries no payload, for the
+    /// reason its own note gives.
+    pub(super) fn admit_environment_store(&mut self) {
+        let job = EnvironmentStoreJob { done: None };
+        match self.environment_store_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                refuse(
+                    ferroan_diag::REGION_ENVIRONMENT_STORES,
+                    Kind::Hard,
+                    ENVIRONMENT_STORE_JOBS as u64,
+                    ENVIRONMENT_STORE_JOBS as u64 + 1,
+                    "environment store",
+                );
+                let _ = job
+                    .done
+                    .map(|done| done.send(Err("the environment-store queue is full".to_owned())));
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                // The `tracing` facade and not `log`, for the reason the
+                // settings save's own closed arm gives: `ferroan_log::install`
+                // builds a tracing registry and nothing else, no `log` logger is
+                // installed anywhere in the workspace, and a `log::` record is
+                // emitted to nobody.
+                tracing::warn!(
+                    "ferroan-scene: no environment-store worker; the region's environment was changed but not stored"
+                );
+                let _ = job
+                    .done
+                    .map(|done| done.send(Err("the environment-store queue is closed".to_owned())));
             }
         }
     }
