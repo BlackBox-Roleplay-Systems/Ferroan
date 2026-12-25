@@ -2277,6 +2277,28 @@ impl RegionScene {
             })
     }
 
+    /// Test read-out: the record's two push fields for one character — the
+    /// pending push [`Self::add_character_impulse`] has banked and the allowance
+    /// left to spend on it — or `None` when the scene holds no such character.
+    /// Q468's `add_character_force` tests read this to tell a push from no
+    /// push: a refusal that banked nothing and an ask the guard never reached
+    /// both leave the controller's velocity at the same zero, so only the
+    /// record tells a no-op from a push that was never asked for.
+    ///
+    /// Both fields are the record's own, so this touches no controller and
+    /// carries no `unsafe`, unlike the read-outs above it. The tests that read
+    /// it compare bits, as `apply_pushes_matches_the_recording` reads its
+    /// record: the division and the unit-length scaling are exact, so a
+    /// difference of one ulp is the failure they exist to catch.
+    #[cfg(test)]
+    pub(crate) fn read_character_push_state(&self, handle: u32) -> Option<([f32; 3], f32)> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| (entry.pending_push, entry.push_allowance))
+    }
+
     /// Test read-out: the record's and the controller's shape state for one
     /// character, or `None` when the scene holds no such character. The pin's
     /// size probe reflects the same fields off the record and the controller
