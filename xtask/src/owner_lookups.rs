@@ -651,12 +651,12 @@ INSERT INTO os_groups_invites(InviteID,GroupID,RoleID,PrincipalID) VALUES
 /// its name carries none of the nine queries the phase searches for.
 ///
 /// It carries an owner who holds the role the group names and so every power
-/// (`powers_of` 153-154) while selecting Everyone, whose title is `Member`:
-/// `MembershipOf` shows the title of the role the membership selects, not of the
-/// role the group names (`GroupsService.cs` 789-790, 804-805), so the two
-/// readings differ here on purpose and the assertion below asks for both. A
-/// member holds Everyone and nothing else, and a guest is not a member and has
-/// one pending invitation naming Helpers.
+/// (`GroupRules.PowersOf` 161-175) while selecting Everyone, whose title is
+/// `Member`: `MembershipOf` shows the title of the role the membership
+/// selects, not of the role the group names (`GroupsService.cs` 789-790 and
+/// 804-805), so the two readings differ here on purpose and the assertion
+/// below asks for both. A member holds Everyone and nothing else, and a guest
+/// is not a member and has one pending invitation naming Helpers.
 /// Everyone carries 8, which is `ChangeOptions` and neither `INVITE` (1<<1),
 /// `EJECT` (1<<2), `REMOVE_MEMBER` (1<<9) nor `ASSIGN_MEMBER` (1<<8), so the
 /// member is the avatar every refusal by power is cast on. No principal row is
