@@ -530,9 +530,8 @@ async fn run_job(context: &SendContext, job: &SendJob) {
 }
 
 /// `SendToEstate`'s targeting (144–189): the estate's region list from the
-/// store, the local leg that removes this region and seeds the dedup set, and
-/// the per-row grid lookup. `None` is the pin's every early return — no pool
-/// (the null data service), no row, an empty list (167–168), or every row
+/// store, then [`walk`] over it. `None` is the pin's every early return — no
+/// pool (the null data service), no row, an empty list (167–168), or every row
 /// skipped — and means no posts.
 async fn target(context: &SendContext, job: &SendJob) -> Option<Vec<String>> {
     let estate_id = job.estate_id();
@@ -543,7 +542,16 @@ async fn target(context: &SendContext, job: &SendJob) -> Option<Vec<String>> {
     if i32::try_from(estate_id).is_err() {
         return None;
     }
-    let mut regions = estate_regions(context, estate_id).await?;
+    walk(context, estate_regions(context, estate_id).await?).await
+}
+
+/// The walk over one estate's region list (152–188), split from [`target`] so a
+/// row can drive it over a list it builds. Only the store's answer reaches
+/// here, and Ferroan creates or migrates that store nowhere — its schema is the
+/// C# services' own — so a seeded store would mean a fifth private copy of the
+/// DDL, beside [`estate_regions`]'s read, to witness a walk that takes a
+/// `Vec<Uuid>` and nothing else from the database.
+async fn walk(context: &SendContext, mut regions: Vec<Uuid>) -> Option<Vec<String>> {
     let mut done: HashSet<String> = HashSet::new();
     // The local leg (152–165): one process is one scene, one region id. The
     // removal takes the first occurrence, as `List.Remove` does; a duplicate
@@ -938,9 +946,11 @@ mod tests {
     /// where the pin writes it first at 136. It witnesses the receiver's decision
     /// and not the sender's bytes (docs/found/Q725.md, pending (b)).
     ///
-    /// What this row does not reach is the url. [`target`] builds it from the
-    /// estate's rows and the grid's reply, which need a seeded `EstateStore` and a
-    /// grid stub; both are recorded pending in docs/found/Q725.md.
+    /// What this row does not reach is the url: it posts to a hand-built one.
+    /// [`walk`] builds the real ones from the estate's rows and the grid's reply,
+    /// and the walk row below drives it over a loopback grid; what is left of the
+    /// targeting here is the store read inside [`target`], recorded pending in
+    /// docs/found/Q725.md.
     #[tokio::test]
     async fn the_five_forms_post_to_the_estate_route_with_the_pins_bytes() {
         use tokio::io::AsyncWriteExt;
@@ -1058,9 +1068,10 @@ mod tests {
     /// With no store the targeting answers the pin's empty region list
     /// (`Scene.cs` 6310–6317, the return at 167–168), so nothing posts and the
     /// witness is the drain, not a peer. The row above witnesses the post's bytes
-    /// and this one witnesses the worker that carries them; the walk between the
-    /// two needs a seeded `EstateStore` and a grid reply, recorded pending in
-    /// docs/found/Q725.md.
+    /// and this one the worker that carries them; the walk between the two is the
+    /// walk row below's, driven over a list it builds against a loopback grid,
+    /// and what is left of the targeting here is the store read — recorded
+    /// pending in docs/found/Q725.md.
     #[tokio::test]
     async fn the_worker_drains_the_queue_and_ends_with_its_connector() {
         let (jobs, inbox) = mpsc::channel(POST_QUEUE);
@@ -1109,6 +1120,220 @@ mod tests {
             .await
             .expect("the worker ends when the inbox closes")
             .unwrap();
+    }
+
+    /// `SendToEstate`'s walk (152–188) over a region list this row builds, with
+    /// a loopback grid answering `get_region_by_uuid`. [`walk`] is split from
+    /// [`target`] for this row alone: it takes the store's list and nothing else
+    /// from the database, and Ferroan creates or migrates that store nowhere —
+    /// the schema is the C# services' own — so a seeded `EstateStore` would mean
+    /// a fifth private copy of a DDL no public helper exposes, to witness a walk
+    /// that needs only a `Vec<Uuid>`.
+    ///
+    /// The rules asserted are the pin's: the local leg removes this region and
+    /// seeds `done` with its own url (152–165), the per-row dedup holds the
+    /// `ExternalHostName + ":" + HttpPort` concatenation and not the posted url
+    /// (182–186, the older-regs comment at 161), a null row is skipped (179–180)
+    /// and the post goes to `ServerURI + "estate"` (203–205). The replies are
+    /// the recording's, not this row's: `fixtures/grid/service-mysql.json` at
+    /// Pin10 carries the grid's own `get_region_by_uuid` answer and its null,
+    /// and the three rows one envelope cannot tell apart are that envelope with
+    /// its three addressing cells replaced — every rewrite guarded below against
+    /// the recording moving.
+    ///
+    /// What the row does not witness is the store read inside [`target`], which
+    /// is `load_estate_by_id`'s, nor a post: [`post_one`] and the worker have
+    /// their own rows.
+    #[tokio::test]
+    async fn the_walk_removes_this_region_dedups_and_builds_the_post_urls() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/grid/service-mysql.json"))
+                .unwrap();
+        assert_eq!(
+            fixture["pin"].as_str().unwrap(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the fixture's pin moved"
+        );
+        let steps = fixture["steps"].as_array().unwrap();
+        let reply_of = |label: &str| -> String {
+            let step = steps
+                .iter()
+                .find(|s| s["label"] == label)
+                .unwrap_or_else(|| panic!("the fixture records {label}"));
+            let text = step["reply"].as_str().unwrap();
+            String::from_utf8(
+                (0..text.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let envelope = reply_of("read back Ferroan");
+        let null_reply = reply_of("read back Ferroan North");
+        // The three cells the rewrites name are the recorded envelope's. A
+        // recording that moved would make each `replace` a no-op and hand a row
+        // the wrong address without a word; this is where that shows.
+        for cell in [
+            "<serverIP>192.0.2.10</serverIP>",
+            "<serverHttpPort>9000</serverHttpPort>",
+            "<serverURI>http://192.0.2.10:9000/</serverURI>",
+        ] {
+            assert!(
+                envelope.contains(cell),
+                "the recorded envelope no longer carries {cell}"
+            );
+        }
+        let row = |host: &str, port: &str, uri: &str| -> String {
+            envelope
+                .replace(
+                    "<serverIP>192.0.2.10</serverIP>",
+                    &format!("<serverIP>{host}</serverIP>"),
+                )
+                .replace(
+                    "<serverHttpPort>9000</serverHttpPort>",
+                    &format!("<serverHttpPort>{port}</serverHttpPort>"),
+                )
+                .replace(
+                    "<serverURI>http://192.0.2.10:9000/</serverURI>",
+                    &format!("<serverURI>{uri}</serverURI>"),
+                )
+        };
+
+        let own = Uuid::from_u128(4);
+        let (seeded, posted, stale, missing, other) = (
+            Uuid::from_u128(11),
+            Uuid::from_u128(12),
+            Uuid::from_u128(13),
+            Uuid::from_u128(14),
+            Uuid::from_u128(15),
+        );
+        let scope = Uuid::from_u128(3);
+        // The estate's list, in the order the store would have answered it, with
+        // this region's own id first so the local leg's removal is the one that
+        // lands. Five rows are read and two posts survive:
+        // `seeded` answers the `host:port` the local leg seeds `done` with,
+        // `stale` is `posted`'s duplicate under another id with a `serverURI` of
+        // its own — so a dedup on the posted url instead of the 182
+        // concatenation would post it — and `missing` answers the recording's
+        // null.
+        let regions = vec![own, seeded, posted, stale, missing, other];
+
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let mut replies: HashMap<String, String> = [
+            // The row the local leg's seed skips: this region's own dedup url.
+            (
+                seeded.to_string(),
+                row("198.51.100.7", "9007", "http://198.51.100.7:9007/"),
+            ),
+            (
+                stale.to_string(),
+                row("192.0.2.10", "9000", "http://stale.example:9000/"),
+            ),
+            (missing.to_string(), null_reply),
+            (
+                other.to_string(),
+                row("203.0.113.4", "9004", "http://203.0.113.4:9004/"),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        // `posted` is the recording's own envelope, unrewritten — the row whose
+        // `ServerURI` the walk posts to. It is inserted last because `row`
+        // borrows the envelope the rewrites name.
+        replies.insert(posted.to_string(), envelope);
+        let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&recorded);
+        let app = axum::Router::new().fallback(move |body: String| {
+            seen.lock().unwrap().push(body.clone());
+            // An id the row did not put in the map answers an empty body, which
+            // the reply's parser refuses and the walk skips — the row below
+            // fails on the lookup count or the urls rather than passing quietly.
+            let id = body
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("REGIONID="))
+                .unwrap_or_default()
+                .to_owned();
+            let reply = replies.get(&id).cloned().unwrap_or_default();
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    reply,
+                )
+            }
+        });
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let context = SendContext {
+            token: "secret".to_owned(),
+            grid: GridClient::from_base(&base),
+            // The walk never reaches the pool: the list it walks is the store's
+            // whole answer, and this row hands it that answer directly.
+            pool: None,
+            scope_id: scope,
+            region_id: own,
+            own_dedup_url: "198.51.100.7:9007".to_owned(),
+            http: reqwest::Client::new(),
+        };
+
+        let targets = walk(&context, regions).await;
+        assert_eq!(
+            targets,
+            Some(vec![
+                "http://192.0.2.10:9000/estate".to_owned(),
+                "http://203.0.113.4:9004/estate".to_owned(),
+            ]),
+            "the walk's urls: `ServerURI + \"estate\"` (203-205), in the order the list leaves them, for the rows the removal and the two dedups leave"
+        );
+        let looked = recorded.lock().unwrap().clone();
+        assert_eq!(looked.len(), 5, "one grid lookup per row the list leaves");
+        for (body, id) in looked.iter().zip([seeded, posted, stale, missing, other]) {
+            assert!(
+                body.contains("METHOD=get_region_by_uuid"),
+                "{body}: the walk's form is the handle read's (GridServicesConnector.cs 295-299)"
+            );
+            assert!(
+                body.contains(&format!("SCOPEID={scope}")),
+                "{body}: the base scene's scope, which 170-171 passes rather than the zero"
+            );
+            assert!(
+                body.contains(&format!("REGIONID={id}")),
+                "{body}: the row the walk is reading"
+            );
+            assert!(
+                !body.contains(&own.to_string()),
+                "{body}: this region left the list at 152-165, so the walk must not read it"
+            );
+        }
+
+        // The list the local leg empties (158-160, the pin's 167-168): this
+        // region alone, so the removal leaves nothing and no row is read.
+        assert_eq!(
+            walk(&context, vec![own]).await,
+            None,
+            "a list the local leg empties posts nothing"
+        );
+        assert_eq!(
+            recorded.lock().unwrap().len(),
+            5,
+            "the emptied list spent no lookup"
+        );
+        // Every row skipped (the pin's `targets.Count == 0`): the one row
+        // answers the recording's null, so nothing is left to post.
+        assert_eq!(
+            walk(&context, vec![missing]).await,
+            None,
+            "a list whose rows all answer null posts nothing"
+        );
+        let looked = recorded.lock().unwrap().clone();
+        assert_eq!(looked.len(), 6, "the null row was read once");
+        assert!(
+            looked[5].contains(&format!("REGIONID={missing}")),
+            "{}: the last lookup is the null row's",
+            looked[5]
+        );
+        serving.abort();
     }
 
     /// `Call`'s verdict quirk (210–211): strictly greater than zero, so a reply
