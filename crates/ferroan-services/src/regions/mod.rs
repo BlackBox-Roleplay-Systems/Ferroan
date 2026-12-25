@@ -537,7 +537,7 @@ fn parse_bulk(printed: &str) -> BTreeMap<String, BulkReadout> {
 fn bulk_digest(rows: &[Arc<RegionData>]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for row in rows {
-        for byte in row.region_id().to_string().bytes().chain([b'\n']) {
+        for byte in row.region_id().to_string().bytes().chain(*b"\n") {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
@@ -673,8 +673,8 @@ fn bulk_fills(lists: &[(&str, Vec<Arc<RegionData>>)], rows: usize) {
         ("online", rows),
         ("table", rows),
         ("name", rows),
-        ("range", (rows + 1) / 2),
-        ("default", (rows + 1) / 2),
+        ("range", rows.div_ceil(2)),
+        ("default", rows.div_ceil(2)),
     ] {
         assert_eq!(
             count(kind),
