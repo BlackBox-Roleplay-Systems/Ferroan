@@ -192,8 +192,21 @@ impl ParcelRegion {
         }
     }
 
-    /// Sequence 0 for one parcel. Snap, the request result and the agent's
-    /// environment version stay at the notify values.
+    /// Sequence 0 for one parcel. Snap and the request result stay at the
+    /// notify values, and the agent's environment version is the pin's own
+    /// default.
+    ///
+    /// `ScenePresence.EnvironmentVersion` is declared `-1`
+    /// (`ScenePresence.cs` 89) and the only writers of it are the
+    /// `Environment` setter's three arms (`ScenePresence.cs` 101, 105, 107),
+    /// which P5.80f's `SetEnvironmentSettings` and Q463's
+    /// `osReplaceAgentEnvironment` reach; nothing on this side writes it yet,
+    /// so every element this builds carries the declaration. `0` was the same
+    /// answer observationally — `LLClientView.cs` 6874 tests `> 0` and both
+    /// literals fail it — and not the same answer in the field: a reader
+    /// comparing this against the pin, and the first writer comparing its own
+    /// assignment against what it replaced, both want the declared value.
+    /// `docs/found/Q569e.md` records the finding Q569 left here.
     pub fn element(self, prims: PrimCounts) -> ParcelPropertiesSend {
         ParcelPropertiesSend {
             sequence_id: 0,
@@ -204,7 +217,7 @@ impl ParcelRegion {
             object_capacity: self.object_capacity,
             object_bonus: self.object_bonus,
             prims,
-            agent_environment_version: 0,
+            agent_environment_version: -1,
         }
     }
 }
@@ -226,7 +239,11 @@ pub struct ParcelPropertiesSend {
     /// `RegionSettings.ObjectBonus`, the double both capacity formulas use.
     pub object_bonus: f64,
     pub prims: PrimCounts,
-    /// `ScenePresence.EnvironmentVersion`.
+    /// `ScenePresence.EnvironmentVersion`, the agent's own. `LLClientView.cs`
+    /// 6874 reads it as `> 0` and answers `-1` at 6875 when it is; the parcel's
+    /// own `LandData.EnvironmentVersion` (`LandData.cs` 741, `-1` by
+    /// declaration) is what 6877 sends otherwise, and it is
+    /// [`Parcel::environment_version`], not this field, that carries it.
     pub agent_environment_version: i32,
 }
 
@@ -1409,6 +1426,86 @@ mod tests {
         );
     }
 
+    /// `LLClientView.cs` 6870-6885's three answers for `ParcelEnvironmentVersion`,
+    /// and the agent's own version the element carries into them.
+    ///
+    /// The first arm is the one the captures witness: all five files in
+    /// `fixtures/parcel-properties/` — `arrival.bin`, `request-cell.bin`,
+    /// `request-span-west.bin`, `request-span-east.bin` and `walk.bin`, taken from
+    /// Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` — hold
+    /// `<key>ParcelEnvironmentVersion</key><integer>-1</integer>` under
+    /// `<key>RegionAllowEnvironmentOverride</key><boolean>0</boolean>`, and
+    /// `send_land_properties_matches_each_captured_element` matches every one byte
+    /// for byte. No captured region carried the estate's override, so the other
+    /// two arms have no capture to compare against and are checked here against
+    /// the pin's own lines: 6874's `> 0` test on `ScenePresence.EnvironmentVersion`,
+    /// declared `-1` at `ScenePresence.cs` 89, and 6877's fallback to
+    /// `LandData.EnvironmentVersion`, declared `-1` at `LandData.cs` 741.
+    #[test]
+    fn the_environment_version_block_answers_the_pins_three_arms() {
+        // The parcel's own version, the value 6877 falls back to. A cell's OSD
+        // `version` writes it at load and `-1` is the no-environment answer.
+        const PARCEL_VERSION: i32 = 0x0700_1234;
+
+        // What `ParcelRegion::element` sends for the agent's own version: the
+        // declaration, and not a zero that would answer the same question by
+        // accident.
+        assert_eq!(
+            ParcelRegion::default().element(PrimCounts::default()).agent_environment_version,
+            -1,
+            "ScenePresence.cs 89"
+        );
+
+        let owner = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let mut west = Parcel::estate_land(owner, CLAIM);
+        west.name = "West".into();
+        west.environment_version = PARCEL_VERSION;
+        let mut map = ParcelMap::empty([256, 256]).unwrap();
+        map.insert(super::super::StoredParcel {
+            data: west,
+            bitmap: vec![1],
+        });
+        let local_id = map.parcels()[0].local_id;
+
+        for (name, allow, agent_version, want) in [
+            (
+                "estate off",
+                false,
+                -1,
+                // 6879-6880: the block answers -1 whatever the parcel carries.
+                "<key>ParcelEnvironmentVersion</key><integer>-1</integer>\
+                 <key>RegionAllowEnvironmentOverride</key><boolean>0</boolean>",
+            ),
+            (
+                "estate on, no agent environment",
+                true,
+                -1,
+                // 6877: the parcel's own version, and the override is true.
+                "<key>ParcelEnvironmentVersion</key><integer>117445172</integer>\
+                 <key>RegionAllowEnvironmentOverride</key><boolean>1</boolean>",
+            ),
+            (
+                "estate on, agent environment set",
+                true,
+                0x0700_5678,
+                // 6874-6875: the agent's own version wins, and the pin answers -1 for
+                // it rather than the number, so a viewer does not treat the
+                // parcel's as its own.
+                "<key>ParcelEnvironmentVersion</key><integer>-1</integer>\
+                 <key>RegionAllowEnvironmentOverride</key><boolean>1</boolean>",
+            ),
+        ] {
+            let mut send = ParcelRegion::from_handshake(0, 1.0, 15_000, false, allow)
+                .element(PrimCounts::default());
+            send.agent_environment_version = agent_version;
+            let xml = String::from_utf8(map.parcel_properties(local_id, &send).unwrap()).unwrap();
+            assert!(
+                xml.contains(want),
+                "{name}: wanted {want} in {xml}"
+            );
+        }
+    }
+
     #[test]
     fn admitted_groups_tally_owner_group_other_and_simwide() {
         let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
@@ -2353,7 +2450,7 @@ mod tests {
             object_capacity: 15_000,
             object_bonus: 1.0,
             prims: PrimCounts::default(),
-            agent_environment_version: 0,
+            agent_environment_version: -1,
         };
         let bytes = map.parcel_properties(local_id, &send).unwrap();
         let xml = String::from_utf8(bytes).unwrap();
@@ -2391,7 +2488,7 @@ mod tests {
                 object_capacity: 15_000,
                 object_bonus: 1.0,
                 prims: PrimCounts::default(),
-                agent_environment_version: 0,
+                agent_environment_version: -1,
             };
             let bytes = map.parcel_properties(local_id, &send).unwrap();
             assert_eq!(bytes.len(), expected, "{edge} m");
@@ -2444,7 +2541,7 @@ mod tests {
                 object_capacity: 15_000,
                 object_bonus: 1.0,
                 prims: PrimCounts::default(),
-                agent_environment_version: 0,
+                agent_environment_version: -1,
             };
             let got = map.parcel_properties(local_id, &send).unwrap();
             let expected = std::fs::read(root.join(file)).unwrap();
