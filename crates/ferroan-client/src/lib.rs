@@ -54,7 +54,7 @@ pub use circuit::{
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, PENDING_LOGINS,
     ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall,
     SceneDeparture, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest,
-    UdpCounters,
+    UdpCounters, ViewerAddresses,
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
