@@ -23,6 +23,7 @@ pub mod estate_access;
 pub mod estate_change_info;
 pub mod estate_console;
 pub mod estate_messages;
+pub mod estate_write;
 pub mod experience;
 pub mod experience_caps;
 pub mod fetch_caps;
