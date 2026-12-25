@@ -13386,6 +13386,195 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// One `RezObjectRequest` off the worker's queue, bounded at twenty seconds
+    /// as the walk's own test bounds its pair, and naming the attachments log on
+    /// a timeout so a red reads as a refusal and not as a hang.
+    async fn next_rez(
+        inbox: &mut tokio::sync::mpsc::Receiver<ferroan_scene::inventory_rez::RezObjectRequest>,
+        lines: &CapturedLines,
+    ) -> ferroan_scene::inventory_rez::RezObjectRequest {
+        match tokio::time::timeout(Duration::from_secs(20), inbox.recv()).await {
+            Ok(Some(request)) => request,
+            Ok(None) => panic!("the rez queue closed under the test"),
+            Err(_) => panic!(
+                "no rez reached the queue; what the wear handlers logged:\n{}",
+                captured_about(lines, &["ATTACHMENTS", "attachment"]),
+            ),
+        }
+    }
+
+    /// The viewer's two wear packets across the thread boundary D39 draws
+    /// (Q571e1). The client's tests stop at the `SceneCall` the circuit posts and
+    /// the scene's at the frame's answer, so this is the one place the whole
+    /// crossing is read: a 395 and a 396 out over the admitted agent's own UDP
+    /// socket, through the circuit's arms, through the region's two posts, into
+    /// the frame's gates and back out of the rez worker's queue as the
+    /// `RezObjectRequest` 1303 builds.
+    ///
+    /// The batch carries three pairs and the middle one is the item the arrival
+    /// already wears, so the queue reads two and not three: 813's loop drops a
+    /// refused pair and the region's post skips the `None` at its index. The two
+    /// that land are in the packet's own order, which is the assertion with
+    /// weight — 815's save is armed behind the loop, so a post that sorted,
+    /// deduplicated or reversed the pairs would arm a save the pin does not arm.
+    ///
+    /// Expectation source: the C# at Pin10 —
+    /// `LLClientView.HandlerRezSingleAttachmentFromInv` 9382–9387 and
+    /// `HandleRezMultipleAttachmentsFromInv` 9389–9400 with its loop at
+    /// 9396–9397; `AttachmentsModule.Client_OnRezSingleAttachmentFromInv`
+    /// 1429–1443 and `Client_OnRezMultipleAttachmentsFromInv` 1445–1452;
+    /// `RezSingleAttachmentFromInventory` 763–800 with the append split at
+    /// 796–797 and the internal's `RezObject` at 1303; and
+    /// `RezMultipleAttachmentsFromInventory` 802–816 with its loop at 813 and
+    /// its one save at 815.
+    #[tokio::test]
+    async fn a_viewer_wear_packet_reaches_the_rez_queue_with_the_item_and_the_point() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        // This thread's default, set before the region starts: the walk and the
+        // two posts are tasks of their own and the current-thread runtime polls
+        // them here, so what they logged is a failure's evidence and not a guess.
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        // The walk's own four rows, so the avatar arrives wearing one the batch
+        // below asks for a second time and 777–794 has something to refuse.
+        let rows = format!(
+            concat!(
+                "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+                "<_ap_4>{held},{missing},{second}</_ap_4>",
+                "<_ap_6>{foreign}</_ap_6>",
+                "</result></ServerResponse>"
+            ),
+            held = Harness::WALK_HELD,
+            missing = Harness::WALK_MISSING,
+            second = Harness::WALK_SECOND,
+            foreign = Harness::WALK_FOREIGN,
+        );
+        let mut harness =
+            Harness::with_inventory_service(Some(Arc::clone(&frame)), rows, Arc::clone(&calls))
+                .await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        // The worker's queue, taken before the walk can post to it. The harness
+        // runs no rez worker, so a posted request stays here unread.
+        let mut inbox = frame
+            .inventory_rez_inbox()
+            .expect("the harness takes the rez queue once");
+        // The walk's two, read and put past: what follows is the packets', and a
+        // rez of the walk's left here would read as one of theirs. Neither is
+        // one of the four the batch asks for, so nothing below depends on the
+        // walk having finished its two lifts.
+        for expected in [Harness::WALK_HELD, Harness::WALK_SECOND] {
+            let request = next_rez(&mut inbox, &lines).await;
+            assert_eq!(
+                request.item_id,
+                Uuid::parse_str(expected).unwrap(),
+                "the arrival walk's own rez, drained before the packets'"
+            );
+        }
+
+        // 395, point 5 with the append bit on. The bit travels raw: 796–797
+        // splits it on the frame's side of D39 and not on the circuit's.
+        let single = Uuid::parse_str("77777777-7777-4777-8777-777777777777").unwrap();
+        let mut one = ferroan_protocol::msgs::RezSingleAttachmentFromInv::default();
+        one.agent_data.agent_id = agent;
+        one.agent_data.session_id = first.session_id;
+        one.object_data.item_id = single;
+        one.object_data.attachment_pt = 0x85;
+        send(&socket, &one, 3).await;
+
+        let request = next_rez(&mut inbox, &lines).await;
+        assert_eq!(request.agent, agent, "the wearer is the packet's own agent");
+        assert_eq!(request.item_id, single, "1303's item is the packet's own");
+        assert_eq!(
+            request.attachment,
+            Some(ferroan_scene::inventory_rez::AttachmentRez {
+                point: 5,
+                append: true,
+            }),
+            "796–797's split: the masked point and the bit it left behind"
+        );
+        assert_eq!(
+            request.group,
+            Uuid::nil(),
+            "1289–1298 has no counterpart here"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "9385 invokes the event once and drops it, so one request and not two"
+        );
+
+        // 396, three pairs: a fresh item, the one already worn, and a second
+        // fresh item on the head point with its append bit.
+        let block = |item: Uuid, point: u8| {
+            ferroan_protocol::msgs::rez_multiple_attachments_from_inv::ObjectData {
+                item_id: item,
+                attachment_pt: point,
+                ..Default::default()
+            }
+        };
+        let first_pair = Uuid::parse_str("88888888-8888-4888-8888-888888888888").unwrap();
+        let last_pair = Uuid::parse_str("99999999-9999-4999-8999-999999999999").unwrap();
+        let worn = Uuid::parse_str(Harness::WALK_HELD).unwrap();
+        let mut many = ferroan_protocol::msgs::RezMultipleAttachmentsFromInv::default();
+        many.agent_data.agent_id = agent;
+        many.agent_data.session_id = first.session_id;
+        many.object_data = vec![block(first_pair, 5), block(worn, 4), block(last_pair, 0x86)];
+        send(&socket, &many, 4).await;
+
+        let posted: Vec<(Uuid, Option<ferroan_scene::inventory_rez::AttachmentRez>)> = [
+            next_rez(&mut inbox, &lines).await,
+            next_rez(&mut inbox, &lines).await,
+        ]
+        .into_iter()
+        .map(|request| {
+            assert_eq!(request.agent, agent, "the wearer is the packet's own agent");
+            assert_eq!(request.group, Uuid::nil(), "1303's group is nil here");
+            (request.item_id, request.attachment)
+        })
+        .collect();
+        assert_eq!(
+            posted,
+            vec![
+                (
+                    first_pair,
+                    Some(ferroan_scene::inventory_rez::AttachmentRez {
+                        point: 5,
+                        append: false,
+                    })
+                ),
+                (
+                    last_pair,
+                    Some(ferroan_scene::inventory_rez::AttachmentRez {
+                        point: 6,
+                        append: true,
+                    })
+                ),
+            ],
+            "813's loop in the packet's own order, the already-worn pair dropped \
+             at 777–794, and the bit read per pair rather than per batch: the \
+             first carries none and the second carries 0x80 into 796–797's \
+             split; 815's save sits behind the loop, which is why the order is \
+             the assertion and not a detail of it"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "9399 invokes once for the whole list, so three pairs post at most twice"
+        );
+        harness.finish().await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_logout_removes_the_scene_presence_and_a_new_login_starts_fresh() {
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
