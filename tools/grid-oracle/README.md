@@ -72,10 +72,25 @@ the name search, a 32-hex compact id in upper case answers its real id because
 `UUID.TryParse` accepts it, and the same compact id behind a tab answers the
 zero UUID because only ASCII spaces pad.
 
-`mysql_regions_lookup_bound_refuses_the_extra_row` needs no plugin. It writes a
-private copy of the migrated schema, past `regions.results`, and checks the
-refusal, so it runs in either order with the cross-read and never touches its
-table.
+`mysql_regions_lookup_bound_answers_what_it_read` needs no plugin. It writes a
+private copy of the migrated schema, past `regions.results`, and checks that the
+lookup answers the rows up to the ceiling and reports the cut once, so it runs
+after the cross-read and never touches its table.
+
+`mysql_regions_bulk_lookup_matches_the_pin` runs the plugin's `bulk` phase over
+realm the Rust side seeded, at 1,100 and at 5,000 rows. The phase asserts
+nothing: it reads the eight list calls — `GetOnlineRegions`,
+`GetDefaultRegions`, `GetFallbackRegions`, `GetHyperlinks`,
+`GetDefaultHypergridRegions`, `Get("bulk%")`, the range box and the world-sized
+box — and prints one line per list carrying the count, the first and last id
+and an FNV-1a 64 digest of every id in the order it answered. The Rust side
+reads the same eight through its own provider and compares all four figures per
+list, so a list of thousands of ids arrives on one line and the whole order is
+compared. The seed varies the flags on residue classes, so all five flag lists
+are non-empty and none is the whole table, and splits the positions across the
+box the range read asks for, so that read is a subset and not the world-sized
+box a second time. Each checkpoint creates its realm `LIKE regions`, seeds it,
+runs the plugin, compares, and drops it.
 
 ## PostgreSQL
 
@@ -83,7 +98,7 @@ table.
 provider against one disposable PostgreSQL 16 database, in the default
 `regions` realm and in a second realm the Rust side names and copies from the
 first with `LIKE regions INCLUDING ALL`, in lower case because PostgreSQL folds
-an unquoted identifier. After the cross-read the same command runs the two
+an unquoted identifier. After the cross-read the same command runs the three
 database-bound tests that read the migrated table and nothing the plugin wrote,
 so they start after it has migrated it. Set `FERROAN_REGIONS_ADO_POSTGRES` and
 `FERROAN_POSTGRES_URL` to that database; both default to the containers
@@ -148,10 +163,17 @@ they get back holds the whole 33-cell field map: the pin fills its column list
 and then publishes it whole (TB8), and Ferroan reads a fixed list with no
 publication step to get wrong.
 
-`postgres_regions_lookup_bound_refuses_the_extra_row` needs no plugin. It
+`postgres_regions_lookup_bound_answers_what_it_read` needs no plugin. It
 writes a private copy of the migrated schema, past `regions.results`, and
-checks the refusal, so it runs in either order with the cross-read and never
-touches its table.
+checks that the lookup answers the rows up to the ceiling and reports the cut
+once, so it runs after the cross-read and never touches its table.
+
+`postgres_regions_bulk_lookup_matches_the_pin` runs the same `bulk` phase at the
+same two sizes over a lower-case realm the Rust side seeds, and compares the
+same four figures per list. One realm per size is created and dropped inside
+the checkpoint, because the flag lists and the box read carry no `order by` on
+PostgreSQL either and both sides read heap order: a table this test created and
+filled in one pass has the insertion order and nothing else in it.
 
 ## Grid service
 

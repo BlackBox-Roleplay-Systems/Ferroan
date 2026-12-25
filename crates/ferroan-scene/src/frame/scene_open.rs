@@ -328,12 +328,15 @@ impl TerrainFrame {
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
+        let (environment_store_tx, environment_store_rx) =
+            crate::environment_door::environment_store_channel();
         let oar_wires = oar_objects::oar_objects_wires();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
+        let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
@@ -457,6 +460,7 @@ impl TerrainFrame {
             health: Arc::clone(&health),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -510,6 +514,7 @@ impl TerrainFrame {
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             delete_tx: Some(delete_tx),
+            attachment_save_tx: Some(attachment_save_tx),
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
@@ -531,6 +536,8 @@ impl TerrainFrame {
             attached_seam: Arc::clone(&attached_seam),
             #[cfg(test)]
             sale_seam: None,
+            #[cfg(test)]
+            targets_walk_held: false,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
             return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
@@ -594,12 +601,14 @@ impl TerrainFrame {
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             item_delete_rx: Mutex::new(Some(delete_rx)),
+            attachment_save_rx: Mutex::new(Some(attachment_save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
+            environment_store_rx: Mutex::new(Some(environment_store_rx)),
             oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
             oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
             oar_state: oar_wires.state,
@@ -770,6 +779,20 @@ impl TerrainFrame {
     /// already taken.
     pub fn item_delete_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<ItemDelete>> {
         self.item_delete_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's save worker takes this once and drains the inventory saves
+    /// of worn attachments the logout derez and the inventory detach posted
+    /// (`UpdateKnownItem`, `AttachmentsModule.cs` 1028 at Pin10, reached from
+    /// 546 and 916; the moved-away delete at 576 writes nothing, Q571h).
+    /// `None` when it was already taken.
+    pub fn attachment_save_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>> {
+        self.attachment_save_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()

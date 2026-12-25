@@ -94,7 +94,7 @@ pub const MAXIMUM_RANGE_AREA: i64 = 1_048_576;
 /// `GetRegionsByURI` turns the parsed URI into the `LIKE` pattern
 /// `"%" + Util.EscapeForLike(mapname) + "%"` and the store charges that pattern
 /// against `regions.row-bytes`, 16 KiB: the charge sits in each provider's
-/// `get_by_name` (`regions/mod.rs` 651, `regions/mysql.rs` 428, `regions/pgsql.rs` 668).
+/// `get_by_name` (`regions/mod.rs` 924, `regions/mysql.rs` 438, `regions/pgsql.rs` 677).
 /// `Util.EscapeForLike` at most doubles the text —
 /// `\` to `\\`, `_` to `\_` and `%` to `\%` (`Util.cs` 4537–4541) —
 /// and `RegionHostPortSpaceName` adds the `":/ "` separator and the port's
@@ -108,12 +108,17 @@ pub const MAXIMUM_NAME_BYTES: usize = 8 * 1024;
 
 /// The `MAX` bound behind `grid.search-max` (docs/LIMITS.md).
 ///
-/// One regions lookup answers at most `regions.results`, 1,024 rows, and
 /// `GetRegionsByURI` adds at most one row per row the store returned: a match
 /// inserts one and may remove one, and a miss adds one only while `count` is
-/// below `maxNumber`. So a `MAX` past 1,024 cannot answer more rows than a
-/// smaller `MAX` does, and Ferroan refuses it rather than reading an `Int32`
-/// that changes nothing.
+/// below `maxNumber`. The figure is Ferroan's own for the reply this method
+/// builds. It followed from the store's ceiling as well — a `MAX` past
+/// `regions.results` could not answer more rows than a smaller `MAX` did — and
+/// Q823 raised that ceiling above this one, so where more than 1,024 rows match
+/// a name pattern the pin now answers rows this refuses. No path the pin builds
+/// asks that much, the grid handler's own `max` being 20
+/// (`MapSearchModule.cs` 122), and raising this would let one request build a
+/// reply sixteen times the size. `docs/limits/grid.search-max.md` records the
+/// difference.
 pub const MAXIMUM_SEARCH_RESULTS: i32 = 1024;
 
 /// The clock `last_seen` reads, as a trait so a replay can fix it.
@@ -197,7 +202,7 @@ pub enum GridServiceError {
     Link(#[from] crate::grid::hypergrid_linker::LinkError),
 }
 
-/// A bound the request crossed, in the shape `regions/mod.rs` 395 uses: report
+/// A bound the request crossed, in the shape `regions/mod.rs` 408 uses: report
 /// it through the diagnostics catalog, then answer as the pin's exception does,
 /// the bare failure document.
 ///
@@ -973,9 +978,10 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     /// — whose two negative extents would otherwise multiply past the bound —
     /// passes and answers the store's empty list, as the pin's no-check does.
     /// The pin reads any four `Int32` coordinates; the store answers at most
-    /// `regions.results` rows from any box, so the bound changes no answer an
-    /// in-bound box could give and refuses the world-sized boxes no map or
-    /// grid client asks for. The area is computed in `i64`: the two extents
+    /// `regions.results` rows from any box, so on a grid under that ceiling the
+    /// bound changes no answer an in-bound box could give, and it refuses the
+    /// world-sized boxes no map or grid client asks for. The area is computed
+    /// in `i64`: the two extents
     /// alone reach 2^32 at the ends of `i32`, and their product would leave
     /// `i64` at a full world box.
     pub async fn get_region_range(
@@ -1247,8 +1253,8 @@ fn add_matched(
         }
     } else {
         let taken = *count < max_number;
-        // At most `regions.results`, 1,024 rows, so `count` cannot reach the
-        // overflow the overflow-checks leg looks for.
+        // At most `regions.results` rows arrive from the store, so `count`
+        // cannot reach the overflow the overflow-checks leg looks for.
         *count += 1;
         if taken {
             regions.push(GridRegion::from_row(row)?);
@@ -2082,7 +2088,7 @@ mod tests {
         let service = svc(GridSettings::default());
         // `Probe Zero` is registered before the exact match on purpose. The Null
         // store answers a `LIKE` search in registration order, because
-        // `Regions::insert` pushes a slot (`regions/mod.rs` 466–482), so with the
+        // `Regions::insert` pushes a slot (`regions/mod.rs` 739–755), so with the
         // match first a plain `push` would answer the same list and the front
         // insertion at 676 would be unobservable.
         registered(&service, 4, "Probe Zero", 768, 4352).await;
@@ -2138,9 +2144,9 @@ mod tests {
             .unwrap();
         assert_eq!(names(&negative), vec![Some("Probe".to_owned())]);
 
-        // `grid.search-max`: one regions lookup answers at most
-        // `regions.results` rows and this adds at most one per row the store
-        // returned, so a larger `MAX` cannot answer more.
+        // `grid.search-max`: the figure is this method's own bound on the reply
+        // it builds, so a larger `MAX` refuses whether or not the store could
+        // have answered more rows for it.
         match single
             .get_regions_by_name(Uuid::nil(), "Probe", MAXIMUM_SEARCH_RESULTS + 1)
             .await
@@ -2199,7 +2205,7 @@ mod tests {
     /// `GetDefaultRegions` (`GridService.cs` 776–790) hands a `"!static"`
     /// instance's flag lists to the process instance and to nothing at all when
     /// there is none, which the pin answers as a `NullReferenceException`
-    /// (`NullRegionData.cs` 286–289, ported at `regions/mod.rs` 745–750). The
+    /// (`NullRegionData.cs` 286–289, ported at `regions/mod.rs` 1027–1032). The
     /// `RegionOnline` filter itself is not reachable from the six name lookups:
     /// `IsValid` is `HasHost | HasRegionName`, so the `!HasRegionName` branch at
     /// 559, 615 and 662 needs a URI with a host, and a host is not local
@@ -2226,7 +2232,7 @@ mod tests {
     ///
     /// `GridService` is generic over the store (253), so this double carries no
     /// global state and no test in this binary can race it. The Null provider
-    /// cannot stand in: `get_flagged` (`regions/mod.rs` 747–751) answers a flag
+    /// cannot stand in: `get_flagged` (`regions/mod.rs` 1029–1033) answers a flag
     /// list from the process-wide `Instance` unless the instance is a static
     /// one, and installing a static instance here would race whichever test
     /// already holds one.
