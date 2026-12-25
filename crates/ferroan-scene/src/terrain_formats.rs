@@ -108,7 +108,10 @@
 //!   [`TerrainError::ImageDecode`] on the image rows, whose `SKBitmap.Decode`
 //!   answers null instead of throwing, and the JPEG row refuses before its
 //!   open (`JPEG.cs` 42-45). The size check, the channel assignment and
-//!   `UpdateBakedMap` (366-376) are the frame's; the log lines are the body's.
+//!   `UpdateBakedMap` (366-376) are the frame's; the log lines are the body's;
+//!   and the read is [`read_heightmap_file`]'s, charged under
+//!   `terrain.file-bytes` before a byte of it is kept, which is one bound the
+//!   pin does not have.
 //! * [`decode_from_stream`] is the decode-only half of `LoadFromStream`
 //!   (440-478): the remote-admin URL path fetches the body itself and hands
 //!   the channel to the frame's merge door, the pin's `m_channel.Merge` with
@@ -152,13 +155,16 @@
 //! diagnostics, and the file methods' (372, 379, 384, 389, 393, 398, 415,
 //! 422, 425-426) are the remote-admin body's. The tile forms (769, 810, 867) and
 //! the bounding overload (480-501, whose merge [`crate::merge::merge_with_bounding`]
-//! already carries) belong to the OAR rows, not to these. No bound is new:
-//! the sizes come from the loaders, each of which keeps its own limit row,
-//! the table is static, and the file read and the write are the pin's own —
-//! `LoadFromFile` reads the whole file and `SaveToFile` writes the whole
-//! body, neither capped at the pin, and the remote-admin URL fetch carries
-//! its own bounds (`remote-admin.url-fetch-bytes`,
-//! `remote-admin.url-fetch-timeout`) in the caller that fetched, not here.
+//! already carries) belong to the OAR rows, not to these. The sizes the
+//! loaders keep come from the loaders, each of which keeps its own limit row,
+//! and the table is static. Against the pin, which caps neither read nor
+//! write, one bound is new: the file read is charged under `terrain.file-bytes`
+//! before a byte of it is kept, because the remote admin passes its `filename`
+//! parameter straight through and `LoadFromFile` reads whatever it names whole.
+//! The write is the pin's own and bounded here only by the map it writes, as
+//! there, and the remote-admin URL fetch carries its own bounds
+//! (`remote-admin.url-fetch-bytes`, `remote-admin.url-fetch-timeout`) in the
+//! caller that fetched, not here.
 //!
 //! The evidence channel is [fixtures/terrain-formats](../../../fixtures/terrain-formats/README.md),
 //! recorded at Pin10 by [tools/terrain-formats-oracle](../../../tools/terrain-formats-oracle/README.md).
@@ -166,6 +172,8 @@
 use crate::error::TerrainError;
 use crate::height::Heightmap;
 use crate::{llraw, merge, raw32, terrain_image, terrain_terragen};
+use ferroan_diag::{Kind, TERRAIN_FILE_BYTES, refuse};
+use std::io::Read as _;
 
 /// One of the loader classes the table's twelve rows map to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -519,6 +527,20 @@ pub fn decode_from_stream(filename: &str, bytes: &[u8]) -> Result<Heightmap, Ter
     Err(TerrainError::NoLoader)
 }
 
+/// The most bytes one file-level heightmap load may read
+/// (`terrain.file-bytes`). The value is the 250 MiB this repository gives the
+/// other two whole outside bodies it keeps — `iar.local-file-bytes` over a
+/// local archive and `remote-admin.url-fetch-bytes` over a fetched one, the
+/// last being this same load's URL branch — and it sits above the widest file
+/// the table can decode: an LLRAW square at the 4096 ceiling is 218,103,808
+/// bytes at the format's 13 bytes a cell, a RAW32 square 67,108,864, and an
+/// image body is refused past `terrain.image-bytes`'s 16 MiB before it decodes.
+pub const MAX_HEIGHTMAP_FILE_BYTES: u64 = 250 * 1024 * 1024;
+
+/// The route the `terrain.file-bytes` readout carries, the image family's own
+/// route's shape.
+const FILE_ROUTE: &str = "terrain.file";
+
 /// `TerrainModule.LoadFromFile` (355-400) without the scene half: the
 /// extension walk matches before any open, so a name no key matches is
 /// [`TerrainError::NoLoader`] even when the file is missing, and the JPEG row
@@ -527,7 +549,8 @@ pub fn decode_from_stream(filename: &str, bytes: &[u8]) -> Result<Heightmap, Ter
 /// the read here as the wrap at 377-381 carries it. The size check (366-371),
 /// the channel assignment and `UpdateBakedMap` (373-376) are the caller's;
 /// the log lines (372, 379, 384, 389, 393, 398) are the remote-admin body's.
-/// An open failure maps through [`open_failure`].
+/// An open failure maps through [`open_failure`]; the read itself is
+/// [`read_heightmap_file`]'s, bounded where the pin's is not.
 pub fn load_from_file(filename: &str) -> Result<Heightmap, TerrainError> {
     for row in LOADER_TABLE {
         if !filename.ends_with(row.key) {
@@ -536,11 +559,70 @@ pub fn load_from_file(filename: &str) -> Result<Heightmap, TerrainError> {
         if row.loader == Loader::Jpeg {
             return Err(TerrainError::ParserUnsupported(row.loader_name.to_owned()));
         }
-        let bytes =
-            std::fs::read(filename).map_err(|error| open_failure(&error, filename, row.loader))?;
+        let bytes = read_heightmap_file(filename, row.loader)?;
         return decode_row(row, &bytes);
     }
     Err(TerrainError::NoLoader)
+}
+
+/// Read the file a file-level load named, under [`MAX_HEIGHTMAP_FILE_BYTES`],
+/// with every open and read failure mapped as [`open_failure`] maps it.
+///
+/// The pin caps the length nowhere — `RAW32.cs` 48-57 hands the caller's name
+/// to `FileInfo.Open` and reads the stream the loaders then decode — and the
+/// remote admin passes its `filename` parameter straight through, so an
+/// unbounded read here would let one request name a multi-gigabyte path and
+/// have the region allocate it whole before any loader bound could refuse it.
+/// The declared length is therefore charged before the file is opened, and the
+/// read is bounded too and not only the declared length, because a regular
+/// file's metadata can under-state what it reads: a `/proc` file reports a
+/// zero length, and one being written grows between the two calls. The read
+/// takes at most one byte past the ceiling, so the refusal's observed count is
+/// that one byte past it — the convention `iar.local-file-bytes` records and
+/// this row's XML sibling `remote-admin.scene-xml-bytes` follows.
+fn read_heightmap_file(filename: &str, loader: Loader) -> Result<Vec<u8>, TerrainError> {
+    let declared = match std::fs::metadata(filename) {
+        Ok(metadata) => metadata.len(),
+        Err(error) => return Err(open_failure(&error, filename, loader)),
+    };
+    if declared > MAX_HEIGHTMAP_FILE_BYTES {
+        refuse(
+            TERRAIN_FILE_BYTES,
+            Kind::Hard,
+            MAX_HEIGHTMAP_FILE_BYTES,
+            declared,
+            FILE_ROUTE,
+        );
+        return Err(TerrainError::FileTooLarge { bytes: declared });
+    }
+    let mut file = match std::fs::File::open(filename) {
+        Ok(file) => file,
+        Err(error) => return Err(open_failure(&error, filename, loader)),
+    };
+    // The reserve is the length `std::fs::read` reserved from for free; without
+    // it a kept body grows geometrically and peaks above the ceiling it was
+    // charged against. `declared` is at or under the ceiling here, which fits a
+    // `usize` on every host this crate builds for, and the fallback keeps a
+    // 32-bit host's conversion from being the one place a file the bound
+    // already accepted is refused.
+    let reserve = usize::try_from(declared).unwrap_or(0);
+    let mut kept = Vec::with_capacity(reserve);
+    file.by_ref()
+        .take(MAX_HEIGHTMAP_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut kept)
+        .map_err(|error| open_failure(&error, filename, loader))?;
+    let read = u64::try_from(kept.len()).unwrap_or(u64::MAX);
+    if read > MAX_HEIGHTMAP_FILE_BYTES {
+        refuse(
+            TERRAIN_FILE_BYTES,
+            Kind::Hard,
+            MAX_HEIGHTMAP_FILE_BYTES,
+            read,
+            FILE_ROUTE,
+        );
+        return Err(TerrainError::FileTooLarge { bytes: read });
+    }
+    Ok(kept)
 }
 
 /// Whether `loader` is one of the image family, whose `LoadFile` decodes with
@@ -1834,7 +1916,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("the scratch");
     }
 
-    /// The file save: the gate and the body are the stream's, and the ladder
+    /// A file past `terrain.file-bytes` is refused before a byte of it is kept,
+    /// and the refusal is reported. The witness is a sparse file, because the
+    /// charge reads the declared length and nothing else: it costs the test
+    /// nothing the bound does not refuse, and it is the multi-gigabyte path the
+    /// pin would read whole that the charge exists to stop. The image row
+    /// answers the same refusal, which is the witness that the charge is on the
+    /// read and not on the loader the walk selected.
+    #[test]
+    fn a_file_past_the_read_cap_is_refused_before_the_read() {
+        let _guard = crate::parcels::limits_lock();
+        let dir = scratch("file-cap");
+        for name in ["huge.r32", "huge.png"] {
+            let path = dir.join(name);
+            let file = std::fs::File::create(&path).expect("the sparse file");
+            file.set_len(MAX_HEIGHTMAP_FILE_BYTES + 1)
+                .expect("the sparse length");
+            drop(file);
+        }
+        let before = crate::parcels::limit_hits("terrain.file-bytes", "refuse");
+        for name in ["huge.r32", "huge.png"] {
+            let error = load_from_file(dir.join(name).to_str().expect("a path"))
+                .expect_err("a file past the cap must refuse");
+            assert!(
+                matches!(error, TerrainError::FileTooLarge { bytes }
+                    if bytes == MAX_HEIGHTMAP_FILE_BYTES + 1),
+                "{name} refused with {error:?}, not FileTooLarge at the cap plus one"
+            );
+        }
+        assert_eq!(
+            crate::parcels::limit_hits("terrain.file-bytes", "refuse"),
+            before + 2,
+            "both refusals are reported through the limit"
+        );
+        std::fs::remove_dir_all(&dir).expect("the scratch");
+    }
     /// map's `.r32` write is the committed `body.r32`, whose length and sha the
     /// recording holds; the low scene's write is the module's recorded `wrote`
     /// verdict. The closed gate and the unknown extension answer `Unsupported`

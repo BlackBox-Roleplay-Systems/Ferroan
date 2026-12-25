@@ -9,6 +9,14 @@ pub enum TerrainError {
     Edge,
     #[error("terrain blob exceeds the byte cap")]
     Blob,
+    /// A file-level load's named file is past
+    /// [`MAX_HEIGHTMAP_FILE_BYTES`](crate::terrain_formats::MAX_HEIGHTMAP_FILE_BYTES),
+    /// refused before a byte of it is kept. Ferroan's own refusal and not the
+    /// pin's: `LoadFromFile` (355-400) reads the whole file with no ceiling.
+    /// It reports through `terrain.file-bytes`, the payload the length that
+    /// crossed it (Q734).
+    #[error("terrain file is {bytes} bytes, past the byte cap")]
+    FileTooLarge { bytes: u64 },
     /// A `link_message` post's `str` is longer than
     /// [`ferroan_scripting::POST_LINK_TEXT_BYTES`]. Refused before the frame
     /// walks the targeted prim's items, because the script thread enforces the

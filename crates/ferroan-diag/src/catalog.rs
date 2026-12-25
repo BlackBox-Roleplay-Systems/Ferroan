@@ -207,6 +207,19 @@ pub const CONSOLE_PROMPT_OPEN: &str = "console.prompt-open";
 pub const CONSOLE_PROMPT_WAIT: &str = "console.prompt-wait";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
+/// Bytes one file-level heightmap load may read (`terrain.file-bytes`, Q734).
+/// `TerrainModule.LoadFromFile` (355-400 at Pin10) hands the caller's own name
+/// to the loaders' `LoadFile`, which opens it and reads it whole with no
+/// ceiling, and the remote admin's `admin_load_heightmap` passes that name
+/// through unchanged. Ferroan charges the file's declared length before it
+/// opens the file at all and bounds the read itself one byte past the ceiling,
+/// so a name pointing at a multi-gigabyte path is refused before the region
+/// allocates it. The value is the 250 MiB this repository gives the other two
+/// whole outside bodies it keeps — `iar.local-file-bytes` over a local archive
+/// and `remote-admin.url-fetch-bytes` over a fetched one, the latter being the
+/// same heightmap load's URL branch — so a heightmap file may weigh no more
+/// than the body the URL branch may fetch.
+pub const TERRAIN_FILE_BYTES: &str = "terrain.file-bytes";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
