@@ -92,9 +92,11 @@
 //! - `EndTimer` (327-337) runs the pin's own `OnEndParcelFrozen` (514-527) on
 //!   the target, which is [`Scene::freeze_due`] past the deadline.
 //! - `WaitForTimer` (339-347) sleeps twenty seconds and reads the timer still
-//!   running, then waits for the deadline and reads it gone. The replay does
-//!   not sleep: it hands `freeze_due` the two instants the oracle's wall clock
-//!   reached, twenty and thirty seconds after the freeze.
+//!   running, then polls up to forty-five seconds for its entry to go. The
+//!   replay does not sleep: it hands `freeze_due` the twenty seconds the
+//!   oracle read at, and the thirty 2573 arms the timer for, which is the
+//!   release the fixture bounds between those two readings and does not
+//!   measure.
 //!
 //! `console` is the fixture's record of the five words the pin's module
 //! installation writes through its console proxy (604-620) — three from
@@ -296,7 +298,10 @@ impl Section {
     /// 210 — which need no account level.
     fn rights(&self, agent: Uuid, actors: Actors) -> i32 {
         let mut rights = 0;
-        if self.allow_grid_gods && actors.level(agent).is_some_and(|level| level >= GOD_USER_LEVEL)
+        if self.allow_grid_gods
+            && actors
+                .level(agent)
+                .is_some_and(|level| level >= GOD_USER_LEVEL)
         {
             rights = actors.level(agent).unwrap_or_default();
         }
@@ -330,15 +335,17 @@ impl Section {
         if self.manager_god && actors.estate_staff(agent) {
             return true;
         }
-        self.allow_grid_gods && actors.level(agent).is_some_and(|level| level >= GOD_USER_LEVEL)
+        self.allow_grid_gods
+            && actors
+                .level(agent)
+                .is_some_and(|level| level >= GOD_USER_LEVEL)
     }
 
     /// `ScenePresence.IsGod` at the `GodController`'s construction
     /// (GodController.cs 128): the rights level at 200 or above under either
     /// mode key, and false with both off — the shipped section.
     fn god_mode(&self, agent: Uuid, actors: Actors) -> bool {
-        (self.automatic_gods || self.implicit_gods)
-            && self.rights(agent, actors) >= GOD_USER_LEVEL
+        (self.automatic_gods || self.implicit_gods) && self.rights(agent, actors) >= GOD_USER_LEVEL
     }
 }
 

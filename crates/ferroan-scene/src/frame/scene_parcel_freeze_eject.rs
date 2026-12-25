@@ -30,9 +30,11 @@ use crate::parcels::ParcelMap;
 /// same number as `freezeDelayMs` and the replay compares the two, so a change
 /// to this constant reddens there rather than in a viewer;
 /// `freeze-the-pin-s-own-timer-fires-at-thirty-seconds` is the pin's own
-/// witness that the timer runs — the oracle arms it and reads the avatar still
-/// frozen at twenty seconds and released at thirty. `pub(super)` for that
-/// comparison.
+/// witness that the timer runs at all — the oracle arms it, reads the avatar
+/// still frozen twenty seconds in, and reads the timer's entry gone inside the
+/// wait that follows, which bounds the release between those two readings
+/// without measuring it. The thirty seconds is 2573's number, and the replay's
+/// second reading takes it from there. `pub(super)` for that comparison.
 pub(super) const FREEZE_MILLIS: u64 = 30_000;
 
 /// 2562's threshold on `GodController.UserLevel` (`GodController.cs`

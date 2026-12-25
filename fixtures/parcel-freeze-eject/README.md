@@ -55,7 +55,10 @@ half is:
   flags and the expiry.
 - `frozenAtTwenty` and `timerFired`, null and false in every case but the one
   that waits the pin's own timer out, which records the avatar still frozen at
-  twenty seconds and released by thirty.
+  twenty seconds and the timer's entry gone by the end of the wait that
+  follows. Those two readings bound the release between twenty and sixty-five
+  seconds and do not measure it: thirty is 2573's number, which the `numbers`
+  block below records and the replay's second reading takes.
 - `thrown` and `expectThrow`, the exception text and whether the case asked for
   one. A run fails on any case carrying an exception it did not expect.
 
@@ -94,11 +97,12 @@ half is:
   `ArgumentException`, the four alerts of 2570-2571 stand twice, and the timer
   armed at 2573 is left orphaned — [TB435](../../docs/tranquillity-bugs/tb435-a-second-parcel-freeze-throws-on-the-timer-key.md).
 - `endTimer` runs the private `OnEndParcelFrozen` by reflection; `waitForTimer`
-  waits the pin's own thirty seconds instead, with twenty as the early reading
-  and forty-five as the longest wait. That wait ends on the callback's worn-off
-  alert reaching the target's own client and not on its dictionary entry going,
-  which 2589 does before 2591 and 2592 run, so the record below cannot be
-  captured between them; running out of the wait fails the run.
+  sleeps twenty seconds for its early reading instead and then polls up to
+  forty-five for the entry to go, so the release it witnesses is bounded
+  between those two readings and not measured. That wait ends on the callback's
+  worn-off alert reaching the target's own client and not on its dictionary
+  entry going, which 2589 does before 2591 and 2592 run, so the record below
+  cannot be captured between them; running out of the wait fails the run.
 - Every case carries the `settings` section it was installed with, the record's
   own defaults resolved into it, so the replay folds the same `[Startup]` and
   `[Permissions]` keys the permissions module and the `GodController` read. One
