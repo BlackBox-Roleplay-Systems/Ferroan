@@ -263,9 +263,14 @@ use crate::stored_scene::{
     SitFacts, StoredScene,
 };
 use crate::terse::{
-    AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
+    AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, ViewerFeed, look_at,
 };
 use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
+// Q153e: no production site in this file writes the constant any more. A
+// presence carries its own plane and the three builders read it, so what is left
+// is the test that pins the stand-in's.
+#[cfg(test)]
+use crate::terse::UNIT_W;
 #[cfg(test)]
 use ferroan_scripting::DetectRecord;
 
@@ -12727,13 +12732,22 @@ impl LocalIds {
 }
 
 /// What `CreateAvatartImprovedTerseBlock` and the thresholds read from one
-/// presence. The stand-in never sits on an object and sets no collision plane.
+/// presence. The plane is the presence's own (Q153e): that builder writes
+/// `presence.CollisionPlane` and substitutes `Vector4.UnitW` for an all-zero one
+/// (`LLClientView.cs` 7300-7304 at Pin10), and the threshold compares its X, Y
+/// and W at `POSITION_SMALLTOLERANCE` (`ScenePresence.cs` 4117-4119 at Pin10).
+/// A character-driven avatar carries what the worker's dispatch chose for it,
+/// written by [`character::apply`]; the stand-in owns no character, is answered
+/// no plane and keeps [`crate::terse::UNIT_W`], which is
+/// `ScenePresence.CollisionPlane`'s own field initialiser (`ScenePresence.cs`
+/// 311 at both pins) and what this builder wrote before Q153e. The stand-in
+/// never sits on an object.
 fn terse_of(local_id: u32, avatar: &Avatar) -> AvatarTerse {
     let view = avatar.body.view();
     AvatarTerse {
         local_id,
         state: view.state,
-        collision_plane: UNIT_W,
+        collision_plane: avatar.collision_plane,
         position: avatar.pose.position,
         velocity: avatar.pose.velocity,
         rotation: avatar.pose.rotation,
@@ -15566,8 +15580,15 @@ impl Scene {
         String::new()
     }
 
-    /// What `CreateAvatarUpdateBlock` reads now. The stand-in sets no collision
-    /// plane. An avatar seated on a prim carries the group-relative seat offset
+    /// What `CreateAvatarUpdateBlock` reads now. The plane is the presence's own
+    /// (Q153e), written with no zero substitution: `CreateAvatarUpdateBlock`
+    /// puts `data.CollisionPlane` at the head of the 76-byte block
+    /// (`LLClientView.cs` 7429 at Pin10), where the terse builder tests for zero
+    /// and substitutes `Vector4.UnitW` (7300-7304 at the same pin). A
+    /// character-driven avatar
+    /// therefore carries the plane the worker's dispatch chose for it and the
+    /// stand-in the constant its presence was built with. An avatar seated on a
+    /// prim carries the group-relative seat offset
     /// (`m_pos`) and the root's local id as its block parent; a standing one
     /// carries the world position and no parent. An NPC (Q628) reads its seat:
     /// the look and the local id ride the presence, as
@@ -15594,7 +15615,7 @@ impl Scene {
                 agent,
                 local_id: seat.local_id,
                 look: Arc::clone(&seat.look),
-                collision_plane: UNIT_W,
+                collision_plane: avatar.collision_plane,
                 position,
                 velocity: avatar.pose.velocity,
                 rotation: block_rotation(avatar.pose.rotation, keeps_rotation),
@@ -15610,7 +15631,7 @@ impl Scene {
             agent,
             local_id: viewer.local_id,
             look: Arc::clone(&viewer.link.look),
-            collision_plane: UNIT_W,
+            collision_plane: avatar.collision_plane,
             position,
             velocity: avatar.pose.velocity,
             // X and Y survive only while the avatar flies or sits on an object
