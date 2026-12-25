@@ -108,9 +108,12 @@ mod startup;
 use circuit_dispatch::dispatch;
 #[cfg(test)]
 use circuit_dispatch::dispatch_circuits;
+use ferroan_region::region_restart;
 #[cfg(test)]
 use scene_call::scene_call;
-use startup::serve;
+use startup::start_region;
+#[cfg(test)]
+use startup::{serve, start_config};
 
 #[derive(Debug, thiserror::Error)]
 enum RunError {
@@ -164,11 +167,30 @@ fn run() -> Result<(), RunError> {
     let Some(load) = arguments()? else {
         return Ok(());
     };
-    let config = RegionConfig::load(&load)?;
+    let load = &load;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(config))
+    // Q819: the loop is the only thing here that changed. The runtime is built
+    // once and outlives every start, so `Handle::current` is the same for all of
+    // them and the services door and the grid lane, which capture it, are not
+    // left pointing at the threads of a runtime that has been dropped. The
+    // configuration is read inside the start, so an edit an operator made during
+    // the restart takes effect; the pin passes its process-level `Config` to
+    // `SetupScene` instead (`OpenSimBase.cs` 452) and does not re-read the ini,
+    // and `docs/found/Q819.md` records the divergence. An error from any start
+    // ends the process the way an error from the first one does, because the
+    // loop returns it unchanged and `main` prints it.
+    runtime.block_on(region_restart::run_starts(|| async move {
+        // Q819: the start is one named function and this loop is the only thing
+        // between it and the runtime, so every generation clears the readout the
+        // generation before it left. The clear is the start's and not the loop's,
+        // so that a test driving the loop beside this crate's counter tests cannot
+        // wipe a count it is measuring — a grep for `ferroan_diag::metrics()`
+        // under `crates/ferroan-region/src` finds 80 reads across 25 files.
+        start_region(load).await
+    }))?;
+    Ok(())
 }
 
 fn arguments() -> Result<Option<RegionLoad>, RunError> {
@@ -848,7 +870,11 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         }
     };
     let objects = load_stored_objects(config).await?;
-    let frame = TerrainFrame::with_object_settings(
+    // Q153c: the region's own ini, so `[Startup] physics = Jolt` selects the Jolt
+    // characters as an avatar's position writer. Every other door keeps D38's
+    // stand-in whatever config it is handed, because the rigs' default config
+    // already carries the production default for that key.
+    let frame = TerrainFrame::with_region_ini(
         map,
         parcels,
         objects,
@@ -941,6 +967,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // and the region installs the resolved flag here.
     frame
         .set_dwell_module(config.dwell_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[LandManagement]` ban keys (Q704): `LandManagementModule.Initialise`
+    // (`LandManagementModule.cs` 143-148) reads them before the first client,
+    // and the region installs the resolved three here — the 147-148 fold
+    // applied and the height kept as read, both on the config side.
+    frame
+        .set_ban_lines(config.ban_lines.clone())
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1839,8 +1875,9 @@ fn estate_access_delta(
         |send| {
             if send.is_drop() {
                 // The pin's drop: the outer gate, the owner drop, or no bit
-                // this region routes — Q618 added the ban bits and Q619 the
-                // allow bits to the routed set. No alert, no list, no change.
+                // this region routes — Q618 added the ban bits, Q619 the allow
+                // bits and Q620 the group bits to the routed set. No alert, no
+                // list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
@@ -2555,20 +2592,30 @@ mod tests {
 
     use super::*;
 
-    /// The `region.info-writes` `refuse` counter's serialization lock. The
-    /// three write helpers' full-queue sections each report it, and libtest
-    /// runs their bodies in parallel against one process-global diagnostics
-    /// state, so every test that snapshots the counter around a full-queue
-    /// call holds this mutex: an increment from one landing between another's
-    /// `before` snapshot and its re-read would satisfy the delta even when
-    /// that read's own call never reported. The hit's route is not a metrics
-    /// label — `ferroan_limit_hits_total` keys on limit and action alone —
-    /// so what the assertion proves is that the funnel's own `refuse` ran;
-    /// the route stays the readout's own text.
-    static INFO_WRITES_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The serialization lock over this binary's reads of the process-global
+    /// diagnostics registry. Five tests read a counter — three through
+    /// [`info_writes_refuses`] and two through [`limit_hits`] — and libtest runs
+    /// their bodies in parallel against one registry, so every test that
+    /// snapshots a count around the call it measures holds this mutex: an
+    /// increment or a clear from another landing between a `before` snapshot and
+    /// its re-read would satisfy the delta even when that read's own call never
+    /// reported. The three write helpers' full-queue sections report
+    /// `region.info-writes`, the god-mark bound reports its own `drop`, and
+    /// `the_start_clears_the_readout_before_it_loads` empties the whole registry,
+    /// which is the strongest of the three things that can land in another's
+    /// window. The hit's route is not a metrics label — `ferroan_limit_hits_total`
+    /// keys on limit and action alone — so what the assertion proves is that the
+    /// funnel's own `refuse` ran; the route stays the readout's own text.
+    ///
+    /// `std`'s mutex and not `tokio`'s: four of the five readers are synchronous
+    /// `#[test]` bodies and cannot await a `tokio` guard. The one that is async
+    /// holds it only across synchronous statements, which is the hazard
+    /// `region_restart`'s own `hold` records and this lock avoids by keeping
+    /// every holder free of awaits under the guard.
+    static DIAG_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn lock_info_writes_serial() -> std::sync::MutexGuard<'static, ()> {
-        INFO_WRITES_SERIAL
+    fn lock_diag_serial() -> std::sync::MutexGuard<'static, ()> {
+        DIAG_SERIAL
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }
@@ -2585,6 +2632,63 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The start the binary runs clears the readout before it reads the
+    /// configuration, and this is the witness that the call is there.
+    ///
+    /// The loop's own witness cannot be it. `the_loop_leaves_the_readout_alone`
+    /// lives in `ferroan_region`'s library and proves the loop omits the clear;
+    /// the library cannot see the binary's start, so before this test existed,
+    /// deleting `ferroan_region::region_restart::prepare()` from
+    /// [`start_config`] left every test in the workspace green with the readout
+    /// race straight back. The two witnesses meet at the split: the library's
+    /// proves the omission, this one proves the call.
+    ///
+    /// The load names a master ini nothing creates, so `RegionConfig::load`
+    /// answers `ConfigError::MissingMaster` (`ferroan-config`'s `load.rs` 99)
+    /// and [`start_region`]'s run is never reached. The start fails at the read,
+    /// after the clear, and that is the whole of what this test asserts. The id
+    /// is this test's own and no bound's, so it bounds nothing from outside and
+    /// owes no row under `docs/limits/`, and it is unique so that no other test's
+    /// refusal can move the count.
+    ///
+    /// It holds [`lock_diag_serial`] for the same reason the other four do:
+    /// `prepare` empties the whole registry, and a clear landing inside another
+    /// test's window would turn its count level. The body has no await under the
+    /// guard, which is the shape the lock's own doc records.
+    #[test]
+    fn the_start_clears_the_readout_before_it_loads() {
+        const ID: &str = "test.start-clear";
+        let _serial = lock_diag_serial();
+        let count = || limit_hits(ID, "refuse");
+        let before = count();
+        ferroan_diag::refuse(ID, ferroan_diag::Kind::Hard, 8, 9, "the-start-witness");
+        let armed = count();
+        assert_eq!(armed, before + 1, "the refusal was not counted: {ID}");
+
+        let mut argv = Config::default();
+        argv.set("Startup", "inimaster", "ferroan-q819-no-such-master.ini");
+        // `RegionConfig` implements no `Debug`, so `expect_err` is not
+        // available and the match says the same thing in the crate's own words.
+        let error = match start_config(&RegionLoad {
+            config_dir: std::env::temp_dir(),
+            argv,
+            environment: Default::default(),
+        }) {
+            Ok(_) => panic!("a master ini nothing creates must stop the start"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, RunError::Config(_)),
+            "the start stopped somewhere other than the configuration read: {error:?}"
+        );
+
+        let after = count();
+        assert_eq!(
+            after, 0,
+            "the start left the readout standing: {ID} went from {armed} to {after}"
+        );
     }
 
     /// A gate over one estate owner, for the tests that need a rule rather
@@ -2771,7 +2875,7 @@ mod tests {
             reply: None,
         }))
         .unwrap();
-        let _serial = lock_info_writes_serial();
+        let _serial = lock_diag_serial();
         let before = info_writes_refuses();
         let answer = set_region_info_write(jobs, gate, 100, owner, message);
         assert_eq!(
@@ -3184,7 +3288,7 @@ mod tests {
             }],
         }))
         .unwrap();
-        let _serial = lock_info_writes_serial();
+        let _serial = lock_diag_serial();
         let before = info_writes_refuses();
         let answer = set_terrain_textures(jobs, gate, &caps, owner, textures);
         assert_eq!(
@@ -3296,7 +3400,7 @@ mod tests {
             at: 0,
         }))
         .unwrap();
-        let _serial = lock_info_writes_serial();
+        let _serial = lock_diag_serial();
         let before = info_writes_refuses();
         let answer = change_estate_covenant(jobs, gate, owner, vec![second]);
         assert_eq!(
@@ -8360,16 +8464,95 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q704's call-site pin, in the dwell test's own shape: the ban keys'
+    /// install is one line in `load_terrain`, argument whole, and the text
+    /// match reddens when the line moves or the argument is re-spelled.
+    #[test]
+    fn load_terrain_installs_the_ban_lines() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains("frame\n        .set_ban_lines(config.ban_lines.clone())"),
+            "the terrain load must install the resolved [LandManagement] ban keys, argument whole"
+        );
+        assert_eq!(
+            body.matches("set_ban_lines(").count(),
+            1,
+            "load_terrain installs the ban lines once"
+        );
+    }
+
+    /// Q704's driven witness, in the world-map install's shape (that row's
+    /// review check 4): dropping the `set_ban_lines` install from
+    /// `load_terrain` would leave every other test green on the frame's field
+    /// initials, so the production load is driven with a `[LandManagement]`
+    /// section that resolves away from them and the frame's read-back is asked
+    /// what it holds.
+    #[tokio::test]
+    async fn load_terrain_installs_the_ban_lines_the_keys_resolve() {
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [LandManagement]\nDisableParcelBans=true\nShowParcelBansLines=true\nBanLineSafeHeight=40\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            !config.ban_lines.forceful && !config.ban_lines.show_lines,
+            "the ini reached the config: 143-144's fold and 147-148's"
+        );
+        assert_eq!(config.ban_lines.safe_height, 40.0, "kept as read (146)");
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let held = frame
+            .ban_lines()
+            .expect("the frame is running")
+            .wait()
+            .await
+            .expect("the read-back answers");
+        assert_eq!(
+            held, config.ban_lines,
+            "the frame holds the resolved three, install and read-back included"
+        );
+        assert_ne!(
+            held,
+            ferroan_scene::BanLines::default(),
+            "the read-back is the install's, not the field initials a dropped install would leave"
+        );
+        drop(frame);
+    }
+
     /// The startup path opens the experience connector before the terrain
     /// (Q641's review): a grid region whose remote connector cannot name its
     /// service does not start, and the error is the config error, not the
     /// terrain's. The unreachable MySQL store behind the gate is what makes
     /// the wiring's absence fail fast: delete the `resolve_experience` call
     /// and startup stops on the terrain instead, which this test reddens on.
-    /// This is the only test that calls `serve`: it installs the
-    /// process-wide tracing subscriber once (`ferroan_log::install`'s
-    /// `try_init`), and a second caller would answer `AlreadyInstalled`
-    /// before reaching the gate.
+    /// This is the only test that calls `serve`. It used to be the only one
+    /// that *could*: `ferroan_log::install`'s `try_init` answered
+    /// `AlreadyInstalled` to a second caller before any stage ran. Q819 made
+    /// that install re-point the registry's one subscriber instead, so a
+    /// second caller now reaches the stages, and `serve` binds the region's
+    /// listeners in `stage_listeners` — the port below is the region's own —
+    /// so a second caller would take this one's.
     #[tokio::test]
     async fn serve_stops_on_a_remote_connector_that_cannot_name_its_service() {
         let server = ferroan_config::Config::parse(
@@ -8415,7 +8598,7 @@ mod tests {
                 );
             }
             Err(other) => panic!("startup stopped somewhere else: {other}"),
-            Ok(()) => panic!("a remote connector with no section started the region"),
+            Ok(end) => panic!("a remote connector with no section started the region: {end:?}"),
         }
     }
 
@@ -16655,6 +16838,10 @@ mod tests {
     /// test reads is a bound nobody sees fail.
     #[tokio::test]
     async fn the_god_mark_bound_refuses_past_the_cap_and_reports_it() {
+        // The fifth of the five readers, and the only one of them that is
+        // async; it holds the guard across synchronous statements only, which is
+        // the shape the lock's own doc records.
+        let _serial = lock_diag_serial();
         let groups = GroupsClient::from_config(
             &ferroan_config::Config::parse("[Modules]\nSetup_GroupsModule=disabled\n").unwrap(),
         )

@@ -1,0 +1,2741 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q153c: the pose owner, the reconcile, the feed and the answer. Q153e adds the
+//! collision plane to this module: four rigs that drive a real worker and read
+//! the plane off the presence the terse block reads, two that answer one by hand
+//! to test the guard and the reset, and the constants they share.
+//!
+//! The owner's table is the row's first claim — the region's ini and only the
+//! region's ini throws the switch, so D38's stand-in stays the default for every
+//! frame a rig opens — and the four seams the row names are the four ways
+//! `Body::steps` turns false. The exclusivity claim is the Z snap
+//! `walk::integrate` makes: a presence with no map and no velocity lands on
+//! `AVATAR_SIZE_Z` when the stand-in writes it and stays where the character
+//! wrote it when the stand-in does not, so one test can show both halves.
+//!
+//! Every C# citation in this file is at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` unless it names a pin of its own;
+//! the `frame::character` module's doc gives each file's shift from Pin9
+//! `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
+
+use std::collections::HashMap;
+
+use uuid::Uuid;
+
+use super::{
+    FRAME_TIME, REGION_SIZE, Scene, arrive_in, bare_scene, default_jolt_config, flat_map,
+    hand_to_physics, object_scene, step_avatars, sync_prim_bodies, take_physics_heartbeat, tick,
+};
+use crate::frame::character::{
+    CharacterSeat, PoseOwner, acknowledge, apply, arrival_centre, forget_unplaced, heartbeat_work,
+    region_extent, state_is_usable, work_for, work_is_idle,
+};
+use crate::height::Heightmap;
+use crate::motion::{CONTROL_AT_POS, CONTROL_FAST_AT, CONTROL_FLY, MotionUpdate};
+use ferroan_config::Config;
+use ferroan_physics::{
+    AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
+    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, desired_velocity,
+    stand_half_for,
+};
+
+/// The frame clock the answers in this module that set no delayed stop hand to
+/// [`apply`]. Zero cannot fire one: `Body::finish_step` needs a deadline above
+/// zero and `now_ms` past it, and the only test that arms a deadline passes its
+/// own. The constant is here rather than inline so a reader can see at each call
+/// that the clock is not the point of that test, and so the one test where it is
+/// stays visible as the exception it is.
+const APPLY_NOW_MS: u64 = 0;
+
+/// The worker's own tuning, as the region hands it over: `JoltConfig::default`'s
+/// four speed factors and jump speed, the values `JoltCharacter.DesiredVelocity`
+/// reads. None of the four is 1.0, so a feed that scaled by the wrong factor, or
+/// by a constant of its own instead of the worker's, cannot pass the assertion
+/// in `the_feed_scales_the_request_by_the_workers_tuning`. The arithmetic itself
+/// is checked against the recorded `intent_desired` in
+/// `motion::tests::the_scene_request_times_the_modifier_is_the_intent_the_pin_recorded`.
+fn tuning() -> AvatarTuning {
+    JoltConfig::default().avatar_tuning()
+}
+
+/// One drained state, as the worker's `BuildCharacterState` fills it.
+fn state(
+    user_data: u32,
+    position: [f32; 3],
+    velocity: [f32; 3],
+    supported: bool,
+) -> SceneCharacterState {
+    SceneCharacterState {
+        position,
+        linear_velocity: velocity,
+        asked_velocity: velocity,
+        ground: 0,
+        ground_is_terrain: false,
+        supported,
+        sliding: false,
+        ground_normal: [0.0, 0.0, 1.0],
+        ground_state: if supported { 0 } else { 2 },
+        marker: position,
+        marker_handle: 0,
+        marker_body: 0,
+        active: 0,
+        placed: false,
+        user_data,
+    }
+}
+
+/// A scene the character leg owns, with one arrived presence at `position`.
+/// `Request::Arrive` runs `arrive_at_rest`, which makes the presence a physics
+/// actor, so `Body::steps` is true and the reconcile has something to create.
+fn character_scene(agent: Uuid, position: [f32; 3]) -> Scene {
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::Characters;
+    arrive_in(&mut scene, agent, position);
+    scene
+}
+
+/// The local id the last reconcile gave a presence, and the one create it asked
+/// for. The seat is unplaced until the worker answers, so every test that pushes
+/// a movement or drains a state answers the create first. The presence must hold
+/// no seat yet: a presence that already holds one is not asked again, which is
+/// what `a_refused_post_asks_again_on_the_next_frame` is about.
+fn place(scene: &mut Scene, agent: Uuid, handle: u32) -> u32 {
+    let work = work_for(tuning(), scene, None);
+    assert_eq!(work.create.len(), 1, "one arriving presence, one create");
+    assert!(work.remove.is_empty(), "an arrival removes nothing");
+    let local_id = scene.characters[&agent].local_id;
+    answer_created(scene, agent, local_id, handle);
+    local_id
+}
+
+/// The answer that places one character: the worker's handle for its local id.
+fn answer_created(scene: &mut Scene, agent: Uuid, local_id: u32, handle: u32) {
+    apply(
+        scene,
+        &CharacterAnswer {
+            created: vec![(local_id, handle)],
+            refused: Vec::new(),
+            states: Vec::new(),
+            planes: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    assert!(
+        scene.characters[&agent].placed(),
+        "the answer placed the character"
+    );
+}
+
+/// A viewer's `UpdateAgent` walking forward, written the way the inbound path
+/// writes it: `CONTROL_AT_POS` with the camera looking down +X.
+fn walk(scene: &mut Scene, agent: Uuid) {
+    walk_at(scene, agent, 1_000, 1);
+}
+
+/// A viewer's `UpdateAgent` at one frame's own clock, written the way the
+/// inbound path writes it. A viewer's `sequence` only rises and `Body::apply`
+/// reads the pair together and drops an update whose sequence did not rise, so
+/// a leg that pushes an update every frame has to move both.
+fn update_at(now_ms: u64, sequence: u32, control_flags: u32) -> MotionUpdate {
+    MotionUpdate {
+        now_ms,
+        sequence,
+        child: false,
+        in_transit: false,
+        body_rotation: [0.0, 0.0, 0.0, 1.0],
+        head_rotation: [0.0, 0.0, 0.0, 1.0],
+        state: 0,
+        camera_center: [0.0; 3],
+        camera_at: [1.0, 0.0, 0.0],
+        camera_left: [0.0, 1.0, 0.0],
+        camera_up: [0.0, 0.0, 1.0],
+        far: 128.0,
+        control_flags,
+        flags: 0,
+    }
+}
+
+/// One inbound update, onto the presence `frame/inbound.rs` would write it to.
+fn inbound(scene: &mut Scene, agent: Uuid, update: &MotionUpdate) {
+    let avatar = scene.presences.get_mut(&agent).expect("the presence");
+    avatar.body.apply(update, 0, &mut avatar.pose);
+}
+
+/// [`walk`] at one frame's own clock.
+fn walk_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32) {
+    walk_flags_at(scene, agent, now_ms, sequence, CONTROL_AT_POS);
+}
+
+/// [`walk_at`] with the viewer's control flags of its own. The flags choose the
+/// request the presence forms, and a recording closes only against the request
+/// its own harness asked.
+fn walk_flags_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32, flags: u32) {
+    inbound(scene, agent, &update_at(now_ms, sequence, flags));
+}
+
+/// The owner is the region's ini and nothing else (Q153c, D38).
+#[test]
+fn the_owner_is_the_regions_ini_and_only_the_regions_ini() {
+    let jolt = Config::parse("[Startup]\nphysics = Jolt\n").expect("the ini parses");
+    let other = Config::parse("[Startup]\nphysics = ubODE\n").expect("the ini parses");
+    let absent = Config::default();
+    assert_eq!(
+        PoseOwner::resolve(true, &jolt),
+        PoseOwner::Characters,
+        "the operator's ini naming Jolt selects the characters"
+    );
+    assert_eq!(
+        PoseOwner::resolve(true, &other),
+        PoseOwner::StandIn,
+        "a value that is not exactly Jolt leaves the stand-in, as D110 says"
+    );
+    assert_eq!(
+        PoseOwner::resolve(true, &absent),
+        PoseOwner::StandIn,
+        "no key leaves the stand-in"
+    );
+    assert_eq!(
+        PoseOwner::resolve(false, &jolt),
+        PoseOwner::StandIn,
+        "a config that is not the region's ini does not throw the switch"
+    );
+    assert!(PoseOwner::Characters.uses_characters());
+    assert!(!PoseOwner::StandIn.uses_characters());
+    assert_eq!(
+        PoseOwner::default(),
+        PoseOwner::StandIn,
+        "D38's default is the stand-in"
+    );
+}
+
+/// The production default config already carries `physics = Jolt`, so this is
+/// the regression guard on the discriminator: a rig that opens through
+/// `default_jolt_config` keeps the stand-in whatever that config says.
+#[test]
+fn a_rig_handing_the_production_default_keeps_the_stand_in() {
+    let config = default_jolt_config().expect("the rig's default config parses");
+    assert_eq!(
+        config.get("Startup", "physics"),
+        Some("Jolt"),
+        "the rig's config carries the production default, which is the whole \
+         reason the owner asks where the config came from"
+    );
+    assert_eq!(PoseOwner::resolve(false, &config), PoseOwner::StandIn);
+}
+
+/// `ArrivalCentreZ` (`JoltScene.cs` 1214-1221): the asked Z unless it is not
+/// finite or would put the body below its seat, and then the seat plus the
+/// centimetre. Never lower than asked.
+#[test]
+fn arrival_centre_lifts_only_what_would_be_under_the_terrain() {
+    let stand_half = stand_half_for(DEFAULT_AVATAR_SIZE);
+    let asked = [10.0, 20.0, 30.0];
+    assert_eq!(
+        arrival_centre(asked, 5.0, stand_half, 0.0),
+        asked,
+        "above the seat, the ask stands"
+    );
+    let seat = 5.0 + stand_half;
+    assert_eq!(
+        arrival_centre([10.0, 20.0, seat], 5.0, stand_half, 0.0),
+        [10.0, 20.0, seat],
+        "exactly at the seat is not below it, and the un-bury is strict"
+    );
+    let lifted = arrival_centre([10.0, 20.0, 1.0], 5.0, stand_half, 0.0);
+    assert_eq!(
+        lifted[2],
+        seat + 0.01,
+        "below the seat, the character settles from a centimetre above it"
+    );
+    assert_eq!((lifted[0], lifted[1]), (10.0, 20.0), "only Z is lifted");
+    assert_eq!(
+        arrival_centre([10.0, 20.0, 1.0], f32::NAN, stand_half, 0.0),
+        [10.0, 20.0, 1.0],
+        "a non-finite terrain leaves the ask, as the pin's does with no field"
+    );
+    assert_eq!(
+        arrival_centre([10.0, 20.0, f32::NAN], 5.0, stand_half, 0.0)[2],
+        seat + 0.01,
+        "a non-finite ask gets the terrain seat, as every arrival did before"
+    );
+    assert_eq!(
+        arrival_centre([10.0, 20.0, 1.0], 5.0, stand_half, 0.5)[2],
+        5.0 + stand_half + 0.5 + 0.01,
+        "the feet offset carries into the seat"
+    );
+}
+
+/// The owner's other half, and the one D38's default rests on: a region the
+/// stand-in owns posts no character work, so its heartbeat takes the idle door
+/// — the door the frame posts through today — and the reconcile does not run for
+/// it at all. `the_owner_is_the_regions_ini_and_only_the_regions_ini` proves the
+/// owner is resolved from the ini; this proves the resolved owner is what
+/// [`heartbeat_work`] asks, so a stand-in region neither reaches the character
+/// post nor pays for a second tuning parse.
+#[test]
+fn a_stand_in_region_posts_no_character_work() {
+    let agent = Uuid::from_u128(21);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::StandIn;
+    arrive_in(&mut scene, agent, [10.0, 20.0, 30.0]);
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "the presence is a walker the stand-in owns, so the reconcile would have something to do"
+    );
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    let work = heartbeat_work(&physics, &mut scene, None);
+
+    assert!(
+        work_is_idle(&work),
+        "a stand-in region's post carries no character work"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "the reconcile did not run for a stand-in region"
+    );
+}
+
+/// A presence the worker could not step is not written: a NaN position would
+/// reach the terse block and the wire, which assume a finite pose.
+#[test]
+fn a_state_that_is_not_finite_is_not_usable() {
+    assert!(state_is_usable(&state(1, [1.0, 2.0, 3.0], [0.0; 3], true)));
+    assert!(!state_is_usable(&state(
+        1,
+        [f32::NAN, 2.0, 3.0],
+        [0.0; 3],
+        true
+    )));
+    assert!(!state_is_usable(&state(
+        1,
+        [1.0, 2.0, 3.0],
+        [0.0, f32::INFINITY, 0.0],
+        true
+    )));
+}
+
+/// The predicate above is not the claim; asking it is. Two characters drain on
+/// one heartbeat and the unusable state is skipped without taking the answer
+/// with it: the finite state beside it still writes its pose, its velocity and
+/// its ground contact. The same drain also proves the two characters did not
+/// draw one local id from the region's space, which is what keys an answer back
+/// to a presence at all.
+#[test]
+fn a_state_that_is_not_finite_does_not_reach_the_pose() {
+    let first = Uuid::from_u128(17);
+    let second = Uuid::from_u128(18);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::Characters;
+    arrive_in(&mut scene, first, [10.0, 20.0, 30.0]);
+    arrive_in(&mut scene, second, [12.0, 22.0, 30.0]);
+
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 2, "both arrivals are created");
+    let seats: Vec<(Uuid, u32)> = scene
+        .characters
+        .iter()
+        .map(|(agent, seat)| (*agent, seat.local_id))
+        .collect();
+    assert_ne!(
+        seats[0].1, seats[1].1,
+        "the two characters drew one local id from the region's space"
+    );
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: seats
+                .iter()
+                .enumerate()
+                .map(|(index, (_, local_id))| (*local_id, index as u32 + 1))
+                .collect(),
+            refused: Vec::new(),
+            states: Vec::new(),
+            planes: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+
+    let (bad_agent, bad_id) = seats[0];
+    let (good_agent, good_id) = seats[1];
+    let held_position = scene.presences[&bad_agent].pose.position;
+    let held_velocity = scene.presences[&bad_agent].pose.velocity;
+    let held_colliding = scene.presences[&bad_agent].body.is_colliding();
+
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![
+                state(bad_id, [f32::NAN, 0.0, 0.0], [1.0, 2.0, 3.0], true),
+                state(good_id, [40.0, 50.0, 60.0], [0.0, 0.0, 0.0], true),
+            ],
+            planes: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+
+    let bad = &scene.presences[&bad_agent];
+    assert_eq!(
+        bad.pose.position, held_position,
+        "the unusable state's position was written onto the pose"
+    );
+    assert_eq!(
+        bad.pose.velocity, held_velocity,
+        "the unusable state's velocity was written onto the pose"
+    );
+    assert_eq!(
+        bad.body.is_colliding(),
+        held_colliding,
+        "the unusable state wrote the ground contact the animator reads"
+    );
+    assert_eq!(
+        scene.presences[&good_agent].pose.position,
+        [40.0, 50.0, 60.0],
+        "the guard skipped one state and not the whole answer"
+    );
+}
+
+/// The first seam: an arrival is a stepping presence, so it gets a character.
+#[test]
+fn a_stepping_presence_gets_a_character() {
+    let agent = Uuid::from_u128(11);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "the arrival is created");
+    assert!(work.remove.is_empty());
+    assert!(work.movement.is_empty(), "an unplaced seat has no handle");
+    let desc = &work.create[0].desc;
+    assert_eq!(desc.user_data, scene.characters[&agent].local_id);
+    assert_eq!(desc.jump_speed, tuning().jump_speed);
+    // Q153e: the window is carried at construction, so the descriptor wants
+    // contact events from its first frame (`ScenePresence.cs` 5557,
+    // `pa.SubscribeEvents(100)`). This was the row's own divergence and the
+    // collision plane needs it closed: an unsubscribed character is gated out
+    // of every `Persist` report, so a resting avatar would be told once and
+    // then have its plane reset every frame.
+    assert!(
+        desc.wants_contact_events,
+        "subscribed at construction, so the Persist contacts reach the ring"
+    );
+    assert_eq!(
+        desc.position,
+        [10.0, 20.0, 30.0],
+        "no map, so the terrain is 0.0 and 30.0 is above the seat: the ask stands"
+    );
+    assert!(
+        desc.half_height.is_finite() && desc.half_height > 0.0,
+        "the capsule came from the avatar's size"
+    );
+    assert!(desc.radius.is_finite() && desc.radius > 0.0);
+    assert!(!scene.characters[&agent].placed());
+    // The second frame asks for nothing new: the seat is the record that the
+    // create was asked for, and asking again would make a second character.
+    let again = work_for(tuning(), &mut scene, None);
+    assert!(again.create.is_empty(), "one presence, one create");
+    assert!(
+        CharacterSeat::asked(4, [0.0; 3]).handle == 0,
+        "the sentinel is zero"
+    );
+}
+
+/// The same seam's first frame, which the pin has no gap in. The create carries
+/// the intent inside itself, because `CreateCharacterInternal` pushes it straight
+/// after `CreateCharacter` — "so frame 1 already has flying/desired set and
+/// reports a valid state" (`JoltCharacter.cs` 155-174) — and `AddToPhysicalScene`
+/// then sets `SetAlwaysRun`, whose setter pushes again
+/// (`ScenePresence.cs` 5550-5559, `JoltCharacter.cs` 429-432). A handle-keyed
+/// list cannot carry that: the handle does not exist until the worker answers and
+/// the answer arrives after the step, so a create on this post would step with
+/// zero desired velocity and `flying = false` — one `FRAME_TIME` of falling for
+/// an arrival that flew, and the walk factor for an always-run avatar's first
+/// step. [`work_for`]'s own comment carries the measurement; this is the test that
+/// notices either half changing.
+///
+/// `CreateAvatar` then applies the caller's arrival velocity through
+/// `SetMomentum` (`JoltScene.cs` 1192-1194 at Pin10, 1093-1095 at Pin9, the same
+/// three lines in the same order). The overload `ScenePresence` uses passes zero
+/// (`ScenePresence.cs` 5550-5552), so this does not ask for carry.
+#[test]
+fn a_created_character_carries_its_intent_on_the_create_post() {
+    let agent = Uuid::from_u128(25);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    walk(&mut scene, agent);
+
+    let asked = work_for(tuning(), &mut scene, None);
+    assert_eq!(asked.create.len(), 1, "the arrival is created");
+    assert!(
+        asked.movement.is_empty(),
+        "the seat has no handle until the worker answers, so the frame's own \
+         push list is empty and the intent had to ride with the create"
+    );
+    assert!(asked.transforms.is_empty(), "a new seat moves to no one");
+    let create = asked.create.first().expect("the create");
+    assert_ne!(
+        create.desired, [0.0; 3],
+        "the create must carry the walk the presence asked for, which is the \
+         intent the pin pushed on frame 1"
+    );
+    assert!(!create.jump, "nothing in Ferroan presses AvatarJump yet");
+    assert!(!create.flying, "the presence is not flying");
+
+    let local_id = scene.characters[&agent].local_id;
+    answer_created(&mut scene, agent, local_id, 7);
+
+    let next = work_for(tuning(), &mut scene, None);
+    assert!(next.create.is_empty(), "one presence, one create");
+    assert_eq!(
+        next.movement.len(),
+        1,
+        "the placed seat takes its own push from the next post"
+    );
+    assert_eq!(next.movement[0].handle, 7);
+    assert_eq!(
+        next.movement[0].desired, create.desired,
+        "and pushes the same intent the create carried"
+    );
+}
+
+/// The second seam: a presence that left is removed, and its handle is freed.
+#[test]
+fn a_leaving_presence_loses_its_character() {
+    let agent = Uuid::from_u128(12);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 7);
+    scene.presences.remove(&agent);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.remove, vec![7], "the handle is freed");
+    assert!(work.create.is_empty());
+    assert!(work.movement.is_empty());
+    assert!(
+        scene.characters.contains_key(&agent),
+        "the reconcile asks and keeps the seat: a post the worker refuses \
+         carries the remove nowhere, and the next frame has to ask again"
+    );
+    acknowledge(&mut scene);
+    assert!(
+        scene.characters.is_empty(),
+        "the seat leaves with the presence once the post is answered"
+    );
+}
+
+/// The third seam: a region crossing is `set_child`, and a child has no actor.
+#[test]
+fn a_crossing_presence_loses_its_character() {
+    let agent = Uuid::from_u128(13);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 7);
+    scene
+        .presences
+        .get_mut(&agent)
+        .unwrap()
+        .body
+        .set_child(true);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.remove, vec![7]);
+    acknowledge(&mut scene);
+    assert!(scene.characters.is_empty());
+    // And back: a root that arrives again is created again, with a new handle.
+    scene
+        .presences
+        .get_mut(&agent)
+        .unwrap()
+        .body
+        .set_child(false);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "the return is created again");
+}
+
+/// The fourth seam: a sit is `IsSatOnObject`, and a sitter has no actor.
+#[test]
+fn a_seated_presence_loses_its_character() {
+    let agent = Uuid::from_u128(14);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 7);
+    scene
+        .presences
+        .get_mut(&agent)
+        .unwrap()
+        .body
+        .set_object_seat(true);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.remove, vec![7]);
+    acknowledge(&mut scene);
+    assert!(scene.characters.is_empty());
+    // A stand gives the actor back, as `Body::stand_up` does.
+    scene
+        .presences
+        .get_mut(&agent)
+        .unwrap()
+        .body
+        .set_object_seat(false);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "the stand is created again");
+}
+
+/// The sit seam the object-seat leg above does not reach. `Body::set_sit` sets
+/// `seated` and leaves the actor alone — the pin takes the presence out of the
+/// physical scene at 3817 and Ferroan's sit write does not clear the actor on
+/// this side — so `Body::steps`' `!seated` clause is the whole of the removal
+/// here, and a leg that dropped it would leave a sitter's character in the
+/// worker's scene being stepped under them.
+#[test]
+fn a_sit_pose_loses_its_character() {
+    let agent = Uuid::from_u128(15);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 7);
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "the arrival is a walker before the sit"
+    );
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(629),
+            group_local_id: 117,
+            offset: [0.0, 0.0, 0.0],
+        });
+    assert!(
+        !scene.presences[&agent].body.steps(),
+        "the sit takes the body out of the walkers"
+    );
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.remove, vec![7], "the sit removes the character");
+    assert!(
+        work.movement.is_empty(),
+        "and does not push the handle it is freeing on the same post: the \
+         worker frees the handle before it applies the movements"
+    );
+    acknowledge(&mut scene);
+    assert!(scene.characters.is_empty(), "and the seat goes with it");
+    // `StandUp` gives the sitter back, so the seam is not permanent.
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .stand_up();
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "the stand is created again");
+}
+
+/// The feed: the movement request scaled by the worker's own tuning, with the
+/// latch and the fly flag the character carries. The arithmetic is
+/// [`desired_velocity`]'s, which
+/// `motion::tests::the_scene_request_times_the_modifier_is_the_intent_the_pin_recorded`
+/// already checks against the recorded `intent_desired`; what this test adds is
+/// that the frame feeds it the request the movement wrote and not an integrated
+/// velocity, and that it hands over the tuning rather than a constant.
+#[test]
+fn the_feed_scales_the_request_by_the_workers_tuning() {
+    let agent = Uuid::from_u128(15);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 7);
+    walk(&mut scene, agent);
+    let request = scene.presences[&agent].body.request_velocity();
+    assert_ne!(
+        request, [0.0; 3],
+        "the movement must ask for something or this proves nothing"
+    );
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.movement.len(), 1, "one placed seat, one push");
+    let pushed = &work.movement[0];
+    assert_eq!(pushed.handle, 7);
+    assert_eq!(
+        pushed.desired,
+        desired_velocity(Intent {
+            target: request,
+            flying: false,
+            always_run: false,
+            factors: tuning().factors,
+        }),
+        "the push carries the scaled request"
+    );
+    assert_ne!(
+        pushed.desired, request,
+        "the worker's walk factor is not 1.0, so the feed scaled the request"
+    );
+    assert!(!pushed.jump, "nothing in Ferroan presses AvatarJump yet");
+    assert!(!pushed.flying, "the presence is not flying");
+}
+
+/// The same claim on the worker's side, which the test above cannot make: the
+/// bundle `work_for` reads is the one the region's `[Jolt]` section carries and
+/// not `JoltConfig::default`'s. That test builds its expectation from `tuning()`
+/// — the function under test — so a factor swapped or dropped inside
+/// [`AvatarTuning`] would pass it green, and so would a `Physics::start` that
+/// handed back a default bundle instead of the one it loaded. Five distinct
+/// values inside the loader's clamp, read back off a started worker, close both.
+/// `ferroan_physics::jolt_config::tests` holds the same five values against
+/// `JoltConfig::load` without a worker, and
+/// `character_oracle::anchor_drop_factors` pins the defaults against the
+/// recorded `fixtures/jolt-record/drop/config.txt`.
+#[test]
+fn the_worker_answers_the_tuning_the_ini_carried() {
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nAvatarJumpSpeed = 7.5\nAvatarWalkSpeedFactor = 1.25\nAvatarRunSpeedFactor = 2.5\nAvatarFlySpeedFactor = 3.75\nAvatarFlyDownSpeedFactor = 4.25\n").expect("the region's ini parses");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    let tuning = physics.avatar_tuning();
+    assert_eq!(
+        tuning.jump_speed.to_bits(),
+        7.5f32.to_bits(),
+        "AvatarJumpSpeed"
+    );
+    assert_eq!(
+        tuning.factors.walk.to_bits(),
+        1.25f32.to_bits(),
+        "AvatarWalkSpeedFactor"
+    );
+    assert_eq!(
+        tuning.factors.run.to_bits(),
+        2.5f32.to_bits(),
+        "AvatarRunSpeedFactor"
+    );
+    assert_eq!(
+        tuning.factors.fly.to_bits(),
+        3.75f32.to_bits(),
+        "AvatarFlySpeedFactor"
+    );
+    assert_eq!(
+        tuning.factors.fly_down.to_bits(),
+        4.25f32.to_bits(),
+        "AvatarFlyDownSpeedFactor"
+    );
+}
+
+/// The answer: the position through `KeepInRegion`, the velocity into the pose
+/// and the body, and the ground contact into the body — all from the one state,
+/// which is what makes "on ground" for an animation the same source as the pose.
+#[test]
+fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
+    let agent = Uuid::from_u128(16);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 7);
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(local_id, [128.0, 64.0, 9.0], [1.0, -2.0, 0.5], false)],
+            planes: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    let avatar = &scene.presences[&agent];
+    assert_eq!(
+        avatar.pose.position,
+        [128.0, 64.0, 9.0],
+        "inside the region, the clamp writes nothing"
+    );
+    assert_eq!(avatar.pose.velocity, [1.0, -2.0, 0.5]);
+    assert!(
+        !avatar.body.is_colliding(),
+        "the state said unsupported, and the animator reads this field"
+    );
+    // The supported half, from the same source.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(local_id, [128.0, 64.0, 9.0], [0.0, 0.0, 0.0], true)],
+            planes: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    assert!(
+        scene.presences[&agent].body.is_colliding(),
+        "the state said supported"
+    );
+    // Outside the region, `KeepInRegion` clamps X and Y to the edge margin and
+    // leaves Z, as `JoltScene.cs`'s `KeepInRegion` does.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(local_id, [400.0, -20.0, 9.0], [0.0; 3], true)],
+            planes: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    let low = ferroan_physics::EDGE_MARGIN;
+    let high = crate::walk::DEFAULT_EXTENT - ferroan_physics::EDGE_MARGIN;
+    assert_eq!(
+        scene.presences[&agent].pose.position,
+        [high, low, 9.0],
+        "the clamp wrote both axes and left Z as it arrived"
+    );
+}
+
+/// The tail of [`apply`]: the delayed stop. Its doc claims the stop runs here "as
+/// it runs at the tail of `Body::step_physics`, so the two legs stop an avatar
+/// the same way", and nothing drove a character-owned presence past its
+/// deadline — [`walk_at`] never sets one — so the `finish_step` call could be
+/// deleted from the loop and every test in this module would still pass. This
+/// sets the stop the way `motion::tests` sets it, through the inbound flag: one
+/// update that flies while `CONTROL_AT_POS` is held, then one that releases it,
+/// which leaves the animator flying and `movement_flags` at 0 and lands
+/// `delayed_stop_ms` instead of commanding a stop.
+///
+/// The deadline is driven rather than waited out. [`apply`] takes the frame clock
+/// as an argument now, which is what `Body::step_physics` already did and
+/// what `motion::tests` drives this same stop with, so the test hands it the frame
+/// after the one that armed the deadline instead of sleeping until the wall clock
+/// reaches it. The two inbound stamps are the process clock's substitute for the
+/// same reason and are behaviourally identical to it: `Body::apply` reads only
+/// differences, the first update taking the force branch from `last_update_ms`'s
+/// `NEG_INFINITY` whatever it is stamped and the second's gap being 30 ms either
+/// way. Nothing here waits, so nothing here can hang a suite or fail on a loaded
+/// machine, and the stop is still the one `finish_step` runs.
+///
+/// The state answered with is moving, which is what makes the assertions below
+/// witnesses: the loop writes that velocity into the pose and into the body, so
+/// a leg without the stop leaves both non-zero. `target_velocity` is the purest
+/// of the three, because no write in the loop touches it and the only thing that
+/// can zero it here is the stop itself.
+#[test]
+fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
+    let agent = Uuid::from_u128(24);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 7);
+
+    // The module's own frame clock, which `walk` stamps, in place of the process
+    // clock: `Body::apply` reads only differences from these two, so the deadline
+    // the second one arms is the same instant of a frame whether the stamps are
+    // 1_000 and 1_030 or the process's own milliseconds.
+    let stamped = 1_000;
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(stamped, 1, CONTROL_FLY | CONTROL_AT_POS),
+    );
+    inbound(&mut scene, agent, &update_at(stamped + 30, 2, CONTROL_FLY));
+    let deadline = scene.presences[&agent].body.view().delayed_stop_ms;
+    assert!(
+        deadline > 0,
+        "releasing the direction bit while flying did not set a delayed stop: \
+         {deadline}"
+    );
+    let held = scene.presences[&agent].body.view().target_velocity;
+    assert_ne!(held, [0.0; 3], "the flyer was already at rest");
+
+    // The frame after the deadline, in the units `finish_step` compares in. The
+    // deadline is positive — asserted above — so the cast is exact, and one past
+    // it is the first frame the stop runs on: `now_ms as i64 > deadline`.
+    let past_deadline = (deadline as u64).saturating_add(1);
+
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(local_id, [12.0, 20.0, 30.0], [2.0, 0.0, 0.0], true)],
+            planes: Vec::new(),
+        },
+        past_deadline,
+    );
+
+    let avatar = &scene.presences[&agent];
+    assert_eq!(
+        avatar.pose.velocity,
+        [0.0, 0.0, 0.0],
+        "the drained velocity rode past a deadline the stop had already called"
+    );
+    assert_eq!(
+        avatar.body.step_velocity(),
+        [0.0; 3],
+        "the body kept the drained velocity past its own stop"
+    );
+    assert_eq!(
+        avatar.body.view().target_velocity,
+        [0.0; 3],
+        "the request the inbound leg left is the one field no write in the loop \
+         touches, so only the stop can zero it"
+    );
+    assert_eq!(
+        avatar.body.view().delayed_stop_ms,
+        -1,
+        "the stop ran once and disarmed itself, as it does at the tail of \
+         `Body::step_physics`"
+    );
+}
+
+/// The exclusivity claim, in both halves. A presence that holds a seat had its
+/// pose written from the worker's drain, and the tick's stand-in leg must not
+/// overwrite it; a presence that holds no seat is the stand-in's, and the same
+/// call does move it, so the first assertion is not passing because the
+/// stand-in never runs.
+#[test]
+fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
+    let agent = Uuid::from_u128(17);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 7);
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(local_id, [10.0, 20.0, 7.5], [0.0; 3], true)],
+            planes: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    let written = scene.presences[&agent].pose.position;
+    assert_eq!(written, [10.0, 20.0, 7.5], "the character wrote the pose");
+    // The tick runs on the same frame the heartbeat answered.
+    step_avatars(&mut scene.presences, None, &scene.characters);
+    assert_eq!(
+        scene.presences[&agent].pose.position, written,
+        "the stand-in overwrote the character's pose: both writers ran on one \
+         presence, which is what this row exists to prevent"
+    );
+    // The other half. With no seat the same call snaps Z to the stand-in's
+    // ground, `terrain + AVATAR_SIZE_Z` with no map, so the assertion above is
+    // not passing because the stand-in never runs at all.
+    let mut alone = character_scene(agent, [10.0, 20.0, 30.0]);
+    assert!(alone.characters.is_empty());
+    step_avatars(&mut alone.presences, None, &alone.characters);
+    assert_eq!(
+        alone.presences[&agent].pose.position[2],
+        crate::walk::AVATAR_SIZE_Z,
+        "with no seat the stand-in writes, and the ground snap is its mark"
+    );
+}
+
+/// A create the worker refused leaves the seat unplaced, the avatar holds its
+/// last pose, and the frame does not ask again — the pin's `CreateAvatar`
+/// answers `PhysicsActor.Null` when the backend cannot make one
+/// (`JoltScene.cs` 1166-1168) and that avatar does not move either.
+///
+/// Q153c first-pass review, check 4: the refusal below is the worker's own
+/// answer and not a literal this test wrote. Every rule asserted here reads the
+/// [`CharacterAnswer`] the reconcile gets back, so a hand-built one proves the
+/// rules read a refusal and nothing proves the worker sends one. The other
+/// half — that the worker answers a refused create, remove and movement with
+/// the op and the id the work carried — is
+/// `a_refused_character_work_answers_one_refusal_per_entry_with_its_id` in
+/// `ferroan-physics`' thread tests, and this is the join between them.
+///
+/// The work posted is the reconcile's own with the descriptor's position made
+/// non-finite, because that is the create the worker refuses and the scene
+/// cannot make one itself: `work_for` builds the position from a presence's,
+/// which the inbound path has already checked finite.
+#[test]
+fn a_refused_create_leaves_the_avatar_on_its_last_pose() {
+    let agent = Uuid::from_u128(18);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    // The worker answers a post only against a scene: with none it answers
+    // nothing at all, which would fail the assertion below for the wrong
+    // reason.
+    physics
+        .sync_scene_prims(Vec::new(), Vec::new())
+        .expect("the scene");
+    let mut work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "one arriving presence, one create");
+    let local_id = scene.characters[&agent].local_id;
+    assert_eq!(
+        work.create[0].desc.user_data, local_id,
+        "the descriptor carries the id the refusal has to name"
+    );
+    work.create[0].desc.position = [f32::NAN, 20.0, 30.0];
+
+    let (_pose, answer) = physics
+        .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), work)
+        .expect("the post reaches the worker");
+    assert!(
+        answer.created.is_empty(),
+        "a descriptor the scene cannot cook answered a handle: {answer:?}"
+    );
+    assert_eq!(
+        answer.refused,
+        vec![CharacterRefusal {
+            id: local_id,
+            op: CharacterOp::Create,
+        }],
+        "the worker refused the create and named the local id"
+    );
+
+    apply(&mut scene, &answer, APPLY_NOW_MS);
+    assert!(
+        !scene.characters[&agent].placed(),
+        "the refusal leaves the seat unplaced"
+    );
+    let asked = work_for(tuning(), &mut scene, None);
+    assert!(
+        asked.create.is_empty(),
+        "a presence that already holds a seat is not asked again"
+    );
+    assert!(asked.movement.is_empty(), "an unplaced seat has no handle");
+    step_avatars(&mut scene.presences, None, &scene.characters);
+    assert_eq!(
+        scene.presences[&agent].pose.position,
+        [10.0, 20.0, 30.0],
+        "the stand-in still skips a refused seat, as the pin's null actor does \
+         not move"
+    );
+}
+
+/// A post that never reached the worker answers nothing, so every seat still
+/// unplaced is a create it never saw. Leaving it would freeze the avatar,
+/// because the reconcile does not ask again for a presence that holds a seat.
+#[test]
+fn a_refused_post_asks_again_on_the_next_frame() {
+    let agent = Uuid::from_u128(19);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1);
+    assert!(!scene.characters[&agent].placed());
+    forget_unplaced(&mut scene);
+    assert!(
+        scene.characters.is_empty(),
+        "the unasked seat is dropped, so the next frame asks again"
+    );
+    let again = work_for(tuning(), &mut scene, None);
+    assert_eq!(again.create.len(), 1, "and it does");
+    // A placed seat survives the sweep: it is the worker's, not the frame's.
+    let local_id = scene.characters[&agent].local_id;
+    answer_created(&mut scene, agent, local_id, 7);
+    forget_unplaced(&mut scene);
+    assert_eq!(scene.characters.len(), 1, "a placed seat is kept");
+}
+
+/// The same rule through the real path rather than the unit's: the line that
+/// forgets the unplaced seats lives in `take_physics_heartbeat`'s refusal arm,
+/// and a test that calls [`forget_unplaced`] itself cannot see it. The queue is
+/// the door — more held rays than the worker takes, so `heartbeat_held` refuses
+/// with [`Refusal::Full`] and returns the held work instead of answering it,
+/// which is the one failure that answers nothing. The post carries the
+/// character work the reconcile made inside it, so the refusal arm is reached
+/// through the character door and not the idle one.
+#[test]
+fn a_refused_post_forgets_the_seats_it_never_placed() {
+    let agent = Uuid::from_u128(22);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::Characters;
+    arrive_in(&mut scene, agent, [10.0, 20.0, 30.0]);
+    assert!(scene.characters.is_empty(), "no seat before the post");
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    for _ in 0..REQUEST_QUEUE.saturating_add(1) {
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        scene.held_rays.push(sender);
+    }
+
+    let refused = take_physics_heartbeat(&physics, &mut scene, None);
+    assert!(
+        matches!(refused, Err(Refusal::Full)),
+        "the post was refused and answered nothing: {refused:?}"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "the seat the refused post asked for is unplaced, so the refusal arm \
+         forgets it and the next frame asks again"
+    );
+    assert_eq!(
+        scene.held_rays.len(),
+        REQUEST_QUEUE.saturating_add(1),
+        "and the held work came back rather than being dropped on the floor"
+    );
+    let again = work_for(tuning(), &mut scene, None);
+    assert_eq!(again.create.len(), 1, "the next frame does ask again");
+}
+
+/// The remove's half of the same rule, reached the same way: the remove rides
+/// the post, so a post the worker refused carries it nowhere. The seat has to
+/// stay for the next frame to ask again, or the worker steps a
+/// `CharacterVirtual` for a sitter for the life of the region with no record
+/// left on this side to free it with. The queue is the door, as in the test
+/// above; the remove alone makes the post non-idle, so it reaches the character
+/// door and not the idle one.
+#[test]
+fn a_refused_post_keeps_the_remove_to_ask_again() {
+    let agent = Uuid::from_u128(23);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 9);
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(630),
+            group_local_id: 118,
+            offset: [0.0, 0.0, 0.0],
+        });
+
+    let asked = work_for(tuning(), &mut scene, None);
+    assert_eq!(
+        asked.remove,
+        vec![9],
+        "the sit asks for the character's handle"
+    );
+    assert!(
+        scene.characters.contains_key(&agent),
+        "and keeps the seat until the post carrying the remove is answered"
+    );
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    for _ in 0..REQUEST_QUEUE.saturating_add(1) {
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        scene.held_rays.push(sender);
+    }
+    let refused = take_physics_heartbeat(&physics, &mut scene, None);
+    assert!(
+        matches!(refused, Err(Refusal::Full)),
+        "the post was refused and answered nothing: {refused:?}"
+    );
+    assert!(
+        scene.characters.contains_key(&agent),
+        "the refused post carried the remove nowhere, so the seat stays and \
+         the worker's character is not orphaned"
+    );
+    let again = work_for(tuning(), &mut scene, None);
+    assert_eq!(again.remove, vec![9], "the next frame asks again");
+    assert!(
+        again.movement.is_empty(),
+        "and still does not push the handle it is freeing"
+    );
+    acknowledge(&mut scene);
+    assert!(
+        scene.characters.is_empty(),
+        "an answered post is what lets the seat go"
+    );
+}
+
+/// The extent one source feeds: `KeepInRegion`'s clamp, the stand-in's border
+/// fail and the arrival's terrain read all read it.
+#[test]
+fn region_extent_follows_the_map() {
+    let map = flat_map(4, 3.0);
+    assert_eq!(region_extent(Some(&map)), (4.0, 4.0));
+    assert_eq!(
+        region_extent(None),
+        (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
+        "a region with no terrain keeps the stand-in's default extent"
+    );
+}
+/// The brief's evidence line, end to end: a frame whose avatar walks on Jolt
+/// terrain and onto a prim, on a real Jolt worker, through the frame's own
+/// post, the frame's own drain and the frame's own `tick`.
+///
+/// The rig is the order `run`'s loop runs every frame
+/// (`crates/ferroan-scene/src/frame/run.rs` 440-476: `drain_inbound`,
+/// `hand_to_physics`, `take_physics_heartbeat` under `scene.physics_enabled`,
+/// then `tick`), with the last three driven by hand. The frame *thread* is not
+/// driven because its own loop needs an attached viewer and a bot's pose is not
+/// this row's subject, and the pose owner is set rather than resolved because
+/// [`PoseOwner::resolve`] is the unit's claim
+/// (`the_owner_is_the_regions_ini_and_only_the_regions_ini`); everything the row
+/// adds to the frame — the work list, the one post, the drain, the pose write
+/// and the stand-in's skip — runs here for real.
+///
+/// The compare is the recorded C# character and not a round trip.
+/// `fixtures/jolt-record/avatar-walk.txt` and `avatar-platform.txt` are the
+/// pin's own harness scenarios, replayed sample for sample against the same
+/// Jolt library at `crates/ferroan-physics/src/native.rs` 33915 and 37980, and
+/// the seat heights asserted below are the expression
+/// `avatar_platform_matches_the_recording` asserts at 38012-38016: the
+/// support's top plus `stand_half_for(DEFAULT_AVATAR_SIZE)`. The live
+/// two-session compare is Q153d.
+///
+/// The platform is the worker's own wood box (`Physics::add_scene_box`) and not
+/// a rezzed group. A group's world extents come out of `aurora-prim`'s cook,
+/// which is another row's subject and would put this test's numbers at the
+/// mercy of a mesher; the box door is the one the native channel's own drop
+/// test uses (`native.rs` 17418). What the frame contributes is unchanged.
+#[test]
+fn a_frame_walks_its_avatar_on_jolt_terrain_and_onto_a_prim() {
+    use std::sync::atomic::Ordering;
+
+    const TERRAIN: f32 = 25.0;
+    /// The platform's half extents and centre. Its top is 0.3 m above the
+    /// terrain, inside the character's 0.45 m step
+    /// (`crates/ferroan-physics/src/native/avatar.rs` 123), and it is wide
+    /// enough in X that an avatar that steps up stays on it for the rest of
+    /// the run.
+    const PLATFORM: ([f32; 3], [f32; 3]) = ([12.0, 12.0, 0.15], [128.0, 128.0, 25.15]);
+    const FRAMES: u32 = 200;
+
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").unwrap();
+    let physics = Physics::start(&config, FRAME_TIME).unwrap();
+    let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+    physics.set_scene_terrain(&vec![TERRAIN; cells]).unwrap();
+    physics
+        .add_scene_box(PLATFORM.0, PLATFORM.1, false, 1.0)
+        .unwrap();
+
+    let mut scene = object_scene(
+        Vec::new(),
+        crate::culling::CullSettings {
+            enabled: false,
+            interval_ms: 5000.0,
+            distance: 32.0,
+            region_x: 256,
+            region_y: 256,
+            viewer_cache: true,
+        },
+    );
+    scene.pose_owner = PoseOwner::Characters;
+    let mut map = Some(flat_map(256, TERRAIN));
+    let agent = Uuid::from_u128(0x153c_0001);
+    arrive_in(&mut scene, agent, [104.0, 128.0, 28.0]);
+
+    sync_prim_bodies(&physics, &mut scene, true);
+    hand_to_physics(&physics, &mut scene);
+
+    let stand_half = stand_half_for(DEFAULT_AVATAR_SIZE);
+    let terrain_seat = TERRAIN + stand_half;
+    let platform_seat = PLATFORM.1[2] + PLATFORM.0[2] + stand_half;
+
+    let mut trajectory = Vec::with_capacity(FRAMES as usize);
+    for frame in 0..FRAMES {
+        walk_at(&mut scene, agent, 1_000 + u64::from(frame) * 91, frame + 1);
+        let pose = take_physics_heartbeat(&physics, &mut scene, map.as_ref())
+            .expect("the frame's post reaches the worker");
+        scene
+            .time_dilation
+            .store(pose.time_dilation_bits, Ordering::Release);
+        tick(&mut scene, map.as_mut(), 1);
+        trajectory.push(scene.presences[&agent].pose.position);
+    }
+
+    // The seat formed through the real post: no test in this module answers a
+    // create by hand, so a placed seat here is the worker's own handle.
+    assert!(
+        scene.characters[&agent].placed(),
+        "no character was placed: {trajectory:?}"
+    );
+    let first = trajectory[0];
+    let last = *trajectory.last().expect("one frame ran");
+    assert!(
+        last[0] - first[0] > 1.0,
+        "the avatar did not walk: {first:?} to {last:?}"
+    );
+    assert!(
+        (last[2] - platform_seat).abs() < 0.05,
+        "the avatar did not end on the prim: platform seat {platform_seat}, \
+         terrain seat {terrain_seat}, stand half {stand_half}, first {first:?}, \
+         last {last:?}, trajectory {trajectory:?}"
+    );
+    // It walked on the terrain first, at the terrain's own seat, and the
+    // terrain's seat is not the one it ends on: the support really changed.
+    assert!(
+        trajectory
+            .iter()
+            .any(|position| (position[2] - terrain_seat).abs() < 0.05),
+        "the avatar never stood on the terrain: {trajectory:?}"
+    );
+    assert!(
+        terrain_seat < platform_seat - 0.2,
+        "the two seats are too close to tell apart: {terrain_seat} and {platform_seat}"
+    );
+
+    // The stand-in never rewrites it. `step_avatars` is the tick's own leg and
+    // it skips every presence that holds a seat, so running it again over the
+    // finished scene moves nothing.
+    let before = scene.presences[&agent].pose.position;
+    step_avatars(&mut scene.presences, map.as_ref(), &scene.characters);
+    assert_eq!(
+        scene.presences[&agent].pose.position, before,
+        "the stand-in wrote over the character"
+    );
+
+    // The removal's half of the same real path, and the reason the reconcile
+    // keeps the seat: the remove rides the post, so the frame may only let the
+    // seat go on the answer. A reconcile that dropped it before posting would
+    // leave the worker stepping a character for a sitter for the life of the
+    // region with no record left on this side to free it with.
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(0x153c_0002),
+            group_local_id: 120,
+            offset: [0.0, 0.0, 0.0],
+        });
+    let held = scene.characters[&agent].handle;
+    take_physics_heartbeat(&physics, &mut scene, map.as_ref())
+        .expect("the remove post reaches the worker");
+    assert!(
+        scene.characters.is_empty(),
+        "the answered post is the frame's acknowledgment, so the seat for \
+         handle {held} goes"
+    );
+    let again = work_for(tuning(), &mut scene, map.as_ref());
+    assert!(
+        again.remove.is_empty() && again.create.is_empty(),
+        "and the next frame asks for nothing: {:?} and {:?}",
+        again.remove,
+        again.create
+    );
+}
+
+/// The plane's own numbers, read off a rig's constants and not off a run: the
+/// pin builds `Vector4(negated contact normal, contact point · negated normal)`
+/// (`ScenePresence.cs` 5708-5733 at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`,
+/// 5718-5743 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — the range the
+/// recording's own header names at line 19), so on a level support the plane's Z
+/// is 1 and its W is the contact point's Z, which for a character resting on a
+/// surface is that surface's own height.
+///
+/// The captured file is the expectation every plane assertion here is checked
+/// against, and its fifteen `plane` rows split three ways. Four are the unit W,
+/// the four nothing qualified for — `avatar-pair`'s second recipient,
+/// `avatar-no-feet` on both its frames and `avatar-sleeps` on the frame whose set
+/// is empty. Nine are that shape: `avatar-pair`'s contact point Z 3.0 answers
+/// W 3.0 and `avatar-repeat-window`'s 1.0 answers 1.0 among them. Two are
+/// neither, `avatar-feet-threshold` at a normal Z of 0.51 and `avatar-two-points`
+/// at 0.9, the strict-threshold probe and the lowest-of-two probe. None of the
+/// fifteen carries a normal with a non-zero X or Y, so no recorded case is tilted
+/// and the slope below is witnessed by the worker alone. `cargo xtask
+/// jolt file` writes it from compiled pinned C# and `collision.rs`'s replay test
+/// compares Rust's `ActorSets::dispatch` against every row of it, so a rig that
+/// drives the same dispatch lands on the recording's numbers and not merely on
+/// numbers that could be made to agree.
+///
+/// How far the contact point can sit from the surface it rests on is the one
+/// number these tests allow themselves, and it is the tolerance the terse
+/// threshold already uses for a position: the pin's `POSITION_SMALLTOLERANCE` is
+/// 0.05 m (`ScenePresence.cs` 4117-4119 at Pin10) and `crate::terse` carries it
+/// under the Rust name. The solver leaves a character a few microns inside the
+/// surface it rests on, so a 25.0 terrain answered 25.000017 and a platform whose
+/// top is 25.3 answered 25.3.
+const PLANE_W_TOLERANCE: f32 = 0.05;
+
+/// The settings every rig in this module that needs a worker hands
+/// [`object_scene`], spelled out once so the plane tests read as the plane tests
+/// and not as eleven lines of culling.
+fn plane_cull() -> crate::culling::CullSettings {
+    crate::culling::CullSettings {
+        enabled: false,
+        interval_ms: 5000.0,
+        distance: 32.0,
+        region_x: 256,
+        region_y: 256,
+        viewer_cache: true,
+    }
+}
+
+/// A flat region on a real Jolt worker, with the characters leg owning it and one
+/// presence arrived 3 m above the terrain so the first frames are a fall.
+fn plane_rig(agent: u128, terrain: f32) -> (Physics, Scene, Uuid, Heightmap) {
+    plane_rig_over(
+        agent,
+        vec![terrain; (REGION_SIZE[0] * REGION_SIZE[1]) as usize],
+        terrain,
+    )
+}
+
+/// The same region on a terrain that rises [`SLOPE`] metres per metre in X, so
+/// the support under the avatar is a slope and not a level plane. `BASE` is the
+/// height of the X 0 column and is chosen by the caller so the cell under the
+/// arrival is the height it wants.
+///
+/// Both sides get the same cells: the worker's heightfield and the scene's map
+/// have to agree or the stand-in's ground answer and the character's seat read
+/// two different terrains, which is the disagreement [`arrival_centre`] records
+/// the pin does not have.
+fn slope_rig(agent: u128, base: f32, slope: f32, seat_x: f32) -> (Physics, Scene, Uuid, Heightmap) {
+    let cells = slope_cells(base, slope);
+    let seat = base + seat_x * slope;
+    plane_rig_over(agent, cells, seat)
+}
+
+/// One cell per metre, `y * REGION_SIZE[0] + x`, the ordering
+/// [`Heightmap::cell_height`] and the worker's `pad_heightfield` both read.
+fn slope_cells(base: f32, slope: f32) -> Vec<f32> {
+    (0..REGION_SIZE[1])
+        .flat_map(|_y| (0..REGION_SIZE[0]).map(move |x| base + x as f32 * slope))
+        .collect()
+}
+
+/// The body both rigs above share: a worker over `cells`, the scene's map over
+/// the same cells, and one presence arrived 3 m above the cell under its seat.
+fn plane_rig_over(agent: u128, cells: Vec<f32>, seat: f32) -> (Physics, Scene, Uuid, Heightmap) {
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    physics.set_scene_terrain(&cells).expect("the terrain");
+    let mut scene = object_scene(Vec::new(), plane_cull());
+    scene.pose_owner = PoseOwner::Characters;
+    let map = Heightmap::from_cells(REGION_SIZE[0] as i32, REGION_SIZE[1] as i32, cells);
+    let agent = Uuid::from_u128(agent);
+    arrive_in(&mut scene, agent, [104.0, 128.0, seat + 3.0]);
+    scene.character_extent = region_extent(Some(&map));
+    sync_prim_bodies(&physics, &mut scene, true);
+    hand_to_physics(&physics, &mut scene);
+    (physics, scene, agent, map)
+}
+
+/// One frame of the production loop over [`plane_rig`], and the plane and the
+/// animator's ground flag the presence carries after it.
+fn plane_frame(
+    physics: &Physics,
+    scene: &mut Scene,
+    map: &mut Heightmap,
+    agent: Uuid,
+    frame: u32,
+) -> ([f32; 4], bool) {
+    use std::sync::atomic::Ordering;
+
+    walk_at(scene, agent, 1_000 + u64::from(frame) * 91, frame + 1);
+    let pose = take_physics_heartbeat(physics, scene, Some(map))
+        .expect("the frame's post reaches the worker");
+    scene
+        .time_dilation
+        .store(pose.time_dilation_bits, Ordering::Release);
+    tick(scene, Some(map), 1);
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    (avatar.collision_plane, avatar.body.is_colliding())
+}
+
+/// Q153e's own evidence on a real Jolt worker: the plane the dispatch chose for
+/// the contact this avatar lands on is on the presence, the terse block built
+/// from that presence carries it, and the flag the animator reads flips on the
+/// same frame.
+///
+/// This is the terrain case and the landing case of the brief's list, and it is
+/// the whole production caller and not a piece of it: `take_physics_heartbeat`
+/// posts the work, the worker's `ReportStep` drains the characters and runs
+/// `DispatchContacts` over the reports the step pushed, and `character::apply`
+/// writes what came back. Nothing here answers an answer by hand.
+///
+/// The expectations are the pin's and the recording's. An avatar in the air
+/// carries [`UNIT_W`], because nothing qualified and the pin's last branch says
+/// so (`ScenePresence.cs` 5741-5742 at Pin10, 5731-5732 at Pin9); once it rests
+/// on the terrain the plane is the negated contact normal of the lowest feet
+/// contact with its W the contact point's Z, so on flat terrain it is
+/// `[0, 0, 1, terrain]` to within the penetration the solver leaves. The feet
+/// flag is `SceneCharacterState::supported`, which is `CharacterVirtual.IsSupported`
+/// and not a contact report at all (`JoltCharacter.cs` 198-200, the same at both
+/// pins), so the two halves of the brief arrive from two different drains of the
+/// same step and the claim here is only that they flip together.
+///
+/// The last third is the jump's observable. Ferroan presses no jump yet —
+/// `a_frame_walks_its_avatar_state_for_state_against_the_recording` asserts the
+/// recording's `intent_jump` is 0 and that nothing on this side latches one — so
+/// what a jump does to the plane is reached here the one way this row can: lift
+/// the avatar off the ground with the production position set and watch the
+/// contact end. The pin's own `End` report and its empty set are the same fact
+/// (`JoltPhysicsBackend.cs` 3119-3120 at Pin10, 3152-3153 at Pin9;
+/// `ScenePresence.cs` 5718-5719 at Pin10, 5708-5709 at Pin9).
+#[test]
+fn the_plane_of_the_contact_it_lands_on_reaches_the_terse_update() {
+    const TERRAIN: f32 = 25.0;
+    const FRAMES: u32 = 20;
+
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0001, TERRAIN);
+    let mut run = Vec::with_capacity(FRAMES as usize);
+    for frame in 0..FRAMES {
+        run.push(plane_frame(&physics, &mut scene, &mut map, agent, frame));
+    }
+    let planes: Vec<[f32; 4]> = run.iter().map(|(plane, _)| *plane).collect();
+    let colliding: Vec<bool> = run.iter().map(|(_, flag)| *flag).collect();
+
+    // Airborne first. The avatar starts 3 m above the terrain, so the first
+    // frames have no contact to qualify and the plane is the constant.
+    assert_eq!(
+        planes[0],
+        crate::terse::UNIT_W,
+        "the avatar starts in the air, so nothing has told it a plane yet: {planes:?}"
+    );
+    let landed = planes
+        .iter()
+        .position(|plane| *plane != crate::terse::UNIT_W)
+        .expect("the avatar never got a plane off the terrain: {planes:?}");
+    assert!(
+        colliding[landed],
+        "the plane arrived on frame {landed} and the animator's ground flag on a \
+         different one: {colliding:?}"
+    );
+    let last = planes[FRAMES as usize - 1];
+    let (normal_z, plane_w) = (last[2], last[3]);
+    assert!(
+        normal_z > ferroan_physics::AVATAR_FEET_NORMAL_Z,
+        "the answered plane's normal Z is {normal_z:?}, which is not above the \
+         pin's feet threshold: {planes:?}"
+    );
+    assert!(
+        (plane_w - TERRAIN).abs() < PLANE_W_TOLERANCE,
+        "the plane's W is {plane_w:?} and the terrain it rests on is {TERRAIN}: \
+         {planes:?}"
+    );
+
+    // The terse block reads the presence's own plane, which is the deliverable:
+    // the viewer's `CreateAvatartImprovedTerseBlock` puts `CollisionPlane` in the
+    // block (`LLClientView.cs` 7300-7304) and this is the value it would carry.
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    let local_id = scene.characters[&agent].local_id;
+    let terse = crate::frame::terse_of(local_id, avatar);
+    assert_eq!(
+        terse.collision_plane, last,
+        "the terse block did not carry the plane the presence holds"
+    );
+    assert_ne!(
+        terse.collision_plane,
+        crate::terse::UNIT_W,
+        "and it carried the constant instead"
+    );
+
+    // Now the jump's observable: the production position set lifts the avatar
+    // clear of the terrain, the contact ends, and the plane goes back to the
+    // constant while the seat is still this avatar's.
+    let stand_half = stand_half_for(DEFAULT_AVATAR_SIZE);
+    let lifted = [
+        avatar.pose.position[0],
+        avatar.pose.position[1],
+        TERRAIN + stand_half + 3.0,
+    ];
+    scene.teleport_bot(agent, lifted);
+    let airborne = (0..6u32)
+        .map(|frame| plane_frame(&physics, &mut scene, &mut map, agent, FRAMES + frame))
+        .collect::<Vec<_>>();
+    assert!(
+        scene.characters.contains_key(&agent),
+        "a same-region lift is not a leave, so the seat stays and the next frames \
+         still answer for this avatar"
+    );
+    assert!(
+        airborne
+            .iter()
+            .any(|(plane, _)| *plane == crate::terse::UNIT_W),
+        "the avatar was lifted 3 m clear of the terrain and still carries a \
+         plane: {airborne:?}"
+    );
+}
+
+/// The prim case of the brief's list and its edge of a step, on the same worker
+/// and the same post: the support changes under the avatar and the plane follows
+/// it, which is the claim the constant-plane stand-in could never make, and then
+/// the avatar walks off the far edge and the plane follows it back down.
+///
+/// The platform is the worker's own box door and not a rezzed group, for the
+/// reason the rig above gives, and its top is 0.3 m above the terrain — inside
+/// the character's 0.45 m step, so the avatar walks up rather than bouncing off
+/// the riser. The recorded comparison is the same fixture the native channel's
+/// own platform test reads: `fixtures/jolt-record/avatar-platform.txt`.
+#[test]
+fn the_plane_follows_the_avatar_onto_a_prim() {
+    const TERRAIN: f32 = 25.0;
+    /// Half extents and centre. Its top is 25.3, its near edge is 4 m past the
+    /// arrival so the avatar lands on the terrain first, and it is wide enough in
+    /// X that an avatar which steps up stays on it for the rest of the run.
+    const PLATFORM: ([f32; 3], [f32; 3]) = ([16.0, 12.0, 0.15], [124.0, 128.0, 25.15]);
+    const FRAMES: u32 = 150;
+    /// How far the walk runs in all. The platform's far edge is at X 140 and the
+    /// avatar covers about 0.175 m a frame, so this is the budget that gets it off
+    /// the step and onto the terrain past it.
+    const TAIL_FRAMES: u32 = 320;
+
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0002, TERRAIN);
+    physics
+        .add_scene_box(PLATFORM.0, PLATFORM.1, false, 1.0)
+        .expect("the platform");
+    let platform_top = PLATFORM.1[2] + PLATFORM.0[2];
+
+    let mut planes = Vec::with_capacity(FRAMES as usize);
+    for frame in 0..FRAMES {
+        planes.push(plane_frame(&physics, &mut scene, &mut map, agent, frame).0);
+    }
+
+    let terrain_seat = planes
+        .iter()
+        .position(|plane| {
+            *plane != crate::terse::UNIT_W && (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE
+        })
+        .unwrap_or_else(|| panic!("the avatar never stood on the terrain: {planes:?}"));
+    let platform_seat = planes
+        .iter()
+        .position(|plane| {
+            *plane != crate::terse::UNIT_W && (plane[3] - platform_top).abs() < PLANE_W_TOLERANCE
+        })
+        .unwrap_or_else(|| panic!("the avatar never stood on the prim: {planes:?}"));
+    assert!(
+        platform_seat > terrain_seat,
+        "the prim's plane came before the terrain's: {planes:?}"
+    );
+    let last = *planes.last().expect("one frame ran");
+    assert!(
+        (last[3] - platform_top).abs() < PLANE_W_TOLERANCE,
+        "the avatar ended on neither support: last {last:?}, platform top \
+         {platform_top}, terrain {TERRAIN}, {planes:?}"
+    );
+    assert!(
+        last[2] > ferroan_physics::AVATAR_FEET_NORMAL_Z,
+        "the plane the prim answered is not above the feet threshold: {last:?}"
+    );
+
+    // The edge of a step, which is the last geometry of the brief's list this
+    // worker can be asked for. The avatar keeps walking and leaves the platform's
+    // far edge, so the support under it is the terrain again and the plane follows
+    // it off the step. The platform's top is 0.3 m above the terrain and the
+    // tolerance the plane's W is read at is 0.05, so the two seats cannot be
+    // confused for one another.
+    let mut tail = Vec::new();
+    for frame in FRAMES..TAIL_FRAMES {
+        tail.push(plane_frame(&physics, &mut scene, &mut map, agent, frame).0);
+    }
+    let off = tail
+        .iter()
+        .position(|plane| {
+            *plane != crate::terse::UNIT_W && (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE
+        })
+        .unwrap_or_else(|| panic!("the avatar never left the step: {tail:?}"));
+    assert!(
+        tail[off] != last,
+        "the avatar walked off the platform and the plane never changed: {tail:?}"
+    );
+}
+
+/// The slope case of the brief's list, on a real worker and on the same post, and
+/// the one geometry the level rigs above cannot witness.
+///
+/// A level support answers `[0, 0, 1, height]`: the negated contact normal is
+/// straight up and the contact point's Z is the surface's own height, so the
+/// plane's W reads as the ground under the avatar. That is a coincidence of a
+/// level surface and not the pin's rule. The pin builds
+/// `Vector4(negated contact normal, contact point · negated normal)`
+/// (`ScenePresence.cs` 5718-5743 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`,
+/// 5708-5733 at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`), and on a
+/// surface that tilts the two halves part company: the normal is no longer
+/// `[0, 0, 1]`, so the terse block's compared components X and Y are no longer
+/// zero, and the W is a projection of the contact point and not that point's
+/// height.
+///
+/// The recording cannot show that difference, and `collision::dot`'s doc says so.
+/// Measured over all 15 `plane` rows of `fixtures/jolt-file/collision/replay.txt`:
+/// four are the unit W, nine carry a normal of Z exactly 1, and the last two are
+/// the strict-threshold and lowest-of-two probes at Z 0.51 (`avatar-feet-threshold`,
+/// W 4.08 from a contact point Z 8.0) and 0.9 (`avatar-two-points`, W 2.7 from a
+/// contact point Z 3.0). **Not one of the fifteen has a non-zero X or Y**, so no
+/// recorded C# plane can tell a projection from a height. This test is the
+/// repository's first measurement of it, and the expectation it pins is the pin's
+/// rule over the rig's own heightmap and not a number read off a run.
+///
+/// The rig rises 0.125 m per metre in X, which is 7.1 degrees and well inside the
+/// character's walkable slope, so the avatar walks up it rather than sliding off.
+/// The arrival is at X 104, where the cell is 25.0, so the fall that lands it is
+/// the same 3 m the flat rigs use.
+#[test]
+fn the_plane_of_a_slope_is_tilted_and_its_w_is_the_projection() {
+    /// The height of the X 0 column. Chosen so the cell under the arrival at
+    /// X 104 is 25.0, the same terrain height the flat rigs use.
+    const BASE: f32 = 12.0;
+    /// Metres of rise per metre of X.
+    const SLOPE: f32 = 0.125;
+    const ARRIVAL_X: f32 = 104.0;
+    const FRAMES: u32 = 40;
+
+    let (physics, mut scene, agent, mut map) = slope_rig(0x153e_0004, BASE, SLOPE, ARRIVAL_X);
+    let mut run = Vec::with_capacity(FRAMES as usize);
+    for frame in 0..FRAMES {
+        run.push(plane_frame(&physics, &mut scene, &mut map, agent, frame));
+    }
+
+    // The fall first: the avatar starts 3 m above the slope, so the opening
+    // frames have no contact to qualify and carry the constant.
+    assert_eq!(
+        run[0].0,
+        crate::terse::UNIT_W,
+        "the avatar starts in the air: {run:?}"
+    );
+    let landed = run
+        .iter()
+        .position(|(plane, _)| *plane != crate::terse::UNIT_W)
+        .unwrap_or_else(|| panic!("the avatar never got a plane off the slope: {run:?}"));
+    assert!(
+        run[landed].1,
+        "the plane arrived on frame {landed} and the animator's ground flag on a \
+         different one: {run:?}"
+    );
+
+    let last = run[FRAMES as usize - 1].0;
+    let (x, y, z, w) = (last[0], last[1], last[2], last[3]);
+
+    // The pin's rule negates the contact normal, and a contact normal is unit,
+    // so the plane's normal is unit too. That is the one thing about it the level
+    // rigs cannot be wrong about and this can.
+    let length = (x * x + y * y + z * z).sqrt();
+    assert!(
+        (length - 1.0).abs() < 1e-3,
+        "the plane's normal is not unit: {last:?}, length {length}"
+    );
+
+    // It qualifies as feet, which is the pin's strict test on the report's own Z
+    // (`collision.rs`'s `into_b.feet`, `JoltScene.cs` 3511 at Pin10, 3353 at
+    // Pin9): a 7.1 degree slope is still a floor and not a wall.
+    assert!(
+        z > ferroan_physics::AVATAR_FEET_NORMAL_Z,
+        "the slope's normal Z is {z:?}, which is not above the pin's feet \
+         threshold: {last:?}"
+    );
+
+    // It is tilted, and tilted downhill. The terrain rises in X, so the surface
+    // pushes back toward -X and the negated normal carries that; Y carries none of
+    // it, because the slope is in X alone.
+    assert!(
+        x < -0.05,
+        "the slope's plane does not tilt downhill in X: {last:?}"
+    );
+    assert!(
+        z < 1.0 - 0.005,
+        "the slope answered a level plane, so the normal was never read off the \
+         contact: {last:?}"
+    );
+    assert!(
+        y.abs() < 0.01,
+        "a slope that rises in X answered a tilt in Y: {last:?}"
+    );
+
+    // And the tilt is the rig's own, read through the pin's rule rather than read
+    // off the run: a surface rising `SLOPE` metres per metre in X has a unit normal
+    // of `(-SLOPE, 0, 1) / sqrt(1 + SLOPE^2)`, so the negated normal the plane
+    // carries satisfies `-x / z == SLOPE`. This is a tolerance and not an equality
+    // because Jolt answers the contact normal of the heightfield triangle the point
+    // landed on and not of the ideal plane; 2e-3 covers both triangles this run
+    // produced, which sit on either side of the ideal.
+    let tilt = -x / z;
+    assert!(
+        (tilt - SLOPE).abs() < 2e-3,
+        "the plane's tilt is {tilt:?} and the rig rises {SLOPE} metres per metre: \
+         {last:?}"
+    );
+
+    // And the W is the projection and not the height. The projection does not move
+    // with the contact point: the avatar's X cancels out of it, so the W reads as a
+    // height near the foot of the slope and not as the height under the avatar, and
+    // the gap between the two grows by `SLOPE` for every metre the avatar walks up.
+    // That is the whole difference this test exists to measure: read the W as a
+    // ground height and a viewer standing on this slope is told the ground is below
+    // its feet by however far up the slope it stands. The assertion below is the
+    // floor the rig guarantees and not a figure this run answers.
+    let pose = scene.presences.get(&agent).expect("the presence").pose;
+    let cell = map.cell_height(pose.position[0] as i32, pose.position[1] as i32);
+    assert!(
+        (w - cell).abs() > 1.0,
+        "the plane's W {w:?} reads as the ground height {cell:?} under the avatar \
+         at {:?}, so this slope answered a level plane's arithmetic: {last:?}",
+        pose.position
+    );
+    assert!(
+        w < cell,
+        "the projection sat above the surface it was projected from: W {w:?}, cell \
+         {cell:?}"
+    );
+
+    // The deliverable: the terse block built from this presence carries the tilted
+    // plane, and not the constant and not a level one.
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    let local_id = scene.characters[&agent].local_id;
+    let terse = crate::frame::terse_of(local_id, avatar);
+    assert_eq!(
+        terse.collision_plane, last,
+        "the terse block did not carry the plane the presence holds"
+    );
+    assert_ne!(
+        terse.collision_plane,
+        crate::terse::UNIT_W,
+        "and it carried the constant instead"
+    );
+}
+
+/// The full block's head, on a plane a real worker answered.
+/// `CreateAvatarUpdateBlock` writes `data.CollisionPlane` into the first sixteen
+/// bytes of the 76-byte block (`LLClientView.cs` 7429 at Pin10) with no zero
+/// substitution, and the terse builder tests for zero and puts `Vector4.UnitW` in
+/// its place instead (7300-7304). [`Scene::full_of`] is the scene half of that
+/// block, and the plane tests above read [`crate::frame::terse_of`], the other
+/// builder; this reads this one on the same frame and the same answered plane, so
+/// a builder that wrote the constant or a zero of its own reddens here and not
+/// only in the terse half.
+///
+/// The bytes belong to the client, which writes `LiveAvatar.collision_plane` at
+/// `blob[0..16]` (`AvatarWire::live_update`, pinned by
+/// `a_live_update_writes_the_presence_values`), and the region copies the field
+/// across in `SceneFeed::take_avatar_packets`. What only this test can witness is
+/// the half the presence owns: that the plane the dispatch answered is the one the
+/// block leads with.
+///
+/// The seated read is not a second plane to answer. The pin's
+/// `PhysicsCollisionUpdate` returns early for a child agent, and a sit that removes
+/// the seat puts the plane back, so a seated presence carries the constant — which
+/// `the_seat_going_puts_the_plane_back` and the sit tests witness — and the
+/// standing read below is the only branch a character answers.
+#[test]
+fn the_full_block_leads_with_the_plane_the_worker_answered() {
+    const TERRAIN: f32 = 25.0;
+    const FRAMES: u32 = 20;
+
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0005, TERRAIN);
+    let _viewer = super::open_stored_viewer(&mut scene, agent);
+
+    let mut last = crate::terse::UNIT_W;
+    for frame in 0..FRAMES {
+        last = plane_frame(&physics, &mut scene, &mut map, agent, frame).0;
+    }
+    assert_ne!(
+        last,
+        crate::terse::UNIT_W,
+        "the avatar never landed on the terrain, so there is no plane for the \
+         block to lead with"
+    );
+
+    let full = scene.full_of(agent).expect("the viewer is attached");
+    assert_eq!(
+        full.collision_plane, last,
+        "the full block did not lead with the plane the presence holds: {:?}",
+        full.collision_plane
+    );
+    assert_ne!(
+        full.collision_plane,
+        crate::terse::UNIT_W,
+        "and it led with the constant instead"
+    );
+    // The standing read, which is the branch above: the world position and no
+    // parent. Read here so a builder that took the seated read's offset for a
+    // standing avatar cannot pass on the plane alone.
+    assert_eq!(full.position, scene.presences[&agent].pose.position);
+    assert_eq!(full.parent, 0);
+}
+
+/// With the switch off nothing changes: the stand-in owns the pose, posts through
+/// the door it uses today, is answered no plane, and keeps the constant
+/// `ScenePresence.cs` 311 gives it.
+///
+/// This is the brief's "a test says so" and it says it on a real worker rather
+/// than on a stub: the region is a walker the stand-in owns, the post runs for
+/// real, and the plane is still [`UNIT_W`] at the end of it. The reconcile does
+/// not run for this region, so there is no character, no contact report and no
+/// dispatch — which is the same thing as saying the plane the worker would have
+/// answered never reaches a presence that has no seat.
+#[test]
+fn the_stand_in_keeps_its_constant_plane_with_the_switch_off() {
+    let (physics, mut scene, agent, mut map) = plane_rig(0x153e_0003, 25.0);
+    scene.pose_owner = PoseOwner::StandIn;
+    let _viewer = super::open_stored_viewer(&mut scene, agent);
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "the presence is a walker the stand-in owns, so the switch is the only \
+         thing keeping the character leg out"
+    );
+
+    for frame in 0..20u32 {
+        plane_frame(&physics, &mut scene, &mut map, agent, frame);
+    }
+
+    assert!(
+        scene.characters.is_empty(),
+        "the stand-in region created no character, so there was nothing to \
+         dispatch: {:?}",
+        scene.characters
+    );
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    assert_eq!(
+        avatar.collision_plane,
+        crate::terse::UNIT_W,
+        "the stand-in wrote a plane of its own"
+    );
+    // The id is not the point here: a stand-in region has no character and so no
+    // local id of its own, and `terse_of` copies the one it is handed straight
+    // into the block.
+    let terse = crate::frame::terse_of(1, avatar);
+    assert_eq!(
+        terse.collision_plane,
+        crate::terse::UNIT_W,
+        "and the terse block carried it"
+    );
+    // And the other builder. `CreateAvatarUpdateBlock` writes the plane at the
+    // head of the 76-byte block and substitutes nothing (`LLClientView.cs` 7429),
+    // so the stand-in's full block leads with the same constant and not with the
+    // zeros of a plane nobody wrote.
+    let full = scene.full_of(agent).expect("the viewer is attached");
+    assert_eq!(
+        full.collision_plane,
+        crate::terse::UNIT_W,
+        "and the full block carried it"
+    );
+}
+
+/// A plane the worker answered that is not finite is refused, exactly as a state
+/// that is not finite is: a NaN in the plane would reach the terse threshold,
+/// which compares three of its four components, and then the wire.
+#[test]
+fn an_answered_plane_that_is_not_finite_is_refused() {
+    let agent = Uuid::from_u128(31);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 7);
+    for bad in [
+        [f32::NAN, 0.0, 0.0, 1.0],
+        [0.0, 0.0, f32::INFINITY, 1.0],
+        [0.0, 0.0, 1.0, f32::NAN],
+    ] {
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: Vec::new(),
+                planes: vec![(local_id, bad)],
+            },
+            APPLY_NOW_MS,
+        );
+        assert_eq!(
+            scene.presences[&agent].collision_plane,
+            crate::terse::UNIT_W,
+            "the unusable plane {bad:?} was written onto the presence"
+        );
+    }
+    // The guard is per plane and not per answer: a usable one beside an unusable
+    // one still writes.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: Vec::new(),
+            planes: vec![(local_id, [f32::NAN; 4]), (local_id, [0.0, 0.0, 1.0, 3.0])],
+        },
+        APPLY_NOW_MS,
+    );
+    assert_eq!(
+        scene.presences[&agent].collision_plane,
+        [0.0, 0.0, 1.0, 3.0],
+        "the guard skipped one plane and not the whole answer"
+    );
+}
+
+/// The seat going puts the plane back, which is `ScenePresence.MakeChildAgent`'s
+/// `CollisionPlane = Vector4.UnitW` (`ScenePresence.cs` 1802) and the reason a
+/// crossed or seated avatar does not report a grounded plane across a teleport.
+/// The terse threshold reads the plane's X, Y and W, so a stale plane is a stale
+/// update, not a cosmetic one.
+#[test]
+fn the_seat_going_puts_the_plane_back() {
+    let agent = Uuid::from_u128(41);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 9);
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: Vec::new(),
+            planes: vec![(local_id, [-0.0, -0.0, 1.0, 30.0])],
+        },
+        APPLY_NOW_MS,
+    );
+    assert_ne!(
+        scene.presences[&agent].collision_plane,
+        crate::terse::UNIT_W,
+        "the setup did not give the presence a plane to lose"
+    );
+
+    // The sit: the presence stops stepping, so the reconcile asks for a remove
+    // and `acknowledge` lets the seat go.
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(0x153e_0004),
+            group_local_id: 120,
+            offset: [0.0, 0.0, 0.0],
+        });
+    acknowledge(&mut scene);
+    assert!(
+        scene.characters.is_empty(),
+        "the seat is what the acknowledgment reads"
+    );
+    assert_eq!(
+        scene.presences[&agent].collision_plane,
+        crate::terse::UNIT_W,
+        "the presence kept the plane the worker chose for a scene it is no longer in"
+    );
+}
+
+/// One word of a fixture line, read as the eight hex digits of float bits it
+/// carries.
+fn hex_bits(word: &str) -> u32 {
+    u32::from_str_radix(word, 16).unwrap_or_else(|error| panic!("{word}: {error}"))
+}
+
+/// A word cursor over one recorded line, reading the structure and refusing
+/// anything else. A recording is text from outside, so the parser checks the key
+/// it reads rather than trusting the column.
+struct Words {
+    words: Vec<String>,
+    at: usize,
+}
+
+impl Words {
+    fn new(line: &str) -> Self {
+        Self {
+            words: line.split_whitespace().map(str::to_owned).collect(),
+            at: 0,
+        }
+    }
+
+    fn take(&mut self) -> String {
+        let word = self
+            .words
+            .get(self.at)
+            .cloned()
+            .unwrap_or_else(|| panic!("the line ran out after {} words", self.at));
+        self.at += 1;
+        word
+    }
+
+    /// The next word must be this key.
+    fn key(&mut self, key: &str) {
+        assert_eq!(self.take(), key, "the line's own key");
+    }
+
+    fn bits(&mut self) -> u32 {
+        hex_bits(&self.take())
+    }
+
+    fn hex(&mut self) -> f32 {
+        f32::from_bits(self.bits())
+    }
+
+    fn number(&mut self) -> u32 {
+        let word = self.take();
+        word.parse()
+            .unwrap_or_else(|error| panic!("{word} is not a count: {error}"))
+    }
+
+    fn flag(&mut self) -> bool {
+        self.number() != 0
+    }
+
+    /// One keyed vector: each lane names itself.
+    fn vector(&mut self, keys: [&str; 3]) -> [f32; 3] {
+        let mut lanes = [0.0f32; 3];
+        for (lane, key) in lanes.iter_mut().zip(keys) {
+            self.key(key);
+            *lane = self.hex();
+        }
+        lanes
+    }
+
+    /// Three values with no keys of their own. The recording's marker group and
+    /// every sample line carry their numbers positionally.
+    fn triple(&mut self) -> [f32; 3] {
+        [self.hex(), self.hex(), self.hex()]
+    }
+}
+
+/// One `state` line: every field the pin's drain read after the step.
+struct WalkState {
+    index: usize,
+    position: [f32; 3],
+    velocity: [f32; 3],
+    asked: [f32; 3],
+    ground: u32,
+    terrain: bool,
+    supported: bool,
+    sliding: bool,
+    normal: [f32; 3],
+    gstate: String,
+    marker: [f32; 3],
+    marker_body: u32,
+    active: u32,
+    placed: bool,
+}
+
+fn parse_walk_state(line: &str) -> WalkState {
+    let mut words = Words::new(line);
+    words.key("state");
+    let index = words.number() as usize;
+    let position = words.vector(["px", "py", "pz"]);
+    let velocity = words.vector(["vx", "vy", "vz"]);
+    let asked = words.vector(["ax", "ay", "az"]);
+    words.key("ground");
+    let ground = match words.take().as_str() {
+        "none" => 0,
+        word => word
+            .parse()
+            .unwrap_or_else(|error| panic!("ground {word}: {error}")),
+    };
+    words.key("terrain");
+    let terrain = words.flag();
+    words.key("supported");
+    let supported = words.flag();
+    words.key("sliding");
+    let sliding = words.flag();
+    let normal = words.vector(["nx", "ny", "nz"]);
+    words.key("gstate");
+    let gstate = words.take();
+    words.key("marker");
+    let marker = words.triple();
+    words.key("marker_body");
+    let marker_body = words.bits();
+    words.key("active");
+    let active = words.number();
+    words.key("placed");
+    let placed = words.flag();
+    WalkState {
+        index,
+        position,
+        velocity,
+        asked,
+        ground,
+        terrain,
+        supported,
+        sliding,
+        normal,
+        gstate,
+        marker,
+        marker_body,
+        active,
+        placed,
+    }
+}
+
+/// One `sample` line: what the harness read after its own drain.
+struct WalkSample {
+    position: [f32; 3],
+    velocity: [f32; 3],
+    touching: bool,
+    active: u32,
+}
+
+fn parse_walk_sample(line: &str) -> WalkSample {
+    let mut words = Words::new(line);
+    words.key("sample");
+    let position = words.triple();
+    let velocity = words.triple();
+    words.key("touching");
+    let touching = words.flag();
+    words.key("active");
+    let active = words.number();
+    WalkSample {
+        position,
+        velocity,
+        touching,
+        active,
+    }
+}
+
+/// The pin's own ground-state names, which the recording writes and the drain
+/// reports as `JPH_GroundState`.
+fn walk_ground_state(code: u8) -> &'static str {
+    match code {
+        0 => "OnGround",
+        1 => "OnSteepGround",
+        2 => "NotSupported",
+        3 => "InAir",
+        other => panic!("ground state {other}"),
+    }
+}
+
+/// One recorded walk channel: `fixtures/jolt-record/avatar-walk.txt`, the C#
+/// harness's `avatar-walk` scenario at physics rate 0 — one step per 1/11 s
+/// heartbeat, on the deterministic linux-x64 joltc the pin records.
+///
+/// The physics crate's own replay closes this file against `CreateAvatar`,
+/// `StepCharacter` and `RemoveCharacter` called directly
+/// (`run_avatar_channel_with` in `crates/ferroan-physics/src/native.rs`). That
+/// replay never runs [`work_for`], the post or [`apply`], so a create that steps
+/// without the intent the presence already holds and a position set the drain
+/// writes back over are both invisible to it. These two tests run the frame's own
+/// legs against the same file.
+struct WalkRecord {
+    /// `rate_hz`: the beats per second the run holds.
+    rate_hz: u32,
+    /// `frames`: the beats, and the count of state and sample lines.
+    frames: usize,
+    /// `row <y> <bits>`: one course height per row of the 256 × 256 map.
+    rows: Vec<u32>,
+    /// The header lines the run is under, by key.
+    fields: HashMap<String, String>,
+    /// One `state` line each, in file order.
+    states: Vec<WalkState>,
+    /// One `sample` line each, in file order.
+    samples: Vec<WalkSample>,
+}
+
+impl WalkRecord {
+    fn parse(text: &str) -> Self {
+        let mut fields = HashMap::new();
+        let mut rows = Vec::new();
+        let mut states = Vec::new();
+        let mut samples = Vec::new();
+        let mut rate_hz = None;
+        let mut frames = None;
+        for line in text.lines() {
+            let first = line.split_whitespace().next().unwrap_or_default();
+            match first {
+                "row" => {
+                    let mut words = Words::new(line);
+                    words.key("row");
+                    words.number();
+                    rows.push(words.bits());
+                }
+                "state" => states.push(parse_walk_state(line)),
+                "sample" => samples.push(parse_walk_sample(line)),
+                "rate_hz" => rate_hz = Some(line.split_once(' ').expect("rate_hz").1.trim()),
+                "frames" => frames = Some(line.split_once(' ').expect("frames").1.trim()),
+                _ => {
+                    if let Some((key, rest)) = line.split_once(' ') {
+                        fields.insert(key.to_owned(), rest.trim().to_owned());
+                    }
+                }
+            }
+        }
+        let rate_hz: u32 = rate_hz
+            .expect("rate_hz")
+            .parse()
+            .unwrap_or_else(|error| panic!("rate_hz: {error}"));
+        let frames: usize = frames
+            .expect("frames")
+            .parse()
+            .unwrap_or_else(|error| panic!("frames: {error}"));
+        // The duration line describes the span the stored lines cover, exactly:
+        // `frames` heartbeats at the recording's own rate.
+        let duration: usize = fields
+            .get("duration")
+            .expect("duration")
+            .parse()
+            .unwrap_or_else(|error| panic!("duration: {error}"));
+        assert_eq!(frames, duration * rate_hz as usize, "frames vs duration");
+        assert_eq!(rows.len(), 256, "terrain rows");
+        assert_eq!(states.len(), frames, "state lines");
+        assert_eq!(samples.len(), frames, "sample lines");
+        for (at, state) in states.iter().enumerate() {
+            assert_eq!(state.index, at, "state line order");
+        }
+        Self {
+            rate_hz,
+            frames,
+            rows,
+            fields,
+            states,
+            samples,
+        }
+    }
+
+    fn field(&self, key: &str) -> &str {
+        self.fields
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or_else(|| panic!("the recording holds no {key} line"))
+    }
+}
+
+/// One axis of one recorded float. D150's rule for a recording, and the same
+/// gate and bound the physics crate's replay uses: the bits on the host the pin
+/// recorded on, and 0.01 per axis elsewhere, since the terrain tangent and the
+/// solver may round differently off the pin.
+fn walk_near(label: &str, name: &str, got: f32, want: f32, axis: usize) {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(got.to_bits(), want.to_bits(), "{label} {name} axis {axis}");
+    } else {
+        assert!(
+            (got - want).abs() <= 0.01,
+            "{label} {name} axis {axis}: {got} vs {want}"
+        );
+    }
+}
+
+fn walk_vector(label: &str, name: &str, got: [f32; 3], want: [f32; 3]) {
+    for axis in 0..3 {
+        walk_near(label, name, got[axis], want[axis], axis);
+    }
+}
+
+/// One recorded intent triple against the intent the frame's feed formed. Lane 0
+/// is the lane the avatar moves in and the bits are the claim; the other two are
+/// zeros the feed forms as a product, so a `-0.0` there is the same velocity as
+/// the harness's literal `0f` and only the sign differs.
+fn walk_intent(label: &str, got: [f32; 3], want: &str) {
+    let words: Vec<&str> = want.split_whitespace().collect();
+    assert_eq!(words.len(), 3, "{label}");
+    for (lane, (got_lane, word)) in got.iter().zip(&words).enumerate() {
+        let held = f32::from_bits(hex_bits(word));
+        if lane == 0 {
+            assert_eq!(got_lane.to_bits(), held.to_bits(), "{label} lane {lane}");
+        } else {
+            assert_eq!(*got_lane, held, "{label} lane {lane}");
+            assert_eq!(held, 0.0, "{label} lane {lane} is not zero");
+        }
+    }
+}
+
+/// One drained state against one recorded `state` line, over every field the two
+/// sides share.
+///
+/// The two body ids are in. `ground` and `marker_body` are the backend's own
+/// registration numbers, and both paths register the same three bodies in the
+/// same order — the terrain, the warm-up beat, then the character and its query
+/// marker together — so the numbers are the same claim here as they are in the
+/// physics crate's replay of this file.
+fn walk_state(label: &str, got: &SceneCharacterState, want: &WalkState) {
+    walk_vector(label, "position", got.position, want.position);
+    walk_vector(label, "velocity", got.linear_velocity, want.velocity);
+    walk_vector(label, "asked", got.asked_velocity, want.asked);
+    walk_vector(label, "normal", got.ground_normal, want.normal);
+    walk_vector(label, "marker", got.marker, want.marker);
+    assert_eq!(got.ground, want.ground, "{label} ground body");
+    assert_eq!(got.marker_body, want.marker_body, "{label} marker body");
+    assert_eq!(got.ground_is_terrain, want.terrain, "{label} terrain");
+    assert_eq!(got.supported, want.supported, "{label} supported");
+    assert_eq!(got.sliding, want.sliding, "{label} sliding");
+    assert_eq!(
+        walk_ground_state(got.ground_state),
+        want.gstate,
+        "{label} gstate"
+    );
+    assert_eq!(got.active, want.active, "{label} active");
+    assert_eq!(got.placed, want.placed, "{label} placed");
+}
+
+fn walk_sample(label: &str, got: &SceneCharacterState, want: &WalkSample) {
+    assert_eq!(got.active, want.active, "{label} active");
+    assert_eq!(got.supported, want.touching, "{label} touching");
+    walk_vector(label, "sample position", got.position, want.position);
+    walk_vector(label, "sample velocity", got.linear_velocity, want.velocity);
+}
+
+/// The frame's own legs against the recorded C# character, beat for beat: the
+/// reconcile, the post that carries it and the write-back.
+///
+/// This is the closing compare the review asked for. The geometric test above
+/// proves the seat formula and the stand-in's exclusivity on a scene Ferroan
+/// builds; the physics crate's replay proves the ported `CreateAvatar`,
+/// `StepCharacter` and `RemoveCharacter`; neither runs `work_for`, the post and
+/// `apply` together, so a create that stepped without the intent the presence
+/// already held — and a position set the drain wrote back over — left both green.
+///
+/// The post is the frame's own `frame_tick_held_characters` at the recording's
+/// beat and not at `FRAME_TIME`, because the recording's steps are 1/11 s and
+/// the frame's are not: a beat of 0.0909 against 1/11 drifts about 1.6 mm over
+/// the run's 55 beats, which is past the bits this compare closes. The
+/// production door `take_physics_heartbeat` runs the same four at `FRAME_TIME` —
+/// the reconcile, the post, the write-back and the acknowledgment — and carries
+/// the frame's held rays and bodies with them. The test calls the four directly
+/// and posts an empty held list, the recording's run carrying neither.
+#[test]
+fn a_frame_walks_its_avatar_state_for_state_against_the_recording() {
+    const FIXTURE: &str = include_str!("../../../../../fixtures/jolt-record/avatar-walk.txt");
+
+    let record = WalkRecord::parse(FIXTURE);
+    assert_eq!(record.field("scenario"), "avatar-walk");
+    // The run the recording describes: one step per heartbeat at a flat course,
+    // and nothing else acting on the avatar.
+    assert_eq!(record.field("physics_rate_hz"), "0");
+    assert_eq!(record.field("heartbeat"), "1/11");
+    assert_eq!(record.field("slope"), "00000000");
+    assert_eq!(record.field("carry"), "00000000 00000000 00000000");
+    assert_eq!(record.field("push"), "00000000 00000000 00000000");
+
+    let beat = (1.0 / f64::from(record.rate_hz)) as f32;
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+    let physics = Physics::start(&config, beat).expect("the worker");
+    // The course the recording's own rows carry, in the map's `y * 256 + x`
+    // order, and the same course as the region's heightmap.
+    let cells: Vec<f32> = record
+        .rows
+        .iter()
+        .flat_map(|&row| std::iter::repeat_n(f32::from_bits(row), 256))
+        .collect();
+    assert_eq!(cells.len(), 256 * 256);
+    physics.set_scene_terrain(&cells).expect("the terrain");
+    let map = Heightmap::from_cells(256, 256, cells);
+    // The harness warms the terrain before its scenario's Setup.
+    physics.heartbeat(f64::from(beat)).expect("warm-up");
+
+    let mut scene = object_scene(
+        Vec::new(),
+        crate::culling::CullSettings {
+            enabled: false,
+            interval_ms: 5000.0,
+            distance: 32.0,
+            region_x: 256,
+            region_y: 256,
+            viewer_cache: true,
+        },
+    );
+    scene.pose_owner = PoseOwner::Characters;
+    scene.character_extent = region_extent(Some(&map));
+    let agent = Uuid::from_u128(0x153c_0004);
+    // The harness's spawn: the course under the actor, the standing capsule
+    // half-height under that, one centimetre of air. The recording's own
+    // creation state holds the number, and the compare below says so.
+    let course = f32::from_bits(record.rows[60]);
+    let spawn = [
+        170.0,
+        60.0,
+        course + stand_half_for(DEFAULT_AVATAR_SIZE) + 0.01,
+    ];
+    arrive_in(&mut scene, agent, spawn);
+    // The actor the pin creates holds `Quaternion.Identity` until
+    // `AddToPhysicalScene` writes `m_bodyRot` *after* `AddAvatar` has already
+    // built the descriptor (`JoltCharacter.cs` 47 and 159;
+    // `ScenePresence.cs` 5550-5559). `Request::Arrive`'s look at EAST is that
+    // same identity, so the descriptor the frame builds carries it too.
+    assert_eq!(
+        scene.presences[&agent].pose.rotation,
+        [0.0, 0.0, 0.0, 1.0],
+        "the recording's actor is created with no rotation"
+    );
+
+    // The request the harness asked: `AgentControlNormalVel` with always-run off
+    // (`Harness.cs` 1180-1181), which is the request Ferroan's fast-at flag forms
+    // without `always_run`. The walk flag alone would form `AgentControlMidVel`
+    // and the recording's states would not be the states of this run.
+    let flags = CONTROL_AT_POS | CONTROL_FAST_AT;
+    let mut local_id = 0;
+    let mut handle = 0;
+    for index in 0..record.frames {
+        walk_flags_at(
+            &mut scene,
+            agent,
+            1_000 + index as u64 * 91,
+            index as u32 + 1,
+            flags,
+        );
+        let work = heartbeat_work(&physics, &mut scene, Some(&map));
+        if index == 0 {
+            // The create, with the intent inside it: `CreateCharacterInternal`
+            // calls `PushMovement` straight after `CreateCharacter`, "so frame 1
+            // already has flying/desired set and reports a valid state"
+            // (`JoltCharacter.cs` 155-174, 239-248).
+            assert_eq!(work.create.len(), 1, "the arrival is created");
+            assert!(work.remove.is_empty() && work.transforms.is_empty());
+            assert!(
+                work.movement.is_empty(),
+                "the seat has no handle until the worker answers"
+            );
+            let create = &work.create[0];
+            local_id = scene.characters[&agent].local_id;
+            let desc = &create.desc;
+            assert_eq!(desc.position, record.states[0].position, "the spawn");
+            assert_eq!(desc.user_data, local_id);
+            assert_eq!(desc.orientation, [0.0, 0.0, 0.0, 1.0]);
+            let bits = |value: f32| format!("{:08X}", value.to_bits());
+            assert_eq!(record.field("desc_half_height"), bits(desc.half_height));
+            assert_eq!(record.field("desc_radius"), bits(desc.radius));
+            // The support radius is the radius under a 0.01 floor, and this
+            // radius is above it, so the two lines are the one number.
+            assert_eq!(record.field("desc_support_radius"), bits(desc.radius));
+            assert_eq!(record.field("desc_mass"), bits(desc.mass));
+            assert_eq!(record.field("desc_max_slope"), bits(desc.max_slope_angle));
+            assert_eq!(record.field("desc_step_height"), bits(desc.step_height));
+            assert_eq!(record.field("desc_push_strength"), bits(desc.push_strength));
+            assert_eq!(record.field("desc_jump_speed"), bits(desc.jump_speed));
+            // One of the two fields Q153c recorded as a divergence and did not
+            // reconcile is closed here. The harness subscribed its character for
+            // contact events; Ferroan carried a zero window, so its descriptor
+            // wanted nothing and every `Persist` report was gated out. Q153e
+            // carries the pin's own 100 ms at construction
+            // (`ScenePresence.cs` 5557, `pa.SubscribeEvents(100)`), so the two
+            // now agree and the collision plane has a set to read. The other
+            // stays: the harness's user data is `ScenePresence.LocalId` and
+            // Ferroan's local id is its own, which is what the `desc.user_data`
+            // assertion above compares it to.
+            assert_eq!(record.field("desc_wants_contact_events"), "1");
+            assert!(
+                desc.wants_contact_events,
+                "Q153e closes the Q153c divergence: the window is carried at \
+                 construction, so the descriptor wants contact events as the \
+                 harness's does"
+            );
+            assert_eq!(record.field("intent_jump"), "0");
+            assert!(!create.jump, "nothing in Ferroan presses AvatarJump yet");
+            assert_eq!(record.field("intent_flying"), "0");
+            assert!(!create.flying, "the presence is not flying");
+            walk_intent(
+                "the create's intent",
+                create.desired,
+                record.field("intent_desired"),
+            );
+        } else {
+            assert!(
+                work.create.is_empty() && work.remove.is_empty(),
+                "beat {index}: one presence, one create and one remove"
+            );
+            assert!(
+                work.transforms.is_empty(),
+                "beat {index}: the drain's own position is not a position set: {:?}",
+                work.transforms
+            );
+            assert_eq!(work.movement.len(), 1, "beat {index}: one placed seat");
+            assert_eq!(work.movement[0].handle, handle, "beat {index}");
+            assert!(!work.movement[0].jump && !work.movement[0].flying);
+            walk_intent(
+                &format!("beat {index} push"),
+                work.movement[0].desired,
+                record.field("intent_desired"),
+            );
+        }
+
+        let (_pose, answer) = physics
+            .frame_tick_held_characters(f64::from(beat), Vec::new(), work)
+            .expect("the post reaches the worker");
+        assert!(
+            answer.refused.is_empty(),
+            "beat {index}: {:?}",
+            answer.refused
+        );
+        assert_eq!(answer.states.len(), 1, "beat {index}: one character");
+        if index == 0 {
+            assert_eq!(
+                answer.created.len(),
+                1,
+                "beat 0: one create, answered with its own handle"
+            );
+            assert_eq!(answer.created[0].0, local_id);
+            handle = answer.created[0].1;
+        } else {
+            assert!(
+                answer.created.is_empty(),
+                "beat {index}: one presence, one create"
+            );
+        }
+        apply(&mut scene, &answer, APPLY_NOW_MS);
+        acknowledge(&mut scene);
+
+        // The frame's create post applies the work and steps, so the first drain
+        // it ever sees is the recording's state 1: state 0 is the state at
+        // creation, before any step, which the physics crate's replay closes on
+        // its own. The harness reads its sample and the pin's state off the one
+        // drain after beat `k`, and so does this.
+        let got = &answer.states[0];
+        assert_eq!(got.user_data, local_id, "beat {index}");
+        walk_sample(&format!("beat {index}"), got, &record.samples[index]);
+        if index + 1 < record.states.len() {
+            walk_state(
+                &format!("beat {index} state"),
+                got,
+                &record.states[index + 1],
+            );
+        }
+    }
+
+    // The frame's pose is the drain's, written by `apply`: the last sample and
+    // the last state are one drain, and the pose holds it.
+    let last = record.samples.last().expect("one sample");
+    let avatar = &scene.presences[&agent];
+    walk_vector(
+        "the last frame",
+        "the walked pose",
+        avatar.pose.position,
+        last.position,
+    );
+    walk_vector(
+        "the last frame",
+        "the walked velocity",
+        avatar.pose.velocity,
+        last.velocity,
+    );
+    assert!(
+        last.position[0] - record.states[0].position[0] > 15.0,
+        "the avatar did not walk the course: {:?}",
+        last.position
+    );
+    assert!(
+        scene.characters[&agent].placed(),
+        "the seat the whole run answered is still the frame's"
+    );
+}
+
+/// A same-region position set reaches the character and survives the drain,
+/// through the production post and not through the legs a test assembles.
+///
+/// `ScenePresence.AbsolutePosition`'s setter writes `PhysicsActor.Position` when
+/// the actor exists and `ParentID == 0` (`ScenePresence.cs` 829-843), and
+/// `JoltCharacter.Position` stores it and calls `SetCharacterTransform`
+/// (`JoltCharacter.cs` 281-293). Ferroan's production code writes
+/// `avatar.pose.position` and nothing else — `Request::Teleport`,
+/// [`super::super::teleport_bot`], `force_avatar_to_position` and the
+/// close-enough snap in `Body::handle_move_to_target_update` — and a request is
+/// answered between heartbeats while the next tick runs the heartbeat before the
+/// tick, so without the seat's record of what the worker holds, `apply` overwrote
+/// the pose from the character's own position and the set never moved the avatar.
+/// A sit, a stand and a crossing moved it, because `Body::steps` goes false there
+/// and the next post removes and later recreates the character.
+#[test]
+fn a_same_region_position_set_reaches_the_character_and_survives_the_drain() {
+    const TERRAIN: f32 = 25.0;
+
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    physics
+        .set_scene_terrain(&vec![TERRAIN; (REGION_SIZE[0] * REGION_SIZE[1]) as usize])
+        .expect("the terrain");
+
+    let mut scene = object_scene(
+        Vec::new(),
+        crate::culling::CullSettings {
+            enabled: false,
+            interval_ms: 5000.0,
+            distance: 32.0,
+            region_x: 256,
+            region_y: 256,
+            viewer_cache: true,
+        },
+    );
+    scene.pose_owner = PoseOwner::Characters;
+    let agent = Uuid::from_u128(0x153c_0005);
+    let stand_half = stand_half_for(DEFAULT_AVATAR_SIZE);
+    arrive_in(
+        &mut scene,
+        agent,
+        [104.0, 128.0, TERRAIN + stand_half + 0.01],
+    );
+    let mut map = Some(flat_map(256, TERRAIN));
+    scene.character_extent = region_extent(map.as_ref());
+    sync_prim_bodies(&physics, &mut scene, true);
+    hand_to_physics(&physics, &mut scene);
+
+    // Two walking frames through the production post, so the seat is placed by
+    // the worker's own handle and the avatar is moving when the set lands.
+    for frame in 0..2 {
+        walk_at(&mut scene, agent, 1_000 + u64::from(frame) * 91, frame + 1);
+        take_physics_heartbeat(&physics, &mut scene, map.as_ref())
+            .expect("the frame's post reaches the worker");
+        tick(&mut scene, map.as_mut(), 1);
+    }
+    let seat = scene.characters[&agent];
+    assert!(seat.placed(), "the worker placed the character");
+    let before = scene.presences[&agent].pose.position;
+
+    // The production position set. `teleport_bot` is the caller the review names
+    // whose own comment points at the pin's setter; the other three write the
+    // same field and nothing else.
+    let moved = [before[0] + 6.0, before[1], TERRAIN + stand_half + 0.01];
+    scene.teleport_bot(agent, moved);
+    assert_eq!(scene.presences[&agent].pose.position, moved);
+    // The next frame's inbound leg, which the production loop runs before its
+    // heartbeat: the reconcile then reads the request this frame's own move
+    // formed and not the one the last tick spent, and the transform rides the
+    // same post as the push.
+    walk_at(&mut scene, agent, 1_000 + 2 * 91, 3);
+
+    let work = heartbeat_work(&physics, &mut scene, map.as_ref());
+    assert!(work.create.is_empty() && work.remove.is_empty());
+    assert_eq!(
+        work.transforms.len(),
+        1,
+        "the position set is one transform: {work:?}"
+    );
+    assert_eq!(work.transforms[0].handle, seat.handle);
+    assert_eq!(work.transforms[0].position, moved);
+    assert_eq!(
+        work.transforms[0].orientation,
+        scene.presences[&agent].pose.rotation
+    );
+    assert_eq!(
+        work.movement.len(),
+        1,
+        "and the walking avatar's push rides the same post: {work:?}"
+    );
+    assert_ne!(
+        work.movement[0].desired, [0.0; 3],
+        "the avatar is still walking, so the set lands on a moving character"
+    );
+
+    take_physics_heartbeat(&physics, &mut scene, map.as_ref())
+        .expect("the transform's post reaches the worker");
+    tick(&mut scene, map.as_mut(), 1);
+    let after = scene.presences[&agent].pose.position;
+    assert!(
+        (after[0] - moved[0]).abs() < 0.5,
+        "the drain wrote the old position back: {before:?} to {moved:?} and the \
+         frame ended at {after:?}"
+    );
+
+    // And the position the worker now holds is the one the pose holds, so the
+    // frame after it asks for a push and no transform: one carried every frame
+    // would fight the step the pin's own comment forbids.
+    walk_at(&mut scene, agent, 1_000 + 3 * 91, 4);
+    let quiet = heartbeat_work(&physics, &mut scene, map.as_ref());
+    assert_eq!(
+        quiet.movement.len(),
+        1,
+        "the avatar is still walking: {quiet:?}"
+    );
+    assert!(
+        quiet.transforms.is_empty(),
+        "the position set is asked again: {:?}",
+        quiet.transforms
+    );
+}
+
+/// The door's own answer, read back off the handle. Every other test in this
+/// module sets `pose_owner` by hand or calls [`PoseOwner::resolve`] with a bool
+/// of its own, so none of them can see the two doors that hand `open_scene` its
+/// `region_ini`: the region binary calls [`TerrainFrame::with_region_ini`]
+/// (`crates/ferroan-region/src/main.rs` 855), and every other door — including
+/// the region's own test helpers and [`TerrainFrame::start`] — hands
+/// [`TerrainFrame::with_object_settings`] a config a test built. Swapping the two
+/// literals at those calls would leave all of them green, either moving every
+/// frame in the workspace onto characters or putting the region binary back on
+/// the stand-in.
+///
+/// Both doors get the same config and [`default_jolt_config`] already carries
+/// `physics = Jolt`, because that is the production default, so the only thing
+/// that separates the two answers is which door was called.
+#[tokio::test]
+async fn the_door_hands_open_scene_the_ini_it_was_given() {
+    use std::sync::Arc;
+
+    use crate::{PhysicsScaleLimits, TerrainFrame};
+
+    let opened = TerrainFrame::with_region_ini(
+        None,
+        None,
+        Arc::default(),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().expect("the rig's config"),
+    )
+    .expect("the region's own ini door opens");
+    assert_eq!(
+        opened.pose_owner,
+        PoseOwner::Characters,
+        "the region's ini carries `physics = Jolt`, so this frame's characters \
+         write the pose"
+    );
+    let rig = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::default(),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().expect("the rig's config"),
+    )
+    .expect("a rig's door opens");
+    assert_eq!(
+        rig.pose_owner,
+        PoseOwner::StandIn,
+        "the same config through the door every rig uses keeps D38's stand-in"
+    );
+}

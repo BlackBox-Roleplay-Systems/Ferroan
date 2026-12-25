@@ -11422,6 +11422,12 @@ int ran_code(int event) {
     // prim a rez named (`LSLSystemAPI.cs` 6418-6423 at Pin10), through the
     // same posted-event path as every other kind.
     case Luau::LSLEvent::ObjectRez: return FERROAN_RAN_OBJECT_REZ;
+    // Q466: the four target events the frame's target check posts, each
+    // through the same posted-event path (PhloxEngine.cs 1560-1586 at Pin10).
+    case Luau::LSLEvent::AtTarget: return FERROAN_RAN_AT_TARGET;
+    case Luau::LSLEvent::NotAtTarget: return FERROAN_RAN_NOT_AT_TARGET;
+    case Luau::LSLEvent::AtRotTarget: return FERROAN_RAN_AT_ROT_TARGET;
+    case Luau::LSLEvent::NotAtRotTarget: return FERROAN_RAN_NOT_AT_ROT_TARGET;
     default: return 0;
     }
 }
@@ -12785,6 +12791,15 @@ struct HeadEvent {
     // carries no array. A scalar, so unlike the four pointer kinds it needs
     // no length and no presence test at the boundary.
     int32_t rtp_mask = 0;
+    // The target events' values (Q466): the boundary's FerroanTargetHead,
+    // copied in when the kind is FERROAN_HEAD_TARGET_EVENT, which the entry
+    // refuses without one. `has_target` says the copy is valid; the four
+    // kinds read the handle and one pair of the vectors or quaternions. The
+    // struct is the boundary's own fixed-size one, so there is no length to
+    // bound and no pointer inside it to validate: the entry checks the event
+    // index against the engine's four and nothing else crosses.
+    FerroanTargetHead target{};
+    bool has_target = false;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -13056,6 +13071,49 @@ void push_linkset_data_args(lua_State *handler, void *ctx) {
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->ld_value), head->ld_value_len);
 }
 
+// The `at_target()` handler's three arguments — the target's handle, the
+// registered target position, then the group's position at the check (Q466) —
+// pushed from the head the drive was handed. The pin raises the event with
+// `{(int)handle, targetpos, atpos}` (`PhloxEngine.cs` 1560-1565), the trigger
+// the scene's `CheckAtTargets` calls with `att.targetPos` and the
+// `m_rootPart.GroupPosition` it read once before the walk
+// (`SceneObjectGroup.cs` 6396 and 6415-6422), and the engine's event table
+// declares the handler `event at_target( integer tnum, vector targetpos,
+// vector ourpos )` (`builtins.txt` 1632 at the pinned slua). `lua_pushvector`
+// is the VM's own vector push (lua.h 274), the same one the land kinds' ground
+// position rides. The two `not_at` kinds have no arguments and reach the
+// dispatch's empty-pusher branch; only these two readers exist.
+void push_at_target_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->target.handle);
+    lua_pushvector(handler, head->target.target[0], head->target.target[1], head->target.target[2]);
+    lua_pushvector(handler, head->target.pos[0], head->target.pos[1], head->target.pos[2]);
+}
+
+// The `at_rot_target()` handler's three arguments — the target's handle, the
+// registered target rotation, then the group's rotation at the check (Q466) —
+// pushed from the head the drive was handed. The pin raises the event with
+// `{(int)handle, targetrot, atrot}` (`PhloxEngine.cs` 1574-1579), the trigger
+// the scene's `CheckAtTargets` calls with `att.targetRot` and the
+// `m_rootPart.RotationOffset` it read once before the walk
+// (`SceneObjectGroup.cs` 6438 and 6462-6469), and the engine's event table
+// declares the handler `event at_rot_target( integer handle, rotation
+// targetrot, rotation ourrot )` (`builtins.txt` 1634 at the pinned slua). The
+// rotation crosses as the engine holds one: `luaSL_pushquaternion`
+// (`llsl.cpp` 90, which narrows its four doubles to the four floats of a
+// `UTAG_QUATERNION` userdata), the same push the scene call's rotation answer
+// rides at `FERROAN_SCENE_ROTATION`. Its parameters are x, y, z and then the
+// scalar, which is the order Ferroan stores a rotation in — `IDENTITY_QUAT` is
+// `{0, 0, 0, 1}` — so the head's four components pass straight through.
+void push_at_rot_target_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->target.handle);
+    luaSL_pushquaternion(handler, head->target.target_rot[0], head->target.target_rot[1],
+                         head->target.target_rot[2], head->target.target_rot[3]);
+    luaSL_pushquaternion(handler, head->target.rot[0], head->target.rot[1], head->target.rot[2],
+                         head->target.rot[3]);
+}
+
 // The work clock of a drive (Q630a). The engine reads its quanta clock at
 // the window's start (Script.cpp beginRunWindow) and at every safepoint
 // interrupt (Script.cpp interruptHandler — the VM's interrupt points are the
@@ -13303,7 +13361,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // script of the linkset is posted when a `llLinksetData*` body
                 // changes the store, or the worn attachments' DAMAGE (Q474),
                 // which every script on every attachment the presence wears is
-                // posted. A timer request recorded during this drive
+                // posted, or the group's target check's AT_TARGET,
+                // NOT_AT_TARGET, AT_ROT_TARGET and NOT_AT_ROT_TARGET (Q466),
+                // whose event index names one of the four the check posts. A
+                // timer request recorded during this drive
                 // already removed a TIMER — SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler is
                 // in flight, before this delivery point — and a state without
@@ -13444,6 +13505,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     // (`PhloxExecutionScheduler.cs` 1811-1813).
                     bit = Luau::LSLEventBit::RunTimePermissions;
                     kind_event = Luau::LSLEvent::RunTimePermissions;
+                    break;
+                case FERROAN_HEAD_TARGET_EVENT:
+                    // The target check's four events (Q466): the entry
+                    // validated the index (`at_target` 20 through
+                    // `not_at_rot_target` 23) and the presence of the values
+                    // at the boundary, as the object case's touch-to-land-
+                    // collision range and the damage case's
+                    // on_damage-to-final_damage range are, and the mask bit is
+                    // the engine's own (LSLBuiltins.h lslEventBit). The index
+                    // reads out of the struct the boundary copied in, not out
+                    // of `head.event`: the flat head variables stay at their
+                    // empty values for this kind, the shape
+                    // [docs/found/Q466.md](../../../docs/found/Q466.md) §6.1
+                    // settled — one pointer to a fixed struct rather than more
+                    // flat slots — so `head.event` carries 0 here and nothing
+                    // reads it for this kind.
+                    bit = Luau::lslEventBit(head.target.event);
+                    kind_event = head.target.event;
                     break;
                 default:
                     break;
@@ -13637,6 +13716,22 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // read from the posted queue's payload, which stays for the
             // call's duration as the listen and remote_data payloads do.
             result = script->callEventHandler(event, push_http_response_args, &head);
+        } else if (event >= Luau::LSLEvent::AtTarget &&
+                   event <= Luau::LSLEvent::NotAtRotTarget) {
+            // The target events (Q466): `at_target` reads the handle and the
+            // two position vectors, `at_rot_target` the handle and the two
+            // rotation quaternions, and the two `not_at` kinds read nothing,
+            // as the pin raises them with an empty `object[]`
+            // (PhloxEngine.cs 1567-1572 and 1581-1586). The entry validated
+            // the index (20 through 23) at the boundary, so this range names
+            // exactly the four kinds the target head carries.
+            if (event == Luau::LSLEvent::AtTarget) {
+                result = script->callEventHandler(event, push_at_target_args, &head);
+            } else if (event == Luau::LSLEvent::AtRotTarget) {
+                result = script->callEventHandler(event, push_at_rot_target_args, &head);
+            } else {
+                result = script->callEventHandler(event, nullptr);
+            }
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -16139,6 +16234,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 size_t head_hr_body_len,
                                                 const uint8_t *head_oz_key,
                                                 int32_t head_rtp_mask,
+                                                const FerroanTargetHead *head_target,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -16248,6 +16344,16 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.hr_body_len = head_hr_body_len;
     head.oz_key = head_oz_key;
     head.rtp_mask = head_rtp_mask;
+    // The target head's values (Q466) are copied in whole, the struct being
+    // the boundary's own fixed size with no length and no pointer inside it:
+    // the caller owns the struct it pointed at for the duration of this call
+    // and nothing retains the copy past it. A kind that is not the target
+    // kind passes null, and the checks below refuse the target kind without
+    // one.
+    if (head_target != nullptr) {
+        head.target = *head_target;
+        head.has_target = true;
+    }
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
@@ -16256,7 +16362,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_LINKSET_DATA &&
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_OBJECT_REZ &&
-        head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS) {
+        head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS &&
+        head_kind != FERROAN_HEAD_TARGET_EVENT) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -16280,6 +16387,19 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
     if (head_kind == FERROAN_HEAD_DAMAGE && head_count < 0) {
         write_cstr(err, err_cap, "posted damage event count is negative");
+        return 1;
+    }
+    // The target head must arrive with its values and its index must name one
+    // of the four the frame's check posts (Q466): the same two-part refusal
+    // the listen and dataserver kinds take, before anything runs. The index
+    // is the only field with a range to check — the handle is an integer the
+    // engine passes through, and the sixteen floats were checked finite where
+    // the post was submitted (`ScriptThread::post_target`), so no bound
+    // crosses here and there is no length to refuse.
+    if (head_kind == FERROAN_HEAD_TARGET_EVENT &&
+        (!head.has_target || head.target.event < Luau::LSLEvent::AtTarget ||
+         head.target.event > Luau::LSLEvent::NotAtRotTarget)) {
+        write_cstr(err, err_cap, "posted target event is not valid");
         return 1;
     }
     if (head_kind == FERROAN_HEAD_LISTEN &&

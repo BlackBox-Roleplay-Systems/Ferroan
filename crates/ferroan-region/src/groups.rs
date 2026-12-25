@@ -64,6 +64,10 @@
 // RemoteConnectorCacheWrapper.cs,
 // Local/GroupsServiceLocalConnectorModule.cs, Service/GroupsService.cs and
 // Source/OpenSim.Framework/GroupData.cs.
+// The reply condition `SynchronousRestFormsRequester` answers for a 200 whose
+// `ContentLength` is absent or zero, which the create call reads, was read at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a in
+// Source/OpenSim.Framework/WebUtil.cs; nothing there is copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -130,7 +134,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ferroan_config::Config;
-use ferroan_http::{Field, FieldMap, FormOptions, post_form_with_client};
+use ferroan_http::{Field, FieldMap, FormOptions, parse_xml_response, post_form_with_client_text};
 use ferroan_services::{
     groups::{
         FindHit, GroupRecord, GroupsError, GroupsService, InviteInfo, MemberRecord,
@@ -429,7 +433,14 @@ impl GroupsClient {
     /// reads the `REASON` of a `NULL` result
     /// (`GroupsServiceRemoteConnector.cs` 103-107), which
     /// `HandleAddOrUpdateGroup` writes with `NullResult` whenever it answers
-    /// one (283-288, 931-935). A reply with no `RESULT` at all is the pin's
+    /// one (283-288, 931-935). A 200 whose body is empty is not that case:
+    /// the connector answers its null before the parse
+    /// (`GroupsServiceRemoteConnector.cs` 720-721, `WebUtil.cs` 1280-1286),
+    /// `CreateGroup`'s null branch leaves the reason empty (100-101), the
+    /// wrapper answers `UUID.Zero` (`RemoteConnectorCacheWrapper.cs` 156-157)
+    /// and the module sends the zero id with the empty reason
+    /// (`GroupsModule.cs` 1019) — which is what a call with an empty body
+    /// answers here. A *parsed* reply with no `RESULT` at all is the pin's
     /// unguarded index at 103, and answers [`GridError::InvalidReply`] as the
     /// throw there would.
     ///
@@ -1383,13 +1394,27 @@ impl GroupsClient {
 /// One `MakeRequest` (`GroupsServiceRemoteConnector.cs` 709-727): the form
 /// built by its caller, `METHOD` already in it because the connector appends
 /// it last (711), posted to `{uri}/groups` on the client `from_config` built
-/// with the key and basic-auth headers. The thirty-second timeout and the
-/// one-megabyte reply bound are the reads above already use, and the checked
-/// status policy is what `MakeRequest`'s `SynchronousRestFormsRequester`
-/// gets: a non-2xx status is a failed call, and the connector's `ret == null`
-/// branches answer their empty shape with it. The reply body is never logged.
+/// with the key and basic-auth headers, and the reply parsed. The thirty-second
+/// timeout and the one-megabyte reply bound are the reads above already use,
+/// and the checked status policy is what `MakeRequest`'s
+/// `SynchronousRestFormsRequester` gets: a non-2xx status is a failed call, as
+/// its `EnsureSuccessStatusCode` throws there (`WebUtil.cs` 1278) and
+/// `MakeRequest`'s own catch rethrows (1288-1291). The reply body is never
+/// logged.
 async fn post(remote: &Remote, fields: &FieldMap) -> Result<FieldMap, GridError> {
-    Ok(post_form_with_client(
+    let reply = post_reply(remote, fields).await?;
+    Ok(parse_xml_response(&reply)?)
+}
+
+/// The reply text of one `MakeRequest`, before the parse. The connector keeps
+/// the text until after its length check
+/// (`GroupsServiceRemoteConnector.cs` 720-721): a zero-length body — what
+/// `SynchronousRestFormsRequester` answers when `ContentLength` is absent or
+/// zero (`WebUtil.cs` 1280-1286, 1312) — is the connector's null, reached
+/// before `ParseXmlResponse` runs. Only `remote_create_group` reads that
+/// split; the other calls take [`post`], which parses the text.
+async fn post_reply(remote: &Remote, fields: &FieldMap) -> Result<String, GridError> {
+    Ok(post_form_with_client_text(
         &remote.http,
         &remote.endpoint,
         fields,
@@ -1502,7 +1527,18 @@ async fn remote_create_group(
         role_count: 0,
     };
     let fields = put_group_fields(&record, &requesting, "ADD");
-    let response = post(remote, &fields).await?;
+    // A zero-length body is the connector's null (720-721), reached before
+    // `ParseXmlResponse`: `CreateGroup`'s null branch (100-101) leaves the
+    // reason empty, the wrapper answers `UUID.Zero`
+    // (`RemoteConnectorCacheWrapper.cs` 156-157) and `GroupsModule.CreateGroup`
+    // sends that zero id with the empty reason (1004-1019). A parsed reply is
+    // a different case: it goes on to the match below, and a dictionary with
+    // no `RESULT` refuses there as the unguarded index would.
+    let reply = post_reply(remote, &fields).await?;
+    if reply.is_empty() {
+        return Ok((Uuid::nil(), String::new()));
+    }
+    let response = parse_xml_response(&reply)?;
     match response.get("RESULT") {
         Some(Field::Map(row)) => Ok((parse_group_record(row)?.group_id, String::new())),
         Some(Field::Str(text)) if text == "NULL" => Ok((
@@ -5871,6 +5907,61 @@ mod tests {
         local.close().await;
     }
 
+    /// The update arm of PUTROLE on its own. `AddGroupRole` (301-329) and
+    /// `UpdateGroupRole` (331-354) post the same eight keys and differ only in
+    /// the `OP` at 341, and the refusal test above asserts the add's body, so
+    /// no other test reads the update's: one arm's assertion cannot see the
+    /// other's literal. The two rounds are the recorded success and the
+    /// recorded refusal, dispatched on the role id and never on `OP`, so the
+    /// operation the connector posts cannot choose the reply it is answered
+    /// with. The success carries `True` as the service spells it, the text
+    /// `role_result` compares case-insensitively where the pin lowercases at
+    /// 350, and the refusal is the `False` the missing role answers (350-351).
+    #[tokio::test]
+    async fn the_update_role_posts_the_update_operation_and_reads_both_replies() {
+        let east = pin_id(10);
+        let owners = pin_id(0x20);
+        let missing = pin_id(0xd9);
+        let founder = pin_id(2);
+        let wrote = recorded("putrole update owners role");
+        let refused = recorded("putrole update missing role");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("RoleID={owners}")) {
+                wrote.clone()
+            } else {
+                refused.clone()
+            }
+        })
+        .await;
+        assert!(
+            client
+                .update_group_role(founder, east, owners, "NotOwners", "x", "x", 999)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .update_group_role(founder, east, missing, "x", "x", "x", 0)
+                .await
+                .unwrap()
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[0],
+            format!(
+                "GroupID={east}&RoleID={owners}&Name=NotOwners&Description=x&Title=x&Powers=999&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTROLE"
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "GroupID={east}&RoleID={missing}&Name=x&Description=x&Title=x&Powers=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTROLE"
+            )
+        );
+        task.abort();
+    }
+
     /// PUTGROUP on both sides. The create's refusal carries the reason
     /// `HandleAddOrUpdateGroup`'s `NullResult` wrote (288, 931-935) and its
     /// success answers the created id; a group with no row answers false
@@ -6011,6 +6102,96 @@ mod tests {
                 pin_id(0xb3)
             )
         );
+        task.abort();
+    }
+
+    /// A 200 whose body is empty is the connector's null, reached before
+    /// `ParseXmlResponse`: `SynchronousRestFormsRequester` leaves the reply
+    /// empty when `ContentLength` is absent or zero (`WebUtil.cs` 1280-1286,
+    /// 1312) and `MakeRequest` answers that null
+    /// (`GroupsServiceRemoteConnector.cs` 720-721). `CreateGroup`'s null
+    /// branch leaves the reason empty (100-101), the wrapper answers
+    /// `UUID.Zero` (`RemoteConnectorCacheWrapper.cs` 156-157) and
+    /// `GroupsModule.CreateGroup` sends the zero id with the empty reason
+    /// (`GroupsModule.cs` 1004-1019). The form is still posted: an empty body
+    /// is a reply condition, not a call the connector never made.
+    #[tokio::test]
+    async fn the_create_of_an_empty_body_answers_the_zero_id() {
+        let founder = pin_id(2);
+        let insignia = pin_id(0xb2);
+        let (client, posts, task) = stub_robust(|_| String::new()).await;
+        assert_eq!(
+            client
+                .create_group(
+                    founder,
+                    "Empty Body Group",
+                    "The new charter",
+                    true,
+                    insignia,
+                    250,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await
+                .unwrap(),
+            (Uuid::nil(), String::new())
+        );
+        let nil = Uuid::nil();
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0],
+            format!(
+                "AllowPublish=False&Charter=The+new+charter&FounderID={founder}&FounderUUI&GroupID={nil}&GroupName=Empty+Body+Group&InsigniaID={insignia}&MaturePublish=False&MembershipFee=250&OpenEnrollment=True&OwnerRoleID={nil}&ServiceLocation&ShownInList=True&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=ADD&METHOD=PUTGROUP"
+            )
+        );
+        task.abort();
+    }
+
+    /// A parsed reply with no `RESULT` refuses, and the refusal is not the
+    /// zero id: `ParseXmlResponse` answers an empty dictionary for a document
+    /// that carries no `ServerResponse` and for unreadable XML it catches
+    /// (`ServerUtils.cs` 509-526), and `CreateGroup`'s unguarded index at 103
+    /// throws on both. The bare reply is the shape the pin's own handler wrote
+    /// on the two recorded steps that carry no `RESULT` — `setactive role no
+    /// key` and `setactive op unknown` both answer `<ServerResponse />`, which
+    /// parses to a map with no `RESULT` — and the garbage body is the second
+    /// case, no `ServerResponse` at all. Treating every absent `RESULT` as the
+    /// zero id would hide the throw, so both answer [`GridError::InvalidReply`]
+    /// and neither is the empty body above.
+    #[tokio::test]
+    async fn a_create_reply_with_no_result_refuses() {
+        let founder = pin_id(2);
+        let insignia = pin_id(0xb2);
+        let bare = recorded("setactive op unknown");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("GroupName=Garbage+Group") {
+                "not xml at all".to_owned()
+            } else {
+                bare.clone()
+            }
+        })
+        .await;
+        for name in ["Bare Reply Group", "Garbage Group"] {
+            let result = client
+                .create_group(
+                    founder,
+                    name,
+                    "The new charter",
+                    true,
+                    insignia,
+                    250,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await;
+            assert!(matches!(result, Err(GridError::InvalidReply)), "{name}");
+        }
+        assert_eq!(posts.lock().unwrap().len(), 2);
         task.abort();
     }
 

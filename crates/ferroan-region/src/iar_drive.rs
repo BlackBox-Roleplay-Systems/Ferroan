@@ -459,6 +459,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_000 + slot as i32,
+            experience_id: Uuid::nil(),
         };
         let mut served: HashMap<Uuid, Served> = HashMap::new();
         served.insert(
@@ -1206,6 +1207,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_000,
+            experience_id: Uuid::nil(),
         }
     }
 

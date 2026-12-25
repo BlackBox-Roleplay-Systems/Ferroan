@@ -309,6 +309,11 @@ pub(super) fn run(
     let Ok(physics) = started else {
         return;
     };
+    // Q153c: the region's extent, which `KeepInRegion` clamps an arrived pose to
+    // and the stand-in's border fail reads. The map this loop borrows is never
+    // replaced — a terrain edit mutates its cells — so one read at the start is
+    // the whole life of the fact.
+    scene.character_extent = character::region_extent(map.as_ref());
     scene.camera_supported = physics.supports_camera_ray();
     // `[Jolt] PhysicsSit` (Q199a), read from the config the worker was started
     // with: `JoltScene.SitAvatar` gates its dispatch on it (2483-2484 at Pin10)
@@ -446,8 +451,15 @@ pub(super) fn run(
             // worker and keeps the last dilation word. Objects and presences
             // still run. The next successful heartbeat answers the queued ray
             // and inserts the queued body before the step.
+            //
+            // A region whose pose owner is the characters (Q153c) carries its
+            // character work on this same post and has its avatars' poses
+            // written from the drain before the tick runs, so the stand-in leg
+            // below skips them. Physics off leaves them holding their last pose:
+            // no state arrives, and falling back to the stand-in there would be
+            // two writers on one presence.
             if scene.physics_enabled {
-                match take_physics_heartbeat(&physics, &mut scene) {
+                match take_physics_heartbeat(&physics, &mut scene, map.as_ref()) {
                     Ok(pose) => {
                         scene
                             .time_dilation
@@ -659,7 +671,10 @@ pub(super) fn pump_http_response(scene: &mut Scene) {
 /// the frame, and send the minimap dots on every 50th. Returns the count.
 pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) -> u64 {
     scene.schedule_rez_follow_ups(false);
-    step_avatars(&mut scene.presences, map.as_deref());
+    // Q153c: the stand-in steps every presence that holds no character seat. A
+    // seat is the pose owner's other half, so the two writers cannot meet on one
+    // presence however the owner was resolved.
+    step_avatars(&mut scene.presences, map.as_deref(), &scene.characters);
     consider_children(scene, scene_now_ms());
     // The delayed stop's `AddNewMovement` can change the movement state.
     scene.send_animation_packs();
@@ -710,6 +725,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
     }
+    // Q466's target walk: `Scene.Update` calls `CheckAtTargets` at 1832 every
+    // frame, and it is the one driver of that loop not behind a `Frame % n`
+    // test, so the tick runs it every frame too and the frame's clock stands in
+    // for the pin's (D6). The pose steps above have run, so the walk reads the
+    // poses this frame produced and not the last one's. A replay holds it off
+    // and raises it by hand (`Scene::check_targets`'s own gate).
+    scene.check_targets();
     // The frame's OnFrame (`Scene.cs` 1871–1878), which `WindModule.WindUpdate`
     // subscribes to: the rate gate, the prune, the generation and the packet
     // every open viewer gets.
