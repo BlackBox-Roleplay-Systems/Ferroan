@@ -2555,6 +2555,486 @@ mod tests {
         assert!(back.attach_objects.is_empty());
     }
 
+    /// The fixture's sender cases, in the order the oracle writes them. The
+    /// receiver cases are parsed for the coverage census below and left to
+    /// the frame-side replay in
+    /// `crates/ferroan-scene/src/frame/tests/crossing_attachments.rs`.
+    const PACK_CASES: [&str; 2] = ["sender-empty", "sender-two-worn"];
+
+    /// The header lines the fixture carries before and between the cases,
+    /// which name sources and harness decisions rather than any case's
+    /// answer.
+    const PACK_HEADER_KEYS: [&str; 6] = [
+        "pin",
+        "openmetaverse",
+        "env",
+        "source",
+        "sender",
+        "harness",
+    ];
+
+    /// The keys this replay compares: the wire half of the recording — the
+    /// attachment leg's slot, its count, the entry maps' key lists after the
+    /// pinned serializer's default-drop, and the wire key lists. Every one
+    /// must be carried by the fixture, and a key this side cannot observe
+    /// belongs in [`PACK_SKIPPED`], not here, because a comparison whose
+    /// answer is read back out of the fixture agrees with it under every
+    /// mutation.
+    const PACK_COMPARED: [&str; 5] = [
+        "pack-attach-objects",
+        "pack-keys",
+        "pack",
+        "wire",
+        "wire-keys",
+    ];
+
+    /// The keys the fixture carries and this replay does not read, each with
+    /// the reason it cannot be read. The list is the row's divergences and
+    /// the frame-side test's share in one place; a key the oracle adds that
+    /// neither list names reddens the coverage assertion below.
+    const PACK_SKIPPED: [(&str, &str); 21] = [
+        (
+            "worn",
+            "the sender rig's own census; the frame-side fixture replay drives its scene from it",
+        ),
+        (
+            "objects",
+            "the pin's clone census; the frame-side fixture replay compares it against the port's own sender",
+        ),
+        (
+            "object",
+            "the pin's per-clone census; the frame-side fixture replay drives its scene from it and compares the clone's writes against it",
+        ),
+        (
+            "originals-intact",
+            "the pin's post-clone sender census; the frame-side fixture replay compares it",
+        ),
+        (
+            "in-transit",
+            "the pin's InTransitScriptStates census — Ferroan holds no per-object script state to snapshot (P4.22, docs/found/Q571i.md's third bullet); the wire `state` markers compared below are the same leg's arrival",
+        ),
+        (
+            "unpack",
+            "the decode-timing divergence docs/found/Q571i.md records; the frame-side fixture replay asserts the port's refuse-alone answer against the pin-side record",
+        ),
+        (
+            "unpacked",
+            "the pin's census of its own list before CopyAttachments consumes it (387–388 nulls both); the frame-side fixture replay drives the receiving batch from it",
+        ),
+        (
+            "sends",
+            "the pin's post-attach full update fires on the client update thread the rig stops, so the count is 0 in every case",
+        ),
+        (
+            "delete-inventory",
+            "the receiver's inventory census (0 in every case); the frame-side fixture replay compares it against the port's delete channel",
+        ),
+        (
+            "save-queue",
+            "the fixture's present records the rig's own wear of the old group (addToInventory=true reaches ShowAttachInUserInventory 1421, the queue drained before that wear with the timer stopped); the receiver's legs queue nothing on either side, and the frame-side fixture replay records the reason",
+        ),
+        (
+            "incoming-count",
+            "the receiver's admission census; the frame-side fixture replay compares it",
+        ),
+        (
+            "incoming",
+            "the receiver's admitted list; the frame-side fixture replay compares it",
+        ),
+        (
+            "got-attachments-data",
+            "write-only in the pin — its one reader sits inside a commented-out block (ScenePresence.cs 4291); docs/found/Q571i.md's first bullet",
+        ),
+        (
+            "attachment-count",
+            "the receiver's worn-count census; the frame-side fixture replay compares it",
+        ),
+        (
+            "landed",
+            "the receiver's landing census; the frame-side fixture replay compares it",
+        ),
+        (
+            "landed-detail",
+            "the receiver's landing detail; the frame-side fixture replay compares it",
+        ),
+        (
+            "old-removed",
+            "the delete-first leg's witness; the frame-side fixture replay compares it",
+        ),
+        (
+            "dest-worn",
+            "the destination rig's wear input; the frame-side fixture replay drives its scene from it",
+        ),
+        (
+            "old-group",
+            "the old dress's uuid input; the frame-side fixture replay drives its scene from it",
+        ),
+        (
+            "dest-engines",
+            "the pin's IScriptModule census on the destination (P4.22): Ferroan holds no script engine to count",
+        ),
+        (
+            "wire-bytes",
+            "the pin's serialized byte count of the rig's own group XML; the fixture carries no sog bytes and this side's stand-in sogs are not the rig's",
+        ),
+    ];
+
+    /// One fixture record's tokens.
+    fn pack_tokens(value: &str) -> Vec<String> {
+        value.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The token following a named sub-field, reddening when the record's
+    /// shape moves instead of silently reading the wrong field.
+    fn pack_field<'a>(tokens: &'a [String], name: &str) -> &'a str {
+        let at = tokens
+            .iter()
+            .position(|token| token == name)
+            .unwrap_or_else(|| panic!("the fixture's record carries no {name} field: {tokens:?}"));
+        tokens
+            .get(at + 1)
+            .map(String::as_str)
+            .unwrap_or_else(|| panic!("the {name} field of the fixture's record has no value"))
+    }
+
+    /// The position of an entry's marker word: the first token named `name`
+    /// whose value belongs to `vocab`. The scan exists because the entry's
+    /// `keys` list carries the marker's own name as a member, so the word
+    /// alone finds the list's token beside it rather than the marker.
+    fn pack_marker_at(tokens: &[String], name: &str, vocab: &[&str]) -> usize {
+        let mut from = 0;
+        while let Some(found) = tokens[from..].iter().position(|token| token == name) {
+            let at = from + found;
+            if tokens
+                .get(at + 1)
+                .map_or(false, |value| vocab.contains(&value.as_str()))
+            {
+                return at;
+            }
+            from = at + 1;
+        }
+        panic!(
+            "the fixture's entry carries no {name} marker in {vocab:?}: {tokens:?}"
+        );
+    }
+
+    /// The marker's value.
+    fn pack_marker<'a>(tokens: &'a [String], name: &str, vocab: &[&str]) -> &'a str {
+        tokens[pack_marker_at(tokens, name, vocab) + 1].as_str()
+    }
+
+    /// The entry's `keys` list: the tokens between the `keys` field and the
+    /// entry's `modified` marker.
+    fn pack_keys_list(tokens: &[String], vocab: &[&str]) -> Vec<String> {
+        let keys_at = tokens
+            .iter()
+            .position(|token| token == "keys")
+            .expect("the fixture's entry carries a keys list");
+        let marker_at = pack_marker_at(tokens, "modified", vocab);
+        tokens[keys_at + 1..marker_at].to_vec()
+    }
+
+    /// The wire half of the crossing fixture — the sender's intermediate pack
+    /// and the POSTed wire — replayed through this crate's own `pack_update`
+    /// and `agent_from`, the two ends of `ChildAgentDataUpdate.Pack`'s
+    /// attachment leg (574–598) and `Unpack`'s (892–908) at the pin, against
+    /// the recording `tools/attachments-oracle` takes over a real pinned
+    /// scene.
+    ///
+    /// The tests above read literals this file transcribed; this one reads
+    /// the pin's own recording. The fixture's rig is not replayable here —
+    /// its sogs are the rig's own group XML — so the stand-in entries below
+    /// are driven by the fixture's own markers (`modified`, `state`) and the
+    /// replay witnesses the wire mechanics those markers mark: the leg's slot
+    /// and count, the entry maps' key lists after the pinned serializer's
+    /// default-drop, and the parse back. What the port's own sender writes
+    /// into those markers — `state` empty, P4.22 — is the frame-side
+    /// fixture's comparison, in
+    /// `crates/ferroan-scene/src/frame/tests/crossing_attachments.rs`.
+    #[test]
+    fn the_attachment_leg_matches_the_crossing_oracle() {
+        let table = include_str!("../../../fixtures/attachments/crossing.txt");
+        let mut cases: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        for line in table.lines() {
+            if let Some(id) = line.strip_prefix("case ") {
+                cases.push((id.to_owned(), Vec::new()));
+                continue;
+            }
+            let Some((head, rest)) = line.split_once(' ') else {
+                continue;
+            };
+            if PACK_HEADER_KEYS.contains(&head) {
+                continue;
+            }
+            let (_, lines) = cases.last_mut().expect("a case line before the first case");
+            lines.push((head.to_owned(), rest.to_owned()));
+        }
+
+        for required in PACK_CASES {
+            assert!(
+                cases.iter().any(|(id, _)| id == required),
+                "the fixture lost {required}"
+            );
+        }
+
+        // Coverage both ways: every key the fixture carries is compared or
+        // named as skipped, and every key compared is one the fixture still
+        // carries.
+        let mut carried: Vec<&str> = Vec::new();
+        for (_, lines) in &cases {
+            for (key, _) in lines {
+                if !carried.contains(&key.as_str()) {
+                    carried.push(key.as_str());
+                }
+                assert!(
+                    PACK_COMPARED.contains(&key.as_str())
+                        || PACK_SKIPPED.iter().any(|(name, _)| *name == key.as_str()),
+                    "the fixture carries {key:?} and this replay neither compares nor skips it"
+                );
+            }
+        }
+        for key in PACK_COMPARED {
+            assert!(
+                carried.contains(&key),
+                "this replay compares {key:?} and the fixture no longer carries it"
+            );
+        }
+
+        let mut packed_by_case: Vec<(&str, Value)> = Vec::new();
+        for (id, lines) in &cases {
+            let get = |key: &str| lines.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            let region = sample_region();
+            let mut data = agent_blank();
+            match id.as_str() {
+                "sender-empty" => {
+                    let packed = pack_update(&region, &data, &TransferContext::negotiated());
+                    assert_eq!(
+                        get("pack-attach-objects"),
+                        Some("absent"),
+                        "the fixture's leg census moved"
+                    );
+                    // pack-keys: the empty write order carries no leg.
+                    let pack_keys: Vec<&str> = get("pack-keys")
+                        .expect("the case carries the pin's write order")
+                        .split_whitespace()
+                        .collect();
+                    assert!(
+                        !pack_keys.contains(&"attach_objects"),
+                        "the fixture's empty write order carries no leg"
+                    );
+                    assert!(
+                        packed.get("attach_objects").is_none(),
+                        "an unworn dress packs no key, as the fixture's wire shows"
+                    );
+                    let back = agent_from(&packed);
+                    assert!(back.attach_objects.is_empty(), "and parses back empty");
+                    packed_by_case.push((id.as_str(), packed));
+                }
+                "sender-two-worn" => {
+                    let rows: Vec<Vec<String>> = lines
+                        .iter()
+                        .filter(|(k, _)| k == "pack")
+                        .map(|(_, value)| pack_tokens(value))
+                        .collect();
+                    let wire_rows: Vec<Vec<String>> = lines
+                        .iter()
+                        .filter(|(k, _)| k == "wire")
+                        .map(|(_, value)| pack_tokens(value))
+                        .collect();
+                    assert_eq!(rows.len(), wire_rows.len(), "the two halves agree");
+                    // The stand-in entries, driven by the fixture's own
+                    // markers: the sogs and extras are this side's stand-ins
+                    // (the frame-side test compares the sender's real ones),
+                    // each carrying its row's uuid so the entry stays
+                    // traceable to the fixture.
+                    for (position, tokens) in rows.iter().enumerate() {
+                        let expected = position.to_string();
+                        assert_eq!(
+                            tokens.get(1).map(String::as_str),
+                            Some(expected.as_str()),
+                            "the fixture's pack rows kept the oracle's order"
+                        );
+                        let uuid = pack_field(tokens, "uuid");
+                        let modified = pack_marker(tokens, "modified", &["True", "False"]);
+                        let state =
+                            pack_marker(tokens, "state", &["other", "empty", "script-data"]);
+                        data.attach_objects.push(ferroan_client::CrossAttachment {
+                            sog: format!(
+                                "<SceneObjectGroup><SceneObject uuid=\"{uuid}\" /></SceneObjectGroup>"
+                            ),
+                            extra: "<ExtraFromItemID />".to_owned(),
+                            modified: modified == "True",
+                            state: if state == "empty" {
+                                String::new()
+                            } else {
+                                "a peer's script state".to_owned()
+                            },
+                        });
+                    }
+                    let packed = pack_update(&region, &data, &TransferContext::negotiated());
+                    // pack-attach-objects: the leg's count.
+                    let count: usize = get("pack-attach-objects")
+                        .expect("the case carries the leg census")
+                        .parse()
+                        .expect("a count");
+                    let entries = packed["attach_objects"]
+                        .as_array()
+                        .expect("the leg's array");
+                    assert_eq!(entries.len(), count, "one map per worn group");
+                    // pack-keys: the leg's slot — the fixture writes the
+                    // array after active_group_name and before parent_part
+                    // and sit_offset; this side drops the nil parent_part, so
+                    // the witness is the slot relative to sit_offset, on both
+                    // sides of the comparison.
+                    let pack_keys: Vec<&str> = get("pack-keys")
+                        .expect("the case carries the pin's write order")
+                        .split_whitespace()
+                        .collect();
+                    let fixture_att = pack_keys
+                        .iter()
+                        .position(|key| *key == "attach_objects")
+                        .expect("the fixture's write order carries the leg");
+                    let fixture_sit = pack_keys
+                        .iter()
+                        .position(|key| *key == "sit_offset")
+                        .expect("the fixture's write order carries sit_offset");
+                    let keys: Vec<&str> = packed
+                        .as_object()
+                        .expect("the body is an object")
+                        .keys()
+                        .map(String::as_str)
+                        .collect();
+                    let att = keys
+                        .iter()
+                        .position(|key| *key == "attach_objects")
+                        .expect("this side's body carries the leg");
+                    let sit = keys
+                        .iter()
+                        .position(|key| *key == "sit_offset")
+                        .expect("this side's body carries sit_offset");
+                    assert!(fixture_att < fixture_sit, "the fixture's own slot");
+                    assert!(
+                        att < sit,
+                        "the array sits in the pin's slot: attach_objects {att}, sit_offset {sit}"
+                    );
+                    // pack and wire: the entry maps, key list and markers.
+                    for (
+                        position,
+                        ((tokens, wire_tokens), entry_value),
+                    ) in rows.iter().zip(&wire_rows).zip(entries).enumerate()
+                    {
+                        let expected = position.to_string();
+                        assert_eq!(
+                            wire_tokens.get(1).map(String::as_str),
+                            Some(expected.as_str()),
+                            "the fixture's wire rows kept the oracle's order"
+                        );
+                        let entry = entry_value.as_object().expect("the entry map");
+                        let mut sorted: Vec<String> = entry.keys().cloned().collect();
+                        sorted.sort();
+                        let fixture_keys =
+                            pack_keys_list(wire_tokens, &["true", "false", "absent"]);
+                        assert_eq!(
+                            sorted, fixture_keys,
+                            "the entry's key list after the default-drop, as the wire shows"
+                        );
+                        match pack_marker(tokens, "modified", &["True", "False"]) {
+                            "True" => assert_eq!(entry["modified"], true, "the mark rides"),
+                            "False" => assert!(
+                                entry.get("modified").is_none(),
+                                "the default mark drops, as the pinned serializer writes it"
+                            ),
+                            other => panic!("the fixture's mark reads {other}"),
+                        }
+                        match pack_marker(tokens, "state", &["other", "empty", "script-data"]) {
+                            "empty" => assert!(
+                                entry.get("state").is_none(),
+                                "the empty state drops, as the pinned serializer writes it"
+                            ),
+                            _ => {
+                                let state = entry["state"].as_str().expect("the state rides");
+                                assert!(!state.is_empty(), "a census state rides whole");
+                            }
+                        }
+                        assert_eq!(
+                            entry["sog"], data.attach_objects[position].sog,
+                            "the sog rides through unchanged"
+                        );
+                    }
+                    // The parse back: Unpack's leg (892–908) reads the marks
+                    // through indexers that answer the defaults, so the
+                    // omitted keys come back as the fixture's absent markers.
+                    let back = agent_from(&packed);
+                    assert_eq!(back.attach_objects.len(), rows.len(), "one entry per worn group");
+                    for (position, tokens) in rows.iter().enumerate() {
+                        let parsed = &back.attach_objects[position];
+                        assert_eq!(
+                            parsed.modified,
+                            pack_marker(tokens, "modified", &["True", "False"]) == "True",
+                            "the mark parses back"
+                        );
+                        assert_eq!(
+                            parsed.state.is_empty(),
+                            pack_marker(tokens, "state", &["other", "empty", "script-data"]) == "empty",
+                            "the state parses back, omitted as empty"
+                        );
+                        assert_eq!(parsed.sog, data.attach_objects[position].sog);
+                        assert_eq!(parsed.extra, data.attach_objects[position].extra);
+                    }
+                    packed_by_case.push((id.as_str(), packed));
+                }
+                _ => {}
+            }
+        }
+
+        // wire-keys: the leg is the whole wire delta. The fixture's two
+        // lists differ by exactly attach_objects, and so do this side's two
+        // packs — a key this side writes that the fixture's wire does not, or
+        // drops one the fixture carries, reddens here.
+        let wire_keys_of = |case: &str| -> Vec<String> {
+            cases
+                .iter()
+                .find(|(id, _)| id == case)
+                .and_then(|(_, lines)| lines.iter().find(|(k, _)| k == "wire-keys"))
+                .map(|(_, value)| value.split_whitespace().map(str::to_owned).collect())
+                .expect("the sender case carries its wire key list")
+        };
+        let fixture_empty: std::collections::BTreeSet<String> =
+            wire_keys_of("sender-empty").into_iter().collect();
+        let fixture_two: std::collections::BTreeSet<String> =
+            wire_keys_of("sender-two-worn").into_iter().collect();
+        let fixture_delta: Vec<String> = fixture_two.difference(&fixture_empty).cloned().collect();
+        let packed_of = |case: &str| -> &Value {
+            packed_by_case
+                .iter()
+                .find(|(id, _)| *id == case)
+                .map(|(_, packed)| packed)
+                .unwrap_or_else(|| panic!("the {case} case did not replay"))
+        };
+        let keys_of = |value: &Value| -> std::collections::BTreeSet<String> {
+            value
+                .as_object()
+                .expect("the body is an object")
+                .keys()
+                .cloned()
+                .collect()
+        };
+        let ferroan_delta: Vec<String> =
+            keys_of(packed_of("sender-two-worn"))
+                .difference(&keys_of(packed_of("sender-empty")))
+                .cloned()
+                .collect();
+        assert_eq!(
+            ferroan_delta, fixture_delta,
+            "the attachment leg is the whole wire delta, as the fixture's two lists show"
+        );
+        assert_eq!(
+            ferroan_delta,
+            vec!["attach_objects".to_owned()],
+            "and the delta is the leg itself — the fixture could not shrink to an empty pair without reddening here"
+        );
+    }
+
     #[test]
     fn captured_hop_bodies_repack_to_the_same_keys() {
         for bytes in [HOME_CAP, NEIGHBOUR_CAP] {
