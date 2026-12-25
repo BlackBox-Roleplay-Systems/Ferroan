@@ -65515,9 +65515,15 @@ mod tests {
         let cells = queued.land.as_ref().unwrap().bitmap.clone();
         let map = stored_and_reopened(&queued).await;
         let stored = reopened_parcel(&map, id);
-        assert_eq!(stored.owner, buyer, "the buy path: the parcel changed hands");
+        assert_eq!(
+            stored.owner, buyer,
+            "the buy path: the parcel changed hands"
+        );
         assert_eq!(stored.sale_price, 0, "the buy path: the sale cleared (760)");
-        assert_eq!(stored.claim_price, 500, "the buy path: the price paid (759)");
+        assert_eq!(
+            stored.claim_price, 500,
+            "the buy path: the price paid (759)"
+        );
         assert!(
             stored.claim_date > current.claim_date,
             "the buy path: the claim date is the epoch (757)"
@@ -65567,8 +65573,14 @@ mod tests {
             &stored_and_reopened(&queued).await,
             queued.land.as_ref().unwrap().parcel.id,
         );
-        assert_eq!(stored.owner, group, "the deed path: 775 makes the group the owner");
-        assert!(stored.group_owned, "the deed path: 777 marks it group-owned");
+        assert_eq!(
+            stored.owner, group,
+            "the deed path: 775 makes the group the owner"
+        );
+        assert!(
+            stored.group_owned,
+            "the deed path: 777 marks it group-owned"
+        );
         assert_eq!(
             stored.flags & SALE_BITS,
             0,
@@ -65607,7 +65619,11 @@ mod tests {
             stored.owner, estate,
             "the abandon path: 1761 returns the parcel to the estate owner"
         );
-        assert_eq!(stored.group, Uuid::nil(), "the abandon path: 1762 takes the group");
+        assert_eq!(
+            stored.group,
+            Uuid::nil(),
+            "the abandon path: 1762 takes the group"
+        );
         assert!(
             !stored.group_owned,
             "the abandon path: 1762 takes group ownership"
