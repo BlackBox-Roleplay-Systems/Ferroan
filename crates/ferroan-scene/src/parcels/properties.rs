@@ -2444,9 +2444,20 @@ mod tests {
     /// cells; the four shapes below are the ones it never holds. The scan is
     /// [`aabb`], which [`ParcelMap::refresh_box`] still calls, so this compares
     /// the two implementations against each other and asserts no box of its
-    /// own: the boxes a region sends are pinned by
-    /// [`bounding_box_heights_follow_each_metre_corner`] and
-    /// `parcel_element_bytes_grow_with_the_region`, both read off a capture.
+    /// own. Three tests elsewhere pin the boxes a region sends, and they are
+    /// three different kinds of evidence, so each is named here for what it
+    /// holds and the three are not grouped as one claim (Q828).
+    /// `bounding_box_heights_follow_each_metre_corner` asserts the exact
+    /// `AABBMin` and `AABBMax` XML a hand-built bitmap and a hand-built
+    /// heightmap produce: it pins the metre-corner transformation and the
+    /// heightmap sample, and it reads nothing off a recording.
+    /// `send_land_properties_matches_each_captured_element` is the pin-facing
+    /// one — five captured elements under `fixtures/parcel-properties`, the
+    /// parcels off `fixtures/regionstore/objects.db`, its geometry pass run
+    /// through `update_geometry` like this one's.
+    /// `parcel_element_bytes_grow_with_the_region` asserts an element's byte
+    /// length at three edge sizes, so it pins how wide the box's rendered
+    /// numbers are and not which box they are.
     #[test]
     fn the_bulk_geometry_pass_answers_what_the_per_parcel_scan_answers() {
         let mut map = ParcelMap::empty([64, 64]).unwrap(); // 16 × 16 cells
