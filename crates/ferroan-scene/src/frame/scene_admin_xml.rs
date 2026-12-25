@@ -138,10 +138,12 @@
 //! `WriteLine` appends `Environment.NewLine`, which is `\n` on the Linux
 //! oracle host the evidence is recorded on and `\r\n` on the pin's Windows —
 //! Ferroan writes the fixed LF the host measures, and `docs/found/Q734.md`
-//! records the divergence. The pin's v2 writer is another of them: the
-//! `XmlTextWriter` over the stream (190) is never flushed or disposed, so
-//! what reaches the file of the pin's own v2 save is a question the
-//! commit-5 oracle measures; Ferroan's save is the complete document.
+//! records the divergence. The pin's v2 writer is not another of them: the
+//! `XmlTextWriter` over the stream (190) is never disposed, but it writes
+//! through, and the recorded v2 save carries the complete document —
+//! `fixtures/remote-admin/xml-heightmap.json` case 22 measures it, its
+//! groups running together inside the shell this save assembles the same
+//! way.
 //! Neither format writes script state — Ferroan stores none (Phase 4) — and
 //! the pin's v1 `ToOriginalXmlFormat` does, `docs/found/Q734.md` records
 //! that too. The group walk is [`StoredScene::live_roots`], the
@@ -252,8 +254,9 @@ impl Scene {
     /// The save half of the admin XML methods (Q734): the pin's assembly over
     /// every live group, as text — the body owns the file. `WriteLine`'s
     /// `Environment.NewLine` is the fixed LF the Linux oracle host measures;
-    /// the module docs carry the divergence and the pin's never-flushed v2
-    /// writer, which this save does not share.
+    /// the module docs carry the divergence. The pin's v2 writer is never
+    /// disposed but writes through, so its recorded save is the complete
+    /// document this one answers.
     pub(super) fn admin_save_xml(&self, format: SceneXmlFormat) -> String {
         let mut document = String::new();
         document.push_str(match format {
@@ -355,19 +358,30 @@ impl Scene {
             self.objects.clamp_new_part(part);
         }
 
-        // `AttachToScene` (2378-2413) allocates fresh local ids: the root
-        // first, then the children in `PartsInLinkOrder`'s stable order, each
-        // child's `ParentID` the new root's. The read left every `LocalId` at
-        // 0 and `ParentID` at 0 (`xml_read`'s `finish_parts`, 253), so the
-        // root's zero needs no guard here — the attachment-shaped guard the
-        // OAR row carries at 2383-2384 has nothing to guard on this path.
+        // `AttachToScene` (2378-2413) draws only the zeros: a part whose
+        // `LocalId` the document gave it keeps that id — the root at
+        // 2385-2386, the children at 2401-2402 in `PartsInLinkOrder`'s stable
+        // order — every child's `ParentID` becomes the root's (2404), and the
+        // root's own parent is zeroed for the box shapes a document carries
+        // (2383-2384). The read leaves the document's ids on the parts
+        // (`xml_read`'s `apply_part`, 327 and 359; `finish_parts`, 248-267,
+        // zeroes only the root's parent), and the v1 walk zeroes them first
+        // (`read_node`'s reset, the pin's `ResetIDs` at `SceneObjectPart.cs`
+        // 3242-3249), so the guard decides per format: v1 always draws, v2
+        // keeps what the document wrote. The recording proves the pin keeps
+        // them: `xml-heightmap.json` case 22's ids 17, 18, 33 and 34 stand
+        // unregenerated in cases 27 and 28's `pre_saved` texts.
         let mut order: Vec<usize> = (1..parts.len()).collect();
         order.sort_by_key(|&index| parts[index].link_num);
-        let root_id = self.local_ids.allocate();
-        parts[0].local_id = root_id;
+        if parts[0].local_id == 0 {
+            parts[0].local_id = self.local_ids.allocate();
+        }
+        let root_id = parts[0].local_id;
         parts[0].parent_id = 0;
         for &index in &order {
-            parts[index].local_id = self.local_ids.allocate();
+            if parts[index].local_id == 0 {
+                parts[index].local_id = self.local_ids.allocate();
+            }
             parts[index].parent_id = root_id;
         }
 
