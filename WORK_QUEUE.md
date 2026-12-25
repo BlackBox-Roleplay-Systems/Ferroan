@@ -702,7 +702,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q465 | P4.G8.2: Velocity and mass readouts (split 18 Dec 2026: the attachment wearer and the avatar's mass move to Q465a and the acceleration readout to Q465b) | READY after Q232, Q256, Q432, Q118, Q123, Q126 and Q142 |
 | Q465a | P4.G8.2a: the attachment wearer model and the avatar's mass (extends the readouts the parent delivers) | BLOCKED (the parent's velocity and mass readouts must land first, the parent row's own work); then READY after Q232, Q256, Q432, Q118, Q123, Q126 and Q142 |
 | Q465b | P4.G8.2b: the body acceleration readout, `llGetAccel` (extends the readouts the parent delivers) | BLOCKED (the parent's velocity and mass readouts must land first, the parent row's own work); then READY after Q232, Q256, Q432, Q118, Q123, Q126 and Q142 |
-| Q466 | P4.G8.3: Targets, buoyancy and hover | READY after Q232, Q256, Q432, Q128, Q120 and Q272 |
+| Q466 | P4.G8.3: Targets, buoyancy and hover (split 23 Dec 2026: the move-to-target, hover and ground-repel drive moves to Q466a, which is not gated on this row) | READY after Q232, Q256, Q432, Q128, Q120 and Q272 |
+| Q466a | P4.G8.3a: Move-to-target, buoyancy, hover and ground repel (the drive the parent's four calls and four events do not cover; the laws are ported in `ferroan-physics` and unreachable from the scene) | READY after Q232, Q256, Q432, Q128, Q120 and Q272 |
 | Q467 | P4.G8.4: Look-at and target omega | READY after Q232, Q256, Q432, Q129 and Q65 |
 | Q468 | P4.G8.5: Push | READY after Q232, Q256, Q432, Q126, Q149 and Q60 |
 | Q469 | P4.G8.6: Status, volume detect, materials and collision filters | READY after Q232, Q256, Q432, Q121, Q125, Q131 and Q272 |

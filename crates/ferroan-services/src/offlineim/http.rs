@@ -74,12 +74,12 @@ pub struct OfflineImHttp {
 }
 
 struct Inner {
-    service: OfflineImService,
+    service: Arc<OfflineImService>,
     reject_shard_header: bool,
 }
 
 impl OfflineImHttp {
-    pub(crate) fn new(service: OfflineImService, reject_shard_header: bool) -> Self {
+    pub(crate) fn new(service: Arc<OfflineImService>, reject_shard_header: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 service,
