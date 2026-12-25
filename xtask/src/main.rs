@@ -288,6 +288,16 @@
 //! drawn from. `fixtures/maptile/textures.txt` is an input in both modes. It
 //! does not start the live harness.
 //!
+//! `mapimage generate` and `verify` rebuild the map image service oracle at
+//! the pin (Q30). It runs the pin's three map connectors (add, get, remove)
+//! on a loopback `BaseHttpServer` over a real `MapImageService` loaded through
+//! `LocalServiceModule`, with the grid check on for a second server over the
+//! pin's `NullRegionData`, and calls the service directly for the values the
+//! wire does not show. The runner allocates the serving port. It records the
+//! wire exchanges, the water JPEG, the uploaded inputs, and a name-to-SHA-256
+//! manifest of every tile file the service wrote after each phase; it does not
+//! start the live harness.
+//!
 //! `terrain-image generate` and `verify` rebuild the terrain image oracle at
 //! the pin (P5.18n, Q730; P5.18m, Q729). It calls the pinned `TIFF`, `JPEG`,
 //! `BMP`, `PNG`, `GIF` and `GenericSystemDrawing` loaders over a known
@@ -714,6 +724,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-member generate|verify
        cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
+       cargo xtask mapimage generate|verify   (the map image service over HTTP and directly, Q30)
        cargo xtask terrain-image generate|verify   (terrain image loaders: JPEG, TIFF, BMP, PNG, GIF, Q730/Q729)
        cargo xtask terrain-image write-bmp [--write]   (the BMP body's standalone writer; checks the committed body, rewrites it under --write, Q729)
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
@@ -776,6 +787,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask god-land generate|verify
+       cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
@@ -1041,6 +1053,12 @@ fn main() -> ExitCode {
         }
         ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
         ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
+        ["parcel-freeze-eject", "generate"] => {
+            access_oracle::run("parcel-freeze-eject", "ParcelFreezeEjectOracle", true)
+        }
+        ["parcel-freeze-eject", "verify"] => {
+            access_oracle::run("parcel-freeze-eject", "ParcelFreezeEjectOracle", false)
+        }
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
@@ -1501,6 +1519,12 @@ fn main() -> ExitCode {
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
+        ["mapimage", "generate"] => {
+            access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", true)
+        }
+        ["mapimage", "verify"] => {
+            access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", false)
+        }
         ["sculpt-j2k", "generate"] => sculpt_j2k::generate(),
         ["sculpt-j2k", "verify"] => sculpt_j2k::verify(),
         ["terrain-image", "generate"] => {

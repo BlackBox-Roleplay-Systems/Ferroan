@@ -865,6 +865,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "iana-time-zone",
+ "image",
  "indexmap",
  "md-5",
  "reqwest",

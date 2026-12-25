@@ -3661,6 +3661,103 @@ mod tests {
         scratch.dir.assert_removed();
     }
 
+    /// A group of 5,000 members, each holding two roles: the list the region
+    /// reads for a group answers all 10,000 pairs (Q824).
+    ///
+    /// The pin's notice fan-out walks the member list of the whole group
+    /// (`GroupsModule.cs` 516), and a groups limit reaches the region as a store
+    /// failure that leaves the membership map empty, so a cap below the group's
+    /// size stopped the notice at the cap and made every group cell of a larger
+    /// group read as non-member.
+    ///
+    /// The readout is not asserted here, for the reason the service's acceptance
+    /// tests give: `ferroan_diag`'s counters are process wide and these tests
+    /// share a process, so an assertion that it stayed quiet would race a
+    /// sibling. The length of the list is the evidence.
+    #[tokio::test]
+    async fn a_group_of_5000_members_in_two_roles_answers_every_role_member() {
+        const MEMBERS: i64 = 5_000;
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let group = Uuid::from_u128(0xc84);
+        let nil = Uuid::nil();
+        let [role_a, role_b] = [Uuid::from_u128(0xc91), Uuid::from_u128(0xc92)];
+        let roles = [role_a, role_b];
+        let principals: Vec<Uuid> = (0..MEMBERS)
+            .map(|n| {
+                let index = u64::try_from(n).expect("the index counts up from zero");
+                Uuid::from_u128(0xc800_0000_0000 + u128::from(index))
+            })
+            .collect();
+        apply_sql(
+            &db,
+            &format!(
+                "INSERT INTO os_groups_groups(GroupID, Name, OwnerRoleID, FounderID, InsigniaID)
+                 VALUES ('{group}', 'q824-crowd', '{nil}', '{nil}', '{nil}');
+                 INSERT INTO os_groups_roles(GroupID, RoleID, Name, Powers) VALUES
+                 ('{group}', '{role_a}', 'q824-a', 0),
+                 ('{group}', '{role_b}', 'q824-b', 0);"
+            ),
+        )
+        .await;
+        // The two lists are written in chunks: one statement carrying 15,000
+        // rows is a megabyte of SQL, and the seed's own rows stay in the file
+        // either way.
+        for chunk in principals.chunks(2_000) {
+            let rows: Vec<String> = chunk
+                .iter()
+                .map(|principal| format!("('{group}', '{principal}', '{nil}')"))
+                .collect();
+            apply_sql(
+                &db,
+                &format!(
+                    "INSERT INTO os_groups_membership(GroupID, PrincipalID, SelectedRoleID) \
+                     VALUES {};",
+                    rows.join(", ")
+                ),
+            )
+            .await;
+        }
+        for chunk in principals.chunks(1_000) {
+            let rows: Vec<String> = chunk
+                .iter()
+                .flat_map(|principal| {
+                    roles
+                        .iter()
+                        .map(move |role| format!("('{group}', '{role}', '{principal}')"))
+                })
+                .collect();
+            apply_sql(
+                &db,
+                &format!(
+                    "INSERT INTO os_groups_rolemembership(GroupID, RoleID, PrincipalID) \
+                     VALUES {};",
+                    rows.join(", ")
+                ),
+            )
+            .await;
+        }
+        let user = scratch.griduser();
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
+        // The requester is one of the 5,000, so no role is filtered out: an
+        // outsider reads only the members of a visible role, and these two carry
+        // no powers at all.
+        let rows = client
+            .group_role_members(principals[0], group)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.len(),
+            (MEMBERS * roles.len() as i64) as usize,
+            "every role membership of a 5,000-member group is answered, not the \
+             first 4,096 and not one short"
+        );
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
     /// Duplicate group rows fold instead of refusing: the service's group
     /// read is unbounded and folds first-wins per group id, so the read
     /// answers the folded map. The duplicates carry the seed's own East

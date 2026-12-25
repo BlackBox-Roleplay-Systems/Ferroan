@@ -299,6 +299,12 @@ mod inbound;
 mod run;
 mod scene_buy_parcel_pass;
 mod scene_os_terrain_height;
+// Q737's terrain download's frame half, in its own file per the row's
+// busy-file rule, beside the terrain mods: this file carries only this `mod`
+// line, the `TerrainFrame::request_terrain` push wrapper below and the
+// `Inbound::RequestTerrain` post and its apply arm in `inbound.rs`. The save,
+// the two alerts, the Xfer registration and the opening packet live there.
+mod scene_terrain_download;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -404,6 +410,16 @@ mod scene_parcel_join;
 // while this file is being split (Q795c); the port of the three pin handlers
 // and their gates is `parcels::ownership`.
 mod scene_parcel_ownership;
+// Q658a's own module, beside the ownership's as the same rule asks: the two
+// parcel posts (freeze and eject) and the frame's apply behind them, while
+// this file is being split (Q795c). The port is of
+// `LandManagementModule.ClientOnParcelFreezeUser`, `OnEndParcelFrozen` and
+// `ClientOnParcelEjectUser`, and the destination walk is Q653's
+// `get_nearest_allowed_position` with the target's parcel excluded. This file
+// carries the `mod` line only: the two posts are `TerrainFrame` methods the
+// region reaches from its own `SceneCall`, so the row adds no request variant
+// and no dispatch arm here.
+mod scene_parcel_freeze_eject;
 // Q528's own module, not a Q795 move: the row adds no banner group to this
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
@@ -6895,6 +6911,26 @@ impl TerrainFrame {
     /// worker.
     pub fn bake_terrain(&self) -> Result<(), TerrainError> {
         self.push(Inbound::BakeTerrain)
+    }
+
+    /// The viewer's terrain `download filename` (Q737, P5.18e): the `terrain`
+    /// method of a 260 whose first parameter block is `download filename` and
+    /// whose second is the viewer's own file name (`LLClientView.cs`
+    /// 11247-11250). One inbound slot, no answer: `HandleTerrainRequest`
+    /// (`EstateManagementModule.cs` 1858-1891) returns nothing to its caller.
+    /// The region runs the packet's estate-command gate (11236) — and no owner
+    /// gate, unlike the bake — before this post; the frame thread then saves the
+    /// region's terrain, registers it with the Xfer engine under a fresh key and
+    /// sends the viewer the two alerts and the opening `InitiateDownload`.
+    pub fn request_terrain(
+        &self,
+        agent: Uuid,
+        client_filename: String,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestTerrain {
+            agent,
+            client_filename,
+        })
     }
 
     /// `ParcelBuy` (Q659). One inbound slot, no answer: the buy's outcome is
@@ -34043,6 +34079,21 @@ impl Scene {
             .is_some_and(|parcels| parcels.is_god_mode(agent))
     }
 
+    /// `GodController.UserLevel` (`GodController.cs` 258-262): the account
+    /// level the region's gate fetched for this agent, installed from the same
+    /// cache [`Self::is_god_mode`] and [`Self::is_administrator`] read. It is
+    /// not either of those two, because 2562 tests this number alone — the
+    /// freeze's gate refuses a grid god on the shipped `[Permissions]` section,
+    /// where [`Self::is_god_mode`] answers false, and freezes an estate owner
+    /// whose account level is 0, where it answers true. `None` is the level a
+    /// missing account stores as 0 (`ScenePresence.cs` 1214-1217), and the
+    /// gate folds it.
+    fn user_level(&self, agent: Uuid) -> Option<i32> {
+        self.parcels
+            .as_ref()
+            .and_then(|parcels| parcels.user_level(agent))
+    }
+
     /// `Scene.Permissions.IsGod` (`Scene.Permissions.cs` 883-895) with the
     /// permissions module's handler behind it: the flag the terrain brush's
     /// estate clamp reads (`TerrainModule.cs` 1378, gating 1424-1425 in the
@@ -35199,6 +35250,7 @@ mod tests {
     mod ossl_info_replay;
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
+    mod parcel_freeze_eject_replay;
     mod parcel_join;
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;
@@ -35227,6 +35279,7 @@ mod tests {
     mod targets_replay;
     mod teleports;
     mod teleports_replay;
+    mod terrain_download;
     mod text_replay;
     mod texture_animation_replay;
     mod texture_replay;
@@ -57326,12 +57379,13 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update, region-info, parcel-info and Xfer chunks, in the order a
-    /// feed holds them. A parcel overlay chunk reports its sequence number
-    /// under `O`, a triggered sound and a gain change the part's own uuid
-    /// under `S` and `G`, an access-list reply reports its bucket flag
-    /// under `L`, and the two Q613 sound sends the part's own uuid under
-    /// `U` (attached) and `P` (preload).
+    /// create-update, region-info, parcel-info, Xfer and terrain-download
+    /// packets, in the order a feed holds them. A parcel overlay chunk reports
+    /// its sequence number under `O`, a triggered sound and a gain change the
+    /// part's own uuid under `S` and `G`, an access-list reply reports its
+    /// bucket flag under `L`, the two Q613 sound sends the part's own uuid
+    /// under `U` (attached) and `P` (preload), and the terrain download's
+    /// opening packet the agent it opened for under `D`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -57373,6 +57427,14 @@ mod tests {
                 // An Xfer chunk (Q735) falls on the viewer's own request,
                 // ack or the module's resend, never on an arrival.
                 AvatarPacket::Xfer(chunk) => Some(('X', chunk.agent.as_u128())),
+                // The terrain download's opening packet (Q737):
+                // `SendInitiateDownload` (LLClientView.cs 6068-6075) falls on
+                // the viewer's own `terrain`/`download filename` request and
+                // reports the agent it opened the download for, beside the Xfer
+                // chunk that request then walks out.
+                AvatarPacket::InitiateDownload(packet) => {
+                    Some(('D', packet.agent_data.agent_id.as_u128()))
+                }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
                 // The money answers (Q614, Q615), the sit response (Q198a),
