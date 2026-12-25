@@ -793,6 +793,36 @@ impl Default for LookAtArm {
     }
 }
 
+/// One position target a script has registered on a root (Q466): the pin's
+/// `scriptPosTarget` (`SceneObjectGroup.cs` 161-166 at Pin10), whose four
+/// public fields are the target, the tolerance, the handle and the script.
+/// `tolerance_sq` is the pin's stored `tolerance * tolerance` (6322), so a
+/// negative tolerance arrives squared and a comparison against it is against
+/// the square.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PosTarget {
+    pub handle: i32,
+    pub target: [f32; 3],
+    pub tolerance_sq: f32,
+    /// The script's item id, the pin's `m_itemID` the registry is keyed by.
+    /// `None` is never stored: every registration carries its script, and the
+    /// field stays an `Option` only so a record read out of a test can be
+    /// compared without unwrapping.
+    pub script: Option<Uuid>,
+}
+
+/// One rotation target a script has registered on a root (Q466): the pin's
+/// `scriptRotTarget` (`SceneObjectGroup.cs` 168-173 at Pin10). `tolerance` is
+/// stored **raw in radians** (6270) — the position kind's is squared — and is
+/// compared against an angle in radians (6448).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RotTarget {
+    pub handle: i32,
+    pub target: [f32; 4],
+    pub tolerance: f32,
+    pub script: Option<Uuid>,
+}
+
 /// A prim rezzed after startup. The admitted groups stay the startup set.
 struct RuntimePrim {
     part: ObjectPart,
@@ -884,6 +914,24 @@ struct RuntimeObjects {
     /// the map would otherwise grow by one entry per armed-then-removed root
     /// with no bound of its own.
     look_at: HashMap<u32, LookAtArm>,
+    /// The waypoint targets a script has registered on a root (Q466): the
+    /// pin's `m_targets`, `m_rotTargets` and `m_targetsByScript` on
+    /// `SceneObjectGroup` (562-564 at Pin10), which live on the group and not
+    /// on the part — a child prim's script puts its target on the whole
+    /// linkset, keyed by the script's item id, and the check reads the root's
+    /// pose (`SceneObjectGroup.cs` 6396 and 6438). Keyed by the root's local
+    /// id, as `look_at` is. No column carries it and no update block does: a
+    /// transient controller state, and nothing persists it across a save, a
+    /// copy or a restart, which is the pin's own answer — no serializer, OAR
+    /// writer or database column touches the three fields
+    /// ([docs/found/Q466.md]). It retires with the root's runtime state at
+    /// every site that drops one — `commit_link`, `commit_solo` and the three
+    /// paths through `remove_group` — beside `look_at`, for the same reason:
+    /// local ids come from one region-wide allocator, so a root that leaves
+    /// and another that takes its id must not inherit the first one's
+    /// waypoints, and the map would otherwise grow by one entry per
+    /// armed-then-removed root.
+    targets: HashMap<u32, crate::targets::TargetRegistries>,
     /// A part's collision-sound runtime state (Q611): `m_lastColliders`,
     /// `m_lastLandCollide` and `LastColSoundSentTime`
     /// (`SceneObjectPart.cs` 363-364, 428), which no column carries and the
@@ -3836,6 +3884,164 @@ impl StoredScene {
             .unwrap_or_default()
     }
 
+    /// `llTarget`'s registration (Q466): the pin's
+    /// `RegisterTargetWaypoint` (`SceneObjectGroup.cs` 6316-6347 at Pin10),
+    /// which stores the tolerance squared, grows the script's shared handle
+    /// list under the eight cap and answers the handle the region's one id
+    /// allocator gave it. `handle` is `SceneBase.AllocateIntId`'s answer
+    /// (295-298), the counter `AllocateLocalId` shares, so the handles
+    /// interleave with the prims' local ids as the pin's do.
+    pub(crate) fn register_pos_target(
+        &self,
+        root_id: u32,
+        script: Uuid,
+        target: [f32; 3],
+        tolerance: f32,
+        handle: i32,
+    ) -> crate::targets::Registered {
+        let mut runtime = self.runtime();
+        let registries = runtime.targets.entry(root_id).or_default();
+        registries.register_pos(script, target, tolerance, handle)
+    }
+
+    /// `llRotTarget`'s registration (Q466): the pin's
+    /// `RegisterRotTargetWaypoint` (6264-6295), which stores the tolerance raw
+    /// in radians and shares the position kind's handle list and cap.
+    pub(crate) fn register_rot_target(
+        &self,
+        root_id: u32,
+        script: Uuid,
+        target: [f32; 4],
+        tolerance: f32,
+        handle: i32,
+    ) -> crate::targets::Registered {
+        let mut runtime = self.runtime();
+        let registries = runtime.targets.entry(root_id).or_default();
+        registries.register_rot(script, target, tolerance, handle)
+    }
+
+    /// `llTargetRemove` (Q466): the pin's `UnregisterTargetWaypoint`
+    /// (6349-6367). A handle the position registry does not hold removes
+    /// nothing and answers false, and the rotation registry is never consulted.
+    pub(crate) fn unregister_pos_target(&self, root_id: u32, handle: i32) -> bool {
+        let mut runtime = self.runtime();
+        let Some(registries) = runtime.targets.get_mut(&root_id) else {
+            return false;
+        };
+        let removed = registries.unregister_pos(handle);
+        // The pin's trailing test (6364): the group leaves the scene's walk
+        // only once both registries are empty. The walk's membership is this
+        // map's, so an emptied root leaves it here rather than in a separate
+        // set, and the two agree because nothing else inserts a waypoint.
+        if registries.is_empty() {
+            runtime.targets.remove(&root_id);
+        }
+        removed
+    }
+
+    /// `llRotTargetRemove` (Q466): the pin's `UnRegisterRotTargetWaypoint`
+    /// (6297-6314), the mirror image.
+    pub(crate) fn unregister_rot_target(&self, root_id: u32, handle: i32) -> bool {
+        let mut runtime = self.runtime();
+        let Some(registries) = runtime.targets.get_mut(&root_id) else {
+            return false;
+        };
+        let removed = registries.unregister_rot(handle);
+        if registries.is_empty() {
+            runtime.targets.remove(&root_id);
+        }
+        removed
+    }
+
+    /// The pin's `RemoveScriptTargets` (6369-6387), reached from
+    /// `SceneObjectPart.RemoveScriptEvents` (3212-3229) when the script's own
+    /// event mask carried `anyTarget` (`SceneObjectGroup.cs` 156): the script
+    /// leaving, the object derezzing or a crossing taking it. Every handle the
+    /// script holds leaves both registries.
+    ///
+    /// The pin also takes the group out of the scene's walk here,
+    /// unconditionally and outside the `if` (6385), so one script leaving can
+    /// stop the check for another script's surviving targets on the same
+    /// object; this keeps that over-reach by dropping the root's entry only
+    /// when both registries are empty, and [docs/found/Q466.md](../../../docs/found/Q466.md)
+    /// records the divergence and the case that would show it.
+    ///
+    /// Nothing calls it yet, and the reason is the frame's shape rather than an
+    /// oversight this row can close: the pin reaches this from the part that
+    /// owns the item, and Ferroan's script derez runs on the script thread over
+    /// the held id — the `Request::DerezScript` arm at `frame.rs` 9517, which
+    /// hands the item to `thread.derez_async` and touches no stored state — so
+    /// no frame-thread path learns that one script left while its object
+    /// stayed. A root whose script left keeps its entry and its handles. The
+    /// cost is that memory and the walk's arithmetic over it, and not a post to
+    /// a script that is gone: the thread looks the item up in its own started
+    /// set (`ferroan_scripting::thread`'s `Command::PostTarget` arm) and drops a
+    /// post to an item it no longer holds, as the pin's `PostScriptEvent`
+    /// answers false and the pump ignores it. §4 of the found doc records the
+    /// gap.
+    #[allow(dead_code)]
+    pub(crate) fn remove_script_targets(&self, root_id: u32, script: Uuid) {
+        let mut runtime = self.runtime();
+        let Some(registries) = runtime.targets.get_mut(&root_id) else {
+            return;
+        };
+        registries.remove_script(script);
+        if registries.is_empty() {
+            runtime.targets.remove(&root_id);
+        }
+    }
+
+    /// The pin's event-mask clear (3090-3116): when the object's scripts
+    /// between them advertise neither of a kind's two events, that kind's whole
+    /// registry is emptied for every script on the object. Ferroan has no
+    /// per-group aggregated event mask this turn, so this has no production
+    /// trigger yet; [docs/found/Q466.md](../../../docs/found/Q466.md) records
+    /// the gap.
+    ///
+    /// Until that row lands a registry the pin would have cleared keeps its
+    /// waypoints, and the walk's per-session handler-mask gate
+    /// (`ferroan_scripting::executor::session_handles_target`) is what keeps the
+    /// part a recording observes right: a script that declares no handler for an
+    /// event hears nothing from it either way.
+    #[allow(dead_code)]
+    pub(crate) fn clear_target_kind(&self, root_id: u32, rot: bool) {
+        let mut runtime = self.runtime();
+        let Some(registries) = runtime.targets.get_mut(&root_id) else {
+            return;
+        };
+        registries.clear_kind(rot);
+        if registries.is_empty() {
+            runtime.targets.remove(&root_id);
+        }
+    }
+
+    /// The roots that hold a waypoint, in local-id order — the counterpart of
+    /// the pin's `m_groupsWithTargets` walk (`Scene.cs` 2048-2082), whose own
+    /// iteration is a `HashSet<UUID>`'s and so unordered. The order matters
+    /// only across roots, and a recording that carries more than one root with
+    /// targets would be recording the pin's hash order;
+    /// [docs/found/Q466.md](../../../docs/found/Q466.md) records it. An empty
+    /// answer costs one map lookup and no allocation, which is the whole cost
+    /// of the per-frame walk in a region with no targets.
+    pub(crate) fn target_roots(&self) -> Vec<u32> {
+        let runtime = self.runtime();
+        let mut roots: Vec<u32> = runtime
+            .targets
+            .keys()
+            .filter(|root| !runtime.targets[*root].is_empty())
+            .copied()
+            .collect();
+        roots.sort_unstable();
+        roots
+    }
+
+    /// One root's registries, for the walk's check. A clone, bounded by the
+    /// eight-per-script cap times the object's scripts; the walk runs only for
+    /// the roots [`Self::target_roots`] answered.
+    pub(crate) fn targets_of(&self, root_id: u32) -> Option<crate::targets::TargetRegistries> {
+        self.runtime().targets.get(&root_id).cloned()
+    }
+
     /// `UpdateRotation` (5188-5199) through the `RotationOffset` setter
     /// (1011-1042): the raw target is gated against the stored rotation with
     /// C#'s component `!=` — a NaN target differs from anything, a positive
@@ -4713,6 +4919,7 @@ impl StoredScene {
             runtime.posed.remove(id);
             runtime.anims.remove(id);
             runtime.look_at.remove(id);
+            runtime.targets.remove(id);
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -4775,6 +4982,7 @@ impl StoredScene {
         runtime.posed.remove(&id);
         runtime.anims.remove(&id);
         runtime.look_at.remove(&id);
+        runtime.targets.remove(&id);
         // The linkset store is not retired here (Q440): the pin's delink
         // path touches no store — `LinkPartsToGroup` 4335-4350 is its only
         // site in `SceneObjectGroup.cs`, and it ran at `commit_link` — so a
@@ -8572,6 +8780,7 @@ impl StoredScene {
                     runtime.posed.remove(id);
                     runtime.anims.remove(id);
                     runtime.look_at.remove(id);
+                    runtime.targets.remove(id);
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
@@ -8598,6 +8807,7 @@ impl StoredScene {
             runtime.collision_parts.remove(&root_local_id);
             runtime.collision_groups.remove(&root_local_id);
             runtime.look_at.remove(&root_local_id);
+            runtime.targets.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
@@ -8640,6 +8850,7 @@ impl StoredScene {
             runtime.posed.remove(&id);
             runtime.anims.remove(&id);
             runtime.look_at.remove(&id);
+            runtime.targets.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
             // Q474: this admitted-only path retires the damage overlay too.

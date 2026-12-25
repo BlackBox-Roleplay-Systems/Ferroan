@@ -328,6 +328,8 @@ impl TerrainFrame {
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
+        let (environment_store_tx, environment_store_rx) =
+            crate::environment_door::environment_store_channel();
         let oar_wires = oar_objects::oar_objects_wires();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
@@ -458,6 +460,7 @@ impl TerrainFrame {
             health: Arc::clone(&health),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -533,6 +536,8 @@ impl TerrainFrame {
             attached_seam: Arc::clone(&attached_seam),
             #[cfg(test)]
             sale_seam: None,
+            #[cfg(test)]
+            targets_walk_held: false,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
             return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
@@ -603,6 +608,7 @@ impl TerrainFrame {
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
+            environment_store_rx: Mutex::new(Some(environment_store_rx)),
             oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
             oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
             oar_state: oar_wires.state,

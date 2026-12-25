@@ -127,12 +127,6 @@ pub(super) const RESTRICTED_LAND_SIT: &str = " Sit position on restricted land, 
 /// (`ScenePresence.cs` 3695 at Pin10: `new Vector3(0.35f, 0, 0.65f)`).
 pub(super) const AVATAR_SIT_OFFSET: [f32; 3] = [0.35, 0.0, 0.65];
 
-/// `LandChannel.BanLineSafeHeight` (`LandChannel.cs` 78 at Pin10), the height
-/// under which the ban list decides. The pin reads it from the channel, whose
-/// default is 100 and whose `RegionServerDefaults.ini` key (2877) is commented
-/// out; Ferroan holds no reader for that key, so the default is the constant.
-pub(super) const BAN_LINE_SAFE_HEIGHT: f32 = 100.0;
-
 /// Sit queries the frame holds at once, queued or unanswered —
 /// `region.sit-inflight`. The pin caps nothing: every `SitAvatar` goes to the
 /// `Util.FireAndForget` pool (`Util.cs` 3358) and core waits for no answer at
@@ -344,7 +338,13 @@ impl Scene {
     /// — and the ban clause through [`crate::parcels::ParcelMap::is_banned`],
     /// which is `IsBannedFromLand`'s own shape (`LandObject.cs` 873–902) and
     /// answers as `IsBannedFromLand_inner` (890–902) does once the exemptions
-    /// have already returned true. `IsRestrictedFromLand_inner` (921–945), the
+    /// have already returned true. The ban line's own height is the
+    /// configured one (Q704): 823 reads the channel's `BanLineSafeHeight`,
+    /// the scene's channel is the `LandManagementModule` itself
+    /// (`LandManagementModule.cs` 160), and the module's field is the one
+    /// 146's ini read wrote, so the clause reads the scene's
+    /// `ban_lines.safe_height` — the same field the enforcement ceiling
+    /// reads. `IsRestrictedFromLand_inner` (921–945), the
     /// other clause of 826, has no Ferroan reader: it reads the estate's
     /// `DoDenyMinors`/`DenyMinors`/`DoDenyAnonymous`/`DenyAnonymous` against the
     /// agent's `UserFlags`, and the frame holds no user flags. A seat the pin
@@ -367,8 +367,11 @@ impl Scene {
         let now = self.wall_now().secs as i32;
         // 823–827: under the ban line the ban list decides the seat, and
         // nothing else refuses one here — `IsRestrictedFromLand_inner` (826),
-        // the other clause, has no Ferroan reader (this method's doc).
-        !(target[2] < BAN_LINE_SAFE_HEIGHT && map.is_banned(parcel, agent, now))
+        // the other clause, has no Ferroan reader (this method's doc). The
+        // line is the configured height, not a constant (Q704): 823 reads the
+        // channel's `BanLineSafeHeight` and the channel is the module (160),
+        // whose field 146's ini read wrote — the scene's `ban_lines`.
+        !(target[2] < self.ban_lines.safe_height && map.is_banned(parcel, agent, now))
     }
 
     /// `PhysicsSitResponse` (`ScenePresence.cs` 3716–3793): what core does with

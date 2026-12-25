@@ -190,6 +190,7 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+mod targets;
 mod terrain_brush;
 pub mod terrain_formats;
 pub mod terrain_handshake;
@@ -243,7 +244,8 @@ pub use environment::{
     store_region_environment,
 };
 pub use environment_door::{
-    SETTINGS_SAVE_JOBS, SettingsSave, SettingsSaveInbox, SettingsSaveJob, SharedEnvironment,
+    ENVIRONMENT_STORE_JOBS, EnvironmentStoreInbox, EnvironmentStoreJob, SETTINGS_SAVE_JOBS,
+    SettingsSave, SettingsSaveInbox, SettingsSaveJob, SharedEnvironment,
 };
 pub use environment_module::{
     DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule,
@@ -292,8 +294,8 @@ pub use ferroan_scripting::{
     VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS,
 };
 pub use frame::{
-    CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
-    HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
+    BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
+    DeleteRights, HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
     OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
     ParcelSender, Pending, Presence, PresenceRow, Seat, StatsSnapshot, TELEPORT_IS_FLYING,
     TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,

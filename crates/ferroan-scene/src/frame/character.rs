@@ -78,16 +78,21 @@
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
 //! ([D-Q157](../../../../docs/decisions/D157-pin10-a-split-tranquillity.md)):
 //! that file's line numbers move between the pins, and Pin10 is the reference
-//! for everything but the four physics oracles. The `JoltCharacter.cs` and
-//! `ScenePresence.cs` lines cited here fall on the same numbers at Pin9
-//! `41f18f983bb2bfc82e033fed410d361ba57d5aa4` and at Pin10, which is why they
-//! carry no pin of their own.
+//! for everything but the four physics oracles.
+//!
+//! Every `ScenePresence.cs` line here is at Pin10 too and sits **ten lines
+//! lower** at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4` from line 313 on;
+//! `CollisionPlane`'s own field initialiser at 311 is the same at both. Every
+//! `JoltCharacter.cs` line here is at Pin10 as well, and only `SubscribeEvents`
+//! moves, by eleven (426 at Pin9). `JoltPhysicsBackend.cs` is at Pin10 too and
+//! sits 33 lines lower at Pin9. `CollisionFrameTracker.cs`, `PhysicsActor.cs`,
+//! `IPhysicsBackend.cs` and `ScenePresenceAnimator.cs` are identical at both
+//! pins. So a citation in this module that names no pin is at Pin10, and reading
+//! one at Pin9 means adding the shift above.
 //!
 //! ## What this row does not do
 //!
-//! The collision plane stays [`super::UNIT_W`] and the pose owner does not
-//! change it: the plane comes from the collision pass, which is lane L's new
-//! row Q814, and the open divergence is Q153e. A jump is not wired: nothing in
+//! A jump is not wired: nothing in
 //! Ferroan calls the pin's `AvatarJump` (`JoltCharacter.cs` 370-375), so the
 //! latch this module carries is always false and the record exists so a later
 //! row does not re-derive it from a pose. Physics off skips the heartbeat, so no
@@ -95,6 +100,24 @@
 //! stand-in there would be two writers, which is what this module exists to
 //! prevent. Each of these is recorded in
 //! [docs/found/Q153c.md](../../../../docs/found/Q153c.md).
+//!
+//! ## What Q153e added here
+//!
+//! This row left the collision plane at [`super::UNIT_W`] and named Q153e as the
+//! divergence. [docs/found/Q153e.md](../../../../docs/found/Q153e.md) closes it:
+//! [`apply`] writes the plane the worker's dispatch answered onto the presence
+//! after the states, [`acknowledge`] puts the constant back when a seat goes, and
+//! [`SUBSCRIBED_MS`] is the window that forwards the `Persist` contacts the plane
+//! is chosen from.
+//!
+//! The feet the animator reads are not this module's to add and were not added
+//! here: [`apply`] already writes `SceneCharacterState::supported` into
+//! `Body::set_colliding`, which is the pin's own chain — `IsColliding =
+//! s.IsSupported` (`JoltCharacter.cs` 198-200) read by
+//! `ScenePresenceAnimator.DetermineMovementAnimation` (`ScenePresenceAnimator.cs`
+//! 260, which takes `actor.IsColliding` at 338) — and the pin's `CharacterFeet`
+//! normal test feeds the collision plane and the RideOn link and nothing else.
+//! Q153e's tests pin both halves.
 
 use super::*;
 
@@ -122,10 +145,27 @@ const ARRIVAL_LIFT: f32 = 0.01;
 const FEET_OFFSET: f32 = 0.0;
 
 /// `JoltCharacter._subscribedMs` at construction, which `CreateCharacterInternal`
-/// passes to the descriptor (`JoltCharacter.cs` 164). Zero means
-/// `wants_contact_events` is false, so a character this row creates is never
-/// sent a contact event; the subscribe is a later row.
-const SUBSCRIBED_MS: i32 = 0;
+/// passes to the descriptor as `WantsContactEvents` (`JoltCharacter.cs` 164).
+///
+/// The pin's own value at construction is zero and it subscribes afterwards:
+/// `ScenePresence.AddToPhysicalScene` calls `pa.SubscribeEvents(100)` straight
+/// after `AddAvatar` (`ScenePresence.cs` 5555-5557), which stores the window and
+/// pushes `SetCharacterWantsContactEvents` to the backend
+/// (`JoltCharacter.cs` 437-442). Ferroan carries the same window here instead of
+/// posting the subscribe, because the two land in the same heartbeat and the
+/// post would be a second wait on the worker for one avatar — the thing Q153c
+/// removed. `SubscribedEvents()` is `_subscribedMs > 0` and nothing decrements
+/// it, so a character Ferroan creates is in `JoltScene._frameAvatars` for as long
+/// as it is in the scene, as the pin's is.
+///
+/// Q153e raises this from zero. The window is what forwards a character's
+/// `Persist` contacts (`JoltPhysicsBackend.cs` 3166-3168 at Pin10, 3199-3201 at
+/// Pin9), and without it an avatar resting on the ground is reported once at
+/// `Begin` and never again, so
+/// the dispatch ends its set every frame and the collision plane falls back to
+/// [`ferroan_physics::UNIT_W`] on every frame but the first. docs/found/Q153c.md
+/// records the zero as a divergence Q153e closes.
+const SUBSCRIBED_MS: i32 = 100;
 
 /// The handle a seat holds before the worker has answered its create.
 ///
@@ -354,6 +394,20 @@ pub(crate) fn acknowledge(scene: &mut Scene) {
         .collect();
     for agent in gone {
         scene.characters.remove(&agent);
+        // `ScenePresence.MakeChildAgent` puts `CollisionPlane` back to
+        // `Vector4.UnitW` (`ScenePresence.cs` 1802) when the presence stops being
+        // one the physics scene holds, and the seat is the one seam on this leg
+        // where a presence stops being physical: the leave, the crossing, the sit
+        // and the object seat all drop it. Without this the presence would carry
+        // the plane the worker chose for a scene it is no longer in, and the
+        // terse threshold compares the plane's X, Y and W, so a crossed avatar
+        // would report a grounded plane across a teleport. The pin resets on the
+        // child-agent path alone and leaves a sit's plane; Ferroan has no
+        // child-agent hook here and one reset covers both, which docs/found/Q153e.md
+        // records.
+        if let Some(avatar) = scene.presences.get_mut(&agent) {
+            avatar.collision_plane = crate::terse::UNIT_W;
+        }
     }
 }
 
@@ -616,7 +670,11 @@ fn push_of(tuning: &AvatarTuning, avatar: &Avatar, latched: bool) -> ([f32; 3], 
 /// the pin's `CreateAvatar` answers `PhysicsActor.Null` when the backend cannot
 /// make one (`JoltScene.cs` 1166-1168) and that avatar does not move either.
 pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
-    if answer.created.is_empty() && answer.refused.is_empty() && answer.states.is_empty() {
+    if answer.created.is_empty()
+        && answer.refused.is_empty()
+        && answer.states.is_empty()
+        && answer.planes.is_empty()
+    {
         return;
     }
     // The local id the descriptor carried keys an answer back to a presence:
@@ -718,6 +776,51 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         seat.held = state.position;
         avatar.body.finish_step(&mut avatar.pose, now_ms);
     }
+    // The collision planes, after the states, which is the order the pin runs the
+    // two in: `ReportStep` drains the characters (`JoltScene.cs` 3203-3215) and
+    // then calls `DispatchContacts` (3219), and `PhysicsCollisionUpdate` chooses
+    // the plane from the set that call built for one avatar
+    // (`ScenePresence.cs` 5718-5743 at Pin10). The worker answers both on this one post
+    // (Q153e), so the plane an avatar stands on reaches the terse block in the
+    // same frame as the pose it stands at.
+    //
+    // A plane the dispatch did not answer is not written, and that is the pin's
+    // rule and not an omission: an avatar in neither `Current` nor the ended list
+    // of `_collisions` is not told at all, so its `CollisionPlane` keeps the value
+    // it had (`JoltScene.cs` 3542-3565). One the dispatch told with an empty set
+    // arrives as [`crate::terse::UNIT_W`] and is written, because an empty set is
+    // `coldata.Count == 0` and that branch sets the constant back (5718-5719).
+    for (local_id, plane) in &answer.planes {
+        let Some(agent) = by_local.get(local_id).copied() else {
+            // A plane for a seat the reconcile dropped between the post and the
+            // answer, as a state's is. The worker's tracker keeps the id until the
+            // frame that ends it, so this is one frame of lag and not a leak.
+            continue;
+        };
+        let Some(avatar) = presences.get_mut(&agent) else {
+            continue;
+        };
+        if !plane_is_usable(plane) {
+            log::warn!(
+                "ferroan-scene: the worker answered a collision plane that is not finite \
+                 (local id {local_id}); the avatar keeps the plane it had"
+            );
+            continue;
+        }
+        avatar.collision_plane = *plane;
+    }
+}
+
+/// Whether one answered collision plane is usable, which the apply leg's plane
+/// loop asks. It is [`state_is_usable`]'s guard for the other answer: the plane
+/// is written into the terse block and the full update, the wire threshold
+/// compares its X, Y and W at `POSITION_SMALL_TOLERANCE`
+/// (`ScenePresence.cs` 4117-4119), and a non-finite component there is a plane
+/// that never matches what was last sent, so the avatar would send a terse update
+/// every frame.
+#[must_use]
+fn plane_is_usable(plane: &[f32; 4]) -> bool {
+    plane.iter().all(|value| value.is_finite())
 }
 
 /// Whether one drained state is usable, which the apply leg's guard asks. A
