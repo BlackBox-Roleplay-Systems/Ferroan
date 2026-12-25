@@ -34,6 +34,24 @@ pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
+pub const MAPIMAGE_POST_BODY: &str = "mapimage.post-body";
+pub const MAPIMAGE_DATA_BYTES: &str = "mapimage.data-bytes";
+pub const MAPIMAGE_IMAGE_SIZE: &str = "mapimage.image-size";
+pub const MAPIMAGE_COORDS: &str = "mapimage.coords";
+pub const MAPIMAGE_GET_FILE_NAME: &str = "mapimage.get-file-name";
+pub const MAPIMAGE_TILE_FILE_BYTES: &str = "mapimage.tile-file-bytes";
+pub const MAPIMAGE_ZOOM_QUEUE: &str = "mapimage.zoom-queue";
+pub const MAPIMAGE_GET_WAIT: &str = "mapimage.get-wait";
+/// The header walk's marker-iteration cap (`MAX_MARKER_SEGMENTS`, Q30). The
+/// pin leaves the 256x256 test to Skia's `DecodeBounds` and bounds nothing,
+/// while the port re-reads the markers itself, so a malformed file's walk
+/// stops here instead of running on; the answer is the pin's — the water or
+/// missing-tile fallback — and the readout is what tells that fallback apart
+/// from a file that simply is not a maptile. The route names the service and
+/// not one handler, because both the served GET and the zoom worker's
+/// read-back reach the walk. The observed value is the cap plus one: the walk
+/// stops at the cap, so the file's true marker count is unknown past it.
+pub const MAPIMAGE_MARKER_SEGMENTS: &str = "mapimage.marker-segments";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
