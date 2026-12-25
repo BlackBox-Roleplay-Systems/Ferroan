@@ -464,6 +464,16 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             // neither gate has run and the bake would write unasked.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::RequestTerrain(_) => {
+            // The same routing for Q737's `terrain`/`download filename`: the
+            // packet's gate (LLClientView.cs 11236, the download's only one —
+            // `HandleTerrainRequest` runs no owner gate) runs in the
+            // login-scene closure, which this dispatcher does not carry. The
+            // arm keeps the match exhaustive and refuses if it is reached
+            // directly, where the gate has not run and the terrain would be
+            // saved and offered to a viewer who never asked.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no
         // gate ahead of it. `HandleRequestRegionInfo`
         // (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and

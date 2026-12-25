@@ -1776,6 +1776,34 @@ fn bake_terrain(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -> SceneAns
     queued(frame.bake_terrain())
 }
 
+/// The (260) `terrain`/`download filename` request (Q737, P5.18e): the
+/// packet's gate and the frame call. `LLClientView.cs` 11235-11262 asks
+/// `CanIssueEstateCommand(agentId, false)` at 11236 before it reads the
+/// parameter, and a gate failure is the pin's silent return (11262) — no
+/// alert, no download, and the connection lives. The download runs no owner
+/// gate, unlike the bake's: `HandleTerrainRequest`
+/// (`EstateManagementModule.cs` 1858-1891) saves the region's terrain to an
+/// in-memory `terrain.raw` through the Q733 saver, registers it with the Q735
+/// Xfer manager under a fresh name and sends the viewer the two alerts and an
+/// `InitiateDownload`, gated by the packet's ask alone. The frame call rides
+/// the inbound queue, whose full-queue refusal is the pin's packet-queue drop
+/// (`JobEngine.cs` 206-214) reported under the bound it already carries, and
+/// `queued` answers it as every frame call's is.
+fn request_terrain(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    client_filename: String,
+) -> SceneAnswer {
+    // The packet's gate (11236), the download's only one:
+    // HandleTerrainRequest runs no owner gate, unlike the bake's
+    // TerrainModule.cs 1551.
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.request_terrain(agent, client_filename))
+}
+
 /// The (260) `setregiondebug` request (Q741): the gate and the two frame
 /// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
 /// converts the three parameter words; a gate failure is the pin's silent
@@ -2333,6 +2361,15 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::Xfer(
                         ferroan_scene::xfer::send_xfer_packet(&chunk),
                     ));
+                }
+                // The terrain download's opening packet (Q737). The frame
+                // built it whole — the requesting agent in `AgentData.AgentID`,
+                // the Xfer file's name and the viewer's own in the two
+                // `FileData` fields — so there is no session for the circuit to
+                // stamp and both sides carry the same message; the conversion
+                // hands the packet over as it does `ParcelObjectOwners`.
+                ferroan_scene::AvatarPacket::InitiateDownload(packet) => {
+                    out.push(ferroan_client::AvatarPacket::InitiateDownload(packet));
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
