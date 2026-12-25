@@ -43,7 +43,7 @@ use crate::frame::character::{PoseOwner, region_extent};
 use ferroan_physics::{DEFAULT_AVATAR_SIZE, stand_half_for};
 
 /// The agent every case here lands on. A block no other test on this row uses.
-const AGENT: u128 = 0x511_B_0001;
+const AGENT: u128 = 0x511B_0001;
 
 /// The region the recording ran in, on both axes, and the same extent the
 /// frame's own region is. `SceneHelpers.cs` 124 hands `Constants.RegionSize`

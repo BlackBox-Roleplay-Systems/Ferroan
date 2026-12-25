@@ -12293,23 +12293,26 @@ fn clamp_teleport_velocity(
     size_y: f32,
 ) -> [f32; 3] {
     let mut clamped = velocity;
+    // Each axis keeps the pin's two tests in an `if`/`else if` chain, which is
+    // what makes them mutually exclusive. The low arm's inner `if` therefore
+    // stays nested rather than collapsing into its own condition: were it
+    // collapsed, a request whose extent is not above zero would answer the high
+    // arm's test on a position the low arm has already taken, and the pin does
+    // not. The high arms collapse to a single `&&`, which is the same answer -
+    // `clamped` is a local and both tests read only locals.
     if position[0] <= 0.0 {
         if clamped[0] < 0.0 {
             clamped[0] = 0.0;
         }
-    } else if position[0] >= size_x {
-        if clamped[0] > 0.0 {
-            clamped[0] = 0.0;
-        }
+    } else if position[0] >= size_x && clamped[0] > 0.0 {
+        clamped[0] = 0.0;
     }
     if position[1] <= 0.0 {
         if clamped[1] < 0.0 {
             clamped[1] = 0.0;
         }
-    } else if position[1] >= size_y {
-        if clamped[1] > 0.0 {
-            clamped[1] = 0.0;
-        }
+    } else if position[1] >= size_y && clamped[1] > 0.0 {
+        clamped[1] = 0.0;
     }
     clamped
 }
