@@ -817,8 +817,9 @@ mod tests {
         assert_eq!(resolved("192.0.2.20", None), None);
         assert_eq!(resolved("192.0.2.20", Some(70000)), None);
         assert_eq!(resolved("192.0.2.20", Some(-1)), None);
-        // The host name that is not a literal: the pin's DNS lookup and its
-        // 300 s cache, which no Ferroan code performs.
+        // The host name that is not a literal: this row conversion answers the
+        // getter's literal arm alone, and the login's own resolver in
+        // `endpoint.rs` resolves the name when it reads the row's endpoint.
         assert_eq!(resolved("region.example.com", Some(9001)), None);
         // The runtime's literal parse accepts five spellings beyond the
         // dotted quad that Rust's refuses, and the pin resolves each: the

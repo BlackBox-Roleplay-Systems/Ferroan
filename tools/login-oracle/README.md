@@ -181,8 +181,10 @@ the call sequence shows; the reply's library sections are the evidence of the
 read. The endpoint the reply's region fields carry is recorded beside the
 region rows that resolve one — `Util.getEndPoint` (`Util.cs` 1835–1883) over a
 registered literal address, the host name the pin's DNS lookup and its 300 s
-cache would serve for anything else, which no Ferroan code performs
-(docs/found/Q36e.md).
+cache would serve for anything else — a lookup Q825 ports into Ferroan's own
+login (`crates/ferroan-services/src/login/endpoint.rs`), and no recorded row
+registers a host name, so no recorded answer moved (docs/found/Q36e.md,
+docs/found/Q825.md).
 
 The god-kill's `grid_instant_message` and the `MessageUrl` welcome download are
 real HTTP sends, so both land on a loopback listener the tool runs and the
