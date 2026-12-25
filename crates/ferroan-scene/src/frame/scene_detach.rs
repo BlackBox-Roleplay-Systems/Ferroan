@@ -242,9 +242,17 @@ impl AppearanceAttachments {
     }
 
     /// `AvatarAppearance.ClearAttachments` (770–773): every record leaves.
-    /// The pin's caller is the logout derez and the outfit rebuild; this
-    /// part's is the presence's own teardown, and no caller reaches it yet,
-    /// so the gate keeps a non-test build quiet.
+    ///
+    /// The pin's one caller is `UserAccountService.cs` 1146, the account
+    /// service's wearable and attachment transfer, and not the region. In
+    /// particular it is not the logout derez: `ScenePresence.ClearAttachments`
+    /// (6002–6008), which `AttachmentsModule.DeRezAttachments` 572 and
+    /// `DeleteAttachmentsFromScene` 591 call, clears the presence's own list and
+    /// ends the attachment physics, and never reaches the appearance. The two
+    /// are separate clears in the pin and stay separate here — this one is
+    /// `avatar.appearance_attachments`, and the presence's list is
+    /// [`Scene::clear_attachments`], which Q571h's three exits reach. No
+    /// Ferroan caller yet, so the gate keeps a non-test build quiet.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn clear(&mut self) {
         self.points.clear();
@@ -262,7 +270,11 @@ pub(super) const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// `so.RemoveScriptsPermissions(4 | 2048)` (898): take and camera control,
 /// the two bits the pin's own comment names ("take controls and camera
 /// control"). `SlConst`'s `PERM_CONTROL_CAMERA` is 2048 and the take bit 4.
-const SCRIPT_PERMISSIONS_TO_REMOVE: i32 = 4 | 2048;
+/// `pub(super)` because the inventory detach (`scene_attachment_save.rs`,
+/// Q571h) runs the same call at `AttachmentsModule.cs` 927, which is before
+/// its temp-branch return and so takes the two bits from a temp attachment
+/// too.
+pub(super) const SCRIPT_PERMISSIONS_TO_REMOVE: i32 = 4 | 2048;
 
 impl Scene {
     // --- the ground detach (Q571d) ------------------------------------------
@@ -326,11 +338,13 @@ impl Scene {
     /// nothing to resume, and the script thread's resume has no asynchronous
     /// door for the frame thread to call (D6).
     ///
-    /// `rootPart.SetParentLocalId(0)` (873) is a no-op on a root, whose parent
-    /// is already 0, and `so.AbsolutePosition = absolutePos` (874) lands as the
-    /// root's `group_position` inside the scene's `detach_to_ground` door,
-    /// which makes the 863, 869, 874, 880 and 882 writes in a single pass,
-    /// because all five land inside one lock with no read between them.
+    /// `rootPart.SetParentLocalId(0)` (873) is the parent reset — a worn root
+    /// carries the wearer's local id there from 1144's write, and the door
+    /// returns the word to 0 — and `so.AbsolutePosition = absolutePos` (874)
+    /// lands as the root's `group_position` inside the scene's
+    /// `detach_to_ground` door, which makes the 863, 869, 873, 874, 880 and
+    /// 882 writes in a single pass, because all six land inside one lock with
+    /// no read between them.
     pub(super) fn detach_single_attachment_to_ground_at(
         &mut self,
         agent: Uuid,
@@ -417,8 +431,9 @@ impl Scene {
         // 866: `so.FromItemID = UUID.Zero`.
         self.objects.clear_from_item(root);
         // 863's write, 869's `ClearPartAttachmentData` every-part state clear,
-        // 874's position, 880's `RemFlag(PrimFlags.TemporaryOnRez)` and 882's
-        // `ApplyPhysics` mark, in one pass.
+        // 873's `SetParentLocalId(0)` parent reset, 874's position, 880's
+        // `RemFlag(PrimFlags.TemporaryOnRez)` and 882's `ApplyPhysics` mark,
+        // in one pass.
         self.objects.detach_to_ground(root, point, absolute_pos);
         // 875–878: `UpdateGroupRotationR`, only when the rotation is not
         // identity — the 818 form's is, so a packet drop never writes one.
@@ -457,7 +472,7 @@ impl Scene {
     /// queue-time guard does. The deadline is the same entry the appearance
     /// setter writes, so an agent holds one pending row write and a re-queue
     /// replaces it (404), which is the shape the row inherits.
-    fn queue_appearance_save(&mut self, agent: Uuid, now: Instant) {
+    pub(super) fn queue_appearance_save(&mut self, agent: Uuid, now: Instant) {
         if self
             .presences
             .get(&agent)
@@ -542,8 +557,10 @@ impl Scene {
     /// `sp.ControllingClient?.SendClearFollowCamProperties(so.UUID)` — the
     /// group's own uuid, the id `llSetCameraParams` sent, and packet 160.
     /// Ferroan's `send` swallows an absent viewer the way the pin's `?.`
-    /// swallows an absent client.
-    fn send_clear_follow_cam_properties(&self, agent: Uuid, root: u32) {
+    /// swallows an absent client. `pub(super)` because the inventory detach
+    /// (`scene_attachment_save.rs`, Q571h) raises the same call at
+    /// `AttachmentsModule.cs` 928.
+    pub(super) fn send_clear_follow_cam_properties(&self, agent: Uuid, root: u32) {
         let Some(object) = self.objects.view(root).map(|view| view.part.uuid) else {
             return;
         };

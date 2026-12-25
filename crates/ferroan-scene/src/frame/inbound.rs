@@ -326,6 +326,19 @@ pub(super) enum Inbound {
         category: Uuid,
         blocks: Vec<(u32, u8, i32)>,
     },
+    /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
+    /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
+    /// circuit's own agent as the wearer. The frame runs
+    /// `AttachmentsModule.Client_OnObjectAttach` (1454–1503) into `AttachObject`
+    /// (594–601) over `AttachObjectInternal` (613–746). The pin's
+    /// `HandleObjectAttach` (`LLClientView.cs` 9414–9422) reads `ObjectData[0]`
+    /// and no later block, so one post carries one object however many the
+    /// packet holds — unlike `ObjectDrop` (114), whose handler loops.
+    ObjectAttach {
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+    },
     /// `ObjectDeselect`. A still prim sends no terse update.
     ObjectDeselect {
         local_ids: Vec<u32>,
@@ -337,6 +350,26 @@ pub(super) enum Inbound {
     ObjectDrop {
         agent: Uuid,
         local_id: u32,
+    },
+    /// `ObjectDetach` (113, Q571h): the detached local id and the circuit's own
+    /// agent as the wearer. The frame runs `AttachmentsModule.Client_OnObjectDetach`
+    /// (1505–1516) into `DetachSingleAttachmentToInv` (916–977). The pin's
+    /// `HandleObjectDetach` (`LLClientView.cs` 9424–9435) loops the packet's
+    /// variable `ObjectData`, so the circuit posts one of these per block, as it
+    /// does for `ObjectDrop` (114) and unlike `ObjectAttach` (112).
+    ObjectDetach {
+        agent: Uuid,
+        local_id: u32,
+    },
+    /// `DetachAttachmentIntoInv` (397, Q571h): the item the viewer asked to
+    /// detach into the inventory and the circuit's own agent as the wearer. The
+    /// frame runs `AttachmentsModule.Client_OnDetachAttachmentIntoInv`
+    /// (1518–1534) into `DetachSingleAttachmentToInv` (916–977), matching the
+    /// item against the presence's worn groups. 397's `ObjectData` is a
+    /// `Single` block, so one post carries one item.
+    DetachAttachmentIntoInv {
+        agent: Uuid,
+        item: Uuid,
     },
     /// `MultipleObjectUpdate`. One block is one edit.
     ObjectChange {
@@ -631,6 +664,62 @@ impl AttachmentList {
         self.lock().push(attachment);
     }
 
+    /// The append behind the bound's re-test (Q571c, P2.13c). The pin tests
+    /// `attachments.Count - toRemove.Count >= Constants.MaxAgentAttachments`
+    /// (`AttachmentsModule.cs` 703) on the copy `sp.GetAttachments()` took at
+    /// 677, and takes `sp.AttachmentsSyncLock` only at 714, so on the pin's
+    /// single-threaded frame the count it reads and the append at 1152 are the
+    /// same moment and the window between them cannot open. Ferroan cannot rest
+    /// on that: P2.13f's crossing receiver calls the same writer from the
+    /// inbound `PUT /agent/{id}/` handler and its `apply_agent_data`, which is
+    /// not the region frame loop (`Scene.cs` 3292 through
+    /// `EntityTransferModule.HandleIncomingAttachments` 3147). So this re-reads
+    /// the list and re-tests it under one hold of the list's lock, immediately
+    /// before the append, and the bound holds whichever thread calls.
+    ///
+    /// This is **not** a cap in [`Self::add`], which stays the unbound append
+    /// the pin's 5858 is and keeps its one test caller: the row decides the
+    /// enforcement point, and a cap inside `add` would test the count the
+    /// caller already read rather than the one the list holds at the append
+    /// (`crates/ferroan-scene/entries/child-agents-and-culling.md`). The
+    /// answer is `Err` with the count the lock found, so the caller reports
+    /// `region.attachments` with an observed value it read inside the lock and
+    /// not one it inferred, and appends nothing.
+    pub(super) fn add_within(
+        &self,
+        attachment: PresenceAttachment,
+        max: usize,
+    ) -> Result<(), usize> {
+        let mut list = self.lock();
+        if list.len() >= max {
+            return Err(list.len());
+        }
+        list.push(attachment);
+        Ok(())
+    }
+
+    /// The same bound read without the append (Q571c): `Ok(())` while the list
+    /// holds fewer than `max`, `Err` with the count the lock found when it does
+    /// not.
+    ///
+    /// [`Self::add_within`] is the test that **holds**, because it reads and
+    /// appends under one hold of the lock and no other thread can seat between
+    /// the two. This is that read taken earlier, for a caller with a side
+    /// effect it cannot take back: `AttachObjectInternal`'s 725–726 leg posts a
+    /// take-copy job for a group with no item id and writes an appearance row
+    /// and arms the save for one with, and it runs before the seat, so a refusal
+    /// at the seat would leave both behind. It cannot be the only test — P2.13f's
+    /// crossing receiver can seat between this read and the append — and the
+    /// seat's own refusal answers false through `attach_to_agent`, so no save is
+    /// armed behind that one either. (Q571c)
+    pub(super) fn room(&self, max: usize) -> Result<(), usize> {
+        let list = self.lock();
+        if list.len() >= max {
+            return Err(list.len());
+        }
+        Ok(())
+    }
+
     /// `ScenePresence.GetAttachmentsCount` (5873). The C# reads `Count` outside
     /// the lock; the frame loop is single-threaded, so the lock is unobservable.
     pub(super) fn count(&self) -> usize {
@@ -695,6 +784,22 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
+    /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
+    /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
+    /// which is what [`crate::terse::UNIT_W`] is, and the pin's writers are
+    /// `PhysicsCollisionUpdate` — the lowest `CharacterFeet` contact of the
+    /// frame's set, its normal reversed, W the position dotted with it (5718-5743
+    /// at Pin10, 5708-5733 at Pin9) — and `MakeChildAgent`, which puts it back
+    /// (1802 at Pin10, 1792 at Pin9).
+    ///
+    /// Q153e's writer is the character leg: [`super::character::apply`] takes the
+    /// plane the worker's dispatch answered for this presence, and
+    /// [`super::character::acknowledge`] puts the constant back when the seat
+    /// goes. The stand-in owns no character, is answered no plane and keeps the
+    /// constant, which is what it wrote before this row and what its own comment
+    /// said.
+    pub(super) collision_plane: [f32; 4],
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -1090,9 +1195,20 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             group_id,
         } => scene.apply_parcel_deed(agent, local_id, group_id),
+        Inbound::ObjectAttach {
+            agent,
+            local_id,
+            point,
+        } => scene.client_on_object_attach(agent, local_id, point),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectDrop { agent, local_id } => {
             scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())
+        }
+        Inbound::ObjectDetach { agent, local_id } => {
+            scene.client_on_object_detach(agent, local_id, Instant::now())
+        }
+        Inbound::DetachAttachmentIntoInv { agent, item } => {
+            scene.client_on_detach_attachment_into_inv(agent, item, Instant::now())
         }
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -1276,6 +1392,9 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
+            // Vector4.UnitW;`. Only the character leg writes anything else.
+            collision_plane: crate::terse::UNIT_W,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own

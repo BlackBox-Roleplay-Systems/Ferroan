@@ -198,6 +198,18 @@
 // surfaces - with the section's two sled keys read off the live settings, the
 // run's whole effective vehicle parameter set as the exact corrective commands,
 // the slide figures and the pin's own summary figures (SledOracle.cs).
+// It also writes sailboat.txt and sailboat-calm.txt (Q197, P3.77): InWorldz's
+// VEHICLE_TYPE_SAILBOAT (10001) with the shipped presets at physics rate 0 on
+// the harness's own water arm - the pin's harness has no sailboat scenario, so
+// the recorder assembles one from the pin's own Scenario and Run API - with no
+// motor held, over the same 24 s of water twice: once with a wind module
+// injected into the live scene through the seam the pin's own host test uses,
+// so the preset's two wind efficiencies and its REACT_TO_WIND and
+// REACT_TO_CURRENTS flags make the wind the only horizontal thing acting on the
+// hull, and once with the scene holding no module at all, as every recording
+// here before this one ran. The two files are checked against each other line
+// by line and must differ in the wind words, the scenario name and the run's
+// figures, and in nothing else (SailboatOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -456,6 +468,20 @@ static partial class RecordOracle
         // `sled` scenario on the P3.2d slope, the section's two sled keys and
         // the run's whole effective parameter set.
         manifest.Append("sled").Append('\n');
+        // Q205 (P3.85): the four crash recordings — the pin's crash-wall,
+        // crash-box, crash-headon and crash-drop scenarios at the stock InWorldz
+        // mode, each carrying the collision reduction the row's 1.05 rule is made
+        // on and both bodies' state per heartbeat.
+        manifest.Append("crash-wall").Append('\n');
+        manifest.Append("crash-box").Append('\n');
+        manifest.Append("crash-headon").Append('\n');
+        manifest.Append("crash-drop").Append('\n');
+        // Q197 (P3.77): the sailboat recordings - the InWorldz sailboat's preset
+        // with a wind module injected into the scene, and the same run with
+        // none: the two arms the row's "with an injected wind sample and without
+        // one" names, and the only pair in this channel checked against itself.
+        manifest.Append("sailboat").Append('\n');
+        manifest.Append("sailboat-calm").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -785,6 +811,35 @@ static partial class RecordOracle
         string sled = SledText();
         RejectMachinePaths(sled, reference);
         File.WriteAllText(Path.Combine(directory, "sled.txt"), sled);
+        // Q205 (P3.85): the four crash channels, the recording the row's crash
+        // threshold closes on. The pin's harness has all four scenarios; no
+        // channel here recorded one until now, so the collision reduction
+        // (SummariseCollision) and both bodies' state per heartbeat are new words.
+        string crashWall = CrashWallText();
+        RejectMachinePaths(crashWall, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-wall.txt"), crashWall);
+        string crashBox = CrashBoxText();
+        RejectMachinePaths(crashBox, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-box.txt"), crashBox);
+        string crashHeadon = CrashHeadonText();
+        RejectMachinePaths(crashHeadon, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-headon.txt"), crashHeadon);
+        string crashDrop = CrashDropText();
+        RejectMachinePaths(crashDrop, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-drop.txt"), crashDrop);
+        // Q197 (P3.77): the sailboat channel, the InWorldz type whose preset is
+        // the only one in the legacy set carrying a wind efficiency, in two arms
+        // that differ in the region's wind module and in nothing else. The
+        // recorder runs the water arm twice, gives the live scene a wind module
+        // through the seam the pin's own host test uses on the first and leaves
+        // it holding none on the second, and refuses the pair unless the two
+        // texts differ only in the wind words, the scenario name and the run's
+        // own figures.
+        SailboatPair sailboat = SailboatPairText();
+        RejectMachinePaths(sailboat.Wind.Text, reference);
+        File.WriteAllText(Path.Combine(directory, "sailboat.txt"), sailboat.Wind.Text);
+        RejectMachinePaths(sailboat.Calm.Text, reference);
+        File.WriteAllText(Path.Combine(directory, "sailboat-calm.txt"), sailboat.Calm.Text);
     }
 
 

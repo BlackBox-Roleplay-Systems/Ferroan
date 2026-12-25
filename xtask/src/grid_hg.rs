@@ -34,7 +34,7 @@
 
 //! The harness's hypergrid grids (Q37a1a, Q37a1b): the `--hg` second grid
 //! (`cargo xtask live run <scenario> grid --hg`) and the two grids
-//! `cargo xtask live hg-pair` starts for the baselines
+//! `cargo xtask live hg-pair` and `hg-cross` start for the baselines
 //! ([`super::hg_pair`]). One run brings the grids up and down: for `--hg`,
 //! the first grid unchanged plus an HG Robust templated from
 //! `GridServer.HG.ini.example` the way [`super::robust_ini`] templates the
@@ -125,11 +125,11 @@ const HG_CONNECTORS: [(&str, usize); 7] = [
 
 /// One hypergrid grid of the harness, the template's single source of
 /// identity (Q37a1b): the `--hg` second grid and the two grids
-/// `cargo xtask live hg-pair` starts are all rendered from this one shape,
-/// each with its own name, region, account, coordinates, run subdirectory
-/// and region store. The identity constants above are the second grid's;
-/// [`second_grid`] renders them, and the pair's partner grid renders its own
-/// constants in `super::hg_pair`.
+/// `cargo xtask live hg-pair` and `hg-cross` start are all rendered from
+/// this one shape, each with its own name, region, account, coordinates,
+/// run subdirectory and region store. The identity constants above are the
+/// second grid's; [`second_grid`] renders them, and the pair's partner grid
+/// renders its own constants in `super::hg_pair`.
 pub(super) struct HgGrid {
     /// What the run's report and witnesses call this grid.
     pub(super) label: &'static str,
@@ -567,7 +567,15 @@ pub(super) fn start_hg_grid(
     let &[public_port, private_port, region_port] = ports else {
         return Err("a hypergrid grid needs three ports".to_string());
     };
-    let mut robust = start_hg_robust(root, public_port, private_port, passwords, grid, store)?;
+    let mut robust = start_hg_robust(
+        root,
+        source,
+        public_port,
+        private_port,
+        passwords,
+        grid,
+        store,
+    )?;
     super::provision_account(
         &mut robust,
         None,
@@ -613,16 +621,23 @@ pub(super) fn start_hg_grid(
 /// process from the publish directory, the prompt, both listeners, and the
 /// connector log. The ini carries no password; the account password goes
 /// through the console only, as on the first grid.
+///
+/// `source` is the Tranquillity tree this grid runs from — the pin's for the
+/// pair's grid a, the cross leg's for grid b when the run is the cross
+/// revision (Q37a1c). The GridServer executable and the two inventory lists
+/// the ini names all come from that tree, so the cross run's grids share
+/// none of them; the pair's two grids run from the pin's tree and share them.
 #[cfg(target_os = "linux")]
 fn start_hg_robust(
     root: &Path,
+    source: &Path,
     public_port: u16,
     private_port: u16,
     passwords: &[String],
     grid: &HgGrid,
     store: &HgRegionStore,
 ) -> Result<super::Proc, String> {
-    let binary = live::grid_server_binary();
+    let binary = live::tree_grid_server_binary(source);
     if !binary.is_file() {
         return Err("run cargo xtask live build first".to_string());
     }
@@ -630,9 +645,8 @@ fn start_hg_robust(
     fs::create_dir_all(&hg_dir)
         .map_err(|error| format!("could not create {}: {error}", hg_dir.display()))?;
     let database = hg_dir.join("robust.db");
-    let library = live::source_dir()
-        .join("Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml");
-    let assets = live::asset_set_path();
+    let library = live::tree_inventory_library(source);
+    let assets = live::tree_asset_set(source);
     if !library.is_file() {
         return Err(format!("missing {}", library.display()));
     }

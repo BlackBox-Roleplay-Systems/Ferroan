@@ -512,6 +512,12 @@ pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
+/// The whole `POST /hg-groups` body (Q37f1). `HGGroupsServiceRobustConnector.ProcessRequest`
+/// reads it with a `StreamReader` and no cap, exactly as it reads `POST /groups`,
+/// so this is the same allowance the sibling bound makes and for the same
+/// reason: the grids that call this one are other grids, and the body arrives
+/// from outside the trust boundary `ControlPlaneAccess` draws.
+pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
@@ -813,6 +819,85 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Inventory saves of worn attachments the frame has accepted and the region's
+/// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
+/// job is one worn attachment leaving the scene. Three ways an avatar leaves
+/// wear one and **two** of them post: `DeRezAttachments` (546 at Pin10
+/// `7dbaf74dd6`, raised by `Scene.RemoveClient` 4083 on a logout or a dropped
+/// circuit) and `DetachSingleAttachmentToInv` (916, raised by packets 113 and
+/// 397) each post one per worn group, and `DeleteAttachmentsFromScene` (576,
+/// raised by `ScenePresence.HasMovedAway` 7590 and 7626 on a teleport away)
+/// deletes and clears without writing, exactly as the pin's own 586–591 loop
+/// does — it reaches no `UpdateDetachedObject` between them. The pin
+/// runs `UpdateKnownItem` (1028) synchronously on the module's own thread and
+/// Ferroan's frame thread does not block on HTTP (D6), so the hand-off is this
+/// queue and its depth is the bound. A logout fills it — one job per attachment
+/// the wearer has on, up to `Constants.MaxAgentAttachments` (38) per presence —
+/// so the depth is decided from outside and a job past the bound is dropped
+/// with this readout. What the dropped job leaves behind is the item's stored
+/// asset and permissions as they were before the attachment was worn, not a
+/// lost object: the group has already left the scene and the presence's list.
+/// A channel whose receiver the region took and dropped without spawning a
+/// worker — the case when the inventory service URI is missing — and a scene
+/// that holds no save channel at all are **not** this bound and no queue depth
+/// was measured for either, so those two drop the job with their own log line
+/// instead of borrowing this id and an invented observed value, as
+/// `region.item-delete-jobs` and `region.take-jobs` do for the same two arms of
+/// their own queues.
+pub const REGION_ATTACHMENT_SAVE_JOBS: &str = "region.attachment-save-jobs";
+/// The region stop's wait for the worn attachment's queued saves
+/// (`region.attachment-save-drain`, Q571h). The five seconds are
+/// [`REGION_STOP_BOUND`]'s own figure — `crate::region_stop::STOP_BOUND`, the
+/// same wait a runtime region stop gives each of its six steps — and they get
+/// their own id because `region.stop-bound`'s row enumerates those six waits and
+/// one file per entry (D-Q790) means a seventh belongs in its own file rather
+/// than as an edit to another item's. The wait is in the process shutdown
+/// (`stage_shutdown`) and in the registration-failure cascade, not in a runtime
+/// region stop, so the row's own subject differs too.
+///
+/// The pin bounds nothing here because it has nothing to bound: `Scene.Close()`
+/// never derezes attachments, so no save is ever in flight at a shutdown, and
+/// `UpdateKnownItem` runs synchronously on the module's own thread inside
+/// `DeRezAttachments` (`AttachmentsModule.cs` 546–574 at Pin10 `7dbaf74dd6`).
+/// Ferroan's frame thread does not block on HTTP (D6), so a save the logout
+/// derez or a viewer's detach has handed over can still be queued when the
+/// region stops, and this is the bound on waiting for it.
+///
+/// A crossing is reported with the bound as both the configured and the observed
+/// value in milliseconds, under the step `attachment-save-drain`, and the worker
+/// task is aborted: every other worker `stage_shutdown` meets is aborted without
+/// being waited for first, and this one is waited for because a detach that
+/// already handed its save over is the difference between an attachment that
+/// survives the logout and one that does not. A save the drain did not reach is
+/// lost the way the pin loses every one at process shutdown — the item keeps the
+/// asset it had before the detach — and the readout is the worker's own last log
+/// line, not a retry, because `UpdateKnownItem` has no retry and no queue to
+/// retry from.
+pub const REGION_ATTACHMENT_SAVE_DRAIN: &str = "region.attachment-save-drain";
+/// Attachments one presence wears (`region.attachments`, Q571c). The count is
+/// the pin's `Constants.MaxAgentAttachments` (38,
+/// `Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the
+/// test is `AttachmentsModule.AttachObjectInternal` 703, which refuses when
+/// what would remain already reaches it, so 38 are held and the 39th is
+/// refused. The pin reads the count before it takes `sp.AttachmentsSyncLock`
+/// (677 against 714) and its frame is single-threaded, so the window cannot
+/// open there; Ferroan re-reads the presence list and re-tests inside the
+/// list's lock at the append, because P2.13f's crossing receiver calls the
+/// same writer off the frame loop. A second attach arriving in that window is
+/// refused and reported here, which the pin's pre-lock snapshot would admit.
+pub const REGION_ATTACHMENTS: &str = "region.attachments";
+/// The attachment point one attach may resolve to (`region.attachment-point`,
+/// Q571c). The packet's byte is masked at `AttachmentsModule.cs` 632
+/// (`attachmentPt &= 0x7f`, Pin10 `7dbaf74dd6`), which leaves 0 to 127; the
+/// four fallback steps at 637–669 then run, and 671–675 refuse whatever they
+/// left above `AttachmentPoint.LastValid` (55) with a `LogWarning` and a false.
+/// The refusal is reachable from the wire alone — a packet asking 100 is masked
+/// to 100 and refused — and the stored and saved points the steps fall back to
+/// reach 255, so the bound is not only the packet's. Ferroan keeps the pin's
+/// warning line and reports the refusal here as well, because a bound that
+/// refuses outside input owes a readout whether or not the reference leaves
+/// one, and the pin's `LogWarning` is neither a wire nor a log contract.
+pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -868,8 +953,11 @@ pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
 pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
 
 /// The `MAX` field of `get_regions_by_name`. C# reads any `Int32`; Ferroan
-/// refuses past the rows one regions lookup can return, because a larger value
-/// cannot answer more rows than `regions.results` allows.
+/// refuses past 1,024, the rows one reply is built for. Q823 raised
+/// `regions.results` above this bound, so this is now the stricter of the two
+/// and a name pattern matching past it answers fewer rows than the pin does;
+/// `docs/limits/grid.search-max.md` records the difference and
+/// `D-Q823-region-list-reads-stop-at-the-ceiling` why the figure stays.
 pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 
 /// The area of the snapped `get_region_range` box, in 256 m region cells. C#
@@ -915,6 +1003,10 @@ pub const LIVE_HG_REPLY_BYTES: &str = "live.hg-reply-bytes";
 /// schema server's `mysql` client (Q37a1b): the read stops at the bound and
 /// refuses past it.
 pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
+/// One `global.json` blob the hypergrid cross leg reads out of the pin to
+/// override the NGC 1.2 revision's `sdk` stanza (Q37a1c): the read refuses
+/// past the bound, so nothing oversized reaches the clone.
+pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 pub const GATE_MANIFEST: &str = "gate.manifest";
@@ -995,6 +1087,27 @@ pub const OAR_OBJECTS: &str = "oar.objects";
 /// Bytes in all the `objects/` members of one OAR load (Q219). Pin8 has no
 /// bound.
 pub const OAR_OBJECT_XML_BYTES: &str = "oar.object-xml-bytes";
+/// Events one OAR object load may leave for the frame before the walk has to
+/// wait for it (Q219b). The pin places every object it has read inside the
+/// calling thread's one run, so it has no queue and no bound; this is
+/// Ferroan's, and it is the back-pressure between the two threads.
+pub const OAR_OBJECT_QUEUE: &str = "oar.objects-queue";
+/// Events one frame applies from an OAR object load (Q219b). The pin's
+/// `LoadObjects` loop is not bounded per frame.
+pub const OAR_OBJECTS_PER_FRAME: &str = "oar.objects-per-frame";
+/// Roots one frame deletes for an OAR load's clear (Q219b), standing in for
+/// the pin's synchronous `DeleteAllSceneObjects`.
+pub const OAR_OBJECTS_CLEAR_PER_FRAME: &str = "oar.objects-clear-per-frame";
+/// OAR object loads one region may hold at once (Q219b). The pin's console
+/// command is what serialises two of them, and this row's driver answers a
+/// second one itself.
+pub const OAR_OBJECTS_CONCURRENT: &str = "oar.objects-concurrent";
+/// An OAR object load abandoned when its queue closed under it (Q219b), which
+/// the region's reader reports when the frame is gone.
+pub const OAR_OBJECTS_STOPPED: &str = "oar.objects-stopped";
+/// Scenes one OAR object load may name (Q219b). The pin's clear is scoped
+/// because each dearchive context carries its own `Scene`; the frame owns one.
+pub const OAR_OBJECTS_SCENES: &str = "oar.objects-scenes";
 pub const YENGINE_SOURCE_CHARS: &str = "yengine.source-chars";
 pub const YENGINE_NAME_CHARS: &str = "yengine.name-chars";
 pub const YENGINE_STRING_CHARS: &str = "yengine.string-chars";
@@ -1080,6 +1193,22 @@ pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
 /// kind marks the refused add, as `estate.max-bans` marks a refused ban; the
 /// allow-remove branch has no cap and raises nothing.
 pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
+/// The estate allowed-groups list's cap (Q620): `Constants.EstateAccessLimits.AllowedGroups`
+/// 63 at the pin - a literal in the enum, not `MaxEstateAccessIds`, and the same
+/// number `LLClientView.SendEstateList` batches at - the count the worker's
+/// group-add branch tests before it adds (`EstateManagementModule.cs` 1017-1024)
+/// and `EstateSettings.AddEstateGroup` re-tests inside the branch the cap test
+/// let through (`EstateSettings.cs` 343-350). Ferroan refuses the add at the cap
+/// exactly where the pin does - the entry is not stored and the viewer gets the
+/// pin's `Estate Allowed groups list is full` alert - and reports the hit under
+/// this id, the observed value being the count the list would have reached. The
+/// hard kind marks the refused add, as `estate.max-access` marks a refused allow
+/// entry; the group-remove branch has no cap and raises nothing. What the refusal
+/// does not take away is the group reply: 1043 and 1063 write `sendGroups`
+/// unconditionally, so an add or remove that is not refused answers with the
+/// code-2 list even with the no-reply bit (1024) set, where the allow and ban
+/// branches gate the same write on it.
+pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
@@ -1466,6 +1595,19 @@ pub const SCRIPT_TARGETS_PER_REGION: &str = "script.targets-per-region";
 /// is 0, the bound, and `observed` is 1, the arrival that crossed it; the helper
 /// logs the first in full and counts the rest of the minute.
 pub const SCRIPT_TARGETS_NONFINITE_POST: &str = "script.targets-nonfinite-post";
+/// Posts the target walk could not hand to the script thread because the
+/// thread's command channel is gone (Q466). The bound is **zero** and the id is
+/// not a capacity, in the same family as [`SCRIPT_TARGETS_NONFINITE_POST`]: the
+/// post is dropped, and the walk runs every frame with no rate gate
+/// (`Scene.Update` 1832), so one line per hit would be unbounded and would
+/// carry no id for as long as the region's script worker stays gone while the
+/// scene keeps its handle. The pin answers the same loss with nothing at all:
+/// `PostScriptEvent` returns false once its scheduler is null
+/// (`PhloxEngine.cs` 1779) and the four target handlers discard the answer
+/// (`PhloxEngine.cs` 1560-1580), so the event is dropped in silence.
+/// `configured` is 0, the bound, and `observed` is 1, the arrival that crossed
+/// it; the helper logs the first in full and counts the rest of the minute.
+pub const SCRIPT_TARGETS_UNDELIVERED_POST: &str = "script.targets-undelivered-post";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -1538,7 +1680,7 @@ pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
 /// Regions held by the Null regions provider per process.
 pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
 
-/// Rows one regions lookup may return.
+/// Rows one regions list read answers before it stops and reports.
 pub const REGIONS_RESULTS: &str = "regions.results";
 
 /// Additional fields on one regions row.

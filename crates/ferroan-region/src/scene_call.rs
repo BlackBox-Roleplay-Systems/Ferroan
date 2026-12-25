@@ -325,12 +325,36 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         SceneCall::ParcelDeedToGroup { local_id, group_id } => {
             queued(frame.parcel_deed_to_group(agent, local_id, group_id))
         }
+        // `ObjectAttach` (112, Q571c): the local id the viewer asked to wear,
+        // the packet's `AttachmentPoint` with its `0x80` append bit still on,
+        // and the circuit's own agent, which the frame reads as the wearer. One
+        // post, no answer, as `Client_OnObjectAttach`
+        // (`AttachmentsModule.cs` 1454–1503) returns nothing.
+        SceneCall::ObjectAttach { local_id, point } => {
+            queued(frame.object_attach(agent, local_id, point))
+        }
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         // `ObjectDrop` (114, Q571d): the dropped local id and the circuit's
         // own agent, which the frame reads as the wearer. One post, no answer,
         // as `Client_OnObjectDrop` (`AttachmentsModule.cs` 1537–1546) returns
         // nothing.
         SceneCall::ObjectDrop(local_id) => queued(frame.object_drop(agent, local_id)),
+        // `ObjectDetach` (113, Q571h): the local id the viewer detached from its
+        // own attachment list, and the circuit's own agent, which the frame reads
+        // as the wearer. One post, no answer, as `Client_OnObjectDetach`
+        // (`AttachmentsModule.cs` 1505–1516) returns nothing; the frame's own
+        // body refuses when the attachments module is not installed or the agent
+        // has no presence.
+        SceneCall::ObjectDetach(local_id) => queued(frame.object_detach(agent, local_id)),
+        // `DetachAttachmentIntoInv` (397, Q571h): the item id the viewer asked to
+        // detach into, a UUID rather than a local id, and the circuit's own
+        // agent. One post, no answer, as `Client_OnDetachAttachmentIntoInv`
+        // (`AttachmentsModule.cs` 1518–1534) returns nothing; the frame matches
+        // the id against the worn group's `FromItemID` and refuses when the
+        // module is not installed or the agent has no presence.
+        SceneCall::DetachAttachmentIntoInv(item) => {
+            queued(frame.detach_attachment_into_inv(agent, item))
+        }
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
             client_session,

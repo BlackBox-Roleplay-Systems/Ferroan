@@ -3,16 +3,21 @@
 The output of [tools/attachments-oracle](../../tools/attachments-oracle/README.md)
 on Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts
 and the gate's inputs Q571b compares against, the report formats the
-attachments console commands print, the three other commands' verdicts, and the
-detach outcomes and save-queue close outcomes Q571d compares against, recorded
-from a real Scene. The stack is .NET 10 (no patch recorded, see below), Nini
-0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file record the pin,
-the packages, the recording host's culture, the cited sources and the sender.
-The first three files record no runtime line: no verdict consults a runtime
-table, so a .NET 10 patch change alters no byte and `verify` stays green across
-one. `detach.txt` does consult a clock and says so in its own header; what it
-records of the clock is a whole number of seconds and a comparison against a
-fixed instant, never an absolute time.
+attachments console commands print, the three other commands' verdicts, the
+detach outcomes and save-queue close outcomes Q571d compares against, the
+attach outcomes Q571c compares against and the exit outcomes Q571h compares
+against, recorded from a real Scene. The stack is
+.NET 10 (no patch recorded, see below), Nini 0.9.2.16 and OpenMetaverse 1.2.9;
+the first lines of every file record the pin, the packages, the recording host's
+culture, the cited sources and the sender. The first three files record no
+runtime line: no verdict consults a runtime table, so a .NET 10 patch change
+alters no byte and `verify` stays green across one. `detach.txt` does consult a
+clock and says so in its own header; what it records of the clock is a whole
+number of seconds and a comparison against a fixed instant, never an absolute
+time. `attach.txt` and `exit.txt` record none: the save queue is read as present
+or absent and not as a deadline, and what they cannot record — the take refusal,
+the private-HUD kill, `RemoveClient`'s own kill of the leaver — their own
+`harness` lines say why.
 
 `config.txt` holds one block per variant — sixteen in all: fourteen synthetic
 and the two shipped runs, `shipped-section` on the `[Attachments]` block
@@ -105,26 +110,114 @@ a recording `IAvatarService` in `Scene.m_AvatarService` (346): both no-presence
 cases then read `write not-attempted` by measurement and not by inference, and
 the flushed one reads `write completed` with the call observed.
 
+`attach.txt` records the Q571c round: sixteen cases, one fresh Scene each, over
+the same three modules and the same stack, driven by the pin's own private
+`Client_OnObjectAttach` (1454–1503) reached by reflection because the module keeps
+it private. Each `case` block opens with `wear`, `call`, `enabled`, `actor`,
+`pre`, `asked-point`, `append`, `pre-worn`, `wear-replaces-all`,
+`asked-local-id`, `group` and `prim-count`, and then a `before` and an `after`
+side read off the pin's own objects around the call: the group's
+`is-attachment`, `shape-state`, `last-attach-point`, `attached-pos`, `parent-id`,
+`group-position` and `from-item-id`, the wearer's `attachment-count`, the
+`appearance` count and its `appearance-entry` lines, and `save-queue`; then
+`alerts` and their `alert <text>` lines, `kills` and their `kill <ordinal>`
+lines, and `deletes`. No local id reaches the file, for the reason the round
+below gives: the parent 1144 writes is `zero`, `own` or `other` and the kills are
+ordinals, because the counter is seeded from `Random.Shared`.
+
+Three things the round cannot record, and its own `harness` lines say so. The
+take refusal at 1479–1483 and the alert it sends never run, because
+`m_scene.Permissions` is a `ScenePermissions` whose `CanTakeObject`
+(`Scene.Permissions.cs` 323–340) is an event fan-out that answers true with no
+handler subscribed and `SetupSceneModules` installs no permissions module, so
+`PermissionsModule`'s own `CanTakeObject` (1964–2003) and its `IsAttachment` arm
+(1973–1975) are never reached and an already-worn group meets 684's duplicate
+test instead — which is what `attach-refusal-duplicate-worn-group` records, and
+what `attach-actor-other-wears-the-group` records from the other side. The
+private-HUD kill (1164–1168) is not witnessed either: `ForEachClient` is
+`m_clientManager.ForEach` (`Scene.cs` 5957–5960) and the manager holds the client
+`IntroduceClientToScene` registered during the emulated login, while the rig wraps
+its recording proxy onto `presence.ControllingClient` afterwards, so the loop
+yields the pin's original test client; a case at `HUDCenter2` recorded zero kills
+and was dropped. And the offset the point chain resolves is not observable,
+because `before attached-pos` is `0 0 0` in every case — nothing on the rig's
+path leaves a non-zero `AttachedPos` before the call — so 628, 637–640 and
+644–647 are indistinguishable in the recording.
+
+One case records the reference exceeding its own bound.
+`attach-bound-temp-at-point-exceeds-38` pre-wears thirty-eight temp groups at
+Chest and asks for Chest with `wear-replaces-all on`: 703 subtracts the
+wear-replace set and reads 38 − 38, 720 lifts none of them because a temp group
+carries no item id, and the wearer ends at 39 against
+`Constants.MaxAgentAttachments` of 38. `attach-bound-wear-replace-frees-a-slot`,
+whose thirty-eight all carry one, ends at 1 from the same start, and the
+`wear-replaces-all` pair — two groups at the point, one carrying an item id —
+reads 1 with the option on and 2 with it off.
+[TB408](../../docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
+names the bug. The Rust side refuses the thirty-ninth, and
+`the_attach_outcomes_match_the_attach_oracle` asserts the fixture's 39 against
+that refusal rather than comparing it.
+
+`exit.txt` records the Q571h round: six cases, one fresh Scene each, over the
+same three modules, the same stack and the same two-prim linkset the detach
+round wears. Each `case` block opens with `wear`, `call`, `point`, `hide`,
+`enabled`, `attached`, `group`, `prim-count` and `witnesses`, then a `before`
+side and an `after` side read off the pin's own objects around the call: the
+group's `is-attachment` and `attached-avatar`, the wearer's `attachment-count`,
+the appearance record's `appearance` count and its `appearance-entry` lines,
+`group-changed` and `save-queue`, and on the after side `is-deleted` and
+`group-gone` as well. The near hop adds `parcel-match` between the two
+presences. Then `threw`, and one block per client — `kills` with their
+`kill-entry` lines, `entity-updates` with their `entity-update-entry` lines, and
+on the wearer the `inventory-updates` and `inventory-update-entry` lines — and
+finally the three inventory-service calls `get-item`, `asset-store` and
+`update-item` with their counts and their `*-entry` lines.
+
+Four exits over those six cases: a logout derez at Chest and at the private HUD
+point 31, an inventory detach on a worn group and on a temp one whose
+`FromItemID` is nil, and a far and a near hop. The rig calls `DeRezAttachments`
+(546) itself, which is what `Scene.RemoveClient` raises at 4083, and runs
+nothing of `RemoveClient` around it: the kill of the leaver's own local id at
+4085–4091 goes out through `ForEachClient` while the presence is still in the
+graph, so it is not in the recording and no case's kill list carries it. The rig
+copies the wearer's private `m_currentParcelUUID` onto the second presence in
+the near case, because 7601 compares the two and the property setter (203–230)
+both clears the hide flag back to what the land says and fires `ParcelCrossCheck`
+(7415), whose own kills would land in the recording.
+
+One key is recorded by fact and not by value: the stored asset's `data` is
+`none`, `group` or `not-group` plus its part count, and never its byte length.
+`SceneObjectSerializer` names every part under the local id the scene's counter
+handed out (`Scene.cs` 870, seeded from `Random.Shared`), so the length moves
+between two runs of one rig and the digest would never verify; the group element
+and the part count are what tell a stored linkset from a stored single prim and
+from no data at all.
+
 Values the pin generates at random are recorded by role and never as values.
 The wear's own inventory item comes from `InventoryAccessModule.CreateItemForObject`
 (722–889) with `UUID.Random()` and a wall-clock date (879–886), so `FromItemID`
 and everything derived from it — the appearance entry's item id, the delete's
 argument, the send's — is `set` or `zero` and `from-item` or `other`; the scene's
 local ids come off a counter its constructor seeds from `Random.Shared`
-(`Scene.cs` 870), so `asked-local-id` is `own` or `miss`. The ids that *are*
+(`Scene.cs` 870), so `asked-local-id` is `own` or `miss`, the parent `attach.txt`
+reads at 1144 is `zero`, `own` or `other`, and its `kill` lines are ordinals. The
+ids that *are*
 fixture values are the region's, the two agents', the script item's and its
 asset's, and the group's own two part UUIDs, which `SceneHelpers.CreateSceneObject`
 (718–735) derives from the tail the round passes. Floats are invariant `R`, so
-the `env culture` line documents the other three files and not this one, and the
+the `env culture` line documents the first three files and not the three scene
+rounds, and the
 appearance entries and the `shape-state` lines are sorted by the key they carry
 rather than by a dictionary's or an array's order.
 
-`config-digest.txt`, `report-digest.txt`, `commands-digest.txt` and
-`detach-digest.txt` are the lowercase hex SHA-256 of each file's text plus a
-newline. The first three files record no runtime line on purpose, and
-regenerating over the committed files leaves `git status` clean; `detach.txt` is
-reproducible for the reasons its own header gives, and `verify` — which
-re-renders it and compares bytes — is the measure.
+`config-digest.txt`, `report-digest.txt`, `commands-digest.txt`,
+`detach-digest.txt`, `attach-digest.txt` and `exit-digest.txt` are the lowercase
+hex SHA-256 of each
+file's text plus a newline. The first three files record no runtime line on
+purpose, and regenerating over the committed files leaves `git status` clean;
+`detach.txt`, `attach.txt` and `exit.txt` are reproducible for the reasons their
+own headers give, and `verify` — which re-renders them and compares bytes — is
+the measure.
 
 The Rust side compares against these files, never a Ferroan round trip.
 `attachments_verdicts_match_the_attachments_oracle` in
@@ -147,5 +240,33 @@ and compares the outputs, the level and the store each left.
 `the_point_table_answers_every_recorded_value` and
 `the_warning_and_the_registrations_are_the_pins_verbatim` in
 `crates/ferroan-scene/src/attachments.rs` compare the point table and the
-registration strings against these files. The findings these rows recorded are
-[docs/found/Q571b.md](../../docs/found/Q571b.md).
+registration strings against these files.
+`the_detach_outcomes_match_the_detach_oracle` in
+`crates/ferroan-scene/src/frame/tests/detach.rs` runs the twelve detach cases in
+the fixture's order through the frame's own doors and compares every key the
+row's behaviour reaches, naming the four the recording carries and that side
+cannot read in `DETACH_SKIPPED` with their reasons.
+`the_attach_outcomes_match_the_attach_oracle` in
+`crates/ferroan-scene/src/frame/tests/attach.rs` does the same for the sixteen
+attach cases: it drives each from the fixture's own `wear`, `pre`, `enabled`,
+`actor`, `asked-point`, `asked-local-id`, `pre-worn` and `wear-replaces-all`
+lines rather than from literals, compares the five keys this side can answer,
+names the eleven it cannot in `ATTACH_SKIPPED` with their reasons, names the one
+case it does not drive in `ATTACH_UNDRIVEN`, and asserts the fixture's 39 against
+Ferroan's refusal of the thirty-ninth rather than comparing it.
+`the_exit_outcomes_match_the_exit_oracle` in
+`crates/ferroan-scene/src/frame/tests/attachment_save.rs` does the same for the
+six exit cases: it drives each from the fixture's own `wear`, `call`, `point`
+and `hide` lines, compares the kill and entity-update rows of both clients, the
+three write counts against the jobs the exit posted, and the group's and the
+wearer's state, names the thirteen keys the recording carries and that side
+cannot read in `EXIT_SKIPPED` with their reasons, holds the two hop cases'
+second kill list to the pin's rows plus the one the frame's own `known_by` loop
+adds, and asserts the pin's leftover attachment flag on a deleted group against
+Ferroan's retired registry rather than comparing it. These three assert the
+fixture's case count and its key coverage in both directions, so a growing
+fixture cannot slip past a shrinking comparison. The findings these rows recorded
+are [docs/found/Q571b.md](../../docs/found/Q571b.md),
+[docs/found/Q571d.md](../../docs/found/Q571d.md),
+[docs/found/Q571c.md](../../docs/found/Q571c.md) and
+[docs/found/Q571h.md](../../docs/found/Q571h.md).

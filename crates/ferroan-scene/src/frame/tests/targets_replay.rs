@@ -1569,6 +1569,120 @@ fn an_infinite_waypoint_is_refused_at_the_post_and_reported() {
     );
 }
 
+/// How many times the walk has reported a post the script thread could not
+/// take, read off the counter `ferroan_diag` keeps for the id. The shape is
+/// [`nonfinite_post_drops`]'s and so is the reason for it: the counter moves on
+/// every hit and the log line moves only on the minute's first, so this counts
+/// losses and not lines.
+fn undelivered_post_drops() -> u64 {
+    let prefix =
+        "ferroan_limit_hits_total{limit=\"script.targets-undelivered-post\",action=\"drop\"} ";
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The lines the diag ring holds for one id, in the order they were written.
+/// The ring is the `# recent events` half of `ferroan_diag::render`, and a line
+/// in it is a line the minute's bucket let through: the rest of the minute's
+/// hits are counted and not written.
+fn limit_ring_lines(id: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut events = false;
+    for line in ferroan_diag::render().lines() {
+        if line == "# recent events" {
+            events = true;
+        } else if events && line.starts_with(&format!("limit {id} ")) {
+            lines.push(line.to_owned());
+        }
+    }
+    lines
+}
+
+/// The bound the walk reports when a post reaches a script thread whose command
+/// channel is gone (Q466, `script.targets-undelivered-post`), and the reason
+/// that bound is not a line. The pin loses this event in silence: the reach goes
+/// out through `EventManager.TriggerAtTargetEvent` into
+/// `PhloxEngine.OnScriptAtTargetEvent`, which discards `PostScriptEvent`'s
+/// `bool` — false once the engine's scheduler is null (`PhloxEngine.cs` 1779) —
+/// so no line, no counter and no retry marks the loss. Ferroan cannot queue the
+/// post at all in the state the pin is in, and the state it reaches is the
+/// region's script worker being gone while the frame keeps ticking: the walk is
+/// `Scene.Update`'s call at 1832, with no `Frame % n` gate, and nothing empties
+/// the scene's handle when the worker exits. A line per frame per hit would
+/// therefore write for as long as the region stands, unbounded and carrying no
+/// id, for a loss the pin does not even report.
+///
+/// The worker is stopped through the frame's own test seam and not faked, so
+/// what the walk meets is the `ScheduleError::Closed` a disconnected channel
+/// really answers. Three walks are three frames of the production loop and three
+/// losses: the registries are read and not drained, so every walk reaches the
+/// same waypoint and posts to the same gone channel.
+#[test]
+fn a_gone_script_thread_loses_its_posts_under_one_bound() {
+    // The lock, for the reason the non-finite run's comment gives: the counter
+    // is process-global, cargo runs one binary's tests in parallel, and this is
+    // the one test that reaches the id.
+    let _limits = crate::parcels::limits_lock();
+    let source = rule_script_with(
+        RULE_AT_TARGET,
+        "        integer h = llTarget(<101.0,100.0,20.0>, 1.0);\n\
+         llSay(0, \"reg \" + (string)h);\n\
+         llSleep(60.0);\n",
+    );
+    let (frame, _root, says, _rx, thread) = start_rule_to_end(&source, false);
+    assert_eq!(
+        rule_handles(&says),
+        vec![720001],
+        "the seeded counter did not answer 720001"
+    );
+    // The stop reaches the thread through an `Arc` and needs that `Arc` to be
+    // the scene's alone, so the run's own handle goes here and the seam retires
+    // the reporter's timer, the other strong count.
+    drop(thread);
+    assert!(
+        frame
+            .stop_script_thread()
+            .expect("the frame takes the request")
+            .blocking_wait()
+            .expect("the frame answers"),
+        "the frame could not retire the script thread, so the walks below would \
+         post to a live one and report nothing"
+    );
+
+    let before = undelivered_post_drops();
+    let ring_before = limit_ring_lines("script.targets-undelivered-post").len();
+    for _ in 0..3 {
+        rule_walk(&frame);
+    }
+
+    assert_eq!(
+        undelivered_post_drops(),
+        before + 3,
+        "the walk did not report every post the gone thread refused"
+    );
+    let ring = limit_ring_lines("script.targets-undelivered-post");
+    assert!(
+        ring.len() > ring_before,
+        "the bound left no line in the diag ring"
+    );
+    assert!(
+        ring.last()
+            .is_some_and(|line| line.contains("configured=0 observed=1")
+                && line.contains("route=target-walk")),
+        "the ring's line does not carry the zero bound and the walk as its route"
+    );
+    // The ring's line count is not compared against the three hits on purpose.
+    // The minute's bucket is the wall clock's, so a run that straddles a
+    // boundary writes a second line carrying `suppressed=` — the bucket working,
+    // not the walk leaking — and an exact compare would be a flake on a loaded
+    // box. The suppression itself is witnessed where the bucket lives, in
+    // `ferroan-diag`'s own `a_later_interval_reports_the_suppressed_count`,
+    // which moves the slot's last log back a whole interval instead of waiting
+    // one out.
+}
+
 /// The four calls on a **physical** root, and the walk that root answers from
 /// (Q466, the row's "each call on a physical and a non-physical prim" clause).
 ///

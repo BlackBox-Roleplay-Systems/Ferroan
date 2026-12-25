@@ -98,6 +98,46 @@ impl TerrainFrame {
                 config,
                 stock_heartbeat: None,
             },
+            false,
+        )
+    }
+
+    /// [`Self::with_object_settings`] for the region's own ini, which is the one
+    /// config whose `[Startup] physics` selects a pose owner (Q153c).
+    ///
+    /// The region's `main` calls this and every other door here hands a config a
+    /// test built. [`crate::frame::default_jolt_config`] already carries
+    /// `physics = Jolt`, because that is the production default, so a door that
+    /// read the key without knowing where the config came from would move every
+    /// frame in the workspace onto Jolt characters and change the evidence of
+    /// every row that stepped the stand-in. D38's default stays the stand-in, and
+    /// the switch is the operator's to throw through the ini.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_region_ini(
+        map: Option<Heightmap>,
+        parcels: Option<crate::parcels::ParcelMap>,
+        groups: Arc<Vec<ObjectGroup>>,
+        limits: Option<PrimScaleLimits>,
+        physics: PhysicsScaleLimits,
+        collidable_prims: bool,
+        viewer_objects_cache: bool,
+        region_name: String,
+        config: Config,
+    ) -> Result<Self, TerrainError> {
+        Self::open_scene(
+            map,
+            parcels,
+            groups,
+            limits,
+            physics,
+            collidable_prims,
+            viewer_objects_cache,
+            region_name,
+            FramePhysics {
+                config,
+                stock_heartbeat: None,
+            },
+            true,
         )
     }
 
@@ -118,6 +158,7 @@ impl TerrainFrame {
                 config: default_jolt_config()?,
                 stock_heartbeat: Some(heartbeat_seconds),
             },
+            false,
         )
     }
 
@@ -132,6 +173,7 @@ impl TerrainFrame {
         viewer_objects_cache: bool,
         region_name: String,
         frame_physics: FramePhysics,
+        region_ini: bool,
     ) -> Result<Self, TerrainError> {
         // `ForceUpdateLandInfo` stores the bounding box before the first encode.
         if let Some(parcels) = parcels.as_mut() {
@@ -286,11 +328,13 @@ impl TerrainFrame {
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
+        let oar_wires = oar_objects::oar_objects_wires();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
+        let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
@@ -301,6 +345,11 @@ impl TerrainFrame {
         let name_waiters = Arc::new(AtomicUsize::new(0));
         let name_entered = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
+        // Resolved once, so the scene and the handle's `#[cfg(test)]` copy hold
+        // one value and not two answers to one question. The scene moves to the
+        // frame thread below and D39 keeps it there, so the handle's copy is the
+        // only way a test can read what this door decided.
+        let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -415,6 +464,11 @@ impl TerrainFrame {
             health: Arc::clone(&health),
             script_rez_tx,
             settings_save_tx,
+            oar_objects: oar_objects::OarObjectDriver::new(
+                oar_wires.jobs_tx,
+                oar_wires.events_rx,
+                Arc::clone(&oar_wires.state),
+            ),
             script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -463,6 +517,7 @@ impl TerrainFrame {
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             delete_tx: Some(delete_tx),
+            attachment_save_tx: Some(attachment_save_tx),
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
@@ -489,6 +544,13 @@ impl TerrainFrame {
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
             return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
+            // Q153c's one decision, resolved once above and never again: the
+            // operator's ini is the only config whose `[Startup] physics`
+            // selects a pose owner, so a rig that hands this door a config it
+            // built keeps D38's stand-in whatever that config says.
+            pose_owner,
+            characters: HashMap::new(),
+            character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -542,12 +604,16 @@ impl TerrainFrame {
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             item_delete_rx: Mutex::new(Some(delete_rx)),
+            attachment_save_rx: Mutex::new(Some(attachment_save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
+            oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
+            oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
+            oar_state: oar_wires.state,
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
@@ -569,6 +635,8 @@ impl TerrainFrame {
             stats,
             #[cfg(test)]
             cast_refused_logs,
+            #[cfg(test)]
+            pose_owner,
         })
     }
 
@@ -713,6 +781,20 @@ impl TerrainFrame {
     /// already taken.
     pub fn item_delete_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<ItemDelete>> {
         self.item_delete_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's save worker takes this once and drains the inventory saves
+    /// of worn attachments the logout derez and the inventory detach posted
+    /// (`UpdateKnownItem`, `AttachmentsModule.cs` 1028 at Pin10, reached from
+    /// 546 and 916; the moved-away delete at 576 writes nothing, Q571h).
+    /// `None` when it was already taken.
+    pub fn attachment_save_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>> {
+        self.attachment_save_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
