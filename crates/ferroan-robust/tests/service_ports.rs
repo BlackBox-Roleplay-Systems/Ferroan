@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! The listeners the shipped grid ini opens, and the answer a listener gives
 //! for a path another listener serves (Q821).
 //!
@@ -34,6 +36,12 @@
 //! service, whose router `main` merges onto the listener its entry names: the
 //! two routes above come from the status router the bind loop builds per port,
 //! so they would answer on the right port however that merge went.
+//!
+//! `the_console_answers_on_the_listener_console_port_names` is the same claim
+//! for `[Network] ConsolePort`: an ini that names a second port for the console
+//! and gives it a user starts, the console opens a session on that port, the
+//! same post on `[Network] port` is the pin's unknown-path answer, and the two
+//! listener lines name the routes each carries.
 
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -142,9 +150,9 @@ fn the_shipped_list_opens_the_two_listeners_it_names() {
     let config = shipped_config();
     // `[Network] port` is the private port, and the two `${Const|...}` tokens
     // the list writes its prefixes with resolve to the two ports below.
-    assert_eq!(config.get("Network", "port").as_deref(), Some("8003"));
-    assert_eq!(config.get("Const", "PublicPort").as_deref(), Some("8002"));
-    assert_eq!(config.get("Const", "PrivatePort").as_deref(), Some("8003"));
+    assert_eq!(config.get("Network", "port"), Some("8003"));
+    assert_eq!(config.get("Const", "PublicPort"), Some("8002"));
+    assert_eq!(config.get("Const", "PrivatePort"), Some("8003"));
     let plan = plan::plan(&config).expect("the shipped ini starts");
     assert_eq!(plan.network_port, 8003);
     // Two listeners, `[Network] port` first: the private one the factory builds
@@ -619,6 +627,128 @@ fn the_process_opens_each_listener_the_list_names_and_logs_it() {
                 "the {name} listener's line does not name {route}: {log}"
             );
         }
+    }
+}
+
+/// The console session form `RemoteConsole.cs`'s `HandleHttpStartSession` reads,
+/// with the user and pass the ini below names. The values are this test's own
+/// and no grid's.
+const CONSOLE_SESSION: &str = "USER=test-console&PASS=test-pass";
+
+/// The claim `[Network] ConsolePort` makes, made against the running process: a
+/// value that is neither `0` nor absent opens a listener of its own, the console
+/// answers on it and on no other, and the process's own line for it names the
+/// console.
+///
+/// `main` merges the console's router onto the port the plan resolved rather
+/// than onto `[Network] port`, and that merge is the whole claim: the console's
+/// session on its own listener and the pin's unknown-path answer for the same
+/// post on `[Network] port` are its two sides, and the route the list names is
+/// what witnesses the other listener is up and serving its own entry rather
+/// than having been replaced by the console's.
+#[test]
+fn the_console_answers_on_the_listener_console_port_names() {
+    let dir = TempDir::new("console-port");
+    let network = free_port();
+    let console = free_port();
+    assert_ne!(network, console, "two listeners need two ports");
+    fs::write(
+        dir.path("OpenSim.Server.GridServer.ini"),
+        format!(
+            "[Network]\nport = {network}\nbind_ip_address = \"127.0.0.1\"\n\
+             ConsolePort = {console}\nConsoleUser = test-console\n\
+             ConsolePass = test-pass\n\n\
+             [GridInfoService]\nlogin = http://127.0.0.1:{network}/\n\
+             gridname = Ferroan Test Grid\ngridnick = ferroan\n\n\
+             [ServiceList]\n\
+             GridInfoConnector = {network}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n"
+        ),
+    )
+    .expect("the ini");
+    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
+        .current_dir(&dir.0)
+        .env_remove("LOGDIR")
+        .stdout(Stdio::from(
+            fs::File::create(dir.path("stdout")).expect("the log file"),
+        ))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the process");
+    let mut running = Running(child);
+
+    for (port, name) in [(network, "network"), (console, "console")] {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if BlockingStream::connect(socket(port)).is_ok() {
+                break;
+            }
+            match running.0.try_wait() {
+                Ok(Some(status)) => {
+                    let log = fs::read_to_string(dir.path("stdout")).unwrap_or_default();
+                    panic!(
+                        "the process exited before opening the {name} listener ({status}): {log}"
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => panic!("the process could not be waited on: {error}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the process never opened the {name} listener on {port}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // The console opens a session on the listener `ConsolePort` names, as
+    // `RemoteConsole.cs`'s start answers a matching user and pass.
+    let started = request(
+        socket(console),
+        "POST",
+        "/StartSession/",
+        CONSOLE_SESSION.as_bytes(),
+    );
+    assert_eq!(started.0, 200, "the console on its own listener");
+    assert_eq!(started.1, "text/xml", "the console's content type");
+    let session = String::from_utf8_lossy(&started.2).to_string();
+    assert!(
+        session.contains("<SessionID>"),
+        "the console's session: {session}"
+    );
+
+    // The same post on `[Network] port` is the answer a listener gives for a
+    // path it has no handler for, so the console is not on it.
+    assert_unknown_on_the_wire(
+        &request(
+            socket(network),
+            "POST",
+            "/StartSession/",
+            CONSOLE_SESSION.as_bytes(),
+        ),
+        "the console on [Network] port",
+    );
+    // And the listener the list names serves the route its entry names.
+    assert_eq!(get(socket(network), "/get_grid_info").0, 200);
+
+    // One line per listener, each naming its own routes.
+    let log = fs::read_to_string(dir.path("stdout")).expect("the log");
+    let listeners: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("listener on"))
+        .collect();
+    assert_eq!(listeners.len(), 2, "one line per listener: {log}");
+    for (port, routes) in [
+        (network, "routes: GridInfoService"),
+        (console, "routes: console"),
+    ] {
+        let line = listeners
+            .iter()
+            .find(|line| line.contains(&format!("127.0.0.1:{port},")))
+            .unwrap_or_else(|| panic!("no listener line names 127.0.0.1:{port}: {log}"));
+        assert!(
+            line.contains(routes),
+            "the listener on {port} does not name {routes}: {log}"
+        );
     }
 }
 
