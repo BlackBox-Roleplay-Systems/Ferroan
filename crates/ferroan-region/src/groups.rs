@@ -47,6 +47,12 @@
 // Source/OpenSim.Data.SQLite/SQLiteGroupsData.cs and
 // Source/OpenSim.Server.Base/ServerUtils.cs.
 // Those files match c401bceecd outside the Jolt module.
+// The five calls Q750 adds — GetGroupBans, ChangeGroupBans, AddGroupNotice,
+// GetGroupNotice and GetGroupNotices — and the two record forms they read and
+// build were read again at 7dbaf74dd6d4c520d31875b7e37a31fade29323a in
+// {IGroupsServicesConnector,GroupsExtendedData}.cs,
+// Remote/GroupsServiceRemoteConnector.cs,
+// Local/GroupsServiceLocalConnectorModule.cs and Service/GroupsService.cs.
 // The reply condition `SynchronousRestFormsRequester` answers for a 200 whose
 // `ContentLength` is absent or zero, which the create call reads, was read at
 // 7dbaf74dd6d4c520d31875b7e37a31fade29323a in
@@ -77,6 +83,14 @@
 //! with the run that shows it. The cache wrapper that sits between the remote
 //! connector and its module is P5.31b (Q770) and is not ported, so the Remote
 //! arm is the delegate the wrapper calls.
+//!
+//! The five calls the same interface names at 56-58 and 93-96 — the group's
+//! bans, the ban and unban write, and the one notice, the notice by id and the
+//! group's notices — join here in Q750 behind the same two arms. A ban
+//! withdraws the banned avatar's pending invitation and leaves its membership
+//! alone, because the viewer ejects banned members itself; the cap on how many
+//! bans a group stores is the service's, and the region's own cap on what it
+//! shows is P5.27b (Q764) and not this row.
 use crate::{
     config::{RegionConfigError, boolean, boolean_or, check_uri, value},
     grid::GridError,
@@ -86,10 +100,11 @@ use ferroan_config::Config;
 use ferroan_http::{Field, FieldMap, FormOptions, parse_xml_response, post_form_with_client_text};
 use ferroan_services::{
     groups::{
-        FindHit, GroupRecord, GroupsError, GroupsService, RoleMemberRecord, RoleRecord,
-        group_record as group_record_form, omv_uuid_ctor, open_local_service,
+        FindHit, GroupRecord, GroupsError, GroupsService, NoticeInfo, NoticeRecord,
+        RoleMemberRecord, RoleRecord, group_record as group_record_form, omv_uuid_ctor,
+        open_local_service,
     },
-    parse_bool, parse_i32, parse_u64,
+    parse_bool, parse_i32, parse_u8, parse_u32, parse_u64,
 };
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -147,6 +162,34 @@ pub struct ActiveMembership {
     pub group_name: String,
     pub group_title: String,
     pub group_powers: u64,
+}
+
+/// One row of `ExtendedGroupBanData` (`GroupsExtendedData.cs` 33-38), the two
+/// fields both connectors build and the only two the interface carries: the
+/// banned avatar's principal text and the second the ban was stored. `BanTime`
+/// is an `int` on both arms — the remote connector `int.TryParse`s the reply's
+/// text (`GroupsServiceRemoteConnector.cs` 383) and the local module the same
+/// of the stored `BanTime` cell
+/// (`GroupsServiceLocalConnectorModule.cs` 240) — so a text either refuses
+/// answers zero and not an error. The service's own
+/// [`BanRecord`](ferroan_services::groups::BanRecord) keeps the
+/// stored text as it is, because `HandleGetBans`
+/// (`GroupsServiceRobustConnector.cs` 549-553) writes that text out and the
+/// wire carries it, not the int.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BanEntry {
+    pub agent_id: String,
+    pub ban_time: i32,
+}
+
+/// `int.TryParse(t.ToString(), out int n) ? n : 0` — the local module's read of
+/// the stored `BanTime` cell (`GroupsServiceLocalConnectorModule.cs` 240) and
+/// the remote connector's of the reply's text
+/// (`GroupsServiceRemoteConnector.cs` 383), the two reading the one cell the
+/// store wrote. A text the parse refuses answers zero, so a ban stored before
+/// the epoch and a junk cell are both zero and neither is an error.
+fn ban_time_of(text: &str) -> i32 {
+    parse_i32(text).unwrap_or(0)
 }
 
 impl GroupsClient {
@@ -714,6 +757,174 @@ impl GroupsClient {
             }
         }
     }
+
+    /// `IGroupsServicesConnector.GetGroupBans` (56): the group's bans, or
+    /// `None` when the requester may not manage them.
+    /// `GroupsService.GetGroupBans` (1269-1277) answers null unless
+    /// `GroupRules.CanManageBans`, and the remote connector answers null for
+    /// that null too — `HandleGetBans` writes `NullResult("Insufficient
+    /// permission")` (`GroupsServiceRobustConnector.cs` 542-543) and the
+    /// connector reads any `RESULT` that is not the text `OK` as no answer
+    /// (`GroupsServiceRemoteConnector.cs` 373-374) — so an outsider is `None`
+    /// on both arms and a group with no ban is `Some` and empty on both. How
+    /// many bans a group stores is the service's `MaxBans` (1266); how many the
+    /// region shows is P5.27b (Q764).
+    pub async fn group_bans(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+    ) -> Result<Option<Vec<BanEntry>>, GridError> {
+        match &self.source {
+            None => Ok(None),
+            Some(Source::Remote(remote)) => remote_group_bans(remote, requesting, group).await,
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_group_bans(&local.service, requesting, group).await,
+        }
+    }
+
+    /// `IGroupsServicesConnector.ChangeGroupBans` (58): ban, or with `ban`
+    /// false lift, the named avatars, and whether anything changed. The flag
+    /// picks the pin's `OP` — `"ADD"` and `"DELETE"`
+    /// (`GroupsServiceRemoteConnector.cs` 393) — on the remote arm and the
+    /// service call — `BanAgents` or `UnbanAgents`
+    /// (`GroupsServiceLocalConnectorModule.cs` 244-246) — on the local one.
+    ///
+    /// A ban withdraws the banned avatar's pending invitation
+    /// (`GroupsService.cs` 1320-1322) and leaves its membership alone, because
+    /// the viewer ejects banned members itself; an owner and the requester are
+    /// never banned and a second ban of one avatar changes nothing
+    /// (1297-1302). The lift has neither test (1328-1339): every named agent is
+    /// lifted and the bool is the OR of the deletes. Both answer false when
+    /// nothing changed, and a requester without `GroupBanAccess` is refused
+    /// with a debug line and no exception (1288-1293, 1330-1334).
+    pub async fn change_group_bans(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+        ban: bool,
+        agents: &[String],
+    ) -> Result<bool, GridError> {
+        match &self.source {
+            None => Ok(false),
+            Some(Source::Remote(remote)) => {
+                remote_change_group_bans(remote, requesting, group, ban, agents).await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_change_group_bans(&local.service, requesting, group, ban, agents).await
+            }
+        }
+    }
+
+    /// `IGroupsServicesConnector.AddGroupNotice` (93-94): the notice stored, or
+    /// false when the requester holds no `SendNotices` power
+    /// (`GroupsService.cs` 884-895). The four attachment fields are carried
+    /// only when `has_attachment` is set, as the connector sends them
+    /// (`GroupsServiceRemoteConnector.cs` 637-643) and the service stores them
+    /// (`_AddNotice` 1149-1155); the notice id is the caller's, the pin's
+    /// `UUID.Random()` being made by whoever calls the connector and not by it.
+    /// The stored text carries the wall-clock second as its `TMStamp`
+    /// (1156), which no caller of this method chooses.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_group_notice(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+        notice: Uuid,
+        from_name: &str,
+        subject: &str,
+        message: &str,
+        has_attachment: bool,
+        attachment_type: u8,
+        attachment_name: &str,
+        attachment_item_id: Uuid,
+        attachment_owner_id: &str,
+    ) -> Result<bool, GridError> {
+        match &self.source {
+            None => Ok(false),
+            Some(Source::Remote(remote)) => {
+                remote_add_group_notice(
+                    remote,
+                    requesting,
+                    group,
+                    notice,
+                    from_name,
+                    subject,
+                    message,
+                    has_attachment,
+                    attachment_type,
+                    attachment_name,
+                    attachment_item_id,
+                    attachment_owner_id,
+                )
+                .await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_add_group_notice(
+                    &local.service,
+                    requesting,
+                    group,
+                    notice,
+                    from_name,
+                    subject,
+                    message,
+                    has_attachment,
+                    attachment_type,
+                    attachment_name,
+                    attachment_item_id,
+                    attachment_owner_id,
+                )
+                .await
+            }
+        }
+    }
+
+    /// `IGroupsServicesConnector.GetGroupNotice` (95): one notice with the two
+    /// fields `_NoticeDataToInfo` (1188-1196) adds — its group and its message
+    /// — or `None` when no row carries the id. The read has no permission test
+    /// at all (`GroupsService.cs` 897-905), so the requesting agent rides to the
+    /// wire on the remote arm and is read by nothing on the local one, as the
+    /// pin's local module carries it without reading it
+    /// (`GroupsServiceLocalConnectorModule.cs` 310-324, whose hypergrid
+    /// attachment block is commented out at 314-321).
+    pub async fn group_notice(
+        &self,
+        requesting: Uuid,
+        notice: Uuid,
+    ) -> Result<Option<NoticeInfo>, GridError> {
+        match &self.source {
+            None => Ok(None),
+            Some(Source::Remote(remote)) => remote_group_notice(remote, requesting, notice).await,
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_group_notice(&local.service, notice).await,
+        }
+    }
+
+    /// `IGroupsServicesConnector.GetGroupNotices` (96): the group's notices,
+    /// each with the nine fields of `ExtendedGroupNoticeData`
+    /// (`GroupsExtendedData.cs` 75-99) and no message — that struct carries no
+    /// `Message` and `_NoticeDataToData` (1198-1216) does not read the column,
+    /// so the list answers a notice without its text and
+    /// [`GroupsClient::group_notice`] is the
+    /// read that carries one. The four attachment fields answer the struct's
+    /// defaults unless the notice has an attachment (1206-1212). A group with no
+    /// notice answers an empty list on both arms: the service answers one
+    /// (`GroupsService.cs` 907-922) and the remote connector reads the handler's
+    /// `NullResult("No notices")` as one
+    /// (`GroupsServiceRemoteConnector.cs` 695-696).
+    pub async fn group_notices(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+    ) -> Result<Vec<NoticeRecord>, GridError> {
+        match &self.source {
+            None => Ok(Vec::new()),
+            Some(Source::Remote(remote)) => remote_group_notices(remote, requesting, group).await,
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_group_notices(&local.service, group).await,
+        }
+    }
 }
 
 /// One `MakeRequest` (`GroupsServiceRemoteConnector.cs` 709-727): the form
@@ -1160,11 +1371,212 @@ async fn remote_group_role_members(
     }
 }
 
+/// `GroupsServiceRemoteConnector.GetGroupBans` (365-386): the two-key form and
+/// `METHOD=GETBANS` last. Nothing below the `RESULT` test throws in the pin,
+/// and this answers the two shapes it answers there the same: 373 takes any
+/// `RESULT` that is not the text `OK` — including an absent key, which
+/// `TryGetValue` answers false for — as no answer, and 377's `is` guard makes
+/// an absent or non-dictionary `BANS` an empty list rather than a refusal.
+/// Each entry is skipped, not refused, unless it is a dictionary that carries
+/// an `AgentID` (379). Two shapes refuse instead of answering: a transport
+/// failure, and an `AgentID` whose shape is not text, which the pin answers at
+/// 382 with `.ToString()` — the C# type name, not an agent id — and which
+/// `guarded_text` refuses as the list readers below refuse one.
+async fn remote_group_bans(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+) -> Result<Option<Vec<BanEntry>>, GridError> {
+    let fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("GETBANS".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    if !matches!(
+        response.get("RESULT"),
+        Some(Field::Str(text)) if text == "OK"
+    ) {
+        return Ok(None);
+    }
+    let Some(Field::Map(entries)) = response.get("BANS") else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut bans = Vec::with_capacity(entries.len());
+    for row in entries.values() {
+        let Field::Map(row) = row else { continue };
+        let Some(agent_id) = guarded_text(row, "AgentID")? else {
+            continue;
+        };
+        // 383: an absent `BanTime`, a shape that is not text, and a text the
+        // parse refuses are all zero.
+        let ban_time = match row.get("BanTime") {
+            Some(Field::Str(text)) => ban_time_of(text),
+            _ => 0,
+        };
+        bans.push(BanEntry { agent_id, ban_time });
+    }
+    Ok(Some(bans))
+}
+
+/// `GroupsServiceRemoteConnector.ChangeGroupBans` (388-397): the four keys and
+/// `METHOD=BAN` last, `OP` the flag and `AgentIDs` the comma-joined list. An
+/// empty list joins to the empty text, which `BuildQueryString` renders as the
+/// bare key with no `=` (405-409) — the shape `HandleBan` answers
+/// `NullResult("Bad network data")` for at 564-566, and the pin's own connector
+/// posts the same shape for an empty array. The reply is read at 396: a reply
+/// with no body, an absent `RESULT` and a text that is not `true` in that case
+/// are one false, and `HandleBan` writes `done.ToString().ToLowerInvariant()`
+/// (575), so a refusal and a no-op are the false the local arm answers too.
+async fn remote_change_group_bans(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+    ban: bool,
+    agents: &[String],
+) -> Result<bool, GridError> {
+    let fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        (
+            "OP".to_owned(),
+            Field::Str(if ban { "ADD" } else { "DELETE" }.to_owned()),
+        ),
+        ("AgentIDs".to_owned(), Field::Str(agents.join(","))),
+        ("METHOD".to_owned(), Field::Str("BAN".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    Ok(matches!(
+        response.get("RESULT"),
+        Some(Field::Str(text)) if text == "true"
+    ))
+}
+
+/// `GroupsServiceRemoteConnector.AddGroupNotice` (627-658): the six keys, the
+/// four attachment keys only when the flag is set (637-643), then
+/// `RequestingAgentID` (644) and `METHOD=ADDNOTICE` last (711). The three texts
+/// go through `Sanitize`, which turns a null into the empty text (103-106) and
+/// leaves a text alone, and this side carries no null; the flag is
+/// `bool.ToString()`, so `"True"` or `"False"` and not Rust's lower case, and
+/// the three ids and the byte are their `ToString()`. The reply is read at
+/// 648-657: a reply with no body, an absent `RESULT` and a text whose lower
+/// case is not `true` are one false, and `HandleAddNotice` writes
+/// `success.ToString()` (852), which is `"True"` or `"False"`.
+#[allow(clippy::too_many_arguments)]
+async fn remote_add_group_notice(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+    notice: Uuid,
+    from_name: &str,
+    subject: &str,
+    message: &str,
+    has_attachment: bool,
+    attachment_type: u8,
+    attachment_name: &str,
+    attachment_item_id: Uuid,
+    attachment_owner_id: &str,
+) -> Result<bool, GridError> {
+    let mut fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        ("NoticeID".to_owned(), Field::Str(notice.to_string())),
+        ("FromName".to_owned(), Field::Str(from_name.to_owned())),
+        ("Subject".to_owned(), Field::Str(subject.to_owned())),
+        ("Message".to_owned(), Field::Str(message.to_owned())),
+        ("HasAttachment".to_owned(), Field::Bool(has_attachment)),
+    ]);
+    if has_attachment {
+        fields.insert(
+            "AttachmentType".to_owned(),
+            Field::Int(i32::from(attachment_type)),
+        );
+        fields.insert(
+            "AttachmentName".to_owned(),
+            Field::Str(attachment_name.to_owned()),
+        );
+        fields.insert(
+            "AttachmentItemID".to_owned(),
+            Field::Str(attachment_item_id.to_string()),
+        );
+        fields.insert(
+            "AttachmentOwnerID".to_owned(),
+            Field::Str(attachment_owner_id.to_owned()),
+        );
+    }
+    fields.insert(
+        "RequestingAgentID".to_owned(),
+        Field::Str(requesting.to_string()),
+    );
+    fields.insert("METHOD".to_owned(), Field::Str("ADDNOTICE".to_owned()));
+    let response = post(remote, &fields).await?;
+    Ok(matches!(
+        response.get("RESULT"),
+        Some(Field::Str(text)) if text.eq_ignore_ascii_case("true")
+    ))
+}
+
+/// `GroupsServiceRemoteConnector.GetGroupNotice` (660-678): the two-key form
+/// and `METHOD=GETNOTICES` last. A reply with no body, an absent `RESULT` and
+/// the text `NULL` are no notice (668-675); anything else is the cast at 677,
+/// which throws on a shape that is not a dictionary, and then the eleven
+/// unguarded indexes of `GroupsDataUtils.GroupNoticeInfo` (501-510) over its
+/// nine of `GroupNoticeData` (471-489).
+async fn remote_group_notice(
+    remote: &Remote,
+    requesting: Uuid,
+    notice: Uuid,
+) -> Result<Option<NoticeInfo>, GridError> {
+    let fields = FieldMap::from_iter([
+        ("NoticeID".to_owned(), Field::Str(notice.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("GETNOTICES".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    match result_rows(&response)? {
+        None => Ok(None),
+        Some(rows) => parse_notice_info(rows).map(Some),
+    }
+}
+
+/// `GroupsServiceRemoteConnector.GetGroupNotices` (680-705): the two-key form
+/// and `METHOD=GETNOTICES` last. A reply with no body, an absent `RESULT` and
+/// the text `NULL` are an empty list (689-696); anything else is the cast at
+/// 698 and then one cast per entry at 700, each throwing on a shape that is not
+/// a dictionary, and nine unguarded indexes per entry.
+async fn remote_group_notices(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+) -> Result<Vec<NoticeRecord>, GridError> {
+    let fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("GETNOTICES".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    match result_rows(&response)? {
+        None => Ok(Vec::new()),
+        Some(rows) => parse_notice_rows(rows),
+    }
+}
+
 /// The `RESULT` of a reply, as the readers of a record and of a list test it
-/// (130, 151, 172-176, 411-415, 438-442): an absent key or the text `NULL` is
-/// the pin's no-answer, and any other shape is the cast at 109, 133, 154, 178,
-/// 417 or 444 throwing. `CreateGroup` does not use this — its index at 103 is
-/// unguarded, so an absent key refuses there.
+/// (130, 151, 172-176, 411-415, 438-442, 671-674, 692-695): an absent key or
+/// the text `NULL` is the pin's no-answer, and any other shape is the cast at
+/// 109, 133, 154, 178, 417, 444, 677 or 700 throwing. `CreateGroup` does not
+/// use this — its index at 103 is unguarded, so an absent key refuses there.
 fn result_rows(response: &FieldMap) -> Result<Option<&FieldMap>, GridError> {
     let Some(result) = response.get("RESULT") else {
         return Ok(None);
@@ -1379,6 +1791,110 @@ async fn local_group_role_members(
         .map_err(store_error)
 }
 
+/// `GroupsServiceLocalConnectorModule.GetGroupBans` (235-242): the service's
+/// own list, null-preserving — `?` at 236 answers null for a requester the
+/// rules refuse — and each row mapped to the principal and the parsed `BanTime`
+/// cell, which is the same cell the remote arm reads out of the reply
+/// (`GroupsServiceRobustConnector.cs` 552).
+async fn local_group_bans(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+) -> Result<Option<Vec<BanEntry>>, GridError> {
+    let bans = service
+        .group_bans(&requesting.to_string(), group)
+        .await
+        .map_err(store_error)?;
+    Ok(bans.map(|rows| {
+        rows.iter()
+            .map(|ban| BanEntry {
+                agent_id: ban.agent_id.clone(),
+                ban_time: ban_time_of(&ban.ban_time),
+            })
+            .collect()
+    }))
+}
+
+/// `GroupsServiceLocalConnectorModule.ChangeGroupBans` (244-246): the flag
+/// picks the service call, and the expression-bodied member answers whatever
+/// the service answers, `BanAgents`' `out reason` dropped at 245 as the pin's
+/// `out _` drops it.
+async fn local_change_group_bans(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+    ban: bool,
+    agents: &[String],
+) -> Result<bool, GridError> {
+    let requester = requesting.to_string();
+    if ban {
+        service
+            .ban_agents(&requester, group, agents)
+            .await
+            .map_err(store_error)
+    } else {
+        service
+            .unban_agents(&requester, group, agents)
+            .await
+            .map_err(store_error)
+    }
+}
+
+/// `GroupsServiceLocalConnectorModule.AddGroupNotice` (303-308): the service's
+/// own bool, passed through as the module passes it.
+#[allow(clippy::too_many_arguments)]
+async fn local_add_group_notice(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+    notice: Uuid,
+    from_name: &str,
+    subject: &str,
+    message: &str,
+    has_attachment: bool,
+    attachment_type: u8,
+    attachment_name: &str,
+    attachment_item_id: Uuid,
+    attachment_owner_id: &str,
+) -> Result<bool, GridError> {
+    service
+        .add_group_notice(
+            &requesting.to_string(),
+            group,
+            notice,
+            from_name,
+            subject,
+            message,
+            has_attachment,
+            attachment_type,
+            attachment_name,
+            attachment_item_id,
+            attachment_owner_id,
+        )
+        .await
+        .map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.GetGroupNotice` (310-324): the service's
+/// own answer. The module's hypergrid attachment block is commented out at
+/// 314-321, so the requesting agent is not read and the notice is the one the
+/// service built.
+async fn local_group_notice(
+    service: &GroupsService,
+    notice: Uuid,
+) -> Result<Option<NoticeInfo>, GridError> {
+    service.notice(notice).await.map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.GetGroupNotices` (326-329): the service's
+/// own list, which is empty for a group with no notice.
+async fn local_group_notices(
+    service: &GroupsService,
+    group: Uuid,
+) -> Result<Vec<NoticeRecord>, GridError> {
+    service.notices(group).await.map_err(store_error)
+}
+
 /// `GroupsDataUtils.GroupRecord(Dictionary)` (133-193): the fifteen keys, each
 /// present and parseable or the C# default — the three enrollment and publish
 /// flags start true and `ShownInList` false, from `GroupRecord`'s field
@@ -1477,6 +1993,56 @@ fn parse_role_members(rows: &FieldMap) -> Result<Vec<RoleMemberRecord>, GridErro
     Ok(members)
 }
 
+/// `GroupsDataUtils.GroupNoticeData(Dictionary)` (471-489): the nine keys at
+/// unguarded indexes, so a notice with no `Timestamp`, `HasAttachment` or
+/// `AttachmentType` is the pin's `KeyNotFoundException` and leaves the whole
+/// list unread. Every one is a parse that throws on a text it refuses —
+/// `new UUID` at 478 and 483, `UInt32.Parse` at 479, `bool.Parse` at 482 and
+/// `byte.Parse` at 485 — so each refusal is [`GridError::InvalidReply`] and
+/// never a default. The four attachment keys are read whatever
+/// `HasAttachment` says, which is how a notice with no attachment answers the
+/// struct's own defaults on the write side (1206-1212) and zero, the empty text
+/// and the zero id on this one.
+fn parse_notice_record(row: &FieldMap) -> Result<NoticeRecord, GridError> {
+    Ok(NoticeRecord {
+        notice_id: required_id(row, "NoticeID")?,
+        timestamp: required_u32(row, "Timestamp")?,
+        from_name: required_text(row, "FromName")?,
+        subject: required_text(row, "Subject")?,
+        has_attachment: required_bool(row, "HasAttachment")?,
+        attachment_item_id: required_id(row, "AttachmentItemID")?,
+        attachment_name: required_text(row, "AttachmentName")?,
+        attachment_type: required_u8(row, "AttachmentType")?,
+        attachment_owner_id: required_text(row, "AttachmentOwnerID")?,
+    })
+}
+
+/// `GroupsDataUtils.GroupNoticeInfo(Dictionary)` (501-510): the nine keys of
+/// [`parse_notice_record`] and then `GroupID` and `Message` at 506-507, both
+/// unguarded. `GetGroupNotice` is the only read that carries the message,
+/// because `ExtendedGroupNoticeData` has no field for it.
+fn parse_notice_info(row: &FieldMap) -> Result<NoticeInfo, GridError> {
+    Ok(NoticeInfo {
+        record: parse_notice_record(row)?,
+        group_id: required_id(row, "GroupID")?,
+        message: required_text(row, "Message")?,
+    })
+}
+
+/// The `RESULT` of a `GETNOTICES` reply read as a list: 698's cast of the
+/// result and 700's of each entry, so an entry that is not a dictionary leaves
+/// the whole list unread.
+fn parse_notice_rows(rows: &FieldMap) -> Result<Vec<NoticeRecord>, GridError> {
+    let mut notices = Vec::with_capacity(rows.len());
+    for row in rows.values() {
+        let Field::Map(row) = row else {
+            return Err(GridError::InvalidReply);
+        };
+        notices.push(parse_notice_record(row)?);
+    }
+    Ok(notices)
+}
+
 /// `dict.ContainsKey(key) && dict[key] != null` (139 and after, 378 and after,
 /// 418 and after): the key's text, or `None` for an absent or null one. Any
 /// other shape refuses — the pin's `.ToString()` of a list answers its type
@@ -1542,6 +2108,21 @@ fn required_text(row: &FieldMap, key: &str) -> Result<String, GridError> {
 /// `new UUID(dict[key].ToString())` (528), at an unguarded index.
 fn required_id(row: &FieldMap, key: &str) -> Result<Uuid, GridError> {
     omv_uuid_ctor(&required_text(row, key)?).map_err(|_| GridError::InvalidReply)
+}
+
+/// `bool.Parse(dict[key].ToString())` (482), at an unguarded index.
+fn required_bool(row: &FieldMap, key: &str) -> Result<bool, GridError> {
+    parse_bool(&required_text(row, key)?).ok_or(GridError::InvalidReply)
+}
+
+/// `UInt32.Parse(dict[key].ToString())` (479), at an unguarded index.
+fn required_u32(row: &FieldMap, key: &str) -> Result<u32, GridError> {
+    parse_u32(&required_text(row, key)?).ok_or(GridError::InvalidReply)
+}
+
+/// `byte.Parse(dict[key].ToString())` (485), at an unguarded index.
+fn required_u8(row: &FieldMap, key: &str) -> Result<u8, GridError> {
+    parse_u8(&required_text(row, key)?).ok_or(GridError::InvalidReply)
 }
 
 /// `Int32.TryParse(dict[key].ToString(), out …)` (530): the index is
@@ -2249,6 +2830,31 @@ mod tests {
         ferroan_db::close_sqlx_pool(&pool).await;
     }
 
+    /// A call that reached a pending local source answers the one refusal: a
+    /// store error naming the service that has not opened. It never answers an
+    /// empty shape, which would read as an answer from a service that was
+    /// never asked. The label names the call, so a failure says which one
+    /// answered instead of refusing.
+    fn assert_unopened<T: std::fmt::Debug>(label: &str, result: Result<T, GridError>) {
+        match result {
+            Ok(answer) => panic!(
+                "{label} answered a pending local service instead of refusing it: {answer:?}"
+            ),
+            Err(error) => {
+                assert!(
+                    matches!(error, GridError::Store(_)),
+                    "{label} refused with something other than a store error: {error}"
+                );
+                assert!(
+                    error
+                        .to_string()
+                        .contains("the groups service has not opened"),
+                    "{label} refused without naming the unopened service: {error}"
+                );
+            }
+        }
+    }
+
     fn captured_map(xml: &str) -> BTreeMap<Uuid, u64> {
         memberships(&ferroan_http::parse_xml_response(xml).unwrap()).unwrap()
     }
@@ -2761,12 +3367,13 @@ mod tests {
         scratch.assert_removed();
     }
 
-    /// Before the open the local source is pending, and a read that reaches it
+    /// Before the open the local source is pending, and a call that reaches it
     /// answers loudly: `registered()` false as the pin's `AddRegion` registers
     /// only an initialised connector (`GroupsServiceLocalConnectorModule.cs`
-    /// 100-108, `m_Enabled` 84-85), the two membership reads refuse, and
-    /// `group_exists` is false. A silent empty map would paint every group
-    /// cell as non-member.
+    /// 100-108, `m_Enabled` 84-85), the membership reads and the notice and ban
+    /// calls refuse, and `group_exists` is false. A silent empty answer would
+    /// paint every group cell as non-member and pass a ban or a notice off as
+    /// stored.
     #[tokio::test]
     async fn a_read_before_the_open_answers_loudly() {
         let scratch = Scratch::new();
@@ -2793,6 +3400,39 @@ mod tests {
             Err(GridError::Store(_))
         ));
         assert!(!client.group_exists(Uuid::from_u128(10)).await);
+        // The notice and ban calls reach the same pending source, and each of
+        // them refuses with the same one error rather than answering the empty
+        // shape a call with no connector answers.
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let notice = Uuid::from_u128(11);
+        assert_unopened("group_bans", client.group_bans(agent, east).await);
+        assert_unopened(
+            "change_group_bans",
+            client
+                .change_group_bans(agent, east, true, &["banned".to_owned()])
+                .await,
+        );
+        assert_unopened(
+            "add_group_notice",
+            client
+                .add_group_notice(
+                    agent,
+                    east,
+                    notice,
+                    "From",
+                    "subject",
+                    "message",
+                    true,
+                    3,
+                    "notes.txt",
+                    Uuid::from_u128(12),
+                    "owner",
+                )
+                .await,
+        );
+        assert_unopened("group_notice", client.group_notice(agent, notice).await);
+        assert_unopened("group_notices", client.group_notices(agent, east).await);
         client.close().await;
         scratch.dir.assert_removed();
     }
@@ -4944,5 +5584,1127 @@ mod tests {
         assert!(matches!(result_rows(&other), Err(GridError::InvalidReply)));
         let absent = FieldMap::new();
         assert!(matches!(result_rows(&absent), Ok(None)));
+    }
+    // The five calls Q750 adds, on both arms. The recorded replies are the
+    // `bans *`, `notices *`, `addnotice *` and the two `readback` steps of
+    // `fixtures/groups/service.json`; the expected bodies are the connector's
+    // own insertion order (`GroupsServiceRemoteConnector.cs` 368-370,
+    // 391-395, 631-646, 663-666 and 685-687, with `MakeRequest`'s `METHOD`
+    // last at 711) as `ServerUtils.BuildQueryString` (355-414) renders it.
+    // That is neither the fixture's order nor its encoding: the recording
+    // harness built those bodies, and it writes a space as `%20` where
+    // `HttpUtility.UrlEncode` writes `+` (step `addnotice plain`). The local
+    // reads are the committed seed over a copy of
+    // `fixtures/db/sqlite/os_groups_Store.db`, with the rows the seed does not
+    // carry added by the test.
+
+    /// `GETBANS` on the remote arm over the four shapes: the list, the refusal,
+    /// the empty group and an `OK` that carries no `BANS` key. The steps differ
+    /// only in the two keys the connector posts, so one stub keys its reply on
+    /// them.
+    #[tokio::test]
+    async fn the_ban_list_reply_reads_the_pins_two_keys_and_its_four_shapes() {
+        let east = pin_id(10);
+        let west = pin_id(11);
+        let north = pin_id(12);
+        let owner = pin_id(2);
+        let member = pin_id(1);
+        let listed = recorded("bans owner");
+        let denied = recorded("bans member denied");
+        let empty = recorded("bans empty group");
+        // 377 is a `TryGetValue` and an `is`, so an `OK` with no `BANS` key at
+        // all falls through to 385's list and not to 374's null. No recorded
+        // step answers that shape, because the pin's handler writes `BANS`
+        // beside every `OK`, so the case is the recorded empty-group reply with
+        // its one element taken out and the expectation is 385's, not the
+        // reply's.
+        let keyless = empty.replace("<BANS type=\"List\" />", "");
+        assert_ne!(keyless, empty, "the substitution took nothing out");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("GroupID={north}")) {
+                keyless.clone()
+            } else if body.contains(&format!("GroupID={west}")) {
+                empty.clone()
+            } else if body.contains(&format!("RequestingAgentID={member}")) {
+                denied.clone()
+            } else {
+                listed.clone()
+            }
+        })
+        .await;
+
+        assert_eq!(
+            client.group_bans(owner, east).await.unwrap(),
+            Some(vec![
+                BanEntry {
+                    agent_id: pin_id(5).to_string(),
+                    ban_time: 1_700_000_123,
+                },
+                BanEntry {
+                    agent_id: pin_id(6).to_string(),
+                    ban_time: 0,
+                },
+            ])
+        );
+        // 373-374: a `RESULT` that is not the text `OK` is no answer at all, so
+        // the refusal carries no list rather than an empty one — the difference
+        // between "may not see them" and "there are none".
+        assert!(client.group_bans(member, east).await.unwrap().is_none());
+        // `<BANS type="List" />` is the empty dictionary, which 377's `is`
+        // guard accepts and the loop finds nothing in.
+        assert_eq!(
+            client.group_bans(owner, west).await.unwrap(),
+            Some(Vec::new())
+        );
+        // An `OK` with the key absent entirely is the same answer as the empty
+        // dictionary: 377's guard declines and 385's list is returned, so the
+        // difference between the two is in the reply, not in the reading.
+        assert_eq!(
+            client.group_bans(owner, north).await.unwrap(),
+            Some(Vec::new())
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 4);
+        assert_eq!(
+            posts[0],
+            format!("GroupID={east}&RequestingAgentID={owner}&METHOD=GETBANS")
+        );
+        assert_eq!(
+            posts[1],
+            format!("GroupID={east}&RequestingAgentID={member}&METHOD=GETBANS")
+        );
+        assert_eq!(
+            posts[2],
+            format!("GroupID={west}&RequestingAgentID={owner}&METHOD=GETBANS")
+        );
+        assert_eq!(
+            posts[3],
+            format!("GroupID={north}&RequestingAgentID={owner}&METHOD=GETBANS")
+        );
+        task.abort();
+    }
+
+    /// An entry that is not a dictionary is skipped and not refused, as 379's
+    /// `is` guard skips it; an `AgentID` whose shape is not text refuses, as
+    /// `guarded_text` refuses one and the list readers below do. Both
+    /// replies are synthetic: no recorded step carries either shape, because
+    /// `BuildXmlResponse` never writes one.
+    #[tokio::test]
+    async fn a_ban_entry_that_is_not_a_record_is_skipped_and_one_that_is_not_text_refuses() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let skipped = "<?xml version=\"1.0\"?><ServerResponse><RESULT>OK</RESULT><BANS type=\"List\"><b-0>text</b-0></BANS></ServerResponse>";
+        let (client, _posts, task) = stub_robust(move |_| skipped.to_owned()).await;
+        assert_eq!(
+            client.group_bans(owner, east).await.unwrap(),
+            Some(Vec::new()),
+            "the entry that is not a record was read as one"
+        );
+        task.abort();
+
+        let not_text = "<?xml version=\"1.0\"?><ServerResponse><RESULT>OK</RESULT><BANS type=\"List\"><b-0 type=\"List\"><AgentID type=\"List\" /></b-0></BANS></ServerResponse>";
+        let (client, _posts, task) = stub_robust(move |_| not_text.to_owned()).await;
+        assert!(matches!(
+            client.group_bans(owner, east).await.unwrap_err(),
+            GridError::InvalidReply
+        ));
+        task.abort();
+    }
+
+    /// The readback of the ban list the write steps left
+    /// (`fixtures/groups/README.md` 24): five rows, the first with the stored
+    /// `0` and the other four carrying `<stamp>`, the placeholder the recording
+    /// substituted for a stamp inside the run's own clock. The placeholder is
+    /// not well-formed XML on its own — `<BanTime><stamp></BanTime>` leaves the
+    /// inner element open — so a verbatim replay is a document no parser reads:
+    /// this crate's answers an empty map for one (ferroan-http xml.rs 82-87),
+    /// which the connector's `RESULT` guard then reads as no answer at all.
+    /// Both readings here put a text back in that slot — a number in one, so
+    /// every row reads its own second, and one `int.TryParse` refuses in the
+    /// other, so 383 answers zero for all four — and the two differ exactly
+    /// where the parse does.
+    #[tokio::test]
+    async fn a_ban_list_readback_reads_the_stamp_and_a_refused_text_as_zero() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let numbered = recorded("readback bans").replace("<stamp>", "1700000999");
+        let unparseable = recorded("readback bans").replace("<stamp>", "not a number");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("RequestingAgentID={owner}")) {
+                unparseable.clone()
+            } else {
+                numbered.clone()
+            }
+        })
+        .await;
+
+        // Both readings answer `RESULT` OK; they differ only in the text the
+        // four stamped rows carry.
+        let numbered = client.group_bans(pin_id(3), east).await.unwrap().unwrap();
+        assert_eq!(
+            numbered,
+            vec![
+                BanEntry {
+                    agent_id: pin_id(6).to_string(),
+                    ban_time: 0,
+                },
+                BanEntry {
+                    agent_id: pin_id(0xc4).to_string(),
+                    ban_time: 1_700_000_999,
+                },
+                BanEntry {
+                    agent_id: pin_id(0xc5).to_string(),
+                    ban_time: 1_700_000_999,
+                },
+                BanEntry {
+                    agent_id: pin_id(0xc6).to_string(),
+                    ban_time: 1_700_000_999,
+                },
+                BanEntry {
+                    agent_id: pin_id(0xc7).to_string(),
+                    ban_time: 1_700_000_999,
+                },
+            ]
+        );
+        let refused = client.group_bans(owner, east).await.unwrap().unwrap();
+        assert_eq!(
+            refused.iter().map(|ban| ban.ban_time).collect::<Vec<i32>>(),
+            vec![0, 0, 0, 0, 0],
+            "a BanTime the parse refuses was read as its own number"
+        );
+        assert_eq!(
+            refused
+                .iter()
+                .map(|ban| ban.agent_id.clone())
+                .collect::<Vec<String>>(),
+            numbered
+                .iter()
+                .map(|ban| ban.agent_id.clone())
+                .collect::<Vec<String>>(),
+            "the two readings disagree about who is banned"
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[0],
+            format!(
+                "GroupID={east}&RequestingAgentID={}&METHOD=GETBANS",
+                pin_id(3)
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!("GroupID={east}&RequestingAgentID={owner}&METHOD=GETBANS")
+        );
+        task.abort();
+    }
+
+    /// `ChangeGroupBans` on the remote arm: the four keys and `METHOD=BAN`, the
+    /// flag as `OP`, and the reply read at 396 — which is case-sensitive, where
+    /// `AddGroupNotice`'s at 654 lower-cases first. `HandleBan` writes
+    /// `done.ToString().ToLowerInvariant()` (575), so the capitol `True` is a
+    /// shape no handler answers and a reader that ignored the case would still
+    /// pass every recorded step.
+    #[tokio::test]
+    async fn the_ban_write_posts_the_four_keys_and_answers_only_a_lower_case_true() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let member = pin_id(1);
+        let spoiler = pin_id(7);
+        let target = pin_id(5);
+        let banned = recorded("ban withdraws invite");
+        let unbanned = recorded("ban op unknown unbans");
+        let refused = recorded("ban no perms");
+        let no_agents = recorded("ban no agentids");
+        let capitol = banned.replace("<RESULT>true</RESULT>", "<RESULT>True</RESULT>");
+        assert_ne!(capitol, banned, "the capitol reply is not the recorded one");
+        let (client, posts, task) = stub_robust(move |body| {
+            if !body.contains("AgentIDs=") {
+                no_agents.clone()
+            } else if body.contains("OP=DELETE") {
+                unbanned.clone()
+            } else if body.contains(&format!("RequestingAgentID={member}")) {
+                refused.clone()
+            } else if body.contains(&format!("RequestingAgentID={spoiler}")) {
+                capitol.clone()
+            } else {
+                banned.clone()
+            }
+        })
+        .await;
+
+        assert!(
+            client
+                .change_group_bans(owner, east, true, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .change_group_bans(owner, east, false, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .change_group_bans(member, east, true, &[pin_id(6).to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .change_group_bans(spoiler, east, true, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        // An empty list joins to the empty text, which `BuildQueryString`
+        // (405-409) renders as the bare key, and which `HandleBan` answers
+        // `NullResult("Bad network data")` for (564-566) — the step
+        // `ban no agentids`, whose reply the connector reads as a false.
+        assert!(
+            !client
+                .change_group_bans(owner, east, true, &[])
+                .await
+                .unwrap()
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 5);
+        assert_eq!(
+            posts[0],
+            format!("GroupID={east}&RequestingAgentID={owner}&OP=ADD&AgentIDs={target}&METHOD=BAN")
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "GroupID={east}&RequestingAgentID={owner}&OP=DELETE&AgentIDs={target}&METHOD=BAN"
+            )
+        );
+        assert_eq!(
+            posts[2],
+            format!(
+                "GroupID={east}&RequestingAgentID={member}&OP=ADD&AgentIDs={}&METHOD=BAN",
+                pin_id(6)
+            )
+        );
+        assert_eq!(
+            posts[3],
+            format!(
+                "GroupID={east}&RequestingAgentID={spoiler}&OP=ADD&AgentIDs={target}&METHOD=BAN"
+            )
+        );
+        assert_eq!(
+            posts[4],
+            format!("GroupID={east}&RequestingAgentID={owner}&OP=ADD&AgentIDs&METHOD=BAN")
+        );
+        task.abort();
+    }
+
+    /// Several agents in one `BAN`, which the tests above never send: every one
+    /// of them names a single avatar or none. `GroupsServiceRemoteConnector.ChangeGroupBans`
+    /// (394) joins the array with `string.Join(",", AgentIDs ?? [])` and
+    /// filters nothing, and `BuildQueryString` then encodes the value, so each
+    /// comma of the join arrives as `%2c` — the encoding a captured form body
+    /// shows on the wire at `fixtures/region-parity/exchanges.json`'s
+    /// `griduser-loggedout` request. The groups fixture cannot show it: its
+    /// bodies are the oracle's own literal text
+    /// (`tools/groups-oracle/GroupsServiceCases.cs` 876-892) posted straight to
+    /// the handler, so the two steps that carry more than one entry —
+    /// `ban case distinct` and `ban whitespace entries` — pin the *service's*
+    /// split at `HandleBan` 571, not this join. This is the case that tells the
+    /// join apart from a space, an ampersand or a filtered one, in both
+    /// directions and with an empty entry the sender keeps and only the
+    /// receiver drops.
+    #[tokio::test]
+    async fn the_ban_write_joins_several_agents_with_one_comma() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let first = pin_id(0xc4);
+        let second = pin_id(0xc5);
+        let third = pin_id(0xc6);
+        let joined = recorded("ban case distinct");
+        let (client, posts, task) = stub_robust(move |_| joined.clone()).await;
+        let three = [first.to_string(), second.to_string(), third.to_string()];
+
+        assert!(
+            client
+                .change_group_bans(owner, east, true, &three)
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .change_group_bans(owner, east, false, &three)
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .change_group_bans(
+                    owner,
+                    east,
+                    true,
+                    &[first.to_string(), String::new(), second.to_string()]
+                )
+                .await
+                .unwrap()
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 3);
+        let head = format!("GroupID={east}&RequestingAgentID={owner}&");
+        assert_eq!(
+            posts[0],
+            format!("{head}OP=ADD&AgentIDs={first}%2c{second}%2c{third}&METHOD=BAN")
+        );
+        assert_eq!(
+            posts[1],
+            format!("{head}OP=DELETE&AgentIDs={first}%2c{second}%2c{third}&METHOD=BAN")
+        );
+        assert_eq!(
+            posts[2],
+            format!("{head}OP=ADD&AgentIDs={first}%2c%2c{second}&METHOD=BAN")
+        );
+        task.abort();
+    }
+
+    /// `GETNOTICES` for one notice: the eleven keys of
+    /// `GroupsDataUtils.GroupNoticeInfo` (501-510) — the nine of
+    /// `GroupNoticeData` (471-489) plus `GroupID` and `Message` — and the
+    /// recorded `NullResult` for an id no row carries.
+    #[tokio::test]
+    async fn the_notice_reply_reads_the_eleven_keys_and_a_missing_one_is_none() {
+        let east = pin_id(10);
+        let requester = pin_id(0xffff_ffff_ffff);
+        let plain = recorded("notices one");
+        let attached = recorded("notices one with attachment");
+        let missing = recorded("notices one missing");
+        let first = pin_id(0xa1);
+        let second = pin_id(0xa2);
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("NoticeID={first}&")) {
+                plain.clone()
+            } else if body.contains(&format!("NoticeID={second}&")) {
+                attached.clone()
+            } else {
+                missing.clone()
+            }
+        })
+        .await;
+
+        assert_eq!(
+            client.group_notice(requester, first).await.unwrap(),
+            Some(NoticeInfo {
+                record: NoticeRecord {
+                    notice_id: first,
+                    timestamp: 1_700_000_000,
+                    from_name: "Ann".to_owned(),
+                    subject: "Hello & <bye>".to_owned(),
+                    has_attachment: false,
+                    attachment_item_id: Uuid::nil(),
+                    attachment_name: String::new(),
+                    attachment_type: 0,
+                    attachment_owner_id: String::new(),
+                },
+                group_id: east,
+                message: "first line\nsecond line".to_owned(),
+            })
+        );
+        assert_eq!(
+            client.group_notice(requester, second).await.unwrap(),
+            Some(NoticeInfo {
+                record: NoticeRecord {
+                    notice_id: second,
+                    timestamp: 1_700_000_123,
+                    from_name: "Bob".to_owned(),
+                    subject: "With a file".to_owned(),
+                    has_attachment: true,
+                    attachment_item_id: pin_id(0xb2),
+                    attachment_name: "notes.txt".to_owned(),
+                    attachment_type: 3,
+                    attachment_owner_id: pin_id(1).to_string(),
+                },
+                group_id: east,
+                message: "see attached".to_owned(),
+            })
+        );
+        assert!(
+            client
+                .group_notice(requester, pin_id(0xffff_ffff_ffff))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 3);
+        assert_eq!(
+            posts[0],
+            format!("NoticeID={first}&RequestingAgentID={requester}&METHOD=GETNOTICES")
+        );
+        assert_eq!(
+            posts[1],
+            format!("NoticeID={second}&RequestingAgentID={requester}&METHOD=GETNOTICES")
+        );
+        assert_eq!(
+            posts[2],
+            format!(
+                "NoticeID={}&RequestingAgentID={requester}&METHOD=GETNOTICES",
+                pin_id(0xffff_ffff_ffff)
+            )
+        );
+        task.abort();
+    }
+
+    /// `GETNOTICES` for a group: the nine keys of each entry and no message,
+    /// which `ExtendedGroupNoticeData` (75-99) has no field for, and the
+    /// recorded `NullResult("No notices")` as an empty list.
+    #[tokio::test]
+    async fn the_notice_list_reply_reads_the_nine_keys_and_an_empty_group_is_empty() {
+        let east = pin_id(10);
+        let bare = pin_id(13);
+        let requester = pin_id(0xffff_ffff_ffff);
+        let listed = recorded("notices group");
+        let empty = recorded("notices group empty");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("GroupID={bare}")) {
+                empty.clone()
+            } else {
+                listed.clone()
+            }
+        })
+        .await;
+
+        let notices = client.group_notices(requester, east).await.unwrap();
+        assert_eq!(
+            notices,
+            vec![
+                NoticeRecord {
+                    notice_id: pin_id(0xa1),
+                    timestamp: 1_700_000_000,
+                    from_name: "Ann".to_owned(),
+                    subject: "Hello & <bye>".to_owned(),
+                    has_attachment: false,
+                    attachment_item_id: Uuid::nil(),
+                    attachment_name: String::new(),
+                    attachment_type: 0,
+                    attachment_owner_id: String::new(),
+                },
+                NoticeRecord {
+                    notice_id: pin_id(0xa2),
+                    timestamp: 1_700_000_123,
+                    from_name: "Bob".to_owned(),
+                    subject: "With a file".to_owned(),
+                    has_attachment: true,
+                    attachment_item_id: pin_id(0xb2),
+                    attachment_name: "notes.txt".to_owned(),
+                    attachment_type: 3,
+                    attachment_owner_id: pin_id(1).to_string(),
+                },
+            ]
+        );
+        assert!(
+            client
+                .group_notices(requester, bare)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[0],
+            format!("GroupID={east}&RequestingAgentID={requester}&METHOD=GETNOTICES")
+        );
+        assert_eq!(
+            posts[1],
+            format!("GroupID={bare}&RequestingAgentID={requester}&METHOD=GETNOTICES")
+        );
+        task.abort();
+    }
+
+    /// `ADDNOTICE` on the remote arm: the six keys, the four attachment keys
+    /// only when the flag is set (637-643), then `RequestingAgentID` and
+    /// `METHOD=ADDNOTICE`. The flag is `bool.ToString()`, so `True` and
+    /// `False` and not Rust's lower case, and the reply is read at 654 with a
+    /// lower case compare, so `HandleAddNotice`'s `success.ToString()` (852)
+    /// answers either way.
+    #[tokio::test]
+    async fn the_notice_write_posts_the_six_keys_and_the_four_with_one() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let member = pin_id(1);
+        let plain_id = pin_id(0xf1);
+        let attached_id = pin_id(0xf2);
+        let refused_id = pin_id(0xf3);
+        let item = pin_id(0xb2);
+        let holder = pin_id(1);
+        let stored = recorded("addnotice plain");
+        let with_file = recorded("addnotice attachment");
+        let refused = recorded("addnotice no perms");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("NoticeID={refused_id}&")) {
+                refused.clone()
+            } else if body.contains(&format!("NoticeID={attached_id}&")) {
+                with_file.clone()
+            } else {
+                stored.clone()
+            }
+        })
+        .await;
+
+        assert!(
+            client
+                .add_group_notice(
+                    owner,
+                    east,
+                    plain_id,
+                    "Ann",
+                    "New notice",
+                    "first line\nsecond",
+                    false,
+                    0,
+                    "",
+                    Uuid::nil(),
+                    "",
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .add_group_notice(
+                    owner,
+                    east,
+                    attached_id,
+                    "Bob",
+                    "With a file",
+                    "see attached",
+                    true,
+                    3,
+                    "notes.txt",
+                    item,
+                    &holder.to_string(),
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .add_group_notice(
+                    member,
+                    east,
+                    refused_id,
+                    "Eve",
+                    "x",
+                    "x",
+                    false,
+                    0,
+                    "",
+                    Uuid::nil(),
+                    "",
+                )
+                .await
+                .unwrap()
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 3);
+        assert_eq!(
+            posts[0],
+            format!(
+                "GroupID={east}&NoticeID={plain_id}&FromName=Ann&Subject=New+notice&Message=first+line%0asecond&HasAttachment=False&RequestingAgentID={owner}&METHOD=ADDNOTICE"
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "GroupID={east}&NoticeID={attached_id}&FromName=Bob&Subject=With+a+file&Message=see+attached&HasAttachment=True&AttachmentType=3&AttachmentName=notes.txt&AttachmentItemID={item}&AttachmentOwnerID={holder}&RequestingAgentID={owner}&METHOD=ADDNOTICE"
+            )
+        );
+        assert_eq!(
+            posts[2],
+            format!(
+                "GroupID={east}&NoticeID={refused_id}&FromName=Eve&Subject=x&Message=x&HasAttachment=False&RequestingAgentID={member}&METHOD=ADDNOTICE"
+            )
+        );
+        task.abort();
+    }
+
+    /// A notice reply the pin's own parses throw on is refused, not defaulted.
+    /// The nine and eleven indexes of `GroupNoticeData` (471-489) and
+    /// `GroupNoticeInfo` (501-510) are unguarded, so an absent key is a
+    /// `KeyNotFoundException` and a text a parse refuses is a throw; both leave
+    /// the whole read unread here. The spoiling is inside each parse's own
+    /// domain: `UInt32.Parse` (479), `bool.Parse` (482), `new UUID` (478, 483)
+    /// and `byte.Parse` (485).
+    #[test]
+    fn a_notice_reply_the_pins_parses_refuse_is_refused() {
+        let rows = |xml: &str| match ferroan_http::parse_xml_response(xml).unwrap().get("RESULT") {
+            Some(Field::Map(rows)) => rows.clone(),
+            other => panic!("the reply carries no record: {other:?}"),
+        };
+        let east = pin_id(10);
+        let one = recorded("notices one");
+        assert!(parse_notice_info(&rows(&one)).is_ok());
+        for (name, spoiled) in [
+            (
+                "a timestamp that is not a number",
+                one.replace(
+                    "<Timestamp>1700000000</Timestamp>",
+                    "<Timestamp>4294967296</Timestamp>",
+                ),
+            ),
+            (
+                "a flag that is not a flag",
+                one.replace(
+                    "<HasAttachment>False</HasAttachment>",
+                    "<HasAttachment>1</HasAttachment>",
+                ),
+            ),
+            (
+                "an id that is not an id",
+                one.replace(
+                    &format!("<NoticeID>{}</NoticeID>", pin_id(0xa1)),
+                    "<NoticeID>broken</NoticeID>",
+                ),
+            ),
+            (
+                "a byte past a byte",
+                one.replace(
+                    "<AttachmentType>0</AttachmentType>",
+                    "<AttachmentType>256</AttachmentType>",
+                ),
+            ),
+            (
+                "a notice name that is not there",
+                one.replace("<AttachmentName></AttachmentName>", ""),
+            ),
+            (
+                "a group that is not there",
+                one.replace(&format!("<GroupID>{east}</GroupID>"), ""),
+            ),
+        ] {
+            assert!(
+                parse_notice_info(&rows(&spoiled)).is_err(),
+                "{name} was read as a default"
+            );
+        }
+
+        let group = recorded("notices group");
+        let entries = rows(&group);
+        assert_eq!(parse_notice_rows(&entries).unwrap().len(), 2);
+        // 700's cast of an entry that is not a dictionary. No recorded step
+        // carries one, because `BuildXmlResponse` never writes one, so the
+        // reply is synthetic and the shape is the parser's own.
+        let cast = ferroan_http::parse_xml_response(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><n-0>text</n-0></RESULT></ServerResponse>",
+        )
+        .unwrap();
+        let Some(Field::Map(cast_rows)) = cast.get("RESULT") else {
+            panic!("the synthetic reply carries no record");
+        };
+        assert!(matches!(
+            parse_notice_rows(cast_rows),
+            Err(GridError::InvalidReply)
+        ));
+        // One key missing from an entry that is a dictionary.
+        let mut spoiled = entries.clone();
+        if let Some(Field::Map(row)) = spoiled.get_mut("n-1") {
+            row.shift_remove("AttachmentType");
+        }
+        assert!(
+            matches!(parse_notice_rows(&spoiled), Err(GridError::InvalidReply)),
+            "an entry with no AttachmentType was read as a default"
+        );
+    }
+
+    /// The wall-clock second, as `Util.UnixTimeSinceEpoch` gives it.
+    fn clock() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    /// The rows one statement matches, read over a second connection so the
+    /// read cannot consume them, as `hg_arrival.rs`'s probe does.
+    async fn stored_count(db: &std::path::Path, sql: &str) -> i64 {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(db)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        let (count,) = sqlx::query_as::<_, (i64,)>(sql)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+        count
+    }
+
+    /// The ban and the notice calls over the seeded store, on the local arm.
+    /// The seed carries neither a ban nor a notice, so the test adds the rows
+    /// it needs: a role whose only bit is `GroupBanAccess` held by an agent who
+    /// owns nothing, a member to ban and to keep, and a pending invitation for
+    /// that member. The expectations are `GetGroupBans` (1269-1277),
+    /// `BanAgents` (1284-1325), `UnbanAgents` (1328-1339), `AddGroupNotice`
+    /// (884-895) through `_AddNotice` (1138-1159), `GetGroupNotice` (897-905)
+    /// and `GetGroupNotices` (907-922), each read through the module that
+    /// passes it (`GroupsServiceLocalConnectorModule.cs` 235-246, 303-329).
+    #[tokio::test]
+    async fn the_local_ban_and_notice_calls_follow_the_pin() {
+        use ferroan_services::groups::GROUP_BAN_ACCESS;
+        let (scratch, db, client) = seeded_local().await;
+        let east = Uuid::from_u128(10);
+        let west = Uuid::from_u128(11);
+        let owner = Uuid::from_u128(2);
+        let member = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(7);
+        let target = Uuid::from_u128(5);
+        let invite = Uuid::from_u128(0xe8);
+        let everyone = Uuid::nil();
+        let managers = Uuid::from_u128(0x30);
+        let plain = Uuid::from_u128(0xf1);
+        let attached = Uuid::from_u128(0xf2);
+        let item = Uuid::from_u128(0xb2);
+        let holder = Uuid::from_u128(0xc1);
+
+        apply_sql(
+            &db,
+            &format!(
+                "INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers) VALUES
+                   ('{east}','{managers}','Managers','Ban Managers',{GROUP_BAN_ACCESS});
+                 INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) VALUES
+                   ('{east}','{manager}','{managers}'),
+                   ('{east}','{target}','{everyone}');
+                 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) VALUES
+                   ('{east}','{managers}','{manager}'),
+                   ('{east}','{everyone}','{target}');
+                 INSERT INTO os_groups_invites(InviteID,GroupID,RoleID,PrincipalID) VALUES
+                   ('{invite}','{east}','{everyone}','{target}');"
+            ),
+        )
+        .await;
+
+        // The list is null for one who may not manage bans and empty for one who
+        // may, over a group that holds none (1269-1277).
+        assert!(client.group_bans(member, east).await.unwrap().is_none());
+        assert_eq!(
+            client.group_bans(owner, east).await.unwrap(),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            client.group_bans(manager, east).await.unwrap(),
+            Some(Vec::new())
+        );
+
+        // A refusal by power answers false and stores nothing (1288-1293).
+        assert!(
+            !client
+                .change_group_bans(member, east, true, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            client.group_bans(owner, east).await.unwrap(),
+            Some(Vec::new())
+        );
+        // Never oneself, never an owner (1297-1302): the owner cannot ban the
+        // founder who is the owner, and the manager — who holds the bit and
+        // owns nothing — cannot ban the owner either.
+        assert!(
+            !client
+                .change_group_bans(owner, east, true, &[owner.to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .change_group_bans(manager, east, true, &[owner.to_string()])
+                .await
+                .unwrap()
+        );
+
+        let before = clock();
+        assert!(
+            client
+                .change_group_bans(manager, east, true, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        let after = clock();
+        let bans = client.group_bans(owner, east).await.unwrap().unwrap();
+        assert_eq!(bans.len(), 1);
+        assert_eq!(bans[0].agent_id, target.to_string());
+        let stored = u64::try_from(bans[0].ban_time).expect("the stored second");
+        assert!(
+            (before..=after).contains(&stored),
+            "the ban carries the wall-clock second, not {stored}"
+        );
+
+        // A second ban of the same avatar changes nothing (1301-1302). The
+        // pin's fold is inside one call — `Distinct(StringComparer.OrdinalIgnoreCase)`
+        // (1297) keeps the first spelling — and the fixture's `ban case distinct`
+        // step records it, its ban dump compared row for row by
+        // `sqlite_groups_http_matches_pin10`. Across calls nothing folds:
+        // `Distinct` runs per call, and the store compares `PrincipalID` as the
+        // text it is (`SQLiteGroupsData.cs` 192-196), so a differently spelled
+        // id is a different avatar to a second call.
+        assert!(
+            !client
+                .change_group_bans(manager, east, true, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            client.group_bans(owner, east).await.unwrap().unwrap().len(),
+            1
+        );
+
+        // The ban withdrew the pending invitation (1320-1322). No read of the
+        // region's carries an invitation, so the row is the witness.
+        assert_eq!(
+            stored_count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM os_groups_invites WHERE GroupID='{east}' AND InviteID='{invite}'"
+                ),
+            )
+            .await,
+            0,
+            "the ban left the pending invitation in place"
+        );
+
+        // A banned member stays a member until the viewer ejects it: the
+        // membership row, the role row it holds and the membership the region
+        // reads all survive the ban. What refuses is the join, which is
+        // `AddAgentToGroup` and not this row (step `addagent banned`).
+        let stayed = client.memberships(target).await.unwrap();
+        assert_eq!(stayed, BTreeMap::from([(east, 8)]));
+        assert_eq!(
+            stored_count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM os_groups_membership WHERE GroupID='{east}' AND PrincipalID='{target}'"
+                ),
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            stored_count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM os_groups_rolemembership WHERE GroupID='{east}' AND PrincipalID='{target}'"
+                ),
+            )
+            .await,
+            1
+        );
+
+        // The lift. Every named agent is lifted, with no distinct pass and no
+        // owner test (1328-1339), so lifting one who is not banned answers
+        // false, and the member is still a member afterwards.
+        assert!(
+            client
+                .change_group_bans(manager, east, false, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .change_group_bans(manager, east, false, &[target.to_string()])
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            client.group_bans(owner, east).await.unwrap(),
+            Some(Vec::new())
+        );
+        assert_eq!(client.memberships(target).await.unwrap(), stayed);
+
+        // The notice. A member holds no `SendNotices` and is refused
+        // (884-895); the owner holds every power and stores it.
+        assert!(
+            !client
+                .add_group_notice(
+                    member,
+                    east,
+                    plain,
+                    "Ann",
+                    "New notice",
+                    "first line\nsecond",
+                    false,
+                    0,
+                    "",
+                    Uuid::nil(),
+                    "",
+                )
+                .await
+                .unwrap()
+        );
+        assert!(client.group_notices(member, east).await.unwrap().is_empty());
+
+        let before = clock();
+        assert!(
+            client
+                .add_group_notice(
+                    owner,
+                    east,
+                    plain,
+                    "Ann",
+                    "New notice",
+                    "first line\nsecond",
+                    false,
+                    0,
+                    "",
+                    Uuid::nil(),
+                    "",
+                )
+                .await
+                .unwrap()
+        );
+        let after = clock();
+        // `GetGroupNotice` has no permission test at all (897-905), so the
+        // member reads it back, and the message is on this read alone.
+        let read = client.group_notice(member, plain).await.unwrap().unwrap();
+        assert_eq!(read.group_id, east);
+        assert_eq!(read.message, "first line\nsecond");
+        assert_eq!(read.record.notice_id, plain);
+        assert_eq!(read.record.from_name, "Ann");
+        assert_eq!(read.record.subject, "New notice");
+        assert!(!read.record.has_attachment);
+        assert_eq!(read.record.attachment_item_id, Uuid::nil());
+        assert!(read.record.attachment_name.is_empty());
+        assert_eq!(read.record.attachment_type, 0);
+        assert!(read.record.attachment_owner_id.is_empty());
+        let timestamp = u64::from(read.record.timestamp);
+        assert!(
+            (before..=after).contains(&timestamp),
+            "the notice carries the wall-clock second, not {timestamp}"
+        );
+        assert!(
+            client
+                .group_notice(member, Uuid::from_u128(99))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // The list carries the nine fields and no message (1198-1216), and a
+        // group with no notice is an empty list (907-922).
+        let listed = client.group_notices(member, east).await.unwrap();
+        assert_eq!(listed, vec![read.record.clone()]);
+        assert!(client.group_notices(member, west).await.unwrap().is_empty());
+
+        // The attachment. The four fields are stored and read back only when
+        // the notice has one (1149-1155, 1206-1212), and the defaults survive
+        // on the one that does not.
+        assert!(
+            client
+                .add_group_notice(
+                    owner,
+                    east,
+                    attached,
+                    "Bob",
+                    "With a file",
+                    "see attached",
+                    true,
+                    3,
+                    "notes.txt",
+                    item,
+                    &holder.to_string(),
+                )
+                .await
+                .unwrap()
+        );
+        let read = client.group_notice(owner, attached).await.unwrap().unwrap();
+        assert!(read.record.has_attachment);
+        assert_eq!(read.record.attachment_item_id, item);
+        assert_eq!(read.record.attachment_name, "notes.txt");
+        assert_eq!(read.record.attachment_type, 3);
+        assert_eq!(read.record.attachment_owner_id, holder.to_string());
+        assert_eq!(read.message, "see attached");
+        let mut listed = client.group_notices(owner, east).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        listed.sort_by_key(|record| record.notice_id);
+        assert_eq!(listed[0].notice_id, plain);
+        assert!(!listed[0].has_attachment);
+        assert_eq!(listed[0].attachment_item_id, Uuid::nil());
+        assert_eq!(listed[1].notice_id, attached);
+        assert!(listed[1].has_attachment);
+        assert_eq!(listed[1].attachment_item_id, item);
+        assert_eq!(listed[1].attachment_name, "notes.txt");
+        assert_eq!(listed[1].attachment_type, 3);
+        assert_eq!(listed[1].attachment_owner_id, holder.to_string());
+
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
+    /// The five calls with no connector answer the empty shape the pin's own
+    /// reads answer for a reply with no body: no list, a false, no notice and
+    /// no notices. A call that fails outright is not that case — the pin's
+    /// `MakeRequest` throws on a failure (`GroupsServiceRemoteConnector.cs`
+    /// 709-727, `WebUtil.cs` 1278), and all five propagate the error here —
+    /// so neither answers a failure with an empty shape. An unopened local
+    /// service is the one case that must not pretend to have called, and
+    /// `a_read_before_the_open_answers_loudly` carries it.
+    #[tokio::test]
+    async fn the_five_new_calls_answer_the_empty_shape_with_no_connector() {
+        let client = GroupsClient::default();
+        assert!(
+            client
+                .group_bans(Uuid::nil(), Uuid::nil())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !client
+                .change_group_bans(Uuid::nil(), Uuid::nil(), true, &["x".to_owned()])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .add_group_notice(
+                    Uuid::nil(),
+                    Uuid::nil(),
+                    Uuid::nil(),
+                    "",
+                    "",
+                    "",
+                    false,
+                    0,
+                    "",
+                    Uuid::nil(),
+                    "",
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .group_notice(Uuid::nil(), Uuid::nil())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .group_notices(Uuid::nil(), Uuid::nil())
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

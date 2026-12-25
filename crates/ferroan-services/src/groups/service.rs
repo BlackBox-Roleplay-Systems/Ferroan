@@ -1664,7 +1664,8 @@ impl GroupsService {
         Ok(())
     }
 
-    /// `AddGroupNotice` (884-895) through `_AddNotice` (1138-1159).
+    /// `AddGroupNotice` (884-895): the permission test, then [`_AddNotice`]
+    /// ([`add_notice_unchecked`](Self::add_notice_unchecked)).
     #[allow(clippy::too_many_arguments)]
     pub async fn add_group_notice(
         &self,
@@ -1692,6 +1693,39 @@ impl GroupsService {
             return Ok(false);
         }
 
+        self.add_notice_unchecked(
+            group_id,
+            notice_id,
+            from_name,
+            subject,
+            message,
+            has_attachment,
+            attachment_type,
+            attachment_name,
+            attachment_item_id,
+            attachment_owner_id,
+        )
+        .await
+    }
+
+    /// `_AddNotice` (1138-1159), `protected`: the row, with no permission
+    /// test. `HGGroupsService.AddNotice` (`HGGroupsService.cs` 287) calls it
+    /// itself once the origin grid has confirmed the notice, so the gate
+    /// belongs to the caller and not to the write.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn add_notice_unchecked(
+        &self,
+        group_id: Uuid,
+        notice_id: Uuid,
+        from_name: &str,
+        subject: &str,
+        message: &str,
+        has_attachment: bool,
+        attachment_type: u8,
+        attachment_name: &str,
+        attachment_item_id: Uuid,
+        attachment_owner_id: &str,
+    ) -> Result<bool, GroupsError> {
         let mut data = BTreeMap::from([
             ("FromName".to_string(), from_name.to_string()),
             ("Subject".to_string(), subject.to_string()),
