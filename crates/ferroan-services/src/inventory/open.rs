@@ -81,7 +81,7 @@ use super::http::InventoryHttp;
 use super::pgsql::PostgresInventoryStore;
 use super::service::InventoryService;
 use super::store::{InventoryStore, StoreError};
-use crate::connector;
+use crate::connector::{self, Selection};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InventoryError {
@@ -95,7 +95,7 @@ pub enum InventoryError {
     Store(#[from] StoreError),
 }
 
-const SECTION: &str = "InventoryService";
+pub const SECTION: &str = "InventoryService";
 /// The SQLite schema's own name, at `XInventoryStore.migrations` version 3 and
 /// in `ferroan_db`'s catalogue for that backend.
 const SQLITE_STORE: &str = "XInventoryStore";
@@ -109,7 +109,7 @@ const SQL_STORE: &str = "InventoryStore";
 /// The pin's `GridServer.ini.example` 110 names it under `[ServiceList]`,
 /// and `InventoryServiceInConnectorModule.cs` 96 loads a connector by the
 /// same string.
-const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:XInventoryInConnector";
+pub const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:XInventoryInConnector";
 
 impl InventoryHttp {
     /// Whether this process serves the connector (see [`crate::connector`]).
@@ -133,7 +133,10 @@ impl InventoryHttp {
     /// [`InventoryError::Config`], because both strings it can return name a
     /// port or a section from the ini; `Config` here holds the fixed text of
     /// this module's own refusals.
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, InventoryError> {
+    ///
+    /// The result is the listener the route is served on and the section the
+    /// entry reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, InventoryError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port)
             .map_err(InventoryError::Message)
     }
@@ -294,7 +297,7 @@ mod tests {
     use ferroan_config::Config;
     use ferroan_db::Backend;
 
-    use super::{CONNECTOR, InventoryHttp, backend_of, store_name};
+    use super::{CONNECTOR, InventoryHttp, Selection, backend_of, store_name};
 
     /// The connector string the pin writes, read from its own files and not
     /// from `CONNECTOR`: an expected value taken back from the code under test
@@ -313,18 +316,33 @@ mod tests {
         assert_eq!(CONNECTOR, PIN_INI);
     }
 
+    /// `Selection::Serve` for inventory's own section on `port`, written out
+    /// here rather than read back from the code under test.
+    fn served_on(port: u16) -> Selection {
+        Selection::Serve {
+            port,
+            section: "InventoryService".to_owned(),
+        }
+    }
+
     #[test]
     fn a_section_alone_serves_without_a_list() {
         let mut config = Config::default();
-        assert!(!InventoryHttp::selected(&config, 8002).unwrap());
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            Selection::Off
+        );
         config.set("InventoryService", "LocalServiceModule", "x");
-        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
     }
 
     /// The case the gate exists for. The section is present and the ini carries
-    /// a list that does not name inventory, so the process starts and serves
-    /// the route without opening a store this build cannot read: a stock grid
-    /// ini has `[InventoryService]`, and a `[DatabaseService]` on MySQL or
+    /// a list that does not name inventory, so the process starts, mounts no
+    /// route for it and opens no store this build cannot read: a stock grid ini
+    /// has `[InventoryService]`, and a `[DatabaseService]` on MySQL or
     /// PostgreSQL would otherwise refuse the start at the open.
     #[test]
     fn a_list_that_does_not_name_inventory_is_not_served() {
@@ -344,42 +362,61 @@ mod tests {
             "InventoryInConnector",
             "8002/other:Connector",
         );
-        assert!(!InventoryHttp::selected(&config, 8002).unwrap());
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            Selection::Off
+        );
 
         config.set(
             "ServiceList",
             "InventoryInConnector",
             &format!("8002/{PIN_INI}"),
         );
-        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
         // A port of 0 is this listener's, and so is the listener's own.
         config.set(
             "ServiceList",
             "InventoryInConnector",
             &format!("0/{PIN_INI}"),
         );
-        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
         config.set(
             "ServiceList",
             "InventoryInConnector",
             &format!("8002/{PIN_INI}"),
         );
-        assert!(InventoryHttp::selected(&config, 8002).unwrap());
-        // Any other port is a second listener, which this build does not open
-        // for it, so the gate refuses the start rather than serve it elsewhere.
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
+        // Any other port is a second listener, and the route is served there:
+        // the pin's loader asks `MainServer.GetHttpServer` for one and that
+        // opens it (`GridServiceConnectorLoader.cs` 101-104).
         config.set(
             "ServiceList",
             "InventoryInConnector",
             &format!("8003/{PIN_INI}"),
         );
-        assert!(InventoryHttp::selected(&config, 8002).is_err());
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            served_on(8003)
+        );
         // The `section@port` form, naming the section the connector reads.
         config.set(
             "ServiceList",
             "InventoryInConnector",
             &format!("InventoryService@0/{PIN_INI}"),
         );
-        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+        assert_eq!(
+            InventoryHttp::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
     }
 
     #[test]
