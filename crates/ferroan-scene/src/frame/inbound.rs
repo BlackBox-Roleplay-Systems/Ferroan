@@ -374,6 +374,26 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_id: u32,
     },
+    /// `ObjectDetach` (113, Q571h): the detached local id and the circuit's own
+    /// agent as the wearer. The frame runs `AttachmentsModule.Client_OnObjectDetach`
+    /// (1505–1516) into `DetachSingleAttachmentToInv` (916–977). The pin's
+    /// `HandleObjectDetach` (`LLClientView.cs` 9424–9435) loops the packet's
+    /// variable `ObjectData`, so the circuit posts one of these per block, as it
+    /// does for `ObjectDrop` (114) and unlike `ObjectAttach` (112).
+    ObjectDetach {
+        agent: Uuid,
+        local_id: u32,
+    },
+    /// `DetachAttachmentIntoInv` (397, Q571h): the item the viewer asked to
+    /// detach into the inventory and the circuit's own agent as the wearer. The
+    /// frame runs `AttachmentsModule.Client_OnDetachAttachmentIntoInv`
+    /// (1518–1534) into `DetachSingleAttachmentToInv` (916–977), matching the
+    /// item against the presence's worn groups. 397's `ObjectData` is a
+    /// `Single` block, so one post carries one item.
+    DetachAttachmentIntoInv {
+        agent: Uuid,
+        item: Uuid,
+    },
     /// `MultipleObjectUpdate`. One block is one edit.
     ObjectChange {
         agent: Uuid,
@@ -1214,6 +1234,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectDrop { agent, local_id } => {
             scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())
+        }
+        Inbound::ObjectDetach { agent, local_id } => {
+            scene.client_on_object_detach(agent, local_id, Instant::now())
+        }
+        Inbound::DetachAttachmentIntoInv { agent, item } => {
+            scene.client_on_detach_attachment_into_inv(agent, item, Instant::now())
         }
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
