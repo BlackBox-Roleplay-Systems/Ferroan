@@ -424,19 +424,31 @@ impl MapImageService {
             return Ok(Self::off());
         }
         // The connector's own `Initialise` (61-81): `MapImageServerURI`, and an
-        // empty one is a `LogError` and a throw, which here stops startup as
-        // the other service URIs do.
+        // empty one is a `LogError` and a throw. The throw does not stop the
+        // region. `ServerUtils.LoadPlugin` (234-289) runs the constructor
+        // inside a `try` and answers null on its exception (255-271), the
+        // module takes its second gate (`MapImageServiceModule.Initialise`
+        // 99-103) and returns with `m_enabled` false, and the region goes on.
+        // Ferroan loads no plugin, so the connector and the module are one
+        // branch here: the upload is off, one line, and the start continues.
+        // This is the shipped standalone configuration -- `Standalone.ini` 23
+        // and 128-129 name the module and a service object and carry no URI at
+        // all, because at the pin that name loads the in-process service, which
+        // posts nowhere.
         let uri = config
             .get("MapImageService", "MapImageServerURI")
             .unwrap_or("")
             .trim();
         if uri.is_empty() {
-            return Err(value(
-                "MapImageService",
-                "MapImageServerURI",
-                "the connector cannot post without a server URI",
-            ));
+            tracing::warn!(
+                "ferroan-region: no server URI named in map image service config; module disabled"
+            );
+            return Ok(Self::off());
         }
+        // A URI that is present and unusable is not a gate at the pin: the
+        // constructor trims it (79) and the region starts, and the post fails
+        // when it is made. The bound below is therefore Ferroan's own, and it
+        // refuses rather than starts a region whose every post would fail.
         check_uri(uri).map_err(|why| value("MapImageService", "MapImageServerURI", why))?;
         // 108-114: `refreshminutes * 60 * 1000` milliseconds and the timer.
         // Zero leaves `m_refreshtime` at 0 and builds no timer, while
@@ -1046,6 +1058,7 @@ pub fn evidence_frame() -> Result<TerrainFrame, ferroan_scene::TerrainError> {
 mod tests {
     use super::*;
     use ferroan_modules::Rgba;
+    use std::sync::Mutex;
 
     /// A configuration that turns the module on: the pin's module name over
     /// `[Modules]`, a plugin name and a server URI, with the case's own keys
@@ -1108,11 +1121,97 @@ mod tests {
         let on = MapImageService::from_config(&ini("http://127.0.0.1:9///", "")).unwrap();
         assert!(on.enabled());
         assert_eq!(on.endpoint(), Some("http://127.0.0.1:9/map"));
-        // The connector's own gates: an empty and an unusable URI both throw.
-        assert!(MapImageService::from_config(&ini("", "")).is_err());
+        // An unusable URI is refused, and only that one: an empty one is the
+        // connector's throw into `LoadPlugin`, which
+        // `a_name_with_no_address_leaves_the_module_off_and_the_region_running`
+        // below carries.
         assert!(MapImageService::from_config(&ini("not a uri", "")).is_err());
         assert!(MapImageService::off().endpoint().is_none());
         assert!(!MapImageService::off().enabled());
+    }
+
+    /// The capture the log witness below installs. Each module in this crate
+    /// carries its own copy and none is exported.
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            CapturedLines(Arc::clone(&self.0))
+        }
+    }
+
+    /// The three configurations the shipped includes leave the module in: no
+    /// `[Modules]` name, the name with no address, and the name with one. The
+    /// first two leave the module off and the region running, and the second
+    /// does so the way the pin does it — the connector's constructor throws
+    /// (`MapImageServicesConnector.Initialise` 61–81), `ServerUtils.LoadPlugin`
+    /// catches it and answers null (255–271), and the module's own second gate
+    /// takes the null and returns with `m_enabled` false (99–103).
+    /// `Standalone.ini` 23 and 128–129 is the second case as shipped: it names
+    /// the module and a service object and carries no `MapImageServerURI`,
+    /// because at the pin that name loads the in-process service, which posts
+    /// nowhere.
+    /// A region that stopped here instead would not start on the pin's own
+    /// standalone configuration, which is what the merge queue found.
+    #[test]
+    fn a_name_with_no_address_leaves_the_module_off_and_the_region_running() {
+        // No `MapImageService` name under `[Modules]`: the gate at 71–77 closes
+        // before the address is read at all.
+        let no_name = Config::parse(
+            "[Modules]\nMapImageService = LocalMapImageService\n[MapImageService]\nLocalServiceModule = MapImageService\nMapImageServerURI = http://127.0.0.1:9\n",
+        )
+        .unwrap();
+        assert!(!MapImageService::from_config(&no_name).unwrap().enabled());
+        // The name with no address, the key present and empty: `Ok`, the module
+        // off, and one line.
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        ferroan_testkit::log_capture::with_default(subscriber, || {
+            let service = MapImageService::from_config(&ini("", "")).unwrap();
+            assert!(!service.enabled());
+            assert_eq!(service.endpoint(), None);
+        });
+        let logged =
+            String::from_utf8(lines.lock().unwrap_or_else(|poison| poison.into_inner()).clone())
+                .unwrap();
+        assert_eq!(
+            logged.matches("no server URI named in map image service config").count(),
+            1,
+            "the pin writes one line for this gate, and the start goes on past it: {logged}"
+        );
+        // The name with no address, the key absent whole -- the shipped
+        // standalone shape, and the same answer.
+        let absent = Config::parse(
+            "[Modules]\nMapImageService = MapImageServiceModule\n[MapImageService]\nLocalServiceModule = OpenSim.Services.MapImageService.dll:MapImageService\n",
+        )
+        .unwrap();
+        let absent = MapImageService::from_config(&absent).unwrap();
+        assert!(!absent.enabled());
+        assert_eq!(absent.endpoint(), None);
+        // The name with an address: the module on, and the endpoint the trimmed
+        // URI plus `/map` (53, 79, 182).
+        let on = MapImageService::from_config(&ini("http://127.0.0.1:9", "")).unwrap();
+        assert!(on.enabled());
+        assert_eq!(on.endpoint(), Some("http://127.0.0.1:9/map"));
     }
 
     /// The pin's second gate is not reproduced. At the pin a name `LoadPlugin`

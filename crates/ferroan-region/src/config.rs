@@ -166,9 +166,14 @@ pub struct RegionConfig {
     /// the one map image connector Ferroan ships, so the pin's `LoadPlugin`
     /// null answer (99–103) is not reproduced —
     /// [D-Q675-the-map-service-plugin-name-is-the-empty-string-gate](../../../docs/decisions/D-Q675-the-map-service-plugin-name-is-the-empty-string-gate.md).
-    /// An empty or unusable `MapImageServerURI` stops startup as the other
-    /// service URIs do. `serve` spawns its one worker from it before the stages
-    /// start, `stage_register` raises the registration request and
+    /// An empty `MapImageServerURI` is the pin's own off switch and the region
+    /// goes on: the connector's constructor throws, `ServerUtils.LoadPlugin`
+    /// catches it and answers null (255–271), the module takes its second gate
+    /// (99–103) and returns with `m_enabled` false. A URI that is present and
+    /// unusable is no gate at the pin — the constructor trims it (79) and the
+    /// post fails later — and Ferroan's own bound refuses it. `serve` spawns
+    /// its one worker from it before the stages start, `stage_register` raises
+    /// the registration request and
     /// `stage_shutdown` aborts the worker.
     pub map_image: crate::map_upload::MapImageService,
     /// The region's experience connector, as the shipped includes select it:
