@@ -1,16 +1,17 @@
 # Attachments oracle
 
 Runs the pin's own types over the Q571b rows, and over real test scenes for the
-Q571d detach rows, the Q571c attach rows and the Q571i crossing rows, and
-writes the evidence under `fixtures/attachments`: which
+Q571d detach rows, the Q571c attach rows, the Q571h exits and the Q571i crossing
+rows, and writes the evidence under `fixtures/attachments`: which
 `[Attachments]` section enables the module and what the gate's input reads, the
 report formats `GetAttachmentsReport` (`AttachmentsModule.cs` 223–251) writes,
 every verdict the four console commands give over a fixture scene, the
 detach outcomes and save-queue close outcomes the pinned `AttachmentsModule`
 and `AvatarFactoryModule` write, the attach outcomes the pinned module's own
-private handler writes, and the crossing outcomes the pinned `CopyAttachments`
-and the pin's own entity-transfer landing chain write in both directions. The
-stack is .NET 10 (no patch recorded,
+private handler writes, the six exit outcomes the pinned `AttachmentsModule`,
+`ScenePresence.HasMovedAway` and `Scene.RemoveClient` write, and the crossing
+outcomes the pinned `CopyAttachments` and the pin's own entity-transfer landing
+chain write in both directions. The stack is .NET 10 (no patch recorded,
 see below), Nini 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every
 file record the pin, the packages, the recording host's culture and the cited
 sources. See [the fixture README](../../fixtures/attachments/README.md).
@@ -27,9 +28,10 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask attachments-oracle generate
 `fixtures/attachments/report.txt` and its `report-digest.txt`,
 `fixtures/attachments/commands.txt` and its `commands-digest.txt`,
 `fixtures/attachments/detach.txt` and its `detach-digest.txt`,
-`fixtures/attachments/attach.txt` and its `attach-digest.txt`, and
+`fixtures/attachments/attach.txt` and its `attach-digest.txt`,
+`fixtures/attachments/exit.txt` and its `exit-digest.txt`, and
 `fixtures/attachments/crossing.txt` and its `crossing-digest.txt`; `verify`
-regenerates all six into memory, compares each byte for byte, names the
+regenerates all seven into memory, compares each byte for byte, names the
 first differing line, and then checks each digest. The run is reproducible:
 two runs over the same pin write identical bytes. The first three fixtures
 record the recording host's culture — the report's float rows are the culture's
@@ -40,11 +42,16 @@ reasoning [the npc oracle's](../npc-oracle/README.md) fixtures carry. The
 detach round does consult a clock — the save queue's deadline and the
 `Rezzed` stamp — and records neither as an absolute time: the deadline as a
 whole number of seconds from the instant before the call, and `Rezzed` against
-a fixed past instant the harness writes before the call. The attach round
-consults no clock at all: the save queue is read as present or absent and not
-as a deadline, and the crossing round does the same. Those three rounds' floats
-are invariant `R` rather than the host culture's, so the `env culture` line
-documents the other three rounds and not these three.
+a fixed past instant the harness writes before the call. The attach round, the
+exit round and the crossing round consult no clock at all: the save queue is
+read as present or absent and not as a deadline. All four rounds' floats are
+invariant `R` rather than the host culture's, so the `env culture` line
+documents the other three rounds and not these four. The exit round adds one
+naming rule of its own: the stored asset's xml is recorded by its group element
+and its part count and not by its byte length, because the scene serialises
+every part under the local id its allocation counter handed out
+(`Scene.cs` 870, seeded from `Random.Shared`), so the length moves between two
+runs of one rig and the digest would never verify.
 
 ## The reference root and what the project compiles from it
 
@@ -296,6 +303,61 @@ at 1 from the same start.
 [TB408](../../docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
 names the bug.
 
+The **exit round** (Q571h) runs the same stack once more and records the exits a
+worn attachment has — the logout derez, the inventory detach on a worn group and
+on a temp one whose `FromItemID` is nil, and the two hop arms — over six cases and
+four `call` values. Nothing in it is a transcription of the behaviour: the six
+cases drive three of the pin's own methods, `DeRezAttachments` (546),
+`DetachSingleAttachmentToInv` (916) and `HasMovedAway` (7586), the delete is
+`DeleteSceneObject`'s own (2923–2983) and the kill is `DeleteGroupFromScene`'s
+(3014–3052) or `SendKillTo`'s (7632–7642), and the write set is
+`UpdateKnownItem`'s (1028–1108) reached behind `UpdateDetachedObject`'s 1271. What
+the oracle adds is the rig and the two services under it. `ExitRig` is the detach
+round's `DetachRig` with the detach round's wear, and it seats the second presence
+in every case because 3029's `ForEachScenePresence`, 7618's loop and `SendKillTo`'s
+7641 — which has no null guard on the recipient's client — all reach it; one
+`ExitClientProxy` per presence, on top of the detach round's own client proxy,
+records the kill's local id list, the entity update's flag and 1106's
+inventory-item create-update by role and forwards everything to the pin's own
+client, and `ExitInventoryProxy` over `m_InventoryService` records the three calls
+`UpdateKnownItem` makes with their answers. The scene registers no asset-service
+module, so `Scene.AssetService` (609–623) throws `"No IAssetService available."`
+when none is registered, and the rig installs a recording `IAssetService` in its
+place, because `UpdateInventoryItemAsset`'s first act (431) is `AssetService.Store`
+and 1105's answer is what 1106 reads; that one forwards to nothing — there is no
+target — and answers `default`, which the pin does not read at the call site. The
+save queue is drained before the call, since the presence's login
+(`AvatarFactoryModule` 267) and the wear (1421) each queue an entry and none of the
+four exits posts to the factory, so an entry left standing would report the wear
+rather than the exit.
+
+Some of the rig's moves are forced by the pin rather than chosen, and the
+fixture's own `harness` lines say so. The logout cases call `DeRezAttachments`
+themselves and run nothing of `RemoveClient` around it: 4083 is the only part of
+`RemoveClient` the derez owns, and 4085–4091's kill of the leaver's own local id
+goes out through `ForEachClient` — `m_clientManager` (`Scene.cs` 5957–5960),
+which holds the client `IntroduceClientToScene` registered during the emulated
+login and not the rig's proxy, for the reason the attach round gives — so no case's
+kill list carries it, and the wider path `Request::Remove` takes is covered on the
+Rust side instead. And the near arm is reached by setting `ScenePresence`'s private
+`m_currentParcelHide`, because `ParcelHideThisAvatar` (275–281) is get-only and its
+field is written only from a land parcel's `SeeAVs` (224 and 2430); the same case
+copies the wearer's private `m_currentParcelUUID` onto the second presence,
+because 7601 compares the two presences' parcels and the property setter (203–230)
+both clears the hide flag back to what the land says and fires `ParcelCrossCheck`
+(7415), whose own kills would land in the recording. `parcel-match` reports the
+two after that copy.
+
+The exit disposes the group — 1276 and 947 on the two module paths, 2981 on the
+delete path's `removeScripts` true — so the after side reads `IsDeleted`, the
+scene's own lookup, the attachment list and the appearance record, and never a
+disposed part. No absolute time reaches the file: `Rezzed` is not read, the save
+deadline is not rendered and floats are invariant `R`. And the stored asset's
+`data` is recorded by fact and not by value, `none`, `group` or `not-group` plus
+its part count, because `SceneObjectSerializer` names every part under the local
+id the scene's counter handed out (`Scene.cs` 870) and that counter moves between
+two runs of one rig.
+
 The **crossing round** (Q571i) runs the pin's own `CopyAttachments` in both
 directions over two real test scenes on the detach round's stack: the sender
 (315–345) over the `AgentData` `ScenePresence.CopyTo` (5204) fills and calls it
@@ -401,6 +463,25 @@ Each attach case records the group's `IsAttachment`, `Shape.State`,
 and whether the save queue holds the wearer — each on a `before` and an `after`
 side read off the pin's own objects around the call — and then the alerts and
 their texts, the kills and their ordinals, and the deletes the lift's tail made.
+
+Six exit cases, one fresh scene each, over the same stack and the same
+two-prim linkset the detach round wears. A logout derez at a body point and at
+the private HUD point 31, which `HasPrivateAttachmentPoint` (467–474) reads and
+3039–3041 turns into a skip of every presence but the wearer's; an inventory
+detach on a worn group and on a temp one whose `FromItemID` is nil, the last
+writing nothing (930–931); and a far and a near hop, the near one with both
+presences on one hidden parcel so 7592's gate lets 7603's list through and its
+`parcel-match` row reports the two after the harness's copy. Each records the
+group's `IsDeleted`, whether the scene still holds it, `IsAttachment`,
+`AttachedAvatar`, the wearer's attachment count and the appearance record's
+entries on a `before` and an `after` side, `HasGroupChanged`, whether the save
+queue holds the wearer, and whether the call threw; then, on each of the two
+clients, the kills in order and their entity updates in order, and the
+inventory update the module posted with its six permission fields, its name,
+description, asset type, inv type and whether an asset was set; and the three
+inventory-service calls `GetItem`, `Store` and `UpdateItem` with their counts
+and their arguments, the stored asset's xml named by its group element and its
+part count.
 
 Seven crossing cases in two directions, over two scenes on the detach round's
 stack. The two sender cases — the wearer undressed, and the wearer with two

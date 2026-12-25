@@ -39,10 +39,11 @@ pub(super) struct Scene {
     pub(super) parcel_region: crate::parcels::ParcelRegion,
     /// The `[LandManagement]` ban-line keys the enforcement reads (Q653):
     /// `LandManagementModule`'s `m_showBansLines` (93), `m_allowedForcefulBans`
-    /// (92) and `m_BanLineSafeHeight` (111), at their field initialisers. The
-    /// ini read (143-148) and the `BanLineSafeHeight` setter's snap (111-120)
-    /// are Q704's (P5.12d); nothing on this row changes them yet, and the
-    /// enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
+    /// (92) and `m_BanLineSafeHeight` (111). Q704 (P5.12d) resolves the three
+    /// ini keys (143-148), the 147-148 fold and the kept-as-read height
+    /// included, and the region installs the result through `set_ban_lines`
+    /// before logins; the field initialisers are the defaults until then, and
+    /// the enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
     pub(super) ban_lines: scene_ban_enforcement::BanLines,
     /// The sink a given copy's bulk-update element is queued through
     /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
@@ -641,6 +642,12 @@ pub(super) struct Scene {
     /// reporting `region.settings-saves` when it is full.
     pub(super) settings_save_tx:
         tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
+    /// The frame's half of an OAR object load's two queues (Q219b): the job
+    /// queue's writer, the event queue's reader, the load being drained and the
+    /// shared summary. One per scene and one load at a time, which is what
+    /// `oar.objects-concurrent` bounds; the handle keeps the job queue's other
+    /// end and the event queue's writer, to hand the region's reader once.
+    pub(super) oar_objects: oar_objects::OarObjectDriver,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     pub(super) backup: crate::persist::BackupPolicy,
     pub(super) backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -973,6 +980,18 @@ pub(super) struct Scene {
     /// post count.
     #[cfg(test)]
     pub(super) sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
+    /// The target walk's hold (Q466's replay seam): `true` keeps
+    /// [`Scene::check_targets`] out of the tick, so a replay raises the walk by
+    /// hand through `Request::TargetWalk` the way the pin's own harness does —
+    /// `YEngineTargetsStateChangeTests.cs` 133, 147 and 179 call
+    /// `SceneObjectGroup.CheckAtTargets` itself. The pin's oracle harness never
+    /// runs `Scene.Update`, so its recordings carry the posts one raise
+    /// answers; Ferroan's frame loop does run, and an automatic walk at every
+    /// tick would post to the same 64-deep queues the hand raise fills.
+    /// Tests only, as the two seams above are: the production build carries no
+    /// field and no gate, and the walk runs every tick.
+    #[cfg(test)]
+    pub(super) targets_walk_held: bool,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,
@@ -997,6 +1016,24 @@ pub(super) struct Scene {
     /// Q657 and Q707 built do not charge it — the pin's throttle is the
     /// Phlox API's own, reached only from these two bodies.
     pub(super) return_throttle: Mutex<crate::frame::scene_return_objects::ReturnThrottle>,
+    /// Who writes an avatar's position on this frame (Q153c). Decided once when
+    /// the scene opens, from the region's ini and from nothing that changes
+    /// later, so the stand-in and the character cannot both write one presence:
+    /// the owner says whether the character leg runs at all, and the seats say
+    /// which presence it runs for. `run` never re-resolves it.
+    pub(super) pose_owner: super::character::PoseOwner,
+    /// The characters this region's frame thread holds, by the presence that
+    /// owns each — the frame thread's half of `JoltScene._avatars`
+    /// (`JoltScene.cs` 1196-1197), and empty on every frame the stand-in owns.
+    /// Bounded by [`Self::presences`]: a seat is inserted for a stepping
+    /// presence, and only the post's answer lets one go, either arm.
+    pub(super) characters: HashMap<Uuid, super::character::CharacterSeat>,
+    /// The region's extent in metres, which `KeepInRegion` clamps an arrived
+    /// pose to (`JoltCharacter.cs` 221-234) and the stand-in's border fail reads.
+    /// Set once from the heightmap when the frame thread starts, because `run`
+    /// never replaces its map; the default extent stands for a region with no
+    /// terrain, as [`crate::walk::DEFAULT_EXTENT`] does for the stand-in.
+    pub(super) character_extent: (f32, f32),
 }
 
 /// One agent's deferred appearance broadcast and row write

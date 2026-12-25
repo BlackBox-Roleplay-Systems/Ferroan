@@ -435,5 +435,71 @@ The same command also writes `motorcycle.txt` (`MotorcycleOracle.cs`), the C# si
 
 The same command also writes `sled.txt` (`SledOracle.cs`), the C# side of Q166's sled row: the harness's own `sled` scenario (`Harness.cs` 957-972) — InWorldz's `VEHICLE_TYPE_SLED` (1, `VehicleConstants.cs` 77-81) with the shipped `[Jolt]` section's presets (`VehicleBehaviour = InWorldz`, the Legacy preset set, `JoltConfig.cs` 305-308), the 2 × 1 × 0.5 m box `AddBoxOnGround` (`Harness.cs` 598-603) drops about half a metre above the course's 15 degree slope at (128, 90) facing south, density 1000, the simulator-default material, gravity modifier 1, buoyancy 0, no motor, released at rest and `StopAtRest` set, over the scenario's full 40 s — at physics rate 0, one backend step per 1/11 s heartbeat with the shipped `CollisionSteps` 6, on the deterministic linux-x64 joltc the pin records, with the harness's injected `VehicleClock`. Unlike the motorcycle channel's, the pin's harness holds the sled scenario of its own, so the recorder runs that one and assembles nothing: `Harness.Find("sled")` (`Harness.cs` 1813-1815) returns the harness list's scenario and throws if the list no longer names one, and the read hangs off the scenario's own `Setup` with the delegate restored in a `finally` (as the carturn channel's does, `CarTurnOracle.cs` 85-100), so the channel cannot quietly keep running an assembly's scenario next to the pin's. The recording carries the run's inputs, the scene's own gravity beside the section key that set it, the section's two sled keys read off the live settings by reflection — `sled_contact_friction` (`RegionServerDefaults.ini` 1565) and `sled_assist` (1553) — the box as `Setup` placed it, the **whole** effective parameter set (every `VehFloatParam` and `VehVectorParam` in declaration order, `VehicleProperties.cs` 82-125, the sled's legacy preset writing all six InWorldz extensions `VehicleController.cs` 3834-3849, so a list with holes would not be the sled's set, as the motorcycle channel found for its own two), the engine flag word, the pin's own `Summary`, this channel's own `slide` line — the three summary fields the `summary` line does not carry: the max tilt, the peak height and when the sled left the region, which is how the 40 s window ends since the course has no ground beyond the edge (`InRegion`, `Harness.cs` 2082) — and one sample line per heartbeat. The stored friction is not transcribed: `SledWatch.Read` takes it off the live scene's settings and the actor its `Setup` placed while both are still live, and `box_friction` is the actor's own material friction the override replaces. `SledWatch.Confirm` refuses to record when any of them is not the stock mode the row requires — the behaviour and presets off the pin's own enums, the type code off `HarnessVehicle.TYPE_SLED`, both sled keys and `CollisionSteps` and the `Gravity` key off the section's own spellings, the scenario's own single slope, `ReleaseAt` 0 and `StopAtRest`, the box standing where `AddBoxOnGround` puts it on the slope, the flag word the type's three preset members combined (`VehicleController.cs` 3851) — or when the slide the row closes on is not there: a run that never left the region or whose steady window carried no sample (`LeftRegionT` and `SteadySpeed` both NaN). `SledText` captures twice and compares ordinal before writing, so a run that is not stable cannot be recorded. `SledOracle.cs` is a recorder-only file; the no-native config project removes it, as it does the other harness recorders. The evidence is [docs/found/Q166.md](../../docs/found/Q166.md).
 
+The same command also writes `crash-wall.txt`, `crash-box.txt`, `crash-headon.txt` and `crash-drop.txt` (`CrashOracle.cs`), the C# side of Q205's crash row: the harness's own four crash scenarios (`Harness.cs` 1524-1595), in which the stock car meets a fixed wall, a physical box at rest, a second car driven head-on into it, and the ground alone, at physics rate 0, one backend step per 1/11 s heartbeat with the shipped `CollisionSteps` 6, under `VehicleBehaviour = InWorldz` and the Legacy preset set, on the deterministic linux-x64 joltc the pin records, with the harness's injected `VehicleClock`. Each recording carries the run's inputs, the box and the other body as `Setup` placed them, the motor hold and the heartbeats it covers, the pin's own `Summary`, its `collision` line — the impact time, the arrival and leaving speeds, the penetration, the tunneled count, the two push ranges, the push penetration and the crash rise, as exact bits — and one sample line per heartbeat carrying **both** bodies' position, velocity, angular velocity, orientation and speed, the pin's collision reduction taking the max over both. The gap those figures are computed from is not on a sample, and `Harness.Run` disposes its scene when the run returns, so the recorder does not re-derive them: `CrashWatch.Confirm` reads the behaviour, the effective preset set, the vehicle type code and the shipped section's own keys off the scene the harness built, and refuses a run that is not the stock mode or that `MaterialPins` has pinned, while each text captures twice and compares ordinal before writing. `CrashOracle.cs` is a recorder-only file; the no-native config project removes it, as it does the other harness recorders. The evidence is [docs/found/Q205.md](../../docs/found/Q205.md).
+
+The same command also writes `sailboat.txt` and `sailboat-calm.txt`
+(`SailboatOracle.cs`), the C# side of Q197's sailboat row and the vehicle
+channel's first recording of a **pair**: InWorldz's `VEHICLE_TYPE_SAILBOAT`
+(10001, `VehicleConstants.cs` 94-95, whose own comment says Second Life has no
+such type) with the shipped `[Jolt]` section's presets
+(`VehicleBehaviour = InWorldz`, the Legacy preset set), a 3 x 1.5 x 0.5 m box at
+(60, 128) half a metre over the water on a heightmap at 10 m with `Course.Water`
+20 m, density 1000, the simulator-default material, gravity modifier 1 and
+buoyancy 0, no motor and no stop rule, over the recorder's own 24 s - and twice,
+once with a wind module injected into the live scene and once with the scene
+holding none, the two arms otherwise identical to the word. The box, the place
+and the terrain level are the harness's own water arm, its `boat` scenario
+(`Harness.cs` 973-989); the harness holds no sailboat scenario of any kind, which
+the file's header measures rather than asserts, so the recorder assembles the run
+from the pin's public `Scenario`, `Run` and `Course` API as the motorcycle
+channel's does. The injection is through the pin's own internal
+`JoltScene.UseWindModule` (`JoltScene.cs` 113-114), whose comment names the tests
+and the harness as its two callers and which the pin's own host test uses exactly
+this way (`VehicleWindHostTests.cs` 64-65), because the harness never loads a
+region and so never fills `m_wind` (109-111, 580); it is internal to the module
+and this assembly has no `InternalsVisibleTo` into it, so the call and the
+confirmation read of `WindModule` (123) both go by reflection. The wind is the
+pin's own `Blowing(10f)` (`VehicleWindTests.cs` 42): 10 m/s along +x at every
+cell. The module is a `DispatchProxy` over `IWindModule` rather than a written-out
+class, for the reason the pin's own stand-in gives (`VehicleWindHostTests.cs`
+24-25) - `IWindModule` is an `INonSharedRegionModule` and a written-out
+implementor could be taken by a host's region-module discovery as one more
+module - and it takes no lock and allocates nothing, because `SampleWind`
+(`JoltScene.cs` 129-138) is called from inside the engine's collision steps,
+which may run on a worker; the pin's stand-in logs its cells in a `List<>`
+(`VehicleWindHostTests.cs` 28), which its single-threaded scene allows and this
+one does not, so the counter is interlocked and the first cell is written once by
+the ask that wins the compare-exchange. At physics rate 0, one backend step per
+1/11 s heartbeat with the shipped `CollisionSteps` 6, on the deterministic
+linux-x64 joltc the pin records, with the harness's injected `VehicleClock`. The
+recording carries the run's inputs, the scene's own gravity, the box as `Setup`
+placed it, the **whole** effective parameter set (every `VehFloatParam` and
+`VehVectorParam` in declaration order, `VehicleProperties.cs` 82-125, the
+sailboat's legacy preset writing all of them `VehicleController.cs`
+**3936-3978** - not the 3897-3936 the row's evidence cell cites, which is the
+motorcycle's case body and the sailboat's `case` label — so a list with holes
+would not be the sailboat's set), the engine flag word, the pin's own `Summary`,
+this channel's own `sail` line (the peak speed and its time, the end's speed, the
+horizontal distance from the first sample to the last, the largest tilt and pitch
+and yaw rates, the end's height and position and the two state words), the five
+wind words - `wind_module`, `wind_speed`, `wind_reads`, `wind_cell_first` and
+`wind_sample`, the last three `none` or zero on the calm arm - and one sample
+line per heartbeat. The wind is not transcribed: the count, the first cell and
+the sample are all read off the live run's own module. `SailboatPair.Confirm` is
+what makes the pair a pair: it requires one arm injected and one not, requires
+the wind arm's module to have been asked and the calm arm's scene to have been
+asked nothing, requires the calm arm's controller to have kept no wind sample,
+requires the wind arm's steady speed to be above the run's own rest speed and the
+calm arm's at or below it, requires the wind arm to have run faster and covered
+further than the calm arm, and then requires the two recordings' texts to differ
+in nothing but the scenario's name, the five wind words, the `summary` line, the
+`sail` line and the sample lines - so a second arm that quietly changed the box
+or the water or the mode reddens the recording instead of the comparison.
+`SailboatText` captures twice and compares ordinal before writing, as the
+balloon's and the sled's do, so a run that is not stable cannot be recorded.
+`SailboatOracle.cs` is a recorder-only file; the no-native config project removes
+it, as it does the other harness recorders. The evidence is
+[docs/found/Q197.md](../../docs/found/Q197.md).
+
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

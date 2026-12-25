@@ -1,0 +1,238 @@
+{
+  "//": [
+    "The seed the hypergrid shape (Q37f1) writes through IGroupsData and",
+    "IGridUserData before the pinned HGGroupsService starts. The shape is the",
+    "one fixtures/groups/seed.json uses and the one GroupsServiceCases.WriteSeed",
+    "reads, so the rows land through the same code the Q33 shapes' rows land",
+    "through; only the ids and the values are this item's.",
+    "",
+    "Two groups: Local is a group of this grid with an empty Location, so it is",
+    "the non-proxy group the proxy paths must refuse, and Proxy is a group whose",
+    "Location names another grid, so it is the proxy the takeover check reads.",
+    "Proxy holds two members and not one: the removal case takes one of them",
+    "away, and the read that follows it is answered by the member that is left",
+    "beside the one a POSTGROUP case stores into the proxy, so what witnesses",
+    "the removal is the removed member's absence and not an empty list.",
+    "The ids the POSTGROUP cases create are not seeded: a created row is the",
+    "evidence, so it is written by the call under test and not by the seed."
+  ],
+  "groups": [
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "data": {
+        "Location": "",
+        "Name": "Local Users",
+        "Charter": "The local charter",
+        "InsigniaID": "00000000-0000-0000-0000-000000000000",
+        "FounderID": "00000000-0000-4000-8000-000000000002",
+        "MembershipFee": "0",
+        "OpenEnrollment": "0",
+        "ShowInList": "1",
+        "AllowPublish": "0",
+        "MaturePublish": "0",
+        "OwnerRoleID": "00000000-0000-4000-8000-0000000000b1"
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "data": {
+        "Location": "http://west.example:8002/",
+        "Name": "West Users @ west.example:8002",
+        "Charter": "",
+        "InsigniaID": "00000000-0000-0000-0000-000000000000",
+        "FounderID": "00000000-0000-4000-8000-000000000005",
+        "MembershipFee": "0",
+        "OpenEnrollment": "0",
+        "ShowInList": "0",
+        "AllowPublish": "0",
+        "MaturePublish": "0",
+        "OwnerRoleID": "00000000-0000-4000-8000-0000000000b3"
+      }
+    }
+  ],
+  "roles": [
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "role_id": "00000000-0000-0000-0000-000000000000",
+      "data": {
+        "Name": "Everyone",
+        "Description": "all members",
+        "Title": "Member",
+        "Powers": "8"
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "role_id": "00000000-0000-4000-8000-0000000000b1",
+      "data": {
+        "Name": "Owners",
+        "Description": "",
+        "Title": "Owner",
+        "Powers": "0"
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "role_id": "00000000-0000-4000-8000-0000000000b2",
+      "data": {
+        "Name": "Public",
+        "Description": "",
+        "Title": "Public",
+        "Powers": "140737488355328"
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "role_id": "00000000-0000-0000-0000-000000000000",
+      "data": {
+        "Name": "Everyone",
+        "Description": "",
+        "Title": "Member",
+        "Powers": "0"
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "role_id": "00000000-0000-4000-8000-0000000000b3",
+      "data": {
+        "Name": "Owners",
+        "Description": "",
+        "Title": "Owner",
+        "Powers": "0"
+      }
+    }
+  ],
+  "membership": [
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "principal_id": "00000000-0000-4000-8000-000000000001",
+      "data": {
+        "SelectedRoleID": "00000000-0000-0000-0000-000000000000",
+        "Contribution": "5",
+        "ListInProfile": "1",
+        "AcceptNotices": "1",
+        "AccessToken": "local-token"
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "principal_id": "00000000-0000-4000-8000-000000000002",
+      "data": {
+        "SelectedRoleID": "00000000-0000-4000-8000-0000000000b1",
+        "Contribution": "0",
+        "ListInProfile": "1",
+        "AcceptNotices": "1",
+        "AccessToken": ""
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "principal_id": "00000000-0000-4000-8000-000000000003",
+      "data": {
+        "SelectedRoleID": "00000000-0000-0000-0000-000000000000",
+        "Contribution": "0",
+        "ListInProfile": "1",
+        "AcceptNotices": "1",
+        "AccessToken": "proxy-token"
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "principal_id": "00000000-0000-4000-8000-000000000006",
+      "data": {
+        "SelectedRoleID": "00000000-0000-0000-0000-000000000000",
+        "Contribution": "0",
+        "ListInProfile": "1",
+        "AcceptNotices": "1",
+        "AccessToken": "proxy-token"
+      }
+    }
+  ],
+  "rolemembership": [
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "role_id": "00000000-0000-0000-0000-000000000000",
+      "principal_id": "00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "role_id": "00000000-0000-4000-8000-000000000000",
+      "principal_id": "00000000-0000-4000-8000-000000000002"
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "role_id": "00000000-0000-4000-8000-0000000000b1",
+      "principal_id": "00000000-0000-4000-8000-000000000002"
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "role_id": "00000000-0000-4000-8000-0000000000b2",
+      "principal_id": "00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "role_id": "00000000-0000-0000-0000-000000000000",
+      "principal_id": "00000000-0000-4000-8000-000000000003"
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "role_id": "00000000-0000-0000-0000-000000000000",
+      "principal_id": "00000000-0000-4000-8000-000000000006"
+    }
+  ],
+  "principals": [
+    {
+      "principal_id": "00000000-0000-4000-8000-000000000001",
+      "active_group_id": "00000000-0000-4000-8000-0000000000a1"
+    }
+  ],
+  "notices": [
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a2",
+      "notice_id": "00000000-0000-4000-8000-0000000000c1",
+      "data": {
+        "TMStamp": "1700000000",
+        "FromName": "Origin Grid",
+        "Subject": "Welcome & <bye>",
+        "Message": "first line\nsecond line",
+        "HasAttachment": "0",
+        "AttachmentType": "0",
+        "AttachmentName": "",
+        "AttachmentItemID": "",
+        "AttachmentOwnerID": ""
+      }
+    },
+    {
+      "group_id": "00000000-0000-4000-8000-0000000000a1",
+      "notice_id": "00000000-0000-4000-8000-0000000000c2",
+      "data": {
+        "TMStamp": "1700000001",
+        "FromName": "Local Grid",
+        "Subject": "A local notice",
+        "Message": "not the one being verified",
+        "HasAttachment": "0",
+        "AttachmentType": "0",
+        "AttachmentName": "",
+        "AttachmentItemID": "",
+        "AttachmentOwnerID": ""
+      }
+    }
+  ],
+  "bans": [],
+  "griduser": [
+    {
+      "user_id": "00000000-0000-4000-8000-000000000001",
+      "data": {
+        "HomeRegionID": "00000000-0000-0000-0000-000000000000",
+        "HomePosition": "<0,0,0>",
+        "HomeLookAt": "<0,0,0>",
+        "LastRegionID": "00000000-0000-0000-0000-000000000000",
+        "LastPosition": "<0,0,0>",
+        "LastLookAt": "<0,0,0>",
+        "Online": "True",
+        "Login": "1700000500",
+        "Logout": "0"
+      }
+    }
+  ]
+}

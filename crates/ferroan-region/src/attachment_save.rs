@@ -29,10 +29,11 @@
 //!
 //! A region stop waits for the queued saves with a limit and then ends the
 //! task ([`SaveWorker::stop`]); the pin's own equivalent has no bound and no
-//! shutdown save at all, since `Scene.Close()` never derezes attachments.
-//! Shutdown after a failed grid registration aborts instead, and loses nothing:
-//! logins are not enabled yet, so no avatar was ever worn and the queue is
-//! necessarily empty.
+//! shutdown save at all, since `Scene.Close()` never derezes attachments. A
+//! failed grid registration takes that same bounded wait rather than an abort —
+//! the neighbouring workers around it are aborted, and this one is not — and
+//! loses nothing: logins are not enabled yet, so no avatar was ever worn and the
+//! queue is necessarily empty.
 
 use std::sync::Arc;
 
