@@ -1228,8 +1228,13 @@ impl Scene {
             .is_some_and(|avatar| avatar.appearance_attachments.remove_attachment(point, item))
     }
 
-    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800), packet
-    /// 395's handler body, in the pin's order.
+    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800) behind
+    /// `Client_OnRezSingleAttachmentFromInv` (1429–1443): packet 395's handler
+    /// and its body, in the pin's order. Of the handler the frame carries the
+    /// presence test and not the debug line at 1431–1433, which says the same
+    /// fact 768–771's does and adds only the viewer's name — the one the frame
+    /// holds on the viewer link and reads only for the console report, as
+    /// `client_on_object_attach`'s refusal above records.
     ///
     /// 768–771's debug line interpolates `(AttachmentPoint)AttachmentPt`, the
     /// enum's own name for the raw value the packet carried, and
@@ -1243,15 +1248,23 @@ impl Scene {
     /// no per-client active group, so the group the internal passes to
     /// `RezObject` at 1303 is nil and the frame's membership rule leaves it nil
     /// ([docs/found/Q571e1.md](../../../../../docs/found/Q571e1.md) records it).
-    /// The `try`/`catch` around it fails when the client is gone, and Ferroan's
-    /// circuit drops a packet whose agent is not this one, so the refusal it
-    /// answers is the absent-presence refusal below and not a second one.
+    /// The `try`/`catch` around it fails when the client is gone; Ferroan's
+    /// circuit drops a packet whose agent is not this one and the handler's own
+    /// presence test refuses the agent the frame holds no presence for, so the
+    /// refusal the pin's catch answers is that test and not a second one.
     pub(super) fn client_on_rez_single_attachment_from_inv(
         &mut self,
         agent: Uuid,
         item_id: Uuid,
         point: u8,
     ) -> Option<inventory_rez::RezObjectRequest> {
+        // 1435–1440: `remoteClient.SceneAgent is not ScenePresence sp`, answered
+        // with a `LogError` and null ahead of 763's gate, and naming the agent id
+        // for the reason the refusal above gives.
+        if !self.presences.contains_key(&agent) {
+            tracing::error!("[ATTACHMENTS MODULE]: Could not find presence {agent}");
+            return None;
+        }
         // 765–766: `if (!Enabled) return null;`.
         if !self.attachments.enabled() {
             return None;
@@ -1287,8 +1300,10 @@ impl Scene {
         self.rez_single_attachment_from_inventory_internal(agent, item_id, point, append)
     }
 
-    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816),
-    /// packet 396's handler body, in the pin's order.
+    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816) behind
+    /// `Client_OnRezMultipleAttachmentsFromInv` (1445–1452): packet 396's handler
+    /// and its body, in the pin's order. The handler carries nothing but its
+    /// presence test, whose else arm logs and calls nothing.
     ///
     /// One slot per item the packet carried, in the packet's order, each the
     /// answer of [`Self::client_on_rez_single_attachment_from_inv`] — which is
@@ -1302,6 +1317,16 @@ impl Scene {
         agent: Uuid,
         items: &[(Uuid, u8)],
     ) -> Vec<Option<inventory_rez::RezObjectRequest>> {
+        // 1447–1451: `remoteClient.SceneAgent is ScenePresence sp`, whose else
+        // arm logs and calls nothing. Both the loop at 811–814 and the save queue
+        // at 815 sit behind it, so an agent the frame holds no presence for arms
+        // no appearance row write either — `queue_appearance_save` skips only a
+        // child, and an entry it writes for an agent with no presence is one
+        // nothing removes.
+        if !self.presences.contains_key(&agent) {
+            tracing::error!("[ATTACHMENTS MODULE]: Could not find presence {agent}");
+            return Vec::new();
+        }
         // 804–805: `if (!Enabled) return;`, which answers no slots at all.
         if !self.attachments.enabled() {
             return Vec::new();

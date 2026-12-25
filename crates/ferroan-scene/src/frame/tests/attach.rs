@@ -2528,7 +2528,8 @@ fn a_single_rez_of_an_item_the_appearance_already_holds_answers_nothing() {
 /// The item rezzed is one the appearance does **not** hold, and that is what
 /// makes the reading 763's: rezzed the row this test posted instead, 777–794
 /// would answer the same `None` a few lines later, and a method that had lost
-/// 763's return would still pass it.
+/// 763's return would still pass it. The arrival seats the wearer as well, so
+/// 1435–1440's presence test is passed and 765–766 is what answers.
 #[test]
 fn a_single_rez_with_no_module_answers_nothing() {
     let mut scene = pre_arrival_scene();
@@ -2591,23 +2592,87 @@ fn a_batch_answers_one_slot_per_item_in_the_packets_order_and_arms_the_save() {
     );
 }
 
-/// 802–803's return answers **no slots at all**, which is not two `None`s: the
+/// 804–805's return answers **no slots at all**, which is not two `None`s: the
 /// region's loop skips a `None` and posts the rest, so an empty answer and a
 /// vector of refusals are different facts and 815's save is behind the return.
+/// The arrival runs first and seats the wearer, so 1447–1451's presence test is
+/// passed and 804–805 is what answers; without it the handler's own refusal would
+/// give this case the same two assertions and witness nothing of the gate.
 #[test]
 fn a_batch_with_no_module_answers_no_slots_and_arms_no_save() {
     let mut scene = pre_arrival_scene();
     let items = [(stored_row_item(0x00a1), 5u8), (stored_row_item(0x00b2), 6)];
+    arrive(&mut scene);
     assert!(!scene.attachments.enabled(), "nothing installed the module");
+    assert!(
+        scene.presences.contains_key(&wearer()),
+        "the arrival seated the wearer, so the refusal under test is 804–805's"
+    );
 
     let answered = batch_rez(&mut scene, wearer(), &items);
 
     assert!(
         answered.is_empty(),
-        "802's return carries no slots for the pairs that never ran"
+        "804–805's return carries no slots for the pairs that never ran"
     );
     assert!(
         !save_armed(&scene, wearer()),
-        "815 is behind 802's return and never runs"
+        "815 is behind 804–805's return and never runs"
+    );
+}
+
+/// 1435–1440: `remoteClient.SceneAgent is not ScenePresence sp`, answered with a
+/// `LogError` and null. The scene is the one the region's call order leaves
+/// before it posts — a viewer attached and no presence — and the module is
+/// installed, so 765–766 would let the request through and the `None` can only be
+/// the handler's. The second half is what makes that reading: the same request
+/// once the arrival has seated the wearer is 1303's, so a handler that had lost
+/// 1435–1440 answers `Some` in the first place and reddens the first assertion.
+#[test]
+fn a_single_rez_from_an_agent_the_frame_holds_no_presence_for_answers_nothing() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    let item = stored_row_item(0x00b2);
+    assert!(
+        !scene.presences.contains_key(&wearer()),
+        "the viewer is attached and not arrived, so 1435's test has nothing to find"
+    );
+
+    assert!(
+        single_rez(&mut scene, wearer(), item, 5).is_none(),
+        "1435–1440 refuses ahead of 763's gate, and 9385's caller drops the null"
+    );
+
+    arrive(&mut scene);
+
+    assert!(
+        single_rez(&mut scene, wearer(), item, 5).is_some(),
+        "the same request once the wearer is seated is the 1303 request"
+    );
+}
+
+/// 1447–1451: the batch handler's else arm logs and calls nothing, so 811–814's
+/// loop and 815's save queue are both behind the refusal. The save is the
+/// assertion that carries the weight: `queue_appearance_save` skips only a child
+/// presence, so a batch that reached it for an agent with no presence would arm
+/// an appearance row write for an agent nothing removes, and the empty answer
+/// alone would not show it.
+#[test]
+fn a_batch_from_an_agent_the_frame_holds_no_presence_for_answers_no_slots() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    let items = [(stored_row_item(0x00a1), 5u8), (stored_row_item(0x00b2), 6)];
+    assert!(!scene.presences.contains_key(&wearer()));
+
+    let answered = batch_rez(&mut scene, wearer(), &items);
+
+    assert!(
+        answered.is_empty(),
+        "1447's else arm calls nothing, so 813's loop never runs"
+    );
+    assert!(
+        !save_armed(&scene, wearer()),
+        "815 is behind 1447–1451, so no appearance row write is armed for an \
+         agent the frame holds no presence for"
     );
 }
