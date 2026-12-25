@@ -180,6 +180,16 @@ pub(super) struct Scene {
     /// this thread: `light_share_push`'s three all scope it to their store and
     /// drop it before they post the refresh.
     pub(super) environment: Option<crate::environment_door::SharedEnvironment>,
+    /// The region's viewer-time wiring, installed before logins (Q569e): the
+    /// two closures the per-tick delivery reads and the scene crate cannot
+    /// build, as [`RefreshSpec`](crate::light_share::RefreshSpec)'s two fields
+    /// are for Q569d's walk — the caps registration behind `GetViewerCaps`
+    /// (`EnvironmentModule.cs` 924, 957) and the viewer's own event queue
+    /// behind `WindlightRefreshEvent` (928). `None` before the region installs
+    /// it, and both the delivery and the parcel-entry handler answer it as no
+    /// wiring: the pin's two subscribers do not exist before `RegionLoaded`
+    /// (208-209) attaches them.
+    pub(super) viewer_delivery: Option<crate::viewer_time::ViewerDelivery>,
     /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
     /// two-minute map regeneration cooldown every client's
     /// `refreshmapvisibility` shares (Q740). The region is one process with

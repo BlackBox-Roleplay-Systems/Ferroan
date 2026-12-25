@@ -50,18 +50,27 @@
 //! Not ported, and why: `Close` 94-96 is empty; `ReplaceableInterface`
 //! 103-106 answers null and is a C# reflection concept with no Rust
 //! counterpart; `RemoveRegion` 212-218 does one thing — the `OnRegisterCaps`
-//! removal at 217 — which is Q5.80f's with the attachment at 207;
+//! removal at 217 — which is Q569f's with the attachment at 207;
 //! `WindlightRefresh` 259-288 and `WindlightRefreshForced` 290-316 are
-//! Q5.80d's and run in the frame's walk
+//! Q569d's and run in the frame's walk
 //! (`frame/scene_capability_light_share.rs`), not here; `SendLightShare`
 //! 908-914 rides that walk's packet; `UpdateEnvTime` 931-939,
 //! `UpdateClientsSunTime` 941-984 and the parcel-entry handler
-//! `OnAvatarEnteringNewParcel` 916-929 are Q5.80e's, with the `OnFrame` and
-//! `OnAvatarEnteringNewParcel` attachments at 208-209; `OnRegisterCaps` 352
-//! and the cap handlers 358-807 are Q5.80f's. The `RegionLoaded` tail's calls
-//! at 206 and 207 are likewise not wired: an attachment whose handler a later
-//! or parallel part supplies can only compile against a stub reply the pin
-//! does not have.
+//! `OnAvatarEnteringNewParcel` 916-929 are Q569e's and run on the frame
+//! thread (`frame/scene_viewer_time.rs`), the gate half of `UpdateEnvTime`
+//! living here on the field it reads; `OnRegisterCaps` 352 and the cap
+//! handlers 358-807 are Q569f's. Of the `RegionLoaded` tail's four, Q569e
+//! wires 208 and 209: 208 as the frame tick's own call to
+//! `Scene::update_env_time` — 206's inline `UpdateEnvTime()` needs no second
+//! caller for the walk, because at region load `GetNumberOfClients()` is 0 and
+//! the walk returns at 943-944, and the 205 reset above is what makes the first
+//! tick's gate fire; what 206 does besides the walk is leave the clock at the
+//! load instant rather than 0, and `docs/found/Q569e.md` records what that
+//! costs in both directions — and 209 from the parcel crossing
+//! `note_parcel_crossings` detects.
+//! 207 is Q569f's with the registration it binds, and an attachment whose
+//! handler a later or parallel part supplies can only compile here against a
+//! stub reply the pin does not have.
 //!
 //! `AddRegion` 108-116 registers the module interface and attaches the scene
 //! and the region id; Ferroan has no module registry to register into and the
@@ -91,8 +100,13 @@
 //! `LandData.Environment` null and falls through here exactly as the parse's
 //! `None` does. The cost is the parse per lookup instead of per land load;
 //! the cell is bounded by `region.parcel-bytes` before it is stored, and the
-//! 2.5 s delivery (Q5.80e) and the stage-2 sun rows (Q461) are the callers
-//! that may want a retained parse. `docs/found/Q569c.md` records this.
+//! 2.5 s delivery (Q569e) and the stage-2 sun rows (Q461) are the callers
+//! that may want a retained parse. The delivery is one of them now: it parses
+//! the cell of every root presence it reaches, once per 2.5 s, so the walk's
+//! cost is the viewer count — bounded by the region's agent capacity, the same
+//! number the `RegionInfo` packet answers as `HardMaxAgents` — times one parse
+//! of a cell `region.parcel-bytes` already bounds. `docs/found/Q569c.md`
+//! records this.
 //!
 //! The log lines keep the pin's text except where the pin interpolates a
 //! .NET exception message (194, 246): the port's failures carry no message,
@@ -124,7 +138,7 @@ pub const DEFAULT_DAY_ASSET: Uuid = Uuid::from_bytes([
 
 /// `m_defaultSkyAssetUUID` (67). Read at 850 by `GetDefaultAsset` (846-855),
 /// whose caller is `InventoryAccessModule.cs` 232; the light-share block
-/// 809-915 that owns both is Q5.80d's. Ported here because the field
+/// 809-915 that owns both is Q569d's. Ported here because the field
 /// inventory (64-69) is this part's and the constant belongs beside the day
 /// asset it stands with; the oracle's head carries the pin's value read
 /// through reflection, and the replay compares this transcription against it.
@@ -166,9 +180,9 @@ pub struct EnvironmentModule {
     region_env: Option<ViewerEnvironment>,
     /// `m_regionEnvVersion` (71).
     region_env_version: i32,
-    /// `m_framets` (73): the clock the 2.5 s gate reads at 934. Reset by
-    /// `RegionLoaded` 205 and by a `StoreOnRegion` that completed (241);
-    /// the gate itself is Q5.80e's.
+    /// `m_framets` (73): the clock the 2.5 s gate reads at 934 and writes at
+    /// 937, through [`EnvironmentModule::advance_framets`]. Reset by
+    /// `RegionLoaded` 205 and by a `StoreOnRegion` that completed (241).
     framets: f64,
 }
 
@@ -237,16 +251,43 @@ impl EnvironmentModule {
         self.default_env.as_ref()
     }
 
-    /// `m_framets` (73). The 2.5 s gate that reads it (934) is Q5.80e's.
+    /// `m_framets` (73): the gate's clock, as [`Self::advance_framets`] leaves
+    /// it and as the two resets (205, 241) write 0 to.
     pub fn framets(&self) -> f64 {
         self.framets
     }
 
-    /// A test-only seam for the clock reset: every completed operation
-    /// writes `m_framets` to 0 (205, 241), so no production path can
-    /// observe a non-zero clock yet — the 2.5 s gate that reads it (934) is
-    /// Q5.80e's, and it replaces this seam with the real reader when it
-    /// lands.
+    /// `UpdateEnvTime`'s gate (931-939), the half that lives on the field: the
+    /// comparison at 934 and the write at 937, answered as whether the
+    /// delivery runs.
+    ///
+    /// `now` is the caller's reading of `Util.GetTimeStamp()`
+    /// ([`crate::viewer_time::gate_clock`]), taken before the call: the pin
+    /// reads it at 933 and both 934 and 937 use the one value, and a reader
+    /// taken inside would let the write land on a different instant than the
+    /// comparison did. `false` answers 935's `return` and leaves the clock
+    /// where it was, so the next call compares against the same value and the
+    /// delivery runs at the first call past 2.5 s — the pin's behaviour, and
+    /// why a reset to 0 (205, 241) fires on the very next call whatever the
+    /// clock reads.
+    ///
+    /// The caller is the frame thread's `update_env_time`, which holds the
+    /// guard; this method takes `&mut self` because 937 writes.
+    pub fn advance_framets(&mut self, now: f64) -> bool {
+        if now - self.framets < crate::viewer_time::GATE_SECONDS {
+            // 934-935.
+            return false;
+        }
+        self.framets = now;
+        true
+    }
+
+    /// A test-only seam for the clock: the preset the recording writes before a
+    /// phase (`preset_framets`, 1e12) and the reading its
+    /// `framets_end_equals_start` compares against. Every completed operation
+    /// writes `m_framets` to 0 (205, 241), so a preset is the only way to
+    /// record `false` there; [`Self::advance_framets`] is the production
+    /// reader and writer of the same field (Q569e).
     #[cfg(test)]
     pub(crate) fn set_framets(&mut self, framets: f64) {
         self.framets = framets;
@@ -307,9 +348,9 @@ impl EnvironmentModule {
         // estates module and leaves the environment one enabled — a
         // configuration neither server runs. The estate-row case —
         // `EstateSettings.AllowEnvironmentOverride` gating a parcel
-        // environment — is Q5.80e's, the pin's `OnAvatarEnteringNewParcel`
-        // test at 921. This part closes the gates without exercising them;
-        // `docs/found/Q569c.md` records it.
+        // environment — is Q569e's, whose frame half reads the same column
+        // off `RegionInfo.EstateSettings` at the pin's 921. This part closes
+        // the gates without exercising them; `docs/found/Q569c.md` records it.
 
         // 151-170: the default day asset. The `if` at 151 is the static's
         // null test — the first load asks the asset service, every later one
@@ -390,11 +431,15 @@ impl EnvironmentModule {
             }
         }
 
-        // 205: the clock reset. 206's UpdateEnvTime() call and the
-        // attachments at 207-209 are Q5.80e's and Q5.80f's; this part wires
-        // none of them, because an attachment whose handler a later or
-        // parallel part supplies can only compile against a stub reply the
-        // pin does not have.
+        // 205: the clock reset. 206's UpdateEnvTime() call is not wired here
+        // either: Q569e's delivery runs from the frame tick and this reset is
+        // what makes the next tick's gate fire. The pin's 206 leaves the clock
+        // at the load instant instead of 0, and that is the divergence
+        // `docs/found/Q569e.md` records; repairing it would change the rule
+        // `the_pin_recorded_observations_replay` asserts. The attachments at
+        // 207-209 are Q569e's and Q569f's; this part wires none of them,
+        // because an attachment whose handler a later or parallel part supplies
+        // can only compile against a stub reply the pin does not have.
         self.framets = 0.0;
         Ok(())
     }
@@ -440,7 +485,9 @@ impl EnvironmentModule {
         // 239, 229: the stored environment becomes the region's; the null
         // environment removes it.
         self.region_env = environment.map(|environment| environment.clone());
-        // 241: the clock reset. 242's UpdateEnvTime() call is Q5.80e's.
+        // 241: the clock reset. 242's UpdateEnvTime() call is not wired here:
+        // Q569e's delivery runs from the frame tick and this reset is what
+        // makes the next tick's gate fire.
         self.framets = 0.0;
     }
 
@@ -492,7 +539,7 @@ impl EnvironmentModule {
     /// The store half of `ResetEnvironmentSettings` (250-257): the `Enabled`
     /// check, then `StoreOnRegion(null)`. The parameter is the pin's unused
     /// one — 228 removes the row of `regionID`, the module's own region, not
-    /// the argument's. The `WindlightRefresh(0)` at 256 is Q5.80d's: the region's
+    /// the argument's. The `WindlightRefresh(0)` at 256 is Q569d's: the region's
     /// light-share push runs it after this answers, so the reset is completed
     /// there and not here.
     pub async fn reset_environment_settings(&mut self, pool: &Pool, region_uuid: Uuid) {
@@ -2660,7 +2707,7 @@ mod pin_replay {
                 assert_eq!(
                     module.framets(),
                     0.0,
-                    "{name}: 205 reset the clock; 206 is Q5.80e's"
+                    "{name}: 205 reset the clock; 206 is not wired here"
                 );
             }
             assert_logs(&load_logs, &load["logs"], &format!("{name}: region_loaded"));

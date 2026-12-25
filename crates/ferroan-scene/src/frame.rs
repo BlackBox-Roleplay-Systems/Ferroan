@@ -346,6 +346,17 @@ mod scene_ground_textures_modify_land;
 // Q569d: the capability word and the light-share push's frame half, in its
 // own file per the row's busy-file rule, as Q618's is.
 mod scene_capability_light_share;
+// Q569e: the viewer-time delivery's frame half, in its own file per the same
+// rule and beside Q569d's — the next part of the same split, reading the same
+// capability word this file's Q569d module builds. `frame.rs` carries the
+// `mod` line, the `ViewerDelivery` request variant and its dispatch arm, the
+// `note_parcel_crossings` call site and the field's two test `Scene`
+// literals, and adds no import: the module reaches the packet and the
+// arithmetic by full path from `crate::viewer_time`, the one clock helper it
+// reads is `ferroan_scripting`'s and imported there, and the `viewer_delivery`
+// field is `scene_state.rs`'s, initialised in `scene_open.rs` and called from
+// `frame/run.rs`'s tick rather than from here.
+mod scene_viewer_time;
 // Q803: the environment module's door and the script-driven settings save's
 // frame half, in its own file per the same rule, beside Q569d's — the two
 // halves of one ownership, the region's `SimulationState::environment` and
@@ -4131,6 +4142,18 @@ pub(crate) enum Request {
     ViewerAddress {
         agent: Uuid,
         reply: oneshot::Sender<Option<std::net::SocketAddr>>,
+    },
+    /// Install the region's viewer-time wiring (Q569e): the two closures the
+    /// per-tick delivery reads and the scene crate cannot build, as
+    /// [`RefreshSpec`](crate::light_share::RefreshSpec)'s two fields are for
+    /// Q569d's walk. The pin resolves both by `RegionLoaded` — the `OnFrame`
+    /// attachment at 208 and the event queue at 928 — so the region installs
+    /// this once at startup beside the environment module, and `None` until
+    /// then answers as no wiring in both the delivery and the parcel-entry
+    /// handler.
+    ViewerDelivery {
+        delivery: crate::viewer_time::ViewerDelivery,
+        reply: oneshot::Sender<()>,
     },
     ViewerGod {
         agent: Uuid,
@@ -12087,6 +12110,10 @@ fn answer(
                     .get(&agent)
                     .and_then(|avatar| avatar.viewer_address),
             );
+        }
+        Request::ViewerDelivery { delivery, reply } => {
+            scene.viewer_delivery = Some(delivery);
+            let _ = reply.send(());
         }
         Request::ViewerGod { agent, reply } => {
             let _ = reply.send(
@@ -35935,6 +35962,19 @@ fn note_parcel_crossings(scene: &mut Scene) {
         if let Some(previous) = previous {
             scene.parcel_cross_check(agent, id, previous, hide, previous_hide);
         }
+        // `TriggerAvatarEnteringNewParcel` (LandManagementModule.cs 550), the
+        // pin's only production raiser, and the order its subscribers run in.
+        // The land-management module subscribes in `AddRegion` (169) and its
+        // handler is the `SendLandUpdate` above; the environment module
+        // subscribes in `RegionLoaded` (`EnvironmentModule.cs` 209) and its
+        // handler is the refresh event (916-929). `AddRegion` runs before
+        // every module's `RegionLoaded`, so the refresh is last whatever
+        // order `PluginRegistration` lists them in. The pin raises on the
+        // first entry too — `currentParcelUUID` starts at `UUID.Zero` — and
+        // the guard above fires then as well. `send_parcel_at` is not a
+        // second raiser: the pin's parcel push is `SendLandUpdateToClient`,
+        // called at 517 from `SendLandUpdate`, which its handler calls at 462.
+        scene.avatar_entering_new_parcel(agent);
     }
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
     // once and wrote it to `posLastMove` *ahead of* the trigger that may force
@@ -36127,6 +36167,7 @@ mod tests {
     mod time_replay;
     mod vehicle_replay;
     mod viewer_cache_fixture;
+    mod viewer_time_replay;
     mod xfer_wiring;
     use std::time::Duration;
 
@@ -36242,6 +36283,7 @@ mod tests {
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
+            viewer_delivery: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -58606,7 +58648,12 @@ mod tests {
                 | AvatarPacket::GenericMessage(_)
                 | AvatarPacket::RemoveInventoryItem(_)
                 | AvatarPacket::ClearFollowCamProperties(_)
-                | AvatarPacket::SetFollowCamProperties(_) => None,
+                | AvatarPacket::SetFollowCamProperties(_)
+                // `SendViewerTime` (Q569e, `LLClientView.cs` 3350-3365) names
+                // no agent id either: its six `TimeInfo` fields are the phase,
+                // the two legacy constants and the two zero vectors, and the
+                // viewer-time tests read the phase off the feed directly.
+                | AvatarPacket::ViewerTime(_) => None,
             })
             .collect()
     }
@@ -60533,6 +60580,7 @@ mod tests {
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
+            viewer_delivery: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
