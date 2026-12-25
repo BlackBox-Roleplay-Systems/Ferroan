@@ -951,6 +951,18 @@ pub enum SceneCall {
     /// one `estateupdateinfo` packet onto this viewer's own feed, so a refused
     /// post waits on nothing.
     EstateChangeInfo(crate::estate_owner_message::EstateChangeInfoMessage),
+    /// `EstateOwnerMessage` with the method `telehub` (Q743,
+    /// LLClientView.cs 11273–11288): the telehub floater's command. The word
+    /// of parameter 0 and the guarded `param1` of 11280–11284 are converted
+    /// here, as every other (260) case's are. One post, no answer: the region
+    /// gates it on `CanIssueEstateCommand` (11274) and its arm is
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs`
+    /// 1573–1616), which runs the command and then answers the one viewer with
+    /// a `TelehubInfo` packet — `SendTelehubInfo` (2413–2443) over
+    /// `LLClientView.SendTelehubInfo` (6727–6742), on the task category. A
+    /// refused post waits on nothing, as [`SceneCall::EstateChangeInfo`]'s
+    /// does not.
+    Telehub(crate::estate_owner_message::TelehubMessage),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -1945,6 +1957,16 @@ impl State {
                 // the packet class sets. The packet carries no `AgentData`, so
                 // there is no session to stamp.
                 AvatarPacket::EstateCovenantReply(packet) => encode_payload(packet.as_ref())?,
+                // `SendTelehubInfo` (Q743) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6741), which is the task outbox and
+                // reliable, and the template marks Low 10 `Unencoded` with the
+                // packet class leaving `Header.Zerocoded` off, so
+                // `encode_payload`'s two rules give plain exactly as they do
+                // for `EstateCovenantReply` above. The frame built this one
+                // from the installed telehub state and it carries no
+                // `AgentData`, so there is no session to stamp.
+                AvatarPacket::TelehubInfo(packet) => encode_payload(packet.as_ref())?,
                 // `SendEstateList` (Q617) ends with
                 // `OutPacket(packet, ThrottleOutPacketType.Task)`
                 // (`LLClientView.cs` 6562–6563), which is the task outbox and
@@ -4468,6 +4490,23 @@ impl State {
                 // link in the chain below.
                 if let Some(change) = crate::estate_owner_message::estate_change_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::EstateChangeInfo(change));
+                }
+                // Q743: `telehub` (11273-11288) is the pin's next gated estate
+                // write in the same switch. It reads `ParamList[0]` as the
+                // command word and, for every command but `info ui`,
+                // `ParamList[1]` through `Convert.ToUInt32` inside a
+                // `try`/`catch` that leaves `param1` at zero when the word is
+                // missing or will not convert, and raises
+                // `OnEstateManageTelehub`. The gate at 11274 is the region's,
+                // as the other cases' are. A packet with no parameter block at
+                // all throws `IndexOutOfRangeException` on `ParamList[0]`
+                // outside that `catch`, into the job queue, which logs and
+                // continues (JobEngine.cs 218-252) and raises nothing; the
+                // recognizer answers `None` for it. The names are mutually
+                // exclusive and each case returns, so this is a recognizer of
+                // its own and not a link in the chain below.
+                if let Some(command) = crate::estate_owner_message::telehub(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::Telehub(command));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -8311,7 +8350,11 @@ mod tests {
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
-                | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
+                | SceneCall::EstateChangeInfo(_)
+                // Q743's telehub command is a post with no answer either: the
+                // pin's delegate returns void, and the viewer's reply is the
+                // `TelehubInfo` packet the frame puts on this client's feed.
+                | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,

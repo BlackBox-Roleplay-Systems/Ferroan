@@ -1083,7 +1083,12 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // Q809's permission answer is a post with no answer, like the five
             // above it.
             | SceneCall::ScriptAnswer { .. }
-            | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
+            | SceneCall::EstateChangeInfo(_)
+            // Q743's telehub is a post with no answer either: the (260) word's
+            // reply is a `TelehubInfo` packet the region sends to the viewer, and
+            // the circuit's answer is `Applied` whatever the command did
+            // (`ferroan_region::telehub::estate_telehub`).
+            | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
