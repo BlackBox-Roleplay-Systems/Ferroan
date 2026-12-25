@@ -221,11 +221,7 @@ async fn fan_out_delta(verdict: &EstateDeltaVerdict, pool: &Pool) {
                 continue;
             }
         };
-        // 951-952, once for the delta: the agent must be an administrator or
-        // this estate's manager-or-owner (`IsEstateManagerOrOwner` 376-379).
-        let eligible =
-            facts.is_admin || stored.owner == facts.agent || stored.managers.contains(&facts.agent);
-        if !eligible {
+        if !walk_eligible(facts, &stored) {
             continue;
         }
         // The flush stores what the arm touched, even when the list op itself
@@ -239,6 +235,15 @@ async fn fan_out_delta(verdict: &EstateDeltaVerdict, pool: &Pool) {
             );
         }
     }
+}
+
+/// 951-952, once for the delta: the agent must be an administrator or this
+/// estate's manager-or-owner (`IsEstateManagerOrOwner` 376-379 — the owner's
+/// equality, or the managers list carrying the id). The arms' own re-checks
+/// (976-977 and its siblings) read the same predicate against the same object,
+/// so this is the filter they would each carry a second time.
+fn walk_eligible(facts: &EstateFanOut, stored: &StoredEstate) -> bool {
+    facts.is_admin || stored.owner == facts.agent || stored.managers.contains(&facts.agent)
 }
 
 /// One estate's share of the delta, in the pin's arm order — allow
@@ -359,5 +364,357 @@ fn add_entry(list: &mut Vec<Uuid>, target: Uuid) {
 fn remove_entry(list: &mut Vec<Uuid>, target: Uuid) {
     if let Some(at) = list.iter().position(|entry| *entry == target) {
         list.remove(at);
+    }
+}
+
+// The expectations below are the pin's, read off EstateManagementModule.cs
+// 935-956 and each arm's fan-out loop and EstateSettings.cs's list methods at
+// Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a; the estate-delta oracle's
+// fan-out rows (fixtures/estate-delta/cases.txt) witness the same semantics
+// against the running pin, and the two agree.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_scene::default_stored;
+
+    fn agent(n: u128) -> Uuid {
+        Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0000 + n)
+    }
+
+    fn facts(agent_id: Uuid, target: Uuid) -> EstateFanOut {
+        EstateFanOut {
+            agent: agent_id,
+            target,
+            is_admin: false,
+            manager_add: false,
+            manager_remove: false,
+        }
+    }
+
+    fn verdict(flags: [bool; 6], fan_out: Option<EstateFanOut>) -> EstateDeltaVerdict {
+        EstateDeltaVerdict {
+            fan_out,
+            access_add: flags[0],
+            access_remove: flags[1],
+            group_add: flags[2],
+            group_remove: flags[3],
+            ban_add: flags[4],
+            ban_remove: flags[5],
+            estate_id: 0,
+            owner: Uuid::nil(),
+            now: 1000,
+        }
+    }
+
+    fn seeded(owner: Uuid, managers: Vec<Uuid>) -> StoredEstate {
+        let mut stored = default_stored(7);
+        stored.owner = owner;
+        stored.managers = managers;
+        stored
+    }
+
+    fn run(count: usize) -> Vec<Uuid> {
+        (1..=count).map(|n| agent(n as u128)).collect()
+    }
+
+    // 951-952: the administrator arm, the owner's equality and the managers
+    // list, and nothing else.
+    #[test]
+    fn the_walk_filter_is_the_pins_manager_or_owner_test() {
+        let (owner, manager, stranger) = (agent(1), agent(2), agent(3));
+        let stored = seeded(owner, vec![manager]);
+        assert!(walk_eligible(&facts(owner, stranger), &stored));
+        assert!(walk_eligible(&facts(manager, stranger), &stored));
+        assert!(walk_eligible(
+            &EstateFanOut {
+                is_admin: true,
+                ..facts(stranger, stranger)
+            },
+            &stored
+        ));
+        assert!(!walk_eligible(&facts(stranger, stranger), &stored));
+    }
+
+    // 980-982: the add commits the user, takes every ban row with it
+    // (RemoveBan 448-452) and marks the estate changed.
+    #[test]
+    fn allow_add_commits_the_user_and_takes_the_ban() {
+        let target = agent(9);
+        let mut stored = seeded(agent(1), vec![]);
+        stored.bans = vec![EstateBan {
+            banned: target,
+            banner: agent(1),
+            time: 5,
+        }];
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([true, false, false, false, false, false], None),
+            &facts(agent(2), target)
+        ));
+        assert_eq!(stored.users, vec![target]);
+        assert!(stored.bans.is_empty());
+    }
+
+    // 978-979: a full access list skips silently and never marks the estate.
+    #[test]
+    fn allow_add_at_the_cap_is_silent() {
+        let mut stored = seeded(agent(1), vec![]);
+        stored.users = run(ESTATE_ACCESS_LIMIT);
+        assert!(!apply_fanout(
+            &mut stored,
+            &verdict([true, false, false, false, false, false], None),
+            &facts(agent(2), agent(9))
+        ));
+        assert_eq!(stored.users.len(), ESTATE_ACCESS_LIMIT);
+    }
+
+    // 982 sits outside AddEstateUser's own skips (324-331): a duplicate and a
+    // zero id change no list entry and still mark the estate for the flush.
+    #[test]
+    fn allow_add_no_op_still_marks_the_estate() {
+        let target = agent(9);
+        let mut stored = seeded(agent(1), vec![]);
+        stored.users = vec![target];
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([true, false, false, false, false, false], None),
+            &facts(agent(2), target)
+        ));
+        assert_eq!(stored.users, vec![target]);
+        let mut stored = seeded(agent(1), vec![]);
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([true, false, false, false, false, false], None),
+            &facts(agent(2), Uuid::nil())
+        ));
+        assert!(stored.users.is_empty());
+    }
+
+    // 333-336: RemoveEstateUser is List.Remove — the first occurrence, a miss
+    // silent — and 1004 marks the estate past the miss.
+    #[test]
+    fn allow_remove_takes_the_first_and_marks_past_a_miss() {
+        let target = agent(9);
+        let mut stored = seeded(agent(1), vec![]);
+        stored.users = vec![agent(10), target, target];
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false, true, false, false, false, false], None),
+            &facts(agent(2), target)
+        ));
+        assert_eq!(stored.users, vec![agent(10), target]);
+        let mut stored = seeded(agent(1), vec![]);
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false, true, false, false, false, false], None),
+            &facts(agent(2), target)
+        ));
+    }
+
+    // 1033-1034: the group cap skips silently, as the access cap does.
+    #[test]
+    fn group_add_at_the_cap_is_silent() {
+        let mut stored = seeded(agent(1), vec![]);
+        stored.groups = run(ESTATE_GROUP_LIMIT);
+        assert!(!apply_fanout(
+            &mut stored,
+            &verdict([false, false, true, false, false, false], None),
+            &facts(agent(2), agent(9))
+        ));
+        stored.groups = run(ESTATE_GROUP_LIMIT - 1);
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false, false, true, false, false, false], None),
+            &facts(agent(2), agent(99))
+        ));
+        assert_eq!(stored.groups.last(), Some(&agent(99)));
+    }
+
+    // The ban row goes through AddBan's fold (435-441, IsBanned 399-428 with
+    // flag 32): an id with no access is refused while the deny-anonymous bit is
+    // set (409-424), and the removal at 1118 and the changed mark at 1119 run
+    // whether the fold refused the row or not.
+    #[test]
+    fn ban_add_fold_refuses_an_anonymous_stranger_and_still_marks() {
+        let mut stored = seeded(agent(1), vec![]);
+        stored.deny_anonymous = true;
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false, false, false, false, true, false], None),
+            &facts(agent(2), agent(9))
+        ));
+        assert!(stored.bans.is_empty());
+    }
+
+    // 401 and 415-417: a user of the estate and staff are never refused, and
+    // the row carries this estate's own stamp (1114) through the verdict.
+    #[test]
+    fn ban_add_fold_takes_a_user_and_a_staff_target() {
+        let target = agent(9);
+        let mut stored = seeded(agent(1), vec![]);
+        stored.deny_anonymous = true;
+        stored.users = vec![target];
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false, false, false, false, true, false], None),
+            &facts(agent(2), target)
+        ));
+        assert_eq!(
+            stored.bans,
+            vec![EstateBan {
+                banned: target,
+                banner: agent(2),
+                time: 1000,
+            }]
+        );
+        assert!(stored.users.is_empty());
+        let mut stored = seeded(agent(1), vec![target]);
+        stored.deny_anonymous = true;
+        apply_fanout(
+            &mut stored,
+            &verdict([false, false, false, false, true, false], None),
+            &facts(agent(2), target),
+        );
+        assert_eq!(stored.bans.len(), 1);
+    }
+
+    // 403-407: an id already on this estate's ban list is refused — the walked
+    // estates were never scanned, so the fold is what refuses it.
+    #[test]
+    fn ban_add_fold_refuses_an_id_already_banned() {
+        let target = agent(9);
+        let mut stored = seeded(agent(1), vec![]);
+        stored.bans = vec![EstateBan {
+            banned: target,
+            banner: agent(1),
+            time: 5,
+        }];
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false, false, false, false, true, false], None),
+            &facts(agent(2), target)
+        ));
+        assert_eq!(stored.bans.len(), 1);
+    }
+
+    // 1104-1105: the ban cap skips silently. 1179-1188: the remove takes every
+    // row carrying the id (RemoveBan 448-452).
+    #[test]
+    fn ban_cap_is_silent_and_remove_takes_every_row() {
+        let target = agent(9);
+        let mut stored = seeded(agent(1), vec![]);
+        stored.bans = run(ESTATE_BAN_LIMIT)
+            .into_iter()
+            .map(|banned| EstateBan {
+                banned,
+                banner: agent(1),
+                time: 5,
+            })
+            .collect();
+        assert!(!apply_fanout(
+            &mut stored,
+            &verdict([false, false, false, false, true, false], None),
+            &facts(agent(2), target)
+        ));
+        stored.bans = vec![
+            EstateBan {
+                banned: target,
+                banner: agent(1),
+                time: 5,
+            },
+            EstateBan {
+                banned: agent(10),
+                banner: agent(1),
+                time: 6,
+            },
+            EstateBan {
+                banned: target,
+                banner: agent(1),
+                time: 7,
+            },
+        ];
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false, false, false, false, false, true], None),
+            &facts(agent(2), target)
+        ));
+        assert_eq!(
+            stored.bans,
+            vec![EstateBan {
+                banned: agent(10),
+                banner: agent(1),
+                time: 6,
+            }]
+        );
+    }
+
+    // 1228-1231: the manager arms are this estate's owner-or-administrator only
+    // and the add's cap skips silently; the remove (1246-1256) carries the same
+    // owner filter and no cap.
+    #[test]
+    fn manager_arms_are_owner_only_and_capped() {
+        let (owner, stranger) = (agent(1), agent(3));
+        let mut stored = seeded(owner, vec![]);
+        assert!(!apply_fanout(
+            &mut stored,
+            &verdict([false; 6], None),
+            &EstateFanOut {
+                manager_add: true,
+                manager_remove: true,
+                ..facts(stranger, stranger)
+            }
+        ));
+        assert!(stored.managers.is_empty());
+        let mut stored = seeded(owner, vec![]);
+        stored.managers = run(MAX_ESTATE_MANAGERS);
+        assert!(!apply_fanout(
+            &mut stored,
+            &verdict([false; 6], None),
+            &EstateFanOut {
+                manager_add: true,
+                ..facts(owner, agent(9))
+            }
+        ));
+        let mut stored = seeded(owner, vec![]);
+        stored.managers = vec![agent(9)];
+        assert!(apply_fanout(
+            &mut stored,
+            &verdict([false; 6], None),
+            &EstateFanOut {
+                manager_remove: true,
+                ..facts(owner, agent(9))
+            }
+        ));
+        assert!(stored.managers.is_empty());
+    }
+
+    // No arm bit: nothing runs and nothing is marked.
+    #[test]
+    fn a_delta_with_no_arm_is_a_no_op() {
+        let mut stored = seeded(agent(1), vec![]);
+        stored.users = vec![agent(9)];
+        assert!(!apply_fanout(
+            &mut stored,
+            &verdict([false; 6], None),
+            &facts(agent(2), agent(9))
+        ));
+        assert_eq!(stored.users, vec![agent(9)]);
+    }
+
+    // 324-331 and 333-336: the list helpers' own skips — a zero id and a
+    // duplicate are not added again, and a remove takes the first occurrence.
+    #[test]
+    fn the_list_helpers_skip_zero_and_duplicate_and_take_the_first() {
+        let mut list = vec![];
+        add_entry(&mut list, Uuid::nil());
+        assert!(list.is_empty());
+        add_entry(&mut list, agent(9));
+        add_entry(&mut list, agent(9));
+        assert_eq!(list, vec![agent(9)]);
+        list = vec![agent(10), agent(9), agent(9)];
+        remove_entry(&mut list, agent(9));
+        assert_eq!(list, vec![agent(10), agent(9)]);
+        remove_entry(&mut list, agent(99));
+        assert_eq!(list, vec![agent(10), agent(9)]);
     }
 }
