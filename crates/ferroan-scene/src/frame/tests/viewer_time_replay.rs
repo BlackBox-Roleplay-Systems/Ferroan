@@ -290,7 +290,7 @@ fn sent_bits(step: &Value) -> Vec<u32> {
 
 fn unhex(record: &str) -> Vec<u8> {
     assert!(
-        record.len() % 2 == 0,
+        record.len().is_multiple_of(2),
         "the recorded bytes {record} are not hex pairs"
     );
     record
@@ -601,7 +601,7 @@ fn every_walked_viewer_gets_the_phase_its_fraction_and_word_predict() {
             if text(candidate, "raised", &where_) == "parcel-entry" {
                 continue;
             }
-            let legs = legs(&fixture, rig_name, &step_name);
+            let legs = legs(&fixture, rig_name, step_name);
             let reached: Vec<&Leg> = legs.iter().filter(|leg| leg.walked).collect();
             let sent = sent_bits(candidate);
             if !gate_opened(candidate) {
@@ -860,7 +860,7 @@ fn all_four_remap_branches_and_the_advanced_form_are_witnessed() {
     let sent: BTreeSet<u32> = array(&fixture, "rigs", "the fixture")
         .into_iter()
         .flat_map(|candidate| array(candidate, "steps", "a rig"))
-        .flat_map(|candidate| sent_bits(candidate))
+        .flat_map(sent_bits)
         .collect();
     for (fraction, branch, bits) in cases {
         assert_eq!(
@@ -1114,7 +1114,7 @@ fn the_presence_s_own_environment_is_a_measured_gap_not_a_silent_one() {
         for candidate in array(rig, "steps", rig_name) {
             let step_name = text(candidate, "name", rig_name);
             let where_ = format!("{rig_name}/{step_name}");
-            let legs = legs(&fixture, rig_name, &step_name);
+            let legs = legs(&fixture, rig_name, step_name);
             let own: Vec<&Leg> = legs.iter().filter(|leg| leg.source == "presence").collect();
             if own.is_empty() {
                 continue;
