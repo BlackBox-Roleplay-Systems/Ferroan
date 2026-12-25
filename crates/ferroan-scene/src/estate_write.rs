@@ -215,7 +215,7 @@ mod tests {
 mod frame_tests {
     //! The frame half of the queue, driven over a real frame: the two doors that
     //! admit — the estate flag write and the access delta — the region with no
-    //! base row, and the bound.
+    //! base row, the reload that replaces the base, and the bound.
     //!
     //! The overlay test in the module above builds a row out of two structures
     //! and says nothing about whether anything ever calls it. These do.
@@ -530,5 +530,70 @@ mod frame_tests {
             inbox.try_recv().is_err(),
             "a full list alerts and stores nothing"
         );
+    }
+
+    /// The reload replaces the model and the base in one step, and the write the
+    /// next admission builds overlays the row that read returned and not the one
+    /// the region started on. `Scene.ReloadEstateData` (`Scene.cs` 6319-6332 at
+    /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) assigns
+    /// `RegionInfo.EstateSettings` at 6327 and re-reads the store behind it, and
+    /// Ferroan's one `Request::SwapEstate` carries both halves so no write can
+    /// admit between them. The row below is unlike the first one on every column
+    /// this can see, so a base the swap left behind reddens the six the live
+    /// model does not carry and a model the swap left behind reddens the three it
+    /// does.
+    #[test]
+    fn a_reload_replaces_the_write_base_and_the_next_write_overlays_it() {
+        let (frame, mut inbox) = frame_with(&base());
+        let mut reloaded = default_stored(121);
+        reloaded.regions = vec![Uuid::from_u128(17)];
+        reloaded.name = " South Estate ".to_owned();
+        reloaded.owner = Uuid::from_u128(11);
+        reloaded.sun_position = 2.0 / 3.0;
+        reloaded.use_global_time = false;
+        reloaded.fixed_sun = false;
+        reloaded.allowed_experiences = vec![Uuid::from_u128(15)];
+        reloaded.key_experiences = vec![Uuid::from_u128(16)];
+        reloaded.blocked_experiences = vec![Uuid::from_u128(18)];
+
+        frame
+            .swap_estate(EstateInfo::from_stored(&reloaded), Some(reloaded.clone()))
+            .expect("the reload posts")
+            .blocking_wait()
+            .expect("the reload runs");
+
+        let (live, _) = frame
+            .region_info_state()
+            .expect("the model is readable")
+            .blocking_wait()
+            .expect("the model reads");
+        assert_eq!(live.estate.estate_id, 121, "the model took the reload");
+        assert_eq!(live.estate.estate_name, " South Estate ");
+
+        flag_change(&frame);
+
+        let job = inbox
+            .try_recv()
+            .expect("the write after the reload admitted one row");
+        // The six the live model does not carry, and `regions`, which only
+        // `link_region` writes: each from the row the reload returned, and each
+        // a value the first base does not hold.
+        assert_eq!(job.row.sun_position, 2.0 / 3.0);
+        assert!(!job.row.use_global_time);
+        assert!(!job.row.fixed_sun);
+        assert_eq!(job.row.allowed_experiences, vec![Uuid::from_u128(15)]);
+        assert_eq!(job.row.key_experiences, vec![Uuid::from_u128(16)]);
+        assert_eq!(job.row.blocked_experiences, vec![Uuid::from_u128(18)]);
+        assert_eq!(job.row.regions, vec![Uuid::from_u128(17)]);
+        // The three the model does carry, from the model the reload installed.
+        assert_eq!(job.row.estate_id, 121);
+        assert_eq!(job.row.name, " South Estate ");
+        assert_eq!(job.row.owner, Uuid::from_u128(11));
+        // And the nine the write assigned, which neither row carries.
+        assert!(!job.row.public_access);
+        assert!(job.row.tax_free);
+        assert!(job.row.deny_anonymous);
+        assert!(job.row.deny_minors);
+        assert!(inbox.try_recv().is_err(), "one reload, one write");
     }
 }
