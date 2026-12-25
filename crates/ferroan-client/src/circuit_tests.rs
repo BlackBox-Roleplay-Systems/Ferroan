@@ -1071,6 +1071,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::CommitEstateTerrainTexture
             | SceneCall::EstateAccessDelta(_)
             | SceneCall::BakeTerrain
+            | SceneCall::RequestTerrain(_)
             | SceneCall::SoundTrigger { .. }
             | SceneCall::EstateInfoRequest { .. }
             | SceneCall::SimulatorBlueBox(_)
@@ -9032,10 +9033,12 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
 /// first parameter block only, and the handler carries no parameter of the
 /// packet onward (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553). The
 /// gate at 11236 is the region's, so this posts for any client whose
-/// AgentData matches. The method's other parameter words — `download
-/// filename` (Q737) and `upload filename` (Q738) — post nothing here until
-/// they land, and neither does a doubled NUL in the name or the parameter, a
-/// packet with no block, or another method name carrying the same word.
+/// AgentData matches. The method's other parameter words post nothing for
+/// this call: `download filename` is Q737's and the test below carries its
+/// own post, `upload filename` is Q738's and has not landed, and a lone
+/// `download filename` posts nothing for either until its second block
+/// arrives. Neither does a doubled NUL in the name or the parameter, a packet
+/// with no block, or another method name carrying the same word.
 #[tokio::test]
 async fn estate_owner_message_terrain_bake_posts_the_call() {
     let expect = identity(Uuid::from_u128(1));
@@ -9119,7 +9122,9 @@ async fn estate_owner_message_terrain_bake_posts_the_call() {
         )
         .await
         .unwrap();
-    // The method's other parameter words post nothing here.
+    // The `terrain` case's other parameter words post nothing for the bake
+    // call: `download filename` needs the second block 11248 reads and this
+    // message does not carry one, and `upload filename` is Q738's.
     message.param_list[0].parameter = b"download filename".to_vec();
     let bytes = wire(&message, 8, &[]);
     state
@@ -9184,6 +9189,205 @@ async fn estate_owner_message_terrain_bake_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::BakeTerrain));
     assert!(matches!(seen[1], SceneCall::BakeTerrain));
+}
+
+/// The 260 `terrain`/`download filename` packet (Q737) posts the download
+/// call with the viewer's own file name: the case (`LLClientView.cs`
+/// 11235-11262) reads the method name and the first parameter block, then
+/// reads the second at 11248 only when the list is longer than one, and
+/// fires `OnRequestTerrain` with the client and
+/// `Utils.BytesToString(ParamList[1])`. `EstateManagementModule` subscribes
+/// that event at 2352 and runs `HandleTerrainRequest` (1858-1891), whose
+/// save, registration and `InitiateDownload` are the scene's, so what this
+/// witness carries is the post and the name on it. The gate at 11236 is the
+/// region's, so this posts for any client whose AgentData matches. No other
+/// parameter word of the case posts a download: `upload filename` is Q738's,
+/// which has not landed, and `bake` is the case's other arm, which the list
+/// below posts as a bake and nothing of this — the two arms stay disjoint.
+#[tokio::test]
+async fn estate_owner_message_terrain_download_posts_the_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"terrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"download filename".to_vec(),
+        });
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"my terrain".to_vec(),
+        });
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The matching packet posts the call, and the second block's own
+    // trailing NUL drops with the name it carries (Utils.BytesToString).
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.param_list[1].parameter = b"my terrain\0".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The method name's trailing NUL drops too, and the case still reads its
+    // two parameters.
+    message.method_data.method = b"terrain\0".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Blocks past the second ride along unseen: only ParamList[1] is the
+    // name, so the post carries the same one.
+    message.method_data.method = b"terrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"not the name".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The switch compares the decoded first block exactly (11243-11257): a
+    // doubled NUL, another case, a name of another case and a prefix are all
+    // the `default`'s nothing. The one word in the list that is not nothing
+    // is `bake`, the case's other arm: it posts Q739's call and no download,
+    // which is what keeps the two arms apart.
+    for word in [
+        b"bake".as_slice(),
+        b"upload filename".as_slice(),
+        b"download filename\0\0",
+        b"Download filename",
+        b"download",
+        b"",
+    ] {
+        message.param_list[0].parameter = word.to_vec();
+        let bytes = wire(&message, 8, &[]);
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    // 11248 reads the second block only when the list is longer than one: a
+    // lone `download filename` falls to the case's end (11262) and fires
+    // nothing. The word is set here because the loop above leaves the first
+    // block at its last word, the empty one, and an empty first block is the
+    // `default`'s nothing rather than this case's — which is what the loop's
+    // own last row already sends, with the second block still attached.
+    message.param_list[0].parameter = b"download filename".to_vec();
+    message.param_list.truncate(1);
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.param_list.clear();
+    let bytes = wire(&message, 10, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name carrying the same word posts nothing: `download
+    // filename` is the `terrain` case's parameter, not a command of its own.
+    message.method_data.method = b"setregionterrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"download filename".to_vec(),
+        });
+    let bytes = wire(&message, 11, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        seen.len(),
+        4,
+        "the three matching packets post the download, and the word list's one `bake` posts Q739's call"
+    );
+    let mut downloads = 0;
+    for call in seen.iter() {
+        match call {
+            SceneCall::RequestTerrain(name) => {
+                downloads += 1;
+                assert_eq!(name, "my terrain", "the post carries the viewer's name");
+            }
+            SceneCall::BakeTerrain => {}
+            other => panic!("a call this case does not have posted: {other:?}"),
+        }
+    }
+    assert_eq!(downloads, 3, "each matching packet posts the download once");
 }
 
 /// The 260 `estatechangecovenantid` packet posts the converted covenant ids.

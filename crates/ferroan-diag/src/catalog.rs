@@ -210,6 +210,23 @@ pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
+/// Bytes one terrain download's viewer file name may carry
+/// (`terrain.download-name-bytes`, Q737). `HandleTerrainRequest`
+/// (`EstateManagementModule.cs` 1858-1891 at Pin10 `7dbaf74dd6`) hands the
+/// viewer's own `download filename` text to `SendInitiateDownload`, which
+/// fills the `InitiateDownload.ViewerFilename` `Variable 1` field with
+/// `Utils.StringToBytes` — the one-argument overload of TB298's shape, with
+/// no length limit — into a field whose one length byte cannot carry past
+/// 255, so the widest name that can arrive (255 bytes, the `(260)`
+/// parameter being itself a `Variable 1`) would write a count of 256 under
+/// a length byte of 0. The download's own file is named by `SimFilename`,
+/// the random Xfer key the same handler registers, and the viewer name only
+/// tells that viewer what to save the bytes as, so Ferroan cuts at the
+/// field's width and reports it under this id rather than refusing the
+/// download the way `xfer-upload.name-bytes` refuses an upload whose name
+/// would run under a cut. Charged on the cut, under the route
+/// `terrain-download`.
+pub const TERRAIN_DOWNLOAD_NAME_BYTES: &str = "terrain.download-name-bytes";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -518,6 +535,12 @@ pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 /// reason: the grids that call this one are other grids, and the body arrives
 /// from outside the trust boundary `ControlPlaneAccess` draws.
 pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
+/// The notices one `GETNOTICES` reply answers before Ferroan keeps its newest
+/// and reports the rest (Q824). [`GROUPS_REPLY_ROWS`] bounds the same 4,096 and
+/// refuses past it; this id is separate because what the notice list does past
+/// its cap is not a refusal but a readout beside a list of the newest notices,
+/// and one id carries one kind and one action.
+pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
