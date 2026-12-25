@@ -293,9 +293,9 @@ fn fire(kind: Lifecycle) {
 ///
 /// It never returns while the process runs, so the caller holds a join handle
 /// and aborts it; [`cancel`] and [`schedule`] are what change its state, and
-/// the `select!` below re-reads the slot rather than trusting a permit. A
-/// deadline that has already passed sleeps for zero and fires, which is the
-/// pin's timer firing late rather than not at all.
+/// the wait below re-reads the slot rather than trusting a permit. A deadline
+/// that has already passed sleeps for zero and fires, which is the pin's timer
+/// firing late rather than not at all.
 pub async fn run() {
     let mut receiver = scheduled().subscribe();
     loop {
@@ -308,15 +308,31 @@ pub async fn run() {
             }
             continue;
         };
-        tokio::select! {
-            _ = tokio::time::sleep(pending.deadline.saturating_duration_since(Instant::now())) => {
+        // A `timeout` and not a `select!`, and the difference is a fix rather
+        // than a taste. Both arms can be ready at one poll: the deadline
+        // passes at the same moment a [`cancel`] lands, or a later [`schedule`]
+        // replaces the action. `select!` picks which branch to check first at
+        // random, so the deadline arm can win that window and fire an action
+        // the operator cancelled out of the copy read above — and the clear
+        // after it drops whatever replaced it, a request whose reply already
+        // said `success` true, discarded without a word. `Timeout::poll` tries
+        // the inner future first, so a change in that window wins, the loop
+        // re-reads the slot, and the deadline fires only where nothing stood in
+        // its way.
+        let delay = pending.deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(delay, receiver.changed()).await {
+            // The slot changed under the wait — a cancel, or a schedule that
+            // replaced it. Re-read rather than assume: the loop's next pass
+            // parks on whatever stands now.
+            Ok(Ok(())) => {}
+            // The sender went away, which nothing in the process does.
+            Ok(Err(_)) => return,
+            // The deadline elapsed with the slot untouched, so the action that
+            // elapsed is the action that stands.
+            Err(_) => {
                 fire(pending.kind);
                 clear();
             }
-            // The slot changed under the sleep — a cancel, or a schedule that
-            // replaced it. Re-read rather than assume: the loop's next pass
-            // parks on whatever stands now.
-            _ = receiver.changed() => {}
         }
     }
 }
@@ -462,19 +478,12 @@ pub(crate) mod support {
     /// window `main` is in between its spawn and the worker's first poll.
     ///
     /// The count is read as a rise and not as a non-zero one, because a round
-    /// that panicked before its [`Worker::stopped`] leaves an orphan holding a
-    /// receiver: a wait for non-zero would hand back a handle whose task had not
-    /// been polled yet, and the round would then schedule into a slot two workers
+    /// that panicked before its [`stopped`] leaves an orphan holding a receiver:
+    /// a wait for non-zero would hand back a handle whose task had not been
+    /// polled yet, and the round would then schedule into a slot two workers
     /// were about to read. Bounded and not a fixed wait, and on `yield_now`
     /// because the task is already queued and a current-thread runtime polls it
     /// the moment the test yields.
-    ///
-    /// The count is read as a rise and not as a non-zero one, because a round
-    /// that panicked before its [`stopped`] leaves an orphan holding a receiver:
-    /// a wait for non-zero would hand back a handle whose task had not been
-    /// polled yet. Bounded and not a fixed wait, and on `yield_now` because the
-    /// task is already queued and a current-thread runtime polls it the moment
-    /// the test yields.
     pub(crate) async fn worker() -> tokio::task::JoinHandle<()> {
         let standing = scheduled().receiver_count();
         let handle = tokio::spawn(run());
@@ -746,6 +755,80 @@ mod tests {
             "the cancelled action reached the receiver the start holds"
         );
         stopped(worker).await;
+        disarm();
+    }
+
+    /// The window where the deadline and a change land at the same poll: a
+    /// cancel that arrives after the deadline but before the worker's next poll
+    /// must fire nothing, and must not drop the request that replaced it.
+    ///
+    /// The clock is paused so the window is built rather than waited for. Each
+    /// round has the worker read a minute and park on the wait, lands a cancel
+    /// and a replacement with no poll between them — both sends are synchronous
+    /// — and then advances the clock past the minute, so at the worker's next
+    /// poll the deadline is gone and the slot has changed and the two arms are
+    /// ready together.
+    ///
+    /// Ten rounds and not one, because the window is a choice between two ready
+    /// arms and a `select!` makes it at random: a single round reddens about
+    /// half the time on a worker that fires from its copy and passes on one
+    /// that does not, which is not a witness. [`run`]'s wait tries the change
+    /// first, so every round is the same and none is a coin toss.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_in_the_deadline_window_fires_nothing_and_keeps_the_replacement() {
+        let _hold = hold().await;
+        let _restart = restart_arm();
+        let end = arm();
+        let worker = worker().await;
+
+        for round in 0..10 {
+            // The minute stands and the worker has read it and parked: on a
+            // current-thread runtime `yield_now` hands the queued task to the
+            // scheduler, and `run`'s path from the wake to the park is one poll
+            // with no await inside it.
+            schedule(Lifecycle::Restart, Duration::from_secs(60)).expect("the minute stands");
+            for _ in 0..2 {
+                tokio::task::yield_now().await;
+            }
+
+            assert!(
+                cancel(Lifecycle::Restart),
+                "round {round}: the minute did not stand to be cancelled"
+            );
+            schedule(Lifecycle::ShutDown, Duration::from_secs(600))
+                .expect("the slot was free once the minute was cancelled");
+            tokio::time::advance(Duration::from_secs(60)).await;
+            // The advance moves the clock; these yields poll the worker against
+            // it. Without them the assertions below would read a slot no worker
+            // had yet touched and would pass whatever the worker did.
+            for _ in 0..2 {
+                tokio::task::yield_now().await;
+            }
+
+            // The cancelled restart reached no door, and the shutdown that
+            // replaced it still stands with most of its ten minutes left. A
+            // worker that fired from the copy it read would have cleared the
+            // slot here, and `pending` would read `None`.
+            assert!(
+                !restart_requested(),
+                "round {round}: a restart cancelled in the deadline window fired anyway"
+            );
+            let (kind, left) =
+                pending().unwrap_or_else(|| panic!("round {round}: the window emptied the slot"));
+            assert_eq!(kind, Lifecycle::ShutDown, "round {round}: the slot read");
+            assert!(
+                left > Duration::from_secs(500) && left <= Duration::from_secs(600),
+                "round {round}: the replacement stands with {left:?} left"
+            );
+            assert!(
+                !*end.borrow(),
+                "round {round}: the cancelled action reached the receiver the start holds"
+            );
+            forget();
+        }
+
+        stopped(worker).await;
+        restart_disarm();
         disarm();
     }
 
