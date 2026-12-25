@@ -675,6 +675,18 @@ pub(super) enum Inbound {
     XferClockShift {
         ms: i64,
     },
+    /// `SetStartLocationRequest` (packet 324, Q658b): the viewer asked for the
+    /// parcel it stands on to be its home. The circuit decoded the position and
+    /// the look-at and authenticated the agent, so the post carries those three
+    /// and nothing else. `Scene::apply_set_home` freezes the parcel and the
+    /// telehub and queues the job; the pin's own handler
+    /// (`LandManagementModule.cs` 2646-2696) runs on the viewer's thread and
+    /// makes three service calls, which is why the frame does not answer it.
+    SetHome {
+        agent: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1259,6 +1271,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
+        Inbound::SetHome {
+            agent,
+            position,
+            look_at,
+        } => scene.apply_set_home(agent, position, look_at),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::RequestTerrain {
