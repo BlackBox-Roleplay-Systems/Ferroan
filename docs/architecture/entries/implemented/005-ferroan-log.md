@@ -1,1 +1,1 @@
-| [`ferroan-log`](../../../../crates/ferroan-log/README.md) | Logging: stdout, `LOGDIR`, JSON, OTLP and the remote console | 0 | In use by the region and Robust |
+| [`ferroan-log`](../../../../crates/ferroan-log/README.md) | Logging: stdout, `LOGDIR`, JSON, OTLP and the remote console, the install re-pointed rather than repeated when a region starts again in the same process (Q819) | 0 | In use by the region and Robust |
