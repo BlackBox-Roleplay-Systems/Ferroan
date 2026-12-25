@@ -1588,7 +1588,10 @@ mod tests {
     /// per-group walk each open with `attachment.is_none()`, and `&&`
     /// short-circuits, so an attachment plan records no check at all while the
     /// plain plan records one at 689 and one per group at 714 - two here, for the
-    /// asset the reader took as the one object it is.
+    /// asset the reader took as the one object it is. The position is nonzero for
+    /// the same reason and is pinned the same way: against the value the part this
+    /// test serialises carries, because a path that wrote some other position
+    /// would also differ from the plain plan's and answer a mere inequality.
     #[test]
     fn an_attachment_skips_the_refusal_the_selection_the_clear_and_the_position() {
         use crate::xml::{blank_part, to_original_xml};
@@ -1599,6 +1602,10 @@ mod tests {
         part.shape.pcode = PCODE_PRIM;
         part.shape.state = 7;
         part.shape.scale = [0.5; 3];
+        // A position of its own and not the blank part's zeros, so the
+        // attachment's skipped write at 1108 is pinned against a value the
+        // plain path demonstrably overwrites.
+        part.group_position = [1.5, 2.25, 3.0];
         let group = ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
@@ -1678,10 +1685,20 @@ mod tests {
             "the clear ran on the plain path"
         );
         assert!(plain.consume, "a no-copy item is consumed on that path");
+        // The attachment's position is the one its own part carries, read off
+        // the part this test serialised and not off another run of the plan:
+        // 1108's write is the plain rez's, so a path that wrote some other
+        // position would still differ from the plain plan's and answer the
+        // `assert_ne!` below.
+        assert_eq!(
+            plan.groups[0].group.parts[0].group_position, group.parts[0].group_position,
+            "1108's position write is the plain rez's and an attachment keeps \
+             the position its part carries"
+        );
         assert_ne!(
             plan.groups[0].group.parts[0].group_position,
             plain.groups[0].group.parts[0].group_position,
-            "1108's position write is the plain rez's"
+            "and the plain path overwrites that position"
         );
     }
 
