@@ -1044,9 +1044,15 @@ where
 
 /// A text column, and a NULL cell is the empty string.
 ///
-/// The MySQL and PostgreSQL schemas allow NULL in `folderName`,
-/// `inventoryName`, `inventoryDescription` and `creatorID`. No store operation
-/// writes one: the pin's `Store` refuses a null field before it binds
+/// Which of them may hold a NULL is per backend. PostgreSQL's schema allows it
+/// in `folderName`, `inventoryName`, `inventoryDescription` and `creatorID`
+/// (`Source/OpenSim.Data.PGSQL/Resources/InventoryStore.migrations` 37), and
+/// SQLite's migration constrains none of the four
+/// (`Source/OpenSim.Data.SQLite/Resources/XInventoryStore.migrations` 21),
+/// while MySQL's allows it in the first three and declares `creatorID` `NOT
+/// NULL` (`Source/OpenSim.Data.MySQL/Resources/InventoryStore.migrations` 12),
+/// so a row carrying a NULL `creatorID` is one MySQL cannot hold. No store
+/// operation writes one: the pin's `Store` refuses a null field before it binds
 /// (`MySQLGenericTableHandler.cs` 307-314), and this store's model holds no
 /// null. A raw seed can, and then one such row makes a folder unreadable — or,
 /// for a folder name, makes the login fail.
