@@ -775,6 +775,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask god-land generate|verify
+       cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
@@ -1040,6 +1041,12 @@ fn main() -> ExitCode {
         }
         ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
         ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
+        ["parcel-freeze-eject", "generate"] => {
+            access_oracle::run("parcel-freeze-eject", "ParcelFreezeEjectOracle", true)
+        }
+        ["parcel-freeze-eject", "verify"] => {
+            access_oracle::run("parcel-freeze-eject", "ParcelFreezeEjectOracle", false)
+        }
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),

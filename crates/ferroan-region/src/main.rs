@@ -259,25 +259,38 @@ fn im_region_id_of(
     settings.map(|row| row.region_id).unwrap_or(config.id)
 }
 
-/// The two agent rules the parcel map holds, installed from one gate (Q706's
-/// review): `Permissions.IsGod` at 1731 for the force owner, and `sp.IsGod` at
-/// 2398 for the god mark, which are different predicates in the pin and
+/// The three agent rules the parcel map holds, installed from one gate
+/// (Q706's review): `Permissions.IsGod` at 1731 for the force owner,
+/// `sp.IsGod` at 2398 for the god mark, and `GodController.UserLevel` at 2562
+/// for the parcel freeze. The first two are different predicates in the pin and
 /// disagree for a grid god who has not turned god mode on
-/// ([`StaffGate::is_god_mode`]). [`god_mark_post`]'s pre-check reads the
+/// ([`StaffGate::is_god_mode`]); [`god_mark_post`]'s pre-check reads the
 /// second, so what this installs and what the pre-check refuses are the same
-/// answer off the same cached level.
+/// answer off the same cached level. The third is the cached level itself and
+/// not either fold, because 2562 tests the account number alone: on the
+/// shipped section it refuses a freeze for a grid god at level 200, the level
+/// alone putting them outside 2562's `< 200` test where the second fold would
+/// need a mode key that section carries neither of — and freezes an estate
+/// owner at level 0 that both folds refuse, so a gate that read the second
+/// fold instead would freeze that grid god. The direction that needs a
+/// configured section is the estate owner's: `region_owner_is_god` and
+/// `implicit_gods` on make them a god for 2398 at a level 2562 still freezes
+/// (Q658a's review).
 ///
 /// Extracted from `serve` for the reason [`region_info_model_for`] is: a map
 /// that never gets these rules refuses everyone, because `ParcelMap`'s
-/// installed defaults answer false. Every other god-mark test in this crate
-/// puts rules of its own on a map it builds, so deleting the call in `serve`
-/// would leave the suite green while a shipped region alerted a god the gate
-/// admits.
+/// installed defaults answer false — and for the level the default answers
+/// `None`, which the freeze's gate reads as the 0 a missing account stores.
+/// Every other god-mark test in this crate puts rules of its own on a map it
+/// builds, so deleting the call in `serve` would leave the suite green while a
+/// shipped region alerted a god the gate admits and froze one the pin refuses.
 fn install_agent_rules(map: &ferroan_scene::parcels::ParcelMap, staff: &StaffGate) {
     let administrator = staff.clone();
     let god = staff.clone();
+    let level = staff.clone();
     map.set_administrator(Arc::new(move |agent| administrator.is_administrator(agent)));
     map.set_god_mode(Arc::new(move |agent| god.is_god_mode(agent, None)));
+    map.set_user_level(Arc::new(move |agent| level.cached_level(agent)));
 }
 
 /// The region values the frame's parcel elements, `SimStats` report and
@@ -1786,6 +1799,34 @@ fn bake_terrain(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -> SceneAns
     queued(frame.bake_terrain())
 }
 
+/// The (260) `terrain`/`download filename` request (Q737, P5.18e): the
+/// packet's gate and the frame call. `LLClientView.cs` 11235-11262 asks
+/// `CanIssueEstateCommand(agentId, false)` at 11236 before it reads the
+/// parameter, and a gate failure is the pin's silent return (11262) — no
+/// alert, no download, and the connection lives. The download runs no owner
+/// gate, unlike the bake's: `HandleTerrainRequest`
+/// (`EstateManagementModule.cs` 1858-1891) saves the region's terrain to an
+/// in-memory `terrain.raw` through the Q733 saver, registers it with the Q735
+/// Xfer manager under a fresh name and sends the viewer the two alerts and an
+/// `InitiateDownload`, gated by the packet's ask alone. The frame call rides
+/// the inbound queue, whose full-queue refusal is the pin's packet-queue drop
+/// (`JobEngine.cs` 206-214) reported under the bound it already carries, and
+/// `queued` answers it as every frame call's is.
+fn request_terrain(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    client_filename: String,
+) -> SceneAnswer {
+    // The packet's gate (11236), the download's only one:
+    // HandleTerrainRequest runs no owner gate, unlike the bake's
+    // TerrainModule.cs 1551.
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.request_terrain(agent, client_filename))
+}
+
 /// The (260) `setregiondebug` request (Q741): the gate and the two frame
 /// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
 /// converts the three parameter words; a gate failure is the pin's silent
@@ -2343,6 +2384,15 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::Xfer(
                         ferroan_scene::xfer::send_xfer_packet(&chunk),
                     ));
+                }
+                // The terrain download's opening packet (Q737). The frame
+                // built it whole — the requesting agent in `AgentData.AgentID`,
+                // the Xfer file's name and the viewer's own in the two
+                // `FileData` fields — so there is no session for the circuit to
+                // stamp and both sides carry the same message; the conversion
+                // hands the packet over as it does `ParcelObjectOwners`.
+                ferroan_scene::AvatarPacket::InitiateDownload(packet) => {
+                    out.push(ferroan_client::AvatarPacket::InitiateDownload(packet));
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
@@ -5385,6 +5435,157 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         harness.finish().await.unwrap();
+    }
+
+    /// Q737 end to end: a real 260 `terrain`/`download filename` packet on an
+    /// admitted circuit reaches the frame through the login-scene closure
+    /// `dispatch_circuits` installs, the way Q739's `terrain`/`bake` does, and
+    /// the packet's gate (`LLClientView.cs` 11236) is the only thing between a
+    /// connected client and the region's own terrain — `HandleTerrainRequest`
+    /// (1858-1891) runs no further one. The estate owner's packet saves the
+    /// region's terrain, answers the written alert (1885) and opens the transfer
+    /// with the packet that names the registered key (1890); a stranger's,
+    /// refused before any parameter is read, answers nothing at all — the pin's
+    /// silent return at 11262 — and the region saves and registers nothing for
+    /// it.
+    ///
+    /// The registration is witnessed through the opening packet's `SimFilename`
+    /// and not through the Xfer module's own readout, which the frame keeps
+    /// private: the packet names the file the module registered, so what the
+    /// viewer receives is what the row's evidence describes.
+    #[tokio::test]
+    async fn a_260_terrain_download_packet_answers_the_owner_and_nothing_for_a_stranger() {
+        use ferroan_protocol::msgs::estate_owner_message::ParamList;
+        use ferroan_protocol::msgs::{AlertMessage, EstateOwnerMessage, InitiateDownload};
+
+        // A region the LLRAW row saves: 21.0 is a height the lookup table holds
+        // exactly, and 32×32 keeps the body at 13312 bytes, under every bound
+        // the Xfer module holds.
+        let map = ferroan_scene::Heightmap::from_cells(32, 32, vec![21.0; 32 * 32]);
+        let frame = Arc::new(TerrainFrame::start(map).unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"terrain".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"download filename".to_vec(),
+        });
+        message.param_list.push(ParamList {
+            parameter: b"my terrain".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (text, _reliable, _zerocoded, _info, _id) = recv_alert(&socket).await;
+        assert_eq!(
+            text, "Terrain file written, starting download...",
+            "1885's alert is the first thing the viewer is told"
+        );
+
+        // The opening packet, in the order the pin writes it: the alert above
+        // (1885), then the registration (1887), then this (1890).
+        let download = {
+            let mut bytes = [0; 4096];
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let len = socket.recv(&mut bytes).await.unwrap();
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.id == InitiateDownload::ID {
+                        break packet.decode::<InitiateDownload>().unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("the download opens a transfer for the viewer that asked")
+        };
+        assert_eq!(
+            download.agent_data.agent_id, owner.agent_id,
+            "1890's `AgentData.AgentID` is the agent that asked"
+        );
+        assert_eq!(
+            download.file_data.viewer_filename,
+            b"my terrain\0".to_vec(),
+            "the viewer's own file name, terminator included"
+        );
+        let key = ferroan_protocol::field_str(&download.file_data.sim_filename);
+        assert_eq!(
+            Uuid::parse_str(&key)
+                .expect("the registered key is a UUID")
+                .get_version_num(),
+            4,
+            "1886's `(UUID.Random())` is a version 4"
+        );
+        assert_ne!(
+            key, "my terrain",
+            "the download's own file is not the viewer's name"
+        );
+
+        // A stranger under the same words: the packet's gate refuses it (11236)
+        // before it reads a parameter, and the case returns silently (11262).
+        // Held across the window the admitted packet above took, so a wrongly
+        // admitted stranger lands inside it.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        let mut answers = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = other.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID || packet.id == InitiateDownload::ID {
+                    answers.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            answers.is_empty(),
+            "the gate's silent return answered with {answers:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The dispatcher's own arm for the download (Q737): the packet's gate runs
+    /// in the login-scene closure `dispatch_circuits` installs, which a direct
+    /// reach does not carry, so the arm keeps the match exhaustive and refuses
+    /// — the answer Q739's bake and Q741's debug give the same way. Were it to
+    /// queue the post instead, the region would save its terrain and offer it to
+    /// a caller that never passed a gate.
+    #[tokio::test]
+    async fn a_direct_terrain_download_call_is_refused_by_the_dispatcher() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(737);
+        let result = scene_call(
+            &frame,
+            agent,
+            SceneCall::RequestTerrain("my terrain".to_owned()),
+        )
+        .reply()
+        .await;
+        assert!(
+            matches!(result, Err(SceneRefused)),
+            "the direct reach refuses rather than queues the post: {result:?}"
+        );
     }
 
     /// The (260) read's production routing: a `getinfo` packet on an admitted
@@ -17328,26 +17529,31 @@ mod tests {
         );
     }
 
-    /// The production install, covered in its two halves (Q706's review, check
-    /// 4). `serve` puts both agent rules on the frame's map through
-    /// [`install_agent_rules`], and no test in this crate drives that call:
-    /// every other god-mark test builds its own map and installs rules of its
-    /// own, while `ParcelMap`'s defaults answer false — so deleting the call in
-    /// `serve` would leave the suite green while a shipped region refused every
-    /// mark. The source assertion below is what reddens on that deletion, in the
-    /// shape `serve_installs_the_region_reprioritization` already uses; the rest
-    /// is what reddens on either rule answering the wrong predicate.
+    /// The production install, covered in its halves (Q706's review, check 4,
+    /// and Q658a's review, which added the third rule). `serve` puts all three
+    /// agent rules on the frame's map through [`install_agent_rules`], and no
+    /// test in this crate drives that call: every other god-mark test builds
+    /// its own map and installs rules of its own, while `ParcelMap`'s defaults
+    /// answer false — so deleting the call in `serve` would leave the suite
+    /// green while a shipped region refused every mark. The source assertion
+    /// below is what reddens on that deletion, in the shape
+    /// `serve_installs_the_region_reprioritization` already uses; the rest is
+    /// what reddens on any rule answering the wrong predicate.
     ///
-    /// Three agents under two gates. On the shipped `[Permissions]` section a
+    /// Three agents under three rules. On the shipped `[Permissions]` section a
     /// grid god at level 200 is an administrator under 1731 and not a god under
     /// 2398, and the estate owner is neither: that disagreement is the whole of
-    /// the FIX. With `implicit_gods` and `region_owner_is_god` on, the estate
-    /// owner is both — what a region that configured god mode looks like — and
-    /// so is the grid god, whose level 200 clears the constructor's fill. The
-    /// map's own defaults are read first so the test cannot pass on rules
+    /// Q706's FIX, and the level rule is the third answer beside it — 200 for
+    /// the grid god and `None` for everyone whose level was never fetched. With
+    /// `implicit_gods` and `region_owner_is_god` on, the estate owner is both
+    /// folded rules — what a region that configured god mode looks like — and
+    /// so is the grid god, whose level 200 clears the constructor's fill; the
+    /// owner's level stays `None`, which 2562 freezes them on while both folds
+    /// admit them.
+    /// The map's own defaults are read first so the test cannot pass on rules
     /// another test left installed.
     #[test]
-    fn install_agent_rules_puts_both_predicates_on_the_map() {
+    fn install_agent_rules_puts_the_three_agent_rules_on_the_map() {
         // Q795d split `serve` into stages in `startup.rs`; the install lives
         // in `stage_estate`, so the source assertion reads that file.
         let body = include_str!("startup.rs");
@@ -17372,9 +17578,11 @@ mod tests {
         .unwrap();
         let parcels = frame.parcels().expect("the frame started with a map");
         assert!(
-            !parcels.is_administrator(grid_god) && !parcels.is_god_mode(grid_god),
-            "the map's own defaults refuse everyone, which is what makes the install \
-             load-bearing"
+            !parcels.is_administrator(grid_god)
+                && !parcels.is_god_mode(grid_god)
+                && parcels.user_level(grid_god).is_none(),
+            "the map's own defaults refuse everyone and know no level, which is what \
+             makes the install load-bearing"
         );
 
         // The shipped section: 1731 admits the grid god, 2398 does not.
@@ -17393,6 +17601,16 @@ mod tests {
         assert!(
             !parcels.is_administrator(stranger) && !parcels.is_god_mode(stranger),
             "a stranger is neither under either rule"
+        );
+        assert_eq!(
+            parcels.user_level(grid_god),
+            Some(ferroan_region::staff::GOD_USER_LEVEL),
+            "2562 reads the account level the region fetched, not either fold"
+        );
+        assert_eq!(
+            parcels.user_level(owner),
+            None,
+            "an agent whose level was never fetched has none, which 2562 reads as 0"
         );
 
         // God mode configured: the estate owner is both, and so is the grid god.
@@ -17414,6 +17632,18 @@ mod tests {
         assert!(
             !parcels.is_administrator(stranger) && !parcels.is_god_mode(stranger),
             "the stranger is still neither"
+        );
+        assert_eq!(
+            parcels.user_level(grid_god),
+            Some(ferroan_region::staff::GOD_USER_LEVEL),
+            "the level rule reads the cache under both configurations"
+        );
+        assert_eq!(
+            parcels.user_level(owner),
+            None,
+            "the estate owner's level stays unfetched: both folds admit them \
+             and 2562 freezes them anyway, which is the second direction of \
+             Q658a's FIX"
         );
     }
 

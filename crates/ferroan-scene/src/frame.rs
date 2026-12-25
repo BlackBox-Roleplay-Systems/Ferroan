@@ -299,6 +299,12 @@ mod inbound;
 mod run;
 mod scene_buy_parcel_pass;
 mod scene_os_terrain_height;
+// Q737's terrain download's frame half, in its own file per the row's
+// busy-file rule, beside the terrain mods: this file carries only this `mod`
+// line, the `TerrainFrame::request_terrain` push wrapper below and the
+// `Inbound::RequestTerrain` post and its apply arm in `inbound.rs`. The save,
+// the two alerts, the Xfer registration and the opening packet live there.
+mod scene_terrain_download;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -353,6 +359,15 @@ mod scene_environment_door;
 // reached from the child by full path and the three clock helpers it reads are
 // `ferroan_scripting`'s, imported there.
 mod scene_sun_moon_day;
+// Q462: the three environment names' frame half, in its own file per the
+// row's busy-file rule, beside Q461's and reading the same door Q803 exposed —
+// the first row to *write* through it, where Q461's fifteen names only read.
+// `frame.rs` carries the `mod` line, the three dispatch arms below, the
+// `environment_store_rx` field and the `environment_store_tx` field on `Scene`,
+// and adds no import: the module's and the parcel map's types are reached from
+// the child by full path and the one clock helper it reads is `ferroan_scripting`'s,
+// imported there.
+mod scene_environment_calls;
 // Q219b: the frame half of the OAR object load — the admission, the bounded
 // queue the region's reader feeds and one frame drains, and the placement each
 // event becomes. Its own file per this file's busy-file rule, and beside Q803's
@@ -395,6 +410,16 @@ mod scene_parcel_join;
 // while this file is being split (Q795c); the port of the three pin handlers
 // and their gates is `parcels::ownership`.
 mod scene_parcel_ownership;
+// Q658a's own module, beside the ownership's as the same rule asks: the two
+// parcel posts (freeze and eject) and the frame's apply behind them, while
+// this file is being split (Q795c). The port is of
+// `LandManagementModule.ClientOnParcelFreezeUser`, `OnEndParcelFrozen` and
+// `ClientOnParcelEjectUser`, and the destination walk is Q653's
+// `get_nearest_allowed_position` with the target's parcel excluded. This file
+// carries the `mod` line only: the two posts are `TerrainFrame` methods the
+// region reaches from its own `SceneCall`, so the row adds no request variant
+// and no dispatch arm here.
+mod scene_parcel_freeze_eject;
 // Q528's own module, not a Q795 move: the row adds no banner group to this
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
@@ -4611,6 +4636,19 @@ pub struct TerrainFrame {
     /// frame thread; the handle keeps only the receiver, to hand the worker
     /// once through [`Self::settings_save_inbox`], as Q450d's script rez does.
     settings_save_rx: Mutex<Option<crate::environment_door::SettingsSaveInbox>>,
+    /// Script-driven environment stores [`Scene`] has admitted and the region's
+    /// environment worker has not taken yet (Q462), bounded by
+    /// [`ENVIRONMENT_STORE_JOBS`](crate::environment_door::ENVIRONMENT_STORE_JOBS)
+    /// and reporting `region.environment-stores` when it is full. A second queue
+    /// and not a second job on the settings-save queue above, because the two
+    /// workers hold different handles: the row writer holds an `ObjectStore` and
+    /// a region uuid, while this one holds the environment's own `Pool` and the
+    /// region's `CapsRegistry`, which the light-share walk needs and the row
+    /// writer does not. The sender lives on [`Scene`], because the admit runs on
+    /// the frame thread; the handle keeps only the receiver, to hand the worker
+    /// once through [`Self::environment_store_inbox`], as Q803's settings save
+    /// does.
+    environment_store_rx: Mutex<Option<crate::environment_door::EnvironmentStoreInbox>>,
     /// OAR object load jobs [`Scene`] has admitted and the region's reader has
     /// not taken yet, bounded by
     /// [`OAR_OBJECT_JOBS`](oar_objects::OAR_OBJECT_JOBS) — one, which is what
@@ -6947,6 +6985,26 @@ impl TerrainFrame {
     /// worker.
     pub fn bake_terrain(&self) -> Result<(), TerrainError> {
         self.push(Inbound::BakeTerrain)
+    }
+
+    /// The viewer's terrain `download filename` (Q737, P5.18e): the `terrain`
+    /// method of a 260 whose first parameter block is `download filename` and
+    /// whose second is the viewer's own file name (`LLClientView.cs`
+    /// 11247-11250). One inbound slot, no answer: `HandleTerrainRequest`
+    /// (`EstateManagementModule.cs` 1858-1891) returns nothing to its caller.
+    /// The region runs the packet's estate-command gate (11236) — and no owner
+    /// gate, unlike the bake — before this post; the frame thread then saves the
+    /// region's terrain, registers it with the Xfer engine under a fresh key and
+    /// sends the viewer the two alerts and the opening `InitiateDownload`.
+    pub fn request_terrain(
+        &self,
+        agent: Uuid,
+        client_filename: String,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestTerrain {
+            agent,
+            client_filename,
+        })
     }
 
     /// `ParcelBuy` (Q659). One inbound slot, no answer: the buy's outcome is
@@ -20906,6 +20964,13 @@ impl Scene {
             SCENE_GET_DAY_OFFSET => self.scene_get_day_offset(call),
             SCENE_GET_REGION_DAY_LENGTH => self.scene_get_region_day_length(),
             SCENE_GET_REGION_DAY_OFFSET => self.scene_get_region_day_offset(),
+            // Q462's three, in generated-id order as the arms above are: the
+            // getter reads the module's position forms and the seven literal
+            // sky arms, and the two setters write the day fields through Q803's
+            // door and admit a store-and-refresh job for the region's worker.
+            SCENE_GET_ENVIRONMENT => self.scene_get_environment(call),
+            SCENE_SET_ENVIRONMENT => self.scene_set_environment(call),
+            SCENE_REPLACE_ENVIRONMENT => self.scene_replace_environment(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -34087,6 +34152,21 @@ impl Scene {
             .is_some_and(|parcels| parcels.is_god_mode(agent))
     }
 
+    /// `GodController.UserLevel` (`GodController.cs` 258-262): the account
+    /// level the region's gate fetched for this agent, installed from the same
+    /// cache [`Self::is_god_mode`] and [`Self::is_administrator`] read. It is
+    /// not either of those two, because 2562 tests this number alone — the
+    /// freeze's gate refuses a grid god on the shipped `[Permissions]` section,
+    /// where [`Self::is_god_mode`] answers false, and freezes an estate owner
+    /// whose account level is 0, where it answers true. `None` is the level a
+    /// missing account stores as 0 (`ScenePresence.cs` 1214-1217), and the
+    /// gate folds it.
+    fn user_level(&self, agent: Uuid) -> Option<i32> {
+        self.parcels
+            .as_ref()
+            .and_then(|parcels| parcels.user_level(agent))
+    }
+
     /// `Scene.Permissions.IsGod` (`Scene.Permissions.cs` 883-895) with the
     /// permissions module's handler behind it: the flag the terrain brush's
     /// estate clamp reads (`TerrainModule.cs` 1378, gating 1424-1425 in the
@@ -35182,6 +35262,8 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod environment_recording;
+    mod environment_replay;
     mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
@@ -35240,6 +35322,7 @@ mod tests {
     mod ossl_info_replay;
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
+    mod parcel_freeze_eject_replay;
     mod parcel_join;
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;
@@ -35269,6 +35352,7 @@ mod tests {
     mod targets_replay;
     mod teleports;
     mod teleports_replay;
+    mod terrain_download;
     mod text_replay;
     mod texture_animation_replay;
     mod texture_replay;
@@ -35331,6 +35415,8 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        let (environment_store_tx, _environment_store_hold) =
+            crate::environment_door::environment_store_channel();
         // Q219b: the load's two queues, built and left unowned. These tests drive
         // a scene and not a load, so nothing admits a job and nothing drains;
         // the scene still holds both ends, as a real one does.
@@ -35458,6 +35544,7 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -57366,12 +57453,13 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update, region-info, parcel-info and Xfer chunks, in the order a
-    /// feed holds them. A parcel overlay chunk reports its sequence number
-    /// under `O`, a triggered sound and a gain change the part's own uuid
-    /// under `S` and `G`, an access-list reply reports its bucket flag
-    /// under `L`, and the two Q613 sound sends the part's own uuid under
-    /// `U` (attached) and `P` (preload).
+    /// create-update, region-info, parcel-info, Xfer and terrain-download
+    /// packets, in the order a feed holds them. A parcel overlay chunk reports
+    /// its sequence number under `O`, a triggered sound and a gain change the
+    /// part's own uuid under `S` and `G`, an access-list reply reports its
+    /// bucket flag under `L`, the two Q613 sound sends the part's own uuid
+    /// under `U` (attached) and `P` (preload), and the terrain download's
+    /// opening packet the agent it opened for under `D`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -57413,6 +57501,14 @@ mod tests {
                 // An Xfer chunk (Q735) falls on the viewer's own request,
                 // ack or the module's resend, never on an arrival.
                 AvatarPacket::Xfer(chunk) => Some(('X', chunk.agent.as_u128())),
+                // The terrain download's opening packet (Q737):
+                // `SendInitiateDownload` (LLClientView.cs 6068-6075) falls on
+                // the viewer's own `terrain`/`download filename` request and
+                // reports the agent it opened the download for, beside the Xfer
+                // chunk that request then walks out.
+                AvatarPacket::InitiateDownload(packet) => {
+                    Some(('D', packet.agent_data.agent_id.as_u128()))
+                }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
                 // The money answers (Q614, Q615), the sit response (Q198a),
@@ -59362,6 +59458,8 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        let (environment_store_tx, _environment_store_hold) =
+            crate::environment_door::environment_store_channel();
         // Q219b: the load's two queues, built and left unowned, as the other
         // hand-built scene above does. Nothing here admits a job.
         let oar_wires = oar_objects::oar_objects_wires();
@@ -59487,6 +59585,7 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            environment_store_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,

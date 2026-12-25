@@ -444,6 +444,51 @@ impl EnvironmentModule {
         self.framets = 0.0;
     }
 
+    /// The store Q462's two script setters ask for: `StoreOnRegion(env)` where
+    /// `env` is the object [`Self::get_region_environment`] answers
+    /// (`LSLSystemAPI.cs` 20951 and 20988, the `env` each took at 20910 and
+    /// 20970).
+    ///
+    /// It is a method of the module and not a [`Self::store_on_region`] call a
+    /// caller makes, because the two borrows collide: `store_on_region` takes
+    /// `&mut self` and the object it must be handed is a field of that same
+    /// `self`. The region's environment worker is the only caller, and
+    /// [`Self::get_region_environment_mut`] is what the frame's setters reach
+    /// for their writes.
+    ///
+    /// The object is cloned and the clone is what the store borrows, so
+    /// neither slot is empty for the length of the write: 222-248 removes
+    /// nothing, and a throw at 238 lands in the catch at 244-247 with both
+    /// of the pin's fields still naming what they named. 234-235 ran
+    /// before the write, so the version the store reached goes back into
+    /// the slot that named the object even when 238 threw. The giving-back
+    /// on the success path is 239's aliasing written out: after a store of
+    /// the default both of the pin's fields answer the new row, and a
+    /// `default_env` left on its pre-store value would answer the old one
+    /// once `ResetEnvironmentSettings` nulled the row at 229-230.
+    pub async fn store_region_environment(&mut self, pool: &Pool) {
+        // Neither slot is the `-1` state both setters answered on (20911,
+        // 20971) before admitting anything, so this never arrives with
+        // `None`; the pin's null branch (226-231) would *remove* the
+        // region's row and neither setter asks for a removal.
+        let Some(mut stored) = self.get_region_environment().cloned() else {
+            return;
+        };
+        let from_default = self.region_env.is_none();
+        self.store_on_region(pool, Some(&mut stored)).await;
+        if from_default {
+            if let Some(slot) = self.default_env.as_mut() {
+                slot.version = stored.version;
+            }
+            if self.region_env.is_some() {
+                // 239: the region's stored object, and the default names it.
+                self.default_env = self.region_env.clone();
+            }
+        } else if let Some(slot) = self.region_env.as_mut() {
+            slot.version = stored.version;
+        }
+    }
+
     /// The store half of `ResetEnvironmentSettings` (250-257): the `Enabled`
     /// check, then `StoreOnRegion(null)`. The parameter is the pin's unused
     /// one — 228 removes the row of `regionID`, the module's own region, not
@@ -600,6 +645,32 @@ impl EnvironmentModule {
     /// `m_scene`.
     pub fn get_region_environment(&self) -> Option<&ViewerEnvironment> {
         self.region_env.as_ref().or(self.default_env.as_ref())
+    }
+
+    /// [`Self::get_region_environment`] mutably, and on the same two slots in
+    /// the same order: the stored row when the region has one and `m_DefaultEnv`
+    /// when it does not.
+    ///
+    /// The pin's two setters do not copy the environment, assign it back and
+    /// store the copy. `llSetEnvironment` takes `var env =
+    /// envModule.GetRegionEnvironment()` (`LSLSystemAPI.cs` 20910), assigns
+    /// `env.DayLength` and `env.DayOffset` on it in place (20928, 20938) and
+    /// hands the same object to `StoreOnRegion(env)` (20951);
+    /// `llReplaceEnvironment` does the same at 20970, 20977, 20982 and 20988.
+    /// Two consequences follow and this accessor carries both, the first only
+    /// until a store has run: a write reaches the stored row and the default
+    /// together while they are the one object the getter answers, so a region
+    /// with no stored row mutates `m_DefaultEnv` — Q569c's process static — and
+    /// a region with one does not. And nothing between the two writes and the
+    /// store observes the old value, so the store sees the assignment and not a
+    /// copy of the row before it. After a store from the default they are equal
+    /// copies, not one object — `docs/found/Q462.md`'s sixteenth bullet.
+    ///
+    /// `None` is the state [`Self::get_region_environment`] answers `None` for,
+    /// and the pin's body answers -1 on it (20911, 20971) before any write, so
+    /// a caller that has taken that refusal never reaches here with `None`.
+    pub fn get_region_environment_mut(&mut self) -> Option<&mut ViewerEnvironment> {
+        self.region_env.as_mut().or(self.default_env.as_mut())
     }
 
     /// `GetDayFractionTime` (1013-1018): `((now + DayOffset) % DayLength) /
@@ -1359,6 +1430,260 @@ mod tests {
                 .is_empty(),
             "the disabled reset left the row"
         );
+        pool.close().await;
+    }
+
+    /// The store's aliasing step and the only observable it has, witnessed over
+    /// **one** store. After a store of the **default** the pin's two fields name
+    /// the same object (239), so a later reset — which nulls the region row at
+    /// 229-230 — still answers it, where a port that restored only the region
+    /// slot answers none. This reddens when the assignment at
+    /// `store_region_environment`'s tail is deleted and every other test in
+    /// either crate stays green without it, because `store_on_region` fills the
+    /// region slot at 442 and `get_region_environment` answers
+    /// `region_env.or(default_env)`. `docs/found/Q462.md`'s ninth bullet records
+    /// that; the sixteenth the residual: 239 assigns a reference and this port
+    /// clones a value, so a second set after a store reaches the region copy
+    /// alone, and no test asserts that answer because it is the wrong one.
+    #[tokio::test]
+    async fn a_store_of_the_default_leaves_both_slots_answering_it_after_a_reset() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        // The state a region with no stored row is in when a script calls
+        // `llSetEnvironment`: the default resolved through the null-asset branch
+        // (170) and the region slot empty, so the store below takes the default
+        // half and `from_default` at 477 is true.
+        let mut module = module();
+        module.region_loaded(None, no_asset).await.unwrap();
+        assert!(module.region_environment().is_none());
+        assert!(module.default_environment().is_some());
+
+        // The setter's own write, through the mutable slot the frame's two
+        // handlers reach (20910, 20970), and off the fresh initialisers at
+        // `ViewerEnvironment.cs` 79-80 so the words below cannot pass by accident.
+        let written = (33_000, -1_500);
+        {
+            let environment = module
+                .get_region_environment_mut()
+                .expect("the default answered the mutable slot");
+            environment.day_length = written.0;
+            environment.day_offset = written.1;
+        }
+
+        module.store_region_environment(&pool).await;
+        assert!(module.region_environment().is_some(), "239 stored the row");
+
+        // 250-257's store half: the null environment removes the region row at
+        // 229 and the counter goes to -1 at 230.
+        module.reset_environment_settings(&pool, REGION).await;
+        assert!(
+            module.region_environment().is_none(),
+            "the reset removed the row"
+        );
+        assert_eq!(module.region_environment_version(), -1);
+
+        // The pin answers the stored row here, because m_DefaultEnv still names
+        // it (1007-1010). A port that restored only the region slot answers none.
+        // This is the assertion the assignment below exists for, and it is placed
+        // ahead of the slot's own so that deleting the assignment reddens here and
+        // not on a state a reader would have to trace back to a divergence.
+        let after = module
+            .get_region_environment()
+            .expect("the pin answers the stored environment after the reset");
+        assert_eq!(
+            (after.day_length, after.day_offset),
+            written,
+            "the environment the reset left does not answer the words the store wrote"
+        );
+
+        // The slot behind that answer, asserted last: 442 filled the region slot
+        // on its own, so this is the one that says 239 also gave the default the
+        // object it stored back.
+        assert!(
+            module.default_environment().is_some(),
+            "239 left m_DefaultEnv naming the object it stored"
+        );
+        pool.close().await;
+    }
+
+    /// The write itself fails, the way
+    /// [`a_failed_store_keeps_the_counter_the_clock_and_the_old_row`] makes it
+    /// fail: a SQLite trigger aborts the INSERT, the `?` at
+    /// `crates/ferroan-scene/src/environment.rs` 631 returns before the
+    /// commit, and the dropped transaction rolls the DELETE back with it. The
+    /// pool stays live, so the row can still be read afterwards, and no bound
+    /// reports, so no counter this binary reads as a delta moves.
+    async fn fail_the_write(pool: &Pool) {
+        sqlx::query(
+            "CREATE TRIGGER fail_store BEFORE INSERT ON regionenvironment \
+             BEGIN SELECT RAISE(ABORT, 'fixture store failure'); END",
+        )
+        .execute(pool.sqlite().unwrap())
+        .await
+        .unwrap();
+    }
+
+    /// The failed store on the half `from_default` takes, and the one a
+    /// take-then-give-back cannot answer: 238 throws, the catch at 244-247
+    /// logs and moves past, so 229-230 never runs and the pin answers
+    /// `m_scene.RegionEnvironment ?? m_DefaultEnv` (1007-1010) out of the
+    /// default it still names. A slot the store emptied and nothing filled
+    /// answers none, which makes the frame's `llGetEnvironment` throw and
+    /// `llSetEnvironment` answer -1 on the next call.
+    ///
+    /// [`a_failed_store_keeps_the_counter_the_clock_and_the_old_row`] witnesses
+    /// the same failure on `store_on_region` itself and was green through the
+    /// shape this replaces, because the script setters never call that method:
+    /// they reach `store_region_environment`, which chooses the object, and the
+    /// emptying was in the choice and not in the store.
+    #[tokio::test]
+    async fn a_failed_store_of_the_default_leaves_the_default_answering_it() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        // The state a region with no stored row is in when a script calls
+        // `llSetEnvironment`: the default resolved through the null-asset
+        // branch (170) and the region slot empty, so `from_default` at 477 is
+        // true.
+        let mut module = module();
+        module.region_loaded(None, no_asset).await.unwrap();
+        assert!(module.region_environment().is_none());
+        assert!(module.default_environment().is_some());
+
+        // The setter's own write, through the mutable slot the frame's two
+        // handlers reach (20910, 20970), and off the fresh initialisers at
+        // `ViewerEnvironment.cs` 79-80 so the words below cannot pass by
+        // accident: the default answers 14400/57600.
+        let written = (33_000, -1_500);
+        {
+            let environment = module
+                .get_region_environment_mut()
+                .expect("the default answered the mutable slot");
+            environment.day_length = written.0;
+            environment.day_offset = written.1;
+        }
+        let before = module.region_environment_version();
+        module.set_framets(999.0);
+        fail_the_write(&pool).await;
+
+        let ((), logs) = capture_async(module.store_region_environment(&pool)).await;
+        // 245: the catch logged the failure, so the store ran and failed rather
+        // than being skipped, and 241 sits inside the try at 224 so a throw at
+        // 238 never reaches it.
+        assert!(
+            logs.contains("failed to store Environment"),
+            "the catch logged the failure, got {logs:?}"
+        );
+        assert_eq!(module.framets(), 999.0, "241 was reached");
+
+        // 239 was never reached, so the region slot is still the empty one it
+        // was and the answer is still the default the setter wrote into.
+        assert!(
+            module.region_environment().is_none(),
+            "a failed store must not fill the region slot"
+        );
+        let after = module
+            .get_region_environment()
+            .expect("a failed store leaves the default answering");
+        assert_eq!(
+            (after.day_length, after.day_offset),
+            written,
+            "the failed store emptied the slot the setter wrote into"
+        );
+        assert!(
+            module.default_environment().is_some(),
+            "m_DefaultEnv still names the object it named before the store"
+        );
+
+        // 234-235 ran before 238 threw, and at the pin 235 wrote the version
+        // into the very object the slot names, so the slot carries the counter
+        // the module reached rather than the one it started on.
+        assert_eq!(module.region_environment_version(), before + 1);
+        assert_eq!(
+            module
+                .default_environment()
+                .expect("the default still answers")
+                .version,
+            before + 1
+        );
+        pool.close().await;
+    }
+
+    /// The same failure on the half that is not the default. A region with a
+    /// stored row has `region_env` filled, and a failed store must leave it
+    /// answering its own words: emptying the slot makes
+    /// `get_region_environment`'s `region_env.or(default_env)` answer the
+    /// **default**, a different object with different words, where the pin's
+    /// `m_scene.RegionEnvironment` still names the one 235 wrote the version
+    /// into.
+    #[tokio::test]
+    async fn a_failed_store_of_the_region_leaves_the_region_answering_it() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        // A stored map cell, so `region_loaded` fills the region slot at 377
+        // and `from_default` at 477 is false.
+        let cell = r#"{"day_length":333,"day_offset":444,"env_version":9}"#;
+        store_region_environment(&pool, REGION, cell).await.unwrap();
+        let mut module = module();
+        module.region_loaded(Some(&pool), no_asset).await.unwrap();
+        assert!(module.region_environment().is_some());
+
+        // The setter's write over the cell's own words, so the three answers a
+        // reader might expect - the words just written, the cell's, and the
+        // default's - are three different pairs and none passes for another.
+        let written = (77_000, -88_000);
+        {
+            let environment = module
+                .get_region_environment_mut()
+                .expect("the region slot answered the mutable slot");
+            environment.day_length = written.0;
+            environment.day_offset = written.1;
+        }
+        let before = module.region_environment_version();
+        assert_eq!(before, 9, "189-190 installed the cell's version");
+        module.set_framets(999.0);
+        fail_the_write(&pool).await;
+
+        let ((), logs) = capture_async(module.store_region_environment(&pool)).await;
+        assert!(
+            logs.contains("failed to store Environment"),
+            "the catch logged the failure, got {logs:?}"
+        );
+        assert_eq!(module.framets(), 999.0, "241 was reached");
+
+        // The region slot still answers the words the setter wrote, not the
+        // cell's and not the default's. This is the assertion the clone exists
+        // for, so it is ahead of the version's: a slot emptied here falls
+        // through to the default and reddens on the words, not on a counter.
+        let after = module
+            .get_region_environment()
+            .expect("the region slot still answers after a failed store");
+        assert_eq!(
+            (after.day_length, after.day_offset),
+            written,
+            "a failed store emptied the region slot and answered the default"
+        );
+        assert_eq!(module.region_environment_version(), before + 1);
+        assert_eq!(
+            module
+                .region_environment()
+                .expect("the region slot still answers")
+                .version,
+            before + 1,
+            "235 wrote the version before 238 threw"
+        );
+        // The rollback: the DELETE ran before the INSERT aborted, and the
+        // dropped transaction took it back, so the cell the store could not
+        // replace is still the region's.
+        assert_eq!(load_region_environment(&pool, REGION).await.unwrap(), cell);
         pool.close().await;
     }
 
