@@ -66,10 +66,11 @@
 //! adds no second way to start a region again.
 
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ferroan_diag::{self, Kind, REGION_END_DELAY, REGION_LIFECYCLE_PENDING};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 /// The longest wait either method may ask the process for.
 ///
@@ -147,6 +148,17 @@ impl core::fmt::Display for Refusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pending {
     kind: Lifecycle,
+    /// The deadline, on the **runtime's** clock and not on `std`'s.
+    ///
+    /// [`run`] arms its wait with `tokio::time::timeout`, so the deadline and the
+    /// wait have to be readings of one clock. A deadline taken from `std`'s and
+    /// enforced by a timer on the runtime's is an interval measured against one
+    /// monotonic clock and spent against another; on an unpaused runtime the two
+    /// are the same reading and nothing changes, but under `tokio::time::pause`
+    /// — which this module's own tests run under — `std`'s keeps going while the
+    /// runtime's is moved by hand, and a deadline held on `std`'s is one no
+    /// `advance` can reach. [docs/found/Q692.md](../../../docs/found/Q692.md)
+    /// carries the measurement that settled it.
     deadline: Instant,
 }
 
@@ -199,7 +211,8 @@ pub fn schedule(kind: Lifecycle, delay: Duration) -> Result<(), Refusal> {
         return Err(Refusal::Busy);
     }
     // The addition cannot overflow: `delay` passed the ceiling above, and
-    // `Instant::now()` is a monotonic reading of the same clock.
+    // `Instant::now()` is the runtime clock's own monotonic reading — the one
+    // [`run`]'s wait is armed from, and the one a test's `advance` moves.
     let deadline = Instant::now() + delay;
     if sender.send(Some(Pending { kind, deadline })).is_err() {
         // [`Refusal::NoWorker`]: nothing holds a receiver, so nothing would
@@ -762,12 +775,27 @@ mod tests {
     /// cancel that arrives after the deadline but before the worker's next poll
     /// must fire nothing, and must not drop the request that replaced it.
     ///
-    /// The clock is paused so the window is built rather than waited for. Each
-    /// round has the worker read a minute and park on the wait, lands a cancel
-    /// and a replacement with no poll between them — both sends are synchronous
-    /// — and then advances the clock past the minute, so at the worker's next
-    /// poll the deadline is gone and the slot has changed and the two arms are
-    /// ready together.
+    /// The clock is paused so the window is built rather than waited for, and
+    /// the deadline has to be a reading of that same paused clock. It was not at
+    /// first — `Pending`'s deadline was a `std::time::Instant` while the wait is
+    /// armed from the runtime's — and the cost of that was a witness that
+    /// witnessed nothing. Advancing the runtime's clock a minute left the
+    /// deadline a minute away, so the window never opened, and a `select!` put
+    /// back where [`run`]'s wait is stayed green in twenty-five processes of ten
+    /// rounds each: twenty-three plain, and two with `biased;` and the deadline
+    /// arm first, which fires whenever the window opens. The instrumented process
+    /// printed the reason — the deadline arm was not ready in any of its
+    /// nineteen resolutions, with `59.99983` of the minute still standing on a
+    /// clock the advance had never touched.
+    /// [docs/found/Q692.md](../../../docs/found/Q692.md) carries the printout.
+    ///
+    /// Each round has the worker read a minute and park on the wait, lands a
+    /// cancel and a replacement with no poll between them — both sends are
+    /// synchronous — and then advances the clock one second past the minute, so
+    /// at the worker's next poll the deadline is gone and the slot has changed
+    /// and the two arms are ready together. One second past and not the minute
+    /// exactly, because a deadline due at the instant the clock reads is a
+    /// boundary and this one is not.
     ///
     /// Ten rounds and not one, because the window is a choice between two ready
     /// arms and a `select!` makes it at random: a single round reddens about
@@ -797,7 +825,11 @@ mod tests {
             );
             schedule(Lifecycle::ShutDown, Duration::from_secs(600))
                 .expect("the slot was free once the minute was cancelled");
-            tokio::time::advance(Duration::from_secs(60)).await;
+            // Sixty-one and not sixty: the minute's deadline is on this clock
+            // now, so advancing by exactly the minute puts the deadline at the
+            // instant the clock reads, and a deadline that is due rather than
+            // gone is a boundary this test does not need to stand on.
+            tokio::time::advance(Duration::from_secs(61)).await;
             // The advance moves the clock; these yields poll the worker against
             // it. Without them the assertions below would read a slot no worker
             // had yet touched and would pass whatever the worker did.
