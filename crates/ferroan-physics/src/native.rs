@@ -36250,6 +36250,134 @@ mod tests {
         );
     }
 
+    /// Q174 (P3.26): the two attachment-force refusals the backend counts,
+    /// driven where no recording can reach them. `SetCharacterConstantForce`
+    /// checks the acceleration finite and counts a refused one
+    /// (`JoltPhysicsBackend.cs` 4453-4459, `CountRejectedNonFinite` at 4455)
+    /// and `SetCharacterHover` checks the tau the same way (4436-4451, 4438);
+    /// this port answers both with `Bounds`, leaves the entry's record and
+    /// moves the counter as the pin's backend does. The pin's actor layer
+    /// refuses a non-finite force and tau earlier still (`JoltCharacter.cs`
+    /// 485 and 526), so the pin's own harness never forwards one: the record
+    /// channels above carry finite forces and a half-second tau, and the
+    /// config oracle's NaN force case is refused at the actor before the
+    /// backend is called, which is what leaves the stored force at the
+    /// cancelled zero that case's own line records. Two mutations turn this
+    /// red: the guard storing the value instead of refusing it, and the
+    /// counter not moving.
+    #[test]
+    fn a_refused_attachment_force_leaves_the_record_and_counts() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.9,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 4246,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            // A finite force and a live hover first, so each refusal has a
+            // record it must leave alone rather than a default it happens to
+            // match.
+            scene
+                .set_character_constant_force(handle, [2.0, -3.5, 0.25])
+                .expect("constant force");
+            scene
+                .set_character_hover(
+                    handle,
+                    Some(crate::HoverRequest {
+                        height: 3.0,
+                        kind: crate::HoverKind::Ground,
+                    }),
+                    0.5,
+                )
+                .expect("hover");
+            let record = |scene: &RegionScene| {
+                let entry = scene
+                    .characters
+                    .iter()
+                    .find(|entry| entry.handle == handle)
+                    .expect("the character");
+                (
+                    entry.force_acceleration,
+                    entry.hover,
+                    entry.hover_tau,
+                    entry.hover_carry,
+                    entry.hover_rise,
+                )
+            };
+            let before = record(scene);
+            assert_eq!(
+                before.0,
+                [2.0, -3.5, 0.25],
+                "the finite acceleration was not stored"
+            );
+            assert_eq!(
+                before.1.as_ref().map(|r| r.height),
+                Some(3.0),
+                "the hover request was not stored"
+            );
+            assert_eq!(before.2, 0.5, "the finite tau was not stored");
+
+            // A non-finite acceleration in each lane is refused, counted once
+            // and leaves the stored acceleration alone.
+            let mut counted = scene.rejected_non_finite();
+            for bad in [
+                [f32::NAN, 0.0, 0.0],
+                [0.0, f32::INFINITY, 0.0],
+                [0.0, 0.0, f32::NEG_INFINITY],
+            ] {
+                assert_eq!(
+                    scene.set_character_constant_force(handle, bad),
+                    Err(crate::NativeError::Bounds),
+                    "a non-finite acceleration {bad:?} was accepted"
+                );
+                assert_eq!(
+                    scene.rejected_non_finite(),
+                    counted + 1,
+                    "the refused acceleration {bad:?} did not count where the pin counts"
+                );
+                counted = scene.rejected_non_finite();
+                assert_eq!(
+                    record(scene).0,
+                    before.0,
+                    "a refused acceleration {bad:?} moved the stored force"
+                );
+            }
+
+            // The same for the hover's tau, and the refusal must not clear the
+            // hover either: a null request is what ends a hover, and a refused
+            // tau is not one.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    scene.set_character_hover(handle, None, bad),
+                    Err(crate::NativeError::Bounds),
+                    "a non-finite tau {bad} was accepted"
+                );
+                assert_eq!(
+                    scene.rejected_non_finite(),
+                    counted + 1,
+                    "the refused tau {bad} did not count where the pin counts"
+                );
+                counted = scene.rejected_non_finite();
+                assert_eq!(
+                    record(scene),
+                    before,
+                    "a refused tau {bad} moved the hover record"
+                );
+            }
+            Ok(())
+        });
+    }
+
     /// Q149 (P3.14c): the run channel at the modifier-4 point D188 left to this
     /// row. The scenario asks 20.52 m/s east from x 170 for its 5 s on a 256 m
     /// course, so the avatar runs past the edge and the pin holds it at
