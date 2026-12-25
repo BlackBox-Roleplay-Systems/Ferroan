@@ -2389,6 +2389,30 @@ fn an_arrival_walk_for_an_avatar_that_already_wears_answers_already_rezzed() {
     );
 }
 
+/// 2532's `IsNPC` half stands in front of 2547's else as well, and the pin's NPC
+/// arm at 453–487 rezzes from assets for a presence that holds no inventory.
+/// Ferroan has no NPC module, so the frame answers `Npc` and the region's walk
+/// fetches nothing: this arm is why an NPC arrival cannot reach the fetch.
+#[test]
+fn an_arrival_walk_for_an_npc_presence_answers_npc() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    scene
+        .presences
+        .get_mut(&wearer())
+        .expect("the arrival's presence")
+        .presence = crate::npc::PresenceType::Npc;
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::Npc,
+        "453–487's arm is cited and not ported, and the frame answers it rather \
+         than fetching rows an NPC presence holds no inventory to answer"
+    );
+}
+
 /// 505 and 511's `sp.Appearance.RemoveAttachment(attachPoint, itemID)`
 /// (`AvatarAppearance.cs` 747–768), whose two call sites both drop the answer.
 /// The lift is at the row's exact point and for its exact item, and the answer
