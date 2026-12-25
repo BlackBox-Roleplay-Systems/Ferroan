@@ -1092,6 +1092,16 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
+            // The four groups-module requests (Q758). This scene records poses
+            // and holds no group row, so it answers the way the region's own
+            // bridge answers with the groups module off: no record, no reply.
+            SceneCall::ActivateGroup(_)
+            | SceneCall::GroupNames(_)
+            | SceneCall::GroupTitles(_)
+            | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            // The circuit posts the title it took off the activate's answer to
+            // the frame (Q758), and a post with no answer reads as `Applied`.
+            SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()

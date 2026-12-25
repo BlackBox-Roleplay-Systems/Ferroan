@@ -101,25 +101,29 @@ use ferroan_diag::{
     UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AbortXfer, AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest,
-    AgentPause, AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle,
-    AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
-    ConfirmXferPacket, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
-    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
-    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
-    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
-    ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
-    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
-    ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
+    AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
+    AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
+    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
+    DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
+    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GroupProfileReply,
+    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, ImprovedInstantMessage, KickUser,
+    LayerData, LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand,
+    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
+    ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
+    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup,
+    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
-    logout_reply, packet_ack, start_ping_check,
+    TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
+    UUIDNameRequest, UseCircuitCode, agent_group_data_update, force_object_select,
+    group_profile_reply, group_titles_reply, logout_reply, packet_ack, start_ping_check,
+    uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -212,6 +216,31 @@ pub const MAX_NAME_REPLIES: usize = 1024;
 /// past that (`JobEngine.cs` 66, 182–215). Every Ferroan bridge holds two
 /// HTTP calls with 30 s timeouts, so the per-circuit cap is much tighter.
 const MAX_GROUP_UPDATES: usize = 8;
+/// The group request bridges one circuit may have in flight (Q758): the 368
+/// activate, the 237 name lookup, the 375 title list and the 351 profile. C#
+/// registers all four async (`LLClientView.cs` 8534 and 8680-8683) and runs
+/// them on the client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs
+/// per client and dropped past that (`JobEngine.cs` 66, 182-215). Every Ferroan
+/// bridge holds one or two HTTP calls with 30 s timeouts, so the per-circuit cap
+/// is much tighter, and it counts a different queue from
+/// [`MAX_GROUP_UPDATES`]: the 386's bound and its `client.group-updates` readout
+/// are Q745's and stay as they are, so this is its own bound under its own id.
+const MAX_GROUP_REQUESTS: usize = 8;
+/// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
+/// pin's handler walks the packet's block list with no bound
+/// (`LLClientView.cs` 8967-8981) and fires one event per entry, and on a remote
+/// connector each entry becomes a group lookup, so an unbounded list is an
+/// unbounded fan-out from one datagram. Ferroan's own bound under AGENTS.md
+/// section 6; the pin has no counterpart, and the entry is
+/// `docs/limits/client.group-names.md`.
+const MAX_GROUP_NAMES: usize = 64;
+/// The 351's quiet window, `LLClientView.cs` 11889: a request for the group the
+/// last one asked for, inside this long of its stamp, answers nothing.
+const GROUP_PROFILE_QUIET: Duration = Duration::from_millis(10_000);
+/// The rewind after a sent 352 reply, `LLClientView.cs` 11937-11938: the stamp
+/// goes back seven seconds, so what is left of the window runs three seconds
+/// from the reply rather than ten from the request.
+const GROUP_PROFILE_REWIND: Duration = Duration::from_millis(7_000);
 /// Home reads one circuit may have in flight (Q482c). The seat queue bounds
 /// queued commands, but a drained command leaves the queue while its read
 /// runs, so the concurrent-read count needs its own bound — the
@@ -752,6 +781,32 @@ pub enum SceneCall {
     /// group for packet 387; a frame without the groups module answers
     /// [`SceneReply::Missing`] and the circuit sends nothing.
     AgentDataUpdateRequest,
+    /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
+    /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
+    /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
+    /// so the read-back shows the unchanged active group — and then sends the
+    /// agent's group data with `tellOthers` true, which is
+    /// [`SceneReply::GroupUpdate`]. One post, one answer.
+    ActivateGroup(Uuid),
+    /// `UUIDGroupNameRequest` (237): the ids the packet's `UUIDNameBlock` list
+    /// carries, in packet order, already cut to [`MAX_GROUP_NAMES`].
+    /// `GroupsModule.HandleUUIDGroupNameRequest` (323-340) answers each with
+    /// `SendGroupNameReply` (3595-3610), so one post answers the whole list
+    /// and the circuit queues one 238 per entry.
+    GroupNames(Vec<Uuid>),
+    /// `GroupProfileRequest` (351): the group the packet asks about. The
+    /// circuit reads the ten-second suppression before it posts, as the pin's
+    /// handler does (11888-11892).
+    GroupProfile(Uuid),
+    /// `GroupTitlesRequest` (375): the group the packet asks about. The reply
+    /// echoes the packet's own `GroupID` and `RequestID`, which the circuit
+    /// keeps, so neither rides here.
+    GroupTitles(Uuid),
+    /// The title `GroupsModule.SendScenePresenceUpdate` (1507-1527) stores on
+    /// the presence and broadcasts: not a packet of its own, and posted by the
+    /// circuit between the two packets an activate answers with, where the pin
+    /// runs it. One post, no answer worth sending.
+    GroupTitle(String),
     /// `EstateOwnerMessage` with the method `setregioninfo`, the nine
     /// arguments converted at the circuit (LLClientView.cs 11030–11038). One
     /// post, no answer. The region gates it, writes the settings, stores the
@@ -1107,6 +1162,75 @@ pub struct SceneAgentData {
     pub group_powers: u64,
 }
 
+/// One row of the membership list `GroupsModule.GetProfileListedGroupMemberships`
+/// (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 1564-1605) answers and
+/// `LLClientView.SendAgentGroupDataUpdate` (4216-4247) puts on the wire as
+/// packet 389: the six fields of its `GroupData` block, plus
+/// `ListInProfile`, which the event-queue form carries beside them
+/// (`EventQueueGetHandlers.cs` 307-348) and the UDP packet does not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupMembership {
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub group_powers: u64,
+    pub accept_notices: bool,
+    pub group_insignia_id: Uuid,
+    pub contribution: i32,
+    pub list_in_profile: bool,
+}
+
+/// One row of `GroupsModule.GroupTitlesRequest`'s answer (804-826): the title
+/// of one role the requesting avatar holds in the group, and whether that role
+/// is the group's selected one. A non-member holds no role and so answers an
+/// empty list, which `LLClientView.HandleGroupTitlesRequest` (11846-11876)
+/// still replies to with no `GroupData` block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupTitle {
+    pub title: String,
+    pub role_id: Uuid,
+    pub selected: bool,
+}
+
+/// `GroupsModule.GroupProfileRequest`'s answer (891-924): the sixteen fields
+/// `LLClientView.HandleGroupProfileRequest` (11881-11939) copies into packet
+/// 352's `GroupData` block, each string cut to the pin's own length. A group
+/// with no row never reaches this type: the region answers
+/// [`SceneReply::Missing`], which is the pin's `d.GroupID.IsZero()` test
+/// (11903-11904) reached from the side that holds the record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupProfile {
+    pub group_id: Uuid,
+    pub name: String,
+    pub charter: String,
+    pub show_in_list: bool,
+    pub member_title: String,
+    pub powers_mask: u64,
+    pub insignia_id: Uuid,
+    pub founder_id: Uuid,
+    pub membership_fee: i32,
+    pub open_enrollment: bool,
+    pub money: i32,
+    pub membership_count: i32,
+    pub roles_count: i32,
+    pub allow_publish: bool,
+    pub mature_publish: bool,
+    pub owner_role: Uuid,
+}
+
+/// `GroupsModule.SendAgentGroupDataUpdate(remoteClient, true)`'s whole answer
+/// to one activate (1537-1556): the 387 `SendDataUpdate` builds (1608-1650),
+/// the title `SendScenePresenceUpdate` (1507-1527) stores and broadcasts, and
+/// the membership rows that follow. `title` is the active group's title as the
+/// service read it — empty for a zero group or one the agent does not belong
+/// to — and the circuit posts it to the frame between the two sends, which is
+/// where the pin runs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupUpdate {
+    pub agent_data: SceneAgentData,
+    pub title: String,
+    pub memberships: Vec<SceneGroupMembership>,
+}
+
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
 #[derive(Clone, Debug)]
 pub enum SceneReply {
@@ -1120,6 +1244,21 @@ pub enum SceneReply {
     Applied,
     /// The agent's active group, ready for packet 387.
     AgentDataUpdate(SceneAgentData),
+    /// `GroupsModule.ActivateGroup` (788-799) answered: the 387 for the viewer
+    /// and the membership rows that follow it (Q758).
+    GroupUpdate(SceneGroupUpdate),
+    /// `GroupsModule.HandleUUIDGroupNameRequest` (323-340) answered: one name
+    /// per id the request asked for, in the packet's own order, a group with no
+    /// row answering `Unknown` as the pin's does.
+    GroupNames(Vec<(Uuid, String)>),
+    /// `GroupsModule.GroupTitlesRequest` (804-826) answered: the titles the
+    /// requesting avatar holds in the group, in the service's own order.
+    GroupTitles(Vec<SceneGroupTitle>),
+    /// `GroupsModule.GroupProfileRequest` (891-924) answered. A group with no
+    /// row answers [`SceneReply::Missing`] instead, which is the pin's "don't
+    /// send broken data" case (11903-11904) reached from the region, and sends
+    /// nothing.
+    GroupProfile(SceneGroupProfile),
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -1181,6 +1320,34 @@ pub type LoginScene = Arc<dyn Fn(Uuid, SceneCall) -> SceneAnswer + Send + Sync>;
 struct GroupUpdates {
     tx: mpsc::Sender<SceneAgentData>,
     inflight: Arc<AtomicUsize>,
+}
+
+/// One circuit's group request bridges (Q758): the 368, 237, 375 and 351, on
+/// the same slot-and-task shape as [`GroupUpdates`] and counting against
+/// [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`].
+#[derive(Clone)]
+struct GroupRequests {
+    tx: mpsc::Sender<GroupRequest>,
+    inflight: Arc<AtomicUsize>,
+}
+
+/// One finished group request's answer, on the channel the serve loop reads.
+/// The three that carry ids the reply echoes carry them here rather than in the
+/// [`SceneReply`], so the serve loop needs no per-request state beside this.
+#[derive(Clone, Debug)]
+enum GroupRequest {
+    /// `ActivateGroup` (368).
+    Activate(SceneGroupUpdate),
+    /// `UUIDGroupNameRequest` (237): one name per requested id, in order.
+    Names(Vec<(Uuid, String)>),
+    /// `GroupTitlesRequest` (375): the ids the 376 echoes and the title list.
+    Titles {
+        group: Uuid,
+        request_id: Uuid,
+        titles: Vec<SceneGroupTitle>,
+    },
+    /// `GroupProfileRequest` (351).
+    Profile(SceneGroupProfile),
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -1521,6 +1688,18 @@ struct State {
     /// and the in-flight count. Created with the login scene in the serve
     /// loop; absent in unit tests that do not drive the bridge.
     group: Option<GroupUpdates>,
+    /// The circuit's group request bridges (Q758): the 368 activate, the 237
+    /// name lookup, the 375 title list and the 351 profile. Created with the
+    /// login scene in the serve loop, beside [`Self::group`], and absent in the
+    /// unit tests that do not drive them.
+    group_requests: Option<GroupRequests>,
+    /// `LLClientView.lastGroupProfileRequestID` and `lastGroupProfileRequestTS`
+    /// (11878-11879), the pair behind the 351's ten-second rule. The pin
+    /// initialises both when the client view is built — the id to `UUID.Zero`
+    /// and the stamp to that instant — so a first request for the zero id
+    /// inside ten seconds of the circuit's birth is suppressed there too, and
+    /// this starts the same way.
+    last_group_profile_request: (Uuid, Instant),
     /// The latest `SetAlwaysRun` the frame has not taken yet, for this agent.
     /// Sent again before the next `AgentUpdate` and on each maintenance pass.
     always_run: Option<(Uuid, bool)>,
@@ -1675,6 +1854,8 @@ impl State {
             login_scene: None,
             groups_module: false,
             group: None,
+            group_requests: None,
+            last_group_profile_request: (Uuid::nil(), now),
             always_run: None,
             pending_update: None,
             pending_set_appearance: None,
@@ -2807,6 +2988,339 @@ impl State {
         reply.agent_data.group_name = string_to_bytes(&data.group_name, 255);
         reply.agent_data.active_group_id = data.active_group_id;
         reply.agent_data.group_powers = data.group_powers;
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// One group request bridge (Q758), the [`Self::request_agent_data_update`]
+    /// shape for the 368, 237, 375 and 351: a spawned task that never touches
+    /// this circuit's loop, the in-flight count against [`MAX_GROUP_REQUESTS`],
+    /// and the finished answer back on the bounded channel the serve loop reads.
+    /// C# registers all four async (`LLClientView.cs` 8534 and 8680-8683) and
+    /// runs them on the client's `m_asyncPacketProcess` job queue, so the loop
+    /// keeps answering pings, resends, ACKs and `AgentUpdate`s while the group
+    /// service is asked. The same-agent check the three packets with an
+    /// `AgentData` block need already ran: `valid_packet_ids` is generated from
+    /// the template for every message whose block carries both ids, as it is for
+    /// these, and a 237 carries no ids at all and the pin checks none
+    /// (`LLClientView.cs` 8967-8981 reads the module and the presence, not the
+    /// packet's agent).
+    ///
+    /// `answer` turns the region's reply into the packets the serve loop queues;
+    /// a [`SceneReply::Missing`] — the shipped configuration's unregistered
+    /// groups module — maps to no answer at all and sends nothing.
+    fn request_group(
+        &mut self,
+        expect: &CircuitExpect,
+        call: SceneCall,
+        answer: impl FnOnce(SceneResult) -> Option<GroupRequest> + Send + 'static,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let Some(group) = self.group_requests.clone() else {
+            return Ok(());
+        };
+        let waiting = group.inflight.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_GROUP_REQUESTS {
+            group.inflight.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_GROUP_REQUESTS,
+                Kind::Hard,
+                MAX_GROUP_REQUESTS as u64,
+                waiting as u64 + 1,
+                "groups",
+            );
+            return Ok(());
+        }
+        let agent = expect.agent_id;
+        tokio::spawn(async move {
+            // A closed circuit is not answered for; its serve loop has gone.
+            if !group.tx.is_closed()
+                && let Some(request) = answer(scene(agent, call).reply().await)
+            {
+                match group.tx.try_send(request) {
+                    Ok(()) => {}
+                    // The serve loop has stopped draining the channel.
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::CLIENT_GROUP_REQUESTS,
+                            Kind::Hard,
+                            MAX_GROUP_REQUESTS as u64,
+                            MAX_GROUP_REQUESTS as u64 + 1,
+                            "groups",
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+            group.inflight.fetch_sub(1, Ordering::AcqRel);
+        });
+        Ok(())
+    }
+
+    /// `HandleActivateGroup` (`LLClientView.cs` 11806-11813): the module-null
+    /// return is the region's, which answers [`SceneReply::Missing`] when no
+    /// connector is registered, and the packet's own `GroupID` is all the
+    /// handler reads. The bridge runs off this loop, as the registration at
+    /// 8680 does.
+    fn request_group_activate(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &ActivateGroup,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::ActivateGroup(request.agent_data.group_id),
+            |result| match result {
+                Ok(SceneReply::GroupUpdate(update)) => Some(GroupRequest::Activate(update)),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleUUIDGroupNameRequest` (`LLClientView.cs` 8967-8981): one event
+    /// per `UUIDNameBlock` entry, and no bound on the count at the pin. Past
+    /// [`MAX_GROUP_NAMES`] the whole request is refused with a readout and no
+    /// 238 goes out, rather than a prefix being answered: a viewer that asks for
+    /// more than the bound gets nothing it can mistake for a complete answer.
+    fn request_group_names(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &UUIDGroupNameRequest,
+    ) -> Result<(), CircuitError> {
+        let ids: Vec<Uuid> = request
+            .uuid_name_block
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        if ids.len() > MAX_GROUP_NAMES {
+            ferroan_diag::refuse(
+                ferroan_diag::CLIENT_GROUP_NAMES,
+                Kind::Hard,
+                MAX_GROUP_NAMES as u64,
+                ids.len() as u64,
+                "groups",
+            );
+            return Ok(());
+        }
+        if ids.is_empty() {
+            // The pin's `foreach` fires nothing for no blocks, and an event
+            // with no block would post nothing either.
+            return Ok(());
+        }
+        self.request_group(expect, SceneCall::GroupNames(ids), |result| match result {
+            Ok(SceneReply::GroupNames(names)) => Some(GroupRequest::Names(names)),
+            _ => None,
+        })
+    }
+
+    /// `HandleGroupTitlesRequest` (`LLClientView.cs` 11846-11876): the reply
+    /// echoes the packet's own `AgentID`, `GroupID` and `RequestID`, and the
+    /// title list comes from the module. The two ids ride the answer so the
+    /// serve loop needs no per-request state.
+    fn request_group_titles(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupTitlesRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.agent_data.group_id;
+        let request_id = request.agent_data.request_id;
+        self.request_group(
+            expect,
+            SceneCall::GroupTitles(group),
+            move |result| match result {
+                Ok(SceneReply::GroupTitles(titles)) => Some(GroupRequest::Titles {
+                    group,
+                    request_id,
+                    titles,
+                }),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
+    /// ten-second rule is this circuit's own state, read and written here
+    /// before the bridge is spawned, as the pin reads and writes it in its
+    /// handler. The two writes sit together with no await between them, so
+    /// unlike the pin's job queue — which can run two of a client's handlers on
+    /// two threads — a second request for the same group inside the window is
+    /// always suppressed.
+    ///
+    /// The rule's own shape is the pin's: a request for the group the last one
+    /// asked for, inside ten seconds of its stamp, answers nothing; anything
+    /// else stamps first and goes on. A zero group id stamps too, and a reply
+    /// that was sent rewinds the stamp by seven seconds, leaving three from the
+    /// reply rather than ten from the request (11937-11938). A zero group
+    /// returns before the rewind, so a group that does not exist keeps the full
+    /// window from the request.
+    fn request_group_profile(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupProfileRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.group_data.group_id;
+        let now = Instant::now();
+        let (last_id, last_at) = self.last_group_profile_request;
+        if group == last_id && now.duration_since(last_at) < GROUP_PROFILE_QUIET {
+            return Ok(());
+        }
+        self.last_group_profile_request = (group, now);
+        self.request_group(
+            expect,
+            SceneCall::GroupProfile(group),
+            move |result| match result {
+                Ok(SceneReply::GroupProfile(profile)) => Some(GroupRequest::Profile(profile)),
+                _ => None,
+            },
+        )
+    }
+
+    /// The stamp rewind `HandleGroupProfileRequest` runs after a sent reply
+    /// (`LLClientView.cs` 11937-11938): `lastGroupProfileRequestTS =
+    /// Util.GetTimeStampMS() - 7000`, which leaves three seconds of the ten
+    /// from the reply rather than ten from the request.
+    fn rewind_group_profile_quiet(&mut self) {
+        let (id, at) = self.last_group_profile_request;
+        // A stamp younger than the rewind would put the window in the past, and
+        // the stamp was taken when this circuit read the request, so the only
+        // way to get there is a clock that went backwards. The refusal keeps the
+        // stamp the request wrote, which is the longer window and the safer one.
+        self.last_group_profile_request = (id, at.checked_sub(GROUP_PROFILE_REWIND).unwrap_or(at));
+    }
+
+    /// The membership half of `LLClientView.SendAgentGroupDataUpdate`
+    /// (4216-4247): the rows as packet 389. The 387 goes out first, from
+    /// [`Self::send_agent_data_update`], and the frame post between the two
+    /// happens in the select arm that receives the answer.
+    ///
+    /// The pin's first branch — the event queue's `AgentGroupDataUpdate` LLSD
+    /// event (`EventQueueGetHandlers.cs` 307-348), taken while
+    /// `Scene.RequestModuleInterface<IEventQueue>()` is not null — has no
+    /// Ferroan counterpart on this path. The region makes no event-queue module
+    /// lookup for groups; the caps registry's per-viewer queue serves the cap
+    /// routes and the light-share refresh, and `enqueue_for` answers `Closed`
+    /// for a viewer whose seed was never fetched, so the two branches would not
+    /// agree on one client the way the pin's single region-module test does.
+    /// `docs/found/Q758.md` records the difference and the report lists it as
+    /// open.
+    fn send_group_memberships(
+        &mut self,
+        expect: &CircuitExpect,
+        memberships: Vec<SceneGroupMembership>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = AgentGroupDataUpdate::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        for row in memberships {
+            reply.group_data.push(agent_group_data_update::GroupData {
+                group_id: row.group_id,
+                group_powers: row.group_powers,
+                accept_notices: row.accept_notices,
+                group_insignia_id: row.group_insignia_id,
+                contribution: row.contribution,
+                // `Util.StringToBytes256` at 4243.
+                group_name: string_to_bytes(&row.group_name, 255),
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.SendGroupNameReply` (3595-3610): one 238 per group, each
+    /// carrying the one `UUIDNameBlock` the pin builds and its name through
+    /// `Util.StringToBytes256`. Packet 238 has no `AgentData`, so the circuit's
+    /// own ids are not read.
+    fn send_group_names(&mut self, names: Vec<(Uuid, String)>) -> Result<(), CircuitError> {
+        for (id, name) in names {
+            let mut reply = UUIDGroupNameReply::default();
+            reply
+                .uuid_name_block
+                .push(uuid_group_name_reply::UUIDNameBlock {
+                    id,
+                    group_name: string_to_bytes(&name, 255),
+                });
+            if let Err(error) = self.enqueue_task(&reply)
+                && !matches!(error, CircuitError::TooLarge)
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupTitlesRequest` (11846-11876): one 376 carrying
+    /// every title, the packet's own `AgentID` and `GroupID` and the
+    /// `RequestID` it echoes, and each title through `Util.StringToBytes256`.
+    /// A non-member's empty list still answers a packet, with no `GroupData`
+    /// block, as the pin's does.
+    fn send_group_titles(
+        &mut self,
+        expect: &CircuitExpect,
+        group: Uuid,
+        request_id: Uuid,
+        titles: Vec<SceneGroupTitle>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = GroupTitlesReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.agent_data.group_id = group;
+        reply.agent_data.request_id = request_id;
+        for title in titles {
+            reply.group_data.push(group_titles_reply::GroupData {
+                title: string_to_bytes(&title.title, 255),
+                role_id: title.role_id,
+                selected: title.selected,
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupProfileRequest`'s send (11901-11938): the 352,
+    /// each string cut to the pin's own length — `Name` and `MemberTitle`
+    /// through `StringToBytes256`, `Charter` through `StringToBytes1024`. The
+    /// god's open-enrolment override (11923-11933) is the region's, which holds
+    /// the staff gate, and so is the "don't send broken data" return at
+    /// 11903-11904: a group with no row answers [`SceneReply::Missing`], which
+    /// posts nothing and is never rewound, so the request keeps the full ten
+    /// seconds its own stamp wrote.
+    fn send_group_profile(
+        &mut self,
+        expect: &CircuitExpect,
+        profile: SceneGroupProfile,
+    ) -> Result<(), CircuitError> {
+        let mut reply = GroupProfileReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.group_data = group_profile_reply::GroupData {
+            group_id: profile.group_id,
+            name: string_to_bytes(&profile.name, 255),
+            charter: string_to_bytes(&profile.charter, 1024),
+            show_in_list: profile.show_in_list,
+            member_title: string_to_bytes(&profile.member_title, 255),
+            powers_mask: profile.powers_mask,
+            insignia_id: profile.insignia_id,
+            founder_id: profile.founder_id,
+            membership_fee: profile.membership_fee,
+            open_enrollment: profile.open_enrollment,
+            money: profile.money,
+            group_membership_count: profile.membership_count,
+            group_roles_count: profile.roles_count,
+            allow_publish: profile.allow_publish,
+            mature_publish: profile.mature_publish,
+            owner_role: profile.owner_role,
+        };
         if let Err(error) = self.enqueue_task(&reply)
             && !matches!(error, CircuitError::TooLarge)
         {
@@ -4297,6 +4811,37 @@ impl State {
             // bridge runs on a spawned task, as C#'s async registration does.
             if let Ok(request) = packet.decode::<AgentDataUpdateRequest>() {
                 self.request_agent_data_update(expect, &request)?;
+            }
+        } else if packet.id == ActivateGroup::ID {
+            // `HandleActivateGroup` (LLClientView.cs 11806-11813): the module's
+            // null test is the region's, which answers no group and no packet
+            // when no connector is registered, and the handler reads nothing
+            // from the packet beyond `AgentData.GroupID`. Registered async at
+            // 8680, so the bridge runs off this loop.
+            if let Ok(request) = packet.decode::<ActivateGroup>() {
+                self.request_group_activate(expect, &request)?;
+            }
+        } else if packet.id == GroupProfileRequest::ID {
+            // `HandleGroupProfileRequest` (11881-11939): the ten-second rule is
+            // this circuit's state and is read and written before the bridge is
+            // spawned. Registered async at 8682.
+            if let Ok(request) = packet.decode::<GroupProfileRequest>() {
+                self.request_group_profile(expect, &request)?;
+            }
+        } else if packet.id == GroupTitlesRequest::ID {
+            // `HandleGroupTitlesRequest` (11846-11876): the reply echoes the
+            // packet's own ids, so both ride the bridge to the serve loop.
+            // Registered async at 8681.
+            if let Ok(request) = packet.decode::<GroupTitlesRequest>() {
+                self.request_group_titles(expect, &request)?;
+            }
+        } else if packet.id == UUIDGroupNameRequest::ID {
+            // `HandleUUIDGroupNameRequest` (8967-8981): the module's event test
+            // is the region's, and the packet carries no agent ids, so
+            // `valid_packet_ids` checks nothing here and the pin checks nothing
+            // either. The block list is bounded before the bridge is spawned.
+            if let Ok(request) = packet.decode::<UUIDGroupNameRequest>() {
+                self.request_group_names(expect, &request)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
@@ -7298,6 +7843,19 @@ async fn serve_socket_reporting(
         });
         group_rx = Some(rx);
     }
+    // Q758's four group requests bridge the same way, on their own channel and
+    // their own in-flight count: the 386's bound and its `client.group-updates`
+    // readout are Q745's and stay as they are, so these count against
+    // `client.group-requests` instead.
+    let mut group_request_rx = None;
+    if state.login_scene.is_some() {
+        let (tx, rx) = mpsc::channel(MAX_GROUP_REQUESTS);
+        state.group_requests = Some(GroupRequests {
+            tx,
+            inflight: Arc::new(AtomicUsize::new(0)),
+        });
+        group_request_rx = Some(rx);
+    }
     let mut name_rx = match extra.names {
         Some((names, rx)) => {
             state.names = Some(names);
@@ -7451,6 +8009,53 @@ async fn serve_socket_reporting(
                         state.send_agent_data_update(&expect, data)?;
                     }
                     None => group_rx = None,
+                }
+                continue;
+            }
+            group_request_answer = async {
+                match group_request_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if group_request_rx.is_some() => {
+                match group_request_answer {
+                    Some(GroupRequest::Activate(update)) => {
+                        let SceneGroupUpdate {
+                            agent_data,
+                            title,
+                            memberships,
+                        } = update;
+                        // `GroupsModule.SendAgentGroupDataUpdate` (1537-1556)
+                        // runs `SendDataUpdate` — the 387 and, inside it at
+                        // 1644, `SendScenePresenceUpdate` — and then the
+                        // membership packet, so the title lands between the two.
+                        // The frame post is queued rather than run on this loop
+                        // (D6), so its broadcast can reach a viewer after the
+                        // 389; what the order does guarantee, and the pin's
+                        // gives too, is that the actor's own 387 never follows
+                        // the broadcast of its own title.
+                        state.send_agent_data_update(&expect, agent_data)?;
+                        state.post_scene(expect.agent_id, SceneCall::GroupTitle(title));
+                        state.send_group_memberships(&expect, memberships)?;
+                    }
+                    Some(GroupRequest::Names(names)) => state.send_group_names(names)?,
+                    Some(GroupRequest::Titles {
+                        group,
+                        request_id,
+                        titles,
+                    }) => {
+                        state.send_group_titles(&expect, group, request_id, titles)?;
+                    }
+                    Some(GroupRequest::Profile(profile)) => {
+                        // The pin rewinds the quiet window only after a reply
+                        // actually went out (`LLClientView.cs` 11937-11938). A
+                        // group with no row answers [`SceneReply::Missing`],
+                        // which posts nothing and never reaches this arm, so it
+                        // keeps the full ten seconds from the request.
+                        state.send_group_profile(&expect, profile)?;
+                        state.rewind_group_profile_quiet();
+                    }
+                    None => group_request_rx = None,
                 }
                 continue;
             }
@@ -8285,6 +8890,13 @@ mod tests {
                 | SceneCall::ScriptAnswer { .. }
                 | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
+                SceneCall::ActivateGroup(_)
+                | SceneCall::GroupNames(_)
+                | SceneCall::GroupProfile(_)
+                | SceneCall::GroupTitles(_) => Ok(SceneReply::Missing),
+                // A post like the five above, and one the circuit makes on the
+                // frame between the two packets an activate answers with.
+                SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),
@@ -8599,6 +9211,519 @@ mod tests {
             };
             assert_ne!(packet.id, AgentDataUpdate::ID, "387 leaked without a scene");
         }
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// Every packet the circuit sent during `window`, mapped by `take` and kept
+    /// in arrival order. `take` answers `None` for a packet the test is not
+    /// counting, so one drain watches several ids at once; the window's own
+    /// cost is the `recv` budget, not a sleep the test pays up front.
+    ///
+    /// A resend is not counted. The viewers these tests drive never ack, so a
+    /// reliable reply stays in the circuit's unacked window and comes back every
+    /// [`RESEND_AFTER`]; over a one-second drain that is a second copy of the
+    /// same packet with the same sequence, which reads as a second reply and
+    /// fails an `is_empty` or an exact count for a reason that has nothing to do
+    /// with what the test is about. The test that is *about* the resend reads
+    /// `IncomingPacket::resent` in its own loop
+    /// (`an_unacked_handshake_is_resent_and_not_sent_twice`).
+    async fn drain<T>(
+        sock: &UdpSocket,
+        buf: &mut [u8],
+        window: Duration,
+        mut take: impl FnMut(ferroan_protocol::IncomingPacket) -> Option<T>,
+    ) -> Vec<T> {
+        let mut found = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < window {
+            let Some(packet) = recv(sock, buf, Duration::from_millis(100)).await else {
+                continue;
+            };
+            if packet.resent() {
+                continue;
+            }
+            if let Some(value) = take(packet) {
+                found.push(value);
+            }
+        }
+        found
+    }
+
+    /// The two packets one activate answers with, so a single drain can watch
+    /// both and the test can read their order out of the recorded calls. The
+    /// header facts ride along because `ferroan_protocol::IncomingPacket::decode`
+    /// hands back the body and not the header the circuit wrote.
+    enum Answer {
+        Data {
+            reliable: bool,
+            zerocoded: bool,
+            message: ferroan_protocol::msgs::AgentDataUpdate,
+        },
+        Rows {
+            reliable: bool,
+            message: ferroan_protocol::msgs::AgentGroupDataUpdate,
+        },
+    }
+
+    /// One activate's whole answer: the 387, the title the circuit posts to the
+    /// frame between the two packets, and the 389.
+    ///
+    /// `GroupsModule.SendAgentGroupDataUpdate(remoteClient, true)`
+    /// (1537-1556) runs `SendDataUpdate` — the 387 at 1640-1642 and, inside it
+    /// at 1644-1645, `SendScenePresenceUpdate`, the store and the broadcast —
+    /// and then the membership rows at 1552-1555. The order the test reads off
+    /// the recorded calls is the order the pin runs them in: the activate is
+    /// answered first, and the title post is made while the two packets go out
+    /// around it.
+    #[tokio::test]
+    async fn an_activate_group_is_answered_with_the_387_the_title_post_and_the_389() {
+        use ferroan_protocol::msgs::{ActivateGroup, AgentDataUpdate, AgentGroupDataUpdate};
+        let east = Uuid::from_u128(0x0a);
+        let server = CircuitServer::bind().await.unwrap();
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::ActivateGroup(group) => {
+                    recorded.lock().unwrap().push(format!("activate:{group}"));
+                    Ok(SceneReply::GroupUpdate(super::SceneGroupUpdate {
+                        agent_data: super::SceneAgentData {
+                            first_name: "Chat".to_string(),
+                            last_name: "Bot".to_string(),
+                            group_title: "Member".to_string(),
+                            group_name: "East".to_string(),
+                            active_group_id: east,
+                            group_powers: 33554440,
+                        },
+                        title: "Member".to_string(),
+                        memberships: vec![super::SceneGroupMembership {
+                            group_id: east,
+                            group_name: "East".to_string(),
+                            group_powers: 33554440,
+                            accept_notices: true,
+                            group_insignia_id: Uuid::from_u128(0xbb),
+                            contribution: 7,
+                            list_in_profile: true,
+                        }],
+                    }))
+                }
+                // The post the circuit makes between the two sends, where the
+                // pin runs `SendScenePresenceUpdate` (1644-1645).
+                SceneCall::GroupTitle(title) => {
+                    recorded.lock().unwrap().push(format!("title:{title}"));
+                    Ok(SceneReply::Applied)
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = ActivateGroup::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.agent_data.group_id = east;
+        send(&sock, addr, 2, &request, true).await;
+        let sent = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            if packet.id == AgentDataUpdate::ID {
+                return Some(Answer::Data {
+                    reliable: packet.reliable(),
+                    zerocoded: packet.flags & PacketFlags::ZEROCODED != 0,
+                    message: packet.decode::<AgentDataUpdate>().unwrap(),
+                });
+            }
+            if packet.id == AgentGroupDataUpdate::ID {
+                return Some(Answer::Rows {
+                    reliable: packet.reliable(),
+                    message: packet.decode::<AgentGroupDataUpdate>().unwrap(),
+                });
+            }
+            None
+        })
+        .await;
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            [format!("activate:{east}"), "title:Member".to_owned()],
+            "the activate is answered, then the title is posted between the two sends"
+        );
+        let mut seen_update = None;
+        let mut seen_rows = None;
+        for packet in sent {
+            match packet {
+                Answer::Data {
+                    reliable,
+                    zerocoded,
+                    message,
+                } => seen_update = Some((reliable, zerocoded, message)),
+                Answer::Rows { reliable, message } => seen_rows = Some((reliable, message)),
+            }
+        }
+        let (reliable, zerocoded, update) = seen_update.expect("the 387 went out");
+        assert!(reliable);
+        assert!(zerocoded);
+        let data = &update.agent_data;
+        assert_eq!(data.agent_id, agent.agent_id);
+        assert_eq!(data.first_name, b"Chat\0");
+        assert_eq!(data.last_name, b"Bot\0");
+        assert_eq!(data.group_title, b"Member\0");
+        assert_eq!(data.group_name, b"East\0");
+        assert_eq!(data.active_group_id, east);
+        assert_eq!(data.group_powers, 33554440);
+        let (reliable, rows) = seen_rows.expect("the 389 went out");
+        assert!(reliable);
+        assert_eq!(rows.agent_data.agent_id, agent.agent_id);
+        assert_eq!(rows.group_data.len(), 1);
+        let row = &rows.group_data[0];
+        assert_eq!(row.group_id, east);
+        assert_eq!(row.group_name, b"East\0");
+        assert_eq!(row.group_powers, 33554440);
+        assert!(row.accept_notices);
+        assert_eq!(row.group_insignia_id, Uuid::from_u128(0xbb));
+        assert_eq!(row.contribution, 7);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// `UUIDGroupNameRequest` (237) answers with one 238 per group, in the
+    /// packet's own order, each carrying the id it asked for and the name the
+    /// region read. `GroupsModule.HandleUUIDGroupNameRequest` (323-340) fires
+    /// one lookup per block and `SendGroupNameReply` (3595-3610) sends one
+    /// packet per id, so a request for two groups gets two packets and not one
+    /// carrying two blocks; a group with no row answers `Unknown`, which is the
+    /// name the local connector's empty record gives.
+    #[tokio::test]
+    async fn a_uuid_group_name_request_is_answered_with_one_reply_per_group() {
+        use ferroan_protocol::msgs::{
+            UUIDGroupNameReply, UUIDGroupNameRequest, uuid_group_name_request,
+        };
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNames(ids) => Ok(SceneReply::GroupNames(vec![
+                    (ids[0], "East".to_string()),
+                    (ids[1], "Unknown".to_string()),
+                ])),
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = UUIDGroupNameRequest::default();
+        request
+            .uuid_name_block
+            .push(uuid_group_name_request::UUIDNameBlock { id: east });
+        request
+            .uuid_name_block
+            .push(uuid_group_name_request::UUIDNameBlock { id: west });
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == UUIDGroupNameReply::ID)
+                .then(|| packet.decode::<UUIDGroupNameReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 2, "one 238 per id the packet asked for");
+        assert_eq!(replies[0].uuid_name_block.len(), 1);
+        assert_eq!(replies[0].uuid_name_block[0].id, east);
+        assert_eq!(replies[0].uuid_name_block[0].group_name, b"East\0");
+        assert_eq!(replies[1].uuid_name_block.len(), 1);
+        assert_eq!(replies[1].uuid_name_block[0].id, west);
+        assert_eq!(replies[1].uuid_name_block[0].group_name, b"Unknown\0");
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// Past `MAX_GROUP_NAMES` the whole request is refused and no 238 goes out
+    /// for any of its ids, rather than the first sixty-four being answered and
+    /// the rest dropped. The pin's handler walks the block list with no bound
+    /// (`LLClientView.cs` 8967-8981); the bound is Ferroan's under AGENTS.md
+    /// section 6 and `docs/limits/client.group-names.md` names it.
+    #[tokio::test]
+    async fn a_uuid_group_name_request_past_the_bound_is_refused_whole() {
+        use ferroan_protocol::msgs::{
+            UUIDGroupNameReply, UUIDGroupNameRequest, uuid_group_name_request,
+        };
+        let server = CircuitServer::bind().await.unwrap();
+        let asked: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&asked);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNames(_) => {
+                    *counted.lock().unwrap() += 1;
+                    Ok(SceneReply::Missing)
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = UUIDGroupNameRequest::default();
+        for index in 0..=super::MAX_GROUP_NAMES {
+            request
+                .uuid_name_block
+                .push(uuid_group_name_request::UUIDNameBlock {
+                    id: Uuid::from_u128(index as u128),
+                });
+        }
+        assert_eq!(request.uuid_name_block.len(), super::MAX_GROUP_NAMES + 1);
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == UUIDGroupNameReply::ID)
+                .then(|| packet.decode::<UUIDGroupNameReply>().unwrap())
+        })
+        .await;
+        assert!(replies.is_empty(), "a refused request answers nothing");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            0,
+            "the bound is read before the bridge is posted"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// `GroupTitlesRequest` (375) answers one 376 carrying every title, the
+    /// packet's own `AgentID`, `GroupID` and `RequestID`, and each title cut
+    /// through `Util.StringToBytes256` — `LLClientView.HandleGroupTitlesRequest`
+    /// (11846-11876). The selected flag is the region's, read off the agent's
+    /// own active role.
+    #[tokio::test]
+    async fn a_group_titles_request_reply_echoes_the_packets_own_ids() {
+        use ferroan_protocol::msgs::{GroupTitlesReply, GroupTitlesRequest};
+        let group = Uuid::from_u128(0x0a);
+        let request_id = Uuid::from_u128(0x0c);
+        let owner_role = Uuid::from_u128(0x0d);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupTitles(_) => Ok(SceneReply::GroupTitles(vec![
+                    super::SceneGroupTitle {
+                        title: "Everyone".to_string(),
+                        role_id: Uuid::from_u128(0x0e),
+                        selected: false,
+                    },
+                    super::SceneGroupTitle {
+                        title: "Member".to_string(),
+                        role_id: owner_role,
+                        selected: true,
+                    },
+                ])),
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupTitlesRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.agent_data.group_id = group;
+        request.agent_data.request_id = request_id;
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupTitlesReply::ID)
+                .then(|| packet.decode::<GroupTitlesReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 1, "one 376 carrying every title");
+        let reply = &replies[0];
+        assert_eq!(reply.agent_data.agent_id, agent.agent_id);
+        assert_eq!(reply.agent_data.group_id, group);
+        assert_eq!(reply.agent_data.request_id, request_id);
+        assert_eq!(reply.group_data.len(), 2);
+        assert_eq!(reply.group_data[0].title, b"Everyone\0");
+        assert_eq!(reply.group_data[0].role_id, Uuid::from_u128(0x0e));
+        assert!(!reply.group_data[0].selected);
+        assert_eq!(reply.group_data[1].title, b"Member\0");
+        assert_eq!(reply.group_data[1].role_id, owner_role);
+        assert!(reply.group_data[1].selected);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// `GroupProfileRequest` (351) answers the 352 once. A repeat of the same
+    /// group inside the ten-second window is dropped before the bridge is
+    /// posted, because `LLClientView.HandleGroupProfileRequest` stamps the
+    /// request at 11892-11893 before it reads the service at 11901; a repeat of
+    /// a *different* group is not, since the stamp holds one id only (11889).
+    #[tokio::test]
+    async fn a_group_profile_request_is_answered_once_per_group_per_window() {
+        use ferroan_protocol::msgs::{GroupProfileReply, GroupProfileRequest};
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupProfile(group) => {
+                    let name = if group == east { "East" } else { "West" };
+                    Ok(SceneReply::GroupProfile(super::SceneGroupProfile {
+                        group_id: group,
+                        name: name.to_string(),
+                        charter: "A charter".to_string(),
+                        show_in_list: true,
+                        member_title: "Member".to_string(),
+                        powers_mask: 33554440,
+                        insignia_id: Uuid::from_u128(0xbb),
+                        founder_id: Uuid::from_u128(0xcc),
+                        membership_fee: 0,
+                        open_enrollment: false,
+                        money: 0,
+                        membership_count: 12,
+                        roles_count: 3,
+                        allow_publish: true,
+                        mature_publish: false,
+                        owner_role: Uuid::from_u128(0xdd),
+                    }))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut first_request = GroupProfileRequest::default();
+        first_request.agent_data.agent_id = agent.agent_id;
+        first_request.agent_data.session_id = agent.session_id;
+        first_request.group_data.group_id = east;
+        send(&sock, addr, 2, &first_request, true).await;
+        let first = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert_eq!(first.len(), 1, "the first request is answered");
+        assert_eq!(first[0].group_data.name, b"East\0");
+        assert_eq!(first[0].agent_data.agent_id, agent.agent_id);
+        assert_eq!(first[0].group_data.charter, b"A charter\0");
+        assert!(first[0].group_data.show_in_list);
+        assert_eq!(first[0].group_data.member_title, b"Member\0");
+        assert_eq!(first[0].group_data.powers_mask, 33554440);
+        assert_eq!(first[0].group_data.membership_fee, 0);
+        assert!(!first[0].group_data.open_enrollment);
+        assert_eq!(first[0].group_data.money, 0);
+        assert_eq!(first[0].group_data.group_membership_count, 12);
+        assert_eq!(first[0].group_data.group_roles_count, 3);
+        assert!(first[0].group_data.allow_publish);
+        assert!(!first[0].group_data.mature_publish);
+        // The same group again inside the window: nothing goes out.
+        send(&sock, addr, 3, &first_request, true).await;
+        let repeat = drain(&sock, &mut buf, Duration::from_millis(600), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert!(
+            repeat.is_empty(),
+            "the same group inside ten seconds is dropped"
+        );
+        // A different group is not: the stamp holds one id (11889).
+        first_request.group_data.group_id = west;
+        send(&sock, addr, 4, &first_request, true).await;
+        let other = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert_eq!(other.len(), 1, "another group is answered");
+        assert_eq!(other[0].group_data.name, b"West\0");
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// A group the region holds no row for answers [`SceneReply::Missing`],
+    /// which is the pin's "don't send broken data" return at 11903-11904
+    /// reached from the region: no 352 goes out, and the connection lives.
+    #[tokio::test]
+    async fn a_group_profile_request_for_a_group_with_no_row_is_unanswered() {
+        use ferroan_protocol::msgs::{GroupProfileReply, GroupProfileRequest};
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(|_agent, _call| {
+            let result: crate::circuit::SceneResult = Ok(SceneReply::Missing);
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupProfileRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.group_data.group_id = Uuid::from_u128(0x0a);
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_millis(600), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert!(replies.is_empty(), "no group, no 352");
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
