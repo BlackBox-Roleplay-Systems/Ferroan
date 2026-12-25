@@ -1225,7 +1225,7 @@ fn step(scene: &mut Scene, terrain: &Heightmap, agent: Uuid, controls: u32, sequ
         0,
         &mut avatar.pose,
     );
-    step_avatars(&mut scene.presences, Some(terrain));
+    step_avatars(&mut scene.presences, Some(terrain), &scene.characters);
 }
 
 /// The two horizontal axes. `walk::integrate` snaps Z to the
