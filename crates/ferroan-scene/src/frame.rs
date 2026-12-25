@@ -2718,6 +2718,13 @@ pub(crate) enum Request {
     DebugAttachmentsStatus {
         reply: oneshot::Sender<String>,
     },
+    /// `Scene.DeleteAllSceneObjects(bool exceptNoCopy)` (`Scene.cs` 2885-2913,
+    /// Q690): every group the scene graph holds that is not an attachment goes
+    /// through `DeleteSceneObject(sog, false)` (2899). The answer is the number
+    /// of groups removed.
+    DeleteAllSceneObjects {
+        reply: oneshot::Sender<usize>,
+    },
     /// `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) for one NPC (Q628):
     /// `CloseAgent`, then the record's removal. The answer is whether the NPC
     /// was there to close.
@@ -3885,6 +3892,15 @@ pub(crate) enum Request {
         attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
         reply: oneshot::Sender<()>,
     },
+    /// The voice half of `XmlRpcModifyRegionMethod`
+    /// (`RemoteAdminPlugin.cs` 1098-1117, Q690): the decision the request's
+    /// `enable_voice` member carried, written onto every parcel of the region.
+    /// The answer is the map the region holds afterwards, or nothing when the
+    /// region has no parcel map.
+    SetParcelsVoice {
+        voice: crate::parcels::ParcelVoice,
+        reply: oneshot::Sender<Option<Arc<crate::parcels::ParcelMap>>>,
+    },
     /// The console `physics` key. `bool.TryParse` on `token` sets the flag.
     SetPhysics {
         token: String,
@@ -4940,6 +4956,32 @@ impl TerrainFrame {
     ) -> Result<Pending<Option<Arc<crate::parcels::ParcelMap>>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ResetLand { reset, reply })?;
+        Ok(answer)
+    }
+
+    /// The voice half of one `XmlRpcModifyRegionMethod` request
+    /// (`RemoteAdminPlugin.cs` 1098-1117, Q690): the frame thread writes both
+    /// `ParcelFlags` voice bits onto every parcel of the region's live map and
+    /// answers with the map it then holds — the store the pin's method leaves
+    /// behind, through `UpdateLandObject` (LandManagementModule.cs 252-275).
+    /// No viewer packet goes out and the door writes no storage, for the same
+    /// reason [`Self::reset_land`] does: the pin's `UpdateLandObject` keeps the
+    /// land rows in memory, and a production region's event subscriptions
+    /// persist them (docs/found/Q696.md records the difference for the reset
+    /// door, which writes through the same call).
+    ///
+    /// The answer is what a test reads the store through; the production body
+    /// drops it and answers the request as soon as the frame has taken it. A
+    /// region that holds no parcel map answers nothing; the production region
+    /// always holds one. The request's own gate — the pin runs the loop only
+    /// when the member is present (1098) — belongs to the parsing body, which
+    /// does not call this door at all when the member is absent.
+    pub fn set_parcels_voice(
+        &self,
+        voice: crate::parcels::ParcelVoice,
+    ) -> Result<Pending<Option<Arc<crate::parcels::ParcelMap>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetParcelsVoice { voice, reply })?;
         Ok(answer)
     }
 
@@ -7635,6 +7677,32 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `Scene.DeleteAllSceneObjects(bool)` (`Scene.cs` 2885-2913, Q690): the
+    /// frame thread removes every group the scene holds that is not worn by an
+    /// avatar, and answers with the number of groups it removed.
+    ///
+    /// This door reproduces the `exceptNoCopy == false` call — the one the
+    /// no-argument overload forwards to at 2877-2880, and the one both in-tree
+    /// callers make (`OpenSimBase.cs` 705, `ArchiveReadRequest.cs` 556). The
+    /// pin's `exceptNoCopy == true` branch (2897-2904), which spares a group
+    /// whose `EffectiveOwnerPerms` lack `PermissionMask.Copy` and returns the
+    /// spared groups through `returnObjects` (2909-2912), has no arm here:
+    /// nothing in this tree reads a group's owner permission word to spare it,
+    /// and a door that took the flag would have to answer a different shape.
+    ///
+    /// The removal each group takes is the frame's own per-root delete path, so
+    /// what the pin's `DeleteSceneObject(sog, false)` leaves behind — the
+    /// sitters stood up, the claims retired, the wind volumes ended, the store
+    /// row queued for the backup batch and the kills on every open viewer — is
+    /// what a caller of this door sees. [`Self::stored_groups`] still lists a
+    /// removed group: see [`Scene::apply_delete_all_scene_objects`], which
+    /// records it.
+    pub fn delete_all_scene_objects(&self) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DeleteAllSceneObjects { reply })?;
+        Ok(answer)
+    }
+
     /// Install the attachments door the NPC create and appearance paths reach
     /// through ([`crate::npc::NpcAttachments`], Q628). `None` removes it: the
     /// pin's null-module case. Nothing installs one until the attachments rows
@@ -9587,27 +9655,27 @@ impl TerrainFrame {
     ///
     /// A region process stops a frame by dropping it, and [`Drop`] sends this
     /// request and then joins the thread, which finds it finished. That is the
-    /// only stop reachable from production code today.
+    /// stop the process shutdown itself reaches, and the only one that joins.
     ///
     /// The second way the design provides is a runtime stop of one region,
     /// `ferroan_region::region_stop::RegionStop::stop` (Q805), which sends it
     /// without joining, as `Scene.Close()` returns while the pin's heartbeat
     /// thread may still be inside one more frame (`Scene.cs` 455, written only
-    /// at 1685–1687, and the loop's exit condition at 1752). No production code
-    /// constructs a `RegionStop` yet. The attachment is a slot on
-    /// `remote_admin::AdminRegion` (149–162), which carries the region id, the
-    /// name and the frame and nothing else, built in `stage_listeners` before
-    /// the drive workers and the backup writer exist; it belongs to Q690, which
-    /// ports the three method bodies that call it (`RemoteAdminPlugin.cs` 967,
-    /// 1020 and 1934). So `RegionStop::stop` is the first caller in production
-    /// code and not yet a reachable one, and the remote-admin listener does not
-    /// come here until that row lands.
+    /// at 1685–1687, and the loop's exit condition at 1752). Q690 wired that
+    /// second way to the listener: `serve` builds the handle after its workers
+    /// exist, installs it on the `StopSlot` `remote_admin::AdminRegion`
+    /// carries, and `admin_delete_region` and `admin_close_region`
+    /// (`RemoteAdminPlugin.cs` 967 and 1020) run it, while the row's modify and
+    /// query bodies stop nothing. `RegionStop::stop` is therefore a caller
+    /// production code reaches, and a delete or a close reaches this door.
     ///
     /// The tests that drive a stopped frame's refusal arms are no longer the
     /// only callers of the path they drive: the region's admin bodies answer
     /// "the region's scene is not running" through the pin's catch shape when a
-    /// door refuses (Q691's review round), and a region a runtime stop has
-    /// closed answers it too once Q690 wires those bodies.
+    /// door refuses (Q691's review round), and a frame a runtime stop closed
+    /// refuses delete's object door the same way, while close never asks it.
+    /// A call after the stop finishes reaches no door either: the slot marks
+    /// the region out of the manager, so the lookup misses it first.
     /// [`Self::start_without_map`] is the constructor the same tests build the
     /// frames with.
     pub fn stop(&self) {
@@ -10205,6 +10273,11 @@ fn answer(
         }
         Request::DebugAttachmentsStatus { reply } => {
             let _ = reply.send(scene.debug_attachments_status());
+        }
+        Request::DeleteAllSceneObjects { reply } => {
+            // `Scene.DeleteAllSceneObjects(bool exceptNoCopy)` (`Scene.cs`
+            // 2885-2913) (Q690).
+            let _ = reply.send(scene.apply_delete_all_scene_objects());
         }
         Request::DeleteNpc { agent, reply } => {
             // `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) (Q628).
@@ -11546,6 +11619,9 @@ fn answer(
         Request::SetNpcAttachments { attachments, reply } => {
             scene.npc_attachments = attachments;
             let _ = reply.send(());
+        }
+        Request::SetParcelsVoice { voice, reply } => {
+            let _ = reply.send(scene.apply_set_parcels_voice(voice));
         }
         Request::SetPhysics { token, reply } => {
             scene.physics_enabled = console_physics(scene.physics_enabled, &token);
@@ -18220,6 +18296,28 @@ impl Scene {
             return Some(map);
         }
         let next = Arc::new(map.reset_land(&reset));
+        self.parcels = Some(Arc::clone(&next));
+        Some(next)
+    }
+
+    /// `XmlRpcModifyRegionMethod`'s voice loop
+    /// (`RemoteAdminPlugin.cs` 1098-1117, Q690): every parcel of the region
+    /// takes both voice bits and the map the frame holds becomes the written
+    /// one, as [`Self::apply_reset_land`] does for the reset's three fields.
+    /// Unlike that door this one has no empty request to skip — the pin's two
+    /// branches (1105-1114) each write, and a parcel that already holds the
+    /// word it is handed answers the same map — so the rebuild runs every time
+    /// and the pin's `UpdateLandObject` per parcel (1115) is this map's one
+    /// swap. What the event half does in a production region —
+    /// `TriggerLandObjectUpdated` re-storing the land row (Scene.cs 953) — has
+    /// no arm here, and no viewer packet goes out either, exactly as the reset
+    /// door's does not (docs/found/Q696.md).
+    fn apply_set_parcels_voice(
+        &mut self,
+        voice: crate::parcels::ParcelVoice,
+    ) -> Option<Arc<crate::parcels::ParcelMap>> {
+        let map = self.parcels.clone()?;
+        let next = Arc::new(map.set_voice(&voice));
         self.parcels = Some(Arc::clone(&next));
         Some(next)
     }
@@ -35294,6 +35392,51 @@ impl Scene {
         self.send_avatar_data_to_all(agent);
     }
 
+    /// `Scene.DeleteAllSceneObjects(bool exceptNoCopy)` (`Scene.cs`
+    /// 2885-2913, Q690): the pin walks `Entities.GetEntities()` under
+    /// `lock (Entities)` (2888-2891) and deletes every `SceneObjectGroup` that
+    /// is not an attachment (2893-2899). The walk here is
+    /// [`StoredScene::physics_roots`]' — the frame's own enumeration of every
+    /// live root, the admitted groups and the runtime prims alike, which is the
+    /// set the scene graph's entity map holds — and the pin's `!sog.IsAttachment`
+    /// is `StoredScene::is_attachment`, the registry every reader of the mark
+    /// queries. Each surviving root then takes
+    /// [`Self::delete_without_trash`], the path the pin's `DeleteSceneObject(sog,
+    /// false)` reaches, so the sitters stand, the claims retire, the wind
+    /// volumes end, the store row is queued and every open viewer is sent the
+    /// kills. The answer is the number of groups that left.
+    ///
+    /// **The admitted snapshot keeps a removed group.** `delete_without_trash`
+    /// hides a group through `StoredScene::remove_group`, which writes its local
+    /// ids into the `removed` set and retires their runtime records; nothing in
+    /// this crate empties `StoredScene::groups` or removes from it — the only
+    /// writer is `admit`'s own `Arc::make_mut` on its local parameter — so
+    /// [`TerrainFrame::stored_groups`] still lists a group this door deleted,
+    /// and still will after the backup batch carries its row out. Every lookup
+    /// the pin's own deletion answers for — `describe`, `parts_of`,
+    /// `physics_roots`, the parcel tally — honours the hide and answers as if
+    /// the group were gone, so the delete is complete where a caller can read
+    /// it; the snapshot's length is not one of those reads, and a caller that
+    /// counts it would count a deleted group. Closing that would mean changing
+    /// `StoredScene`'s storage layout, which this door does not do.
+    ///
+    /// The pin's `exceptNoCopy == true` branch (2897-2904) is not carried: see
+    /// [`TerrainFrame::delete_all_scene_objects`].
+    fn apply_delete_all_scene_objects(&mut self) -> usize {
+        let roots = self.objects.physics_roots();
+        let mut removed = 0;
+        for root in roots {
+            // `!sog.IsAttachment` (2895): a worn group stays in the region.
+            if self.objects.is_attachment(root) {
+                continue;
+            }
+            if self.delete_without_trash(root) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     /// `DeleteSceneObject(g, false)` for a Delete without trash (3027–3030):
     /// `UnlinkSceneObject` takes the group out of the scene graph and
     /// `SimulationDataService.RemoveObject` its store row with it, then
@@ -35303,9 +35446,15 @@ impl Scene {
     /// ([`Self::flush_storage_deletes`]: `DeleteFromStorage` does not wait for
     /// the backup frame), and the row stays gone because a removed group is
     /// hidden from every later backup.
-    fn delete_without_trash(&mut self, root: u32) {
+    ///
+    /// The answer is whether the group left: false when the root was not live to
+    /// begin with, or when `StoredScene::remove_group` refused it — a linkset
+    /// member, which leaves at its root, or a root already hidden. The two
+    /// existing callers ignore it; [`Self::apply_delete_all_scene_objects`]
+    /// counts it.
+    fn delete_without_trash(&mut self, root: u32) -> bool {
         let Some((_, root_part)) = self.objects.parts_of(root) else {
-            return;
+            return false;
         };
         let uuid = root_part.uuid;
         let claims = self.claims_of_group(root);
@@ -35326,7 +35475,7 @@ impl Scene {
             self.stand_up_presence(*agent);
         }
         if !self.objects.remove_group(root) {
-            return;
+            return false;
         }
         // The viewer sitters stand up with the group, as `DeleteGroupFromScene`
         // forcibly stands every avatar sitting on it
@@ -35345,6 +35494,7 @@ impl Scene {
         self.objects.queue_storage_delete(uuid);
         self.flush_storage_deletes();
         self.kill_object_everywhere(root);
+        true
     }
 
     /// Immediate kill, then the delayed kill, on every open viewer.
@@ -37946,6 +38096,241 @@ mod tests {
             ),
             "a stopped frame refuses the door"
         );
+    }
+
+    /// Q690's delete-every-object door at the handler: the scene holds one
+    /// admitted two-part group and one runtime prim, and the pin's
+    /// `!sog.IsAttachment` (`Scene.cs` 2895) keeps the worn one while the
+    /// admitted group goes. The answer is the one group that left, the group's
+    /// child leaves with its root, and the admitted snapshot still lists the
+    /// group that did — the gap
+    /// [`Scene::apply_delete_all_scene_objects`] records. Dropping the handler
+    /// or the enumeration this test reads fails it: a door that removed nothing
+    /// answers 0, and one that ignored the attachment mark answers 2.
+    #[test]
+    fn delete_all_scene_objects_removes_every_root_but_a_worn_one() {
+        let owner = Uuid::from_u128(0x71);
+        let no_seat = Seat::new([0.0; 3], [0.0, 0.0, 0.0, 1.0], 0.0);
+        let mut root = group_part(0x7100_0001, 0, [128.0, 128.0, 25.0], [0.0; 3], &no_seat);
+        let mut child = group_part(
+            0x7100_0002,
+            1,
+            [128.0, 128.0, 25.0],
+            [4.0, 0.0, 0.0],
+            &no_seat,
+        );
+        root.owner_id = owner;
+        child.owner_id = owner;
+        let mut scene = scene_with_group(vec![root, child]);
+        // The two ids `StoredScene::admit` handed the group, root first.
+        let admitted: Vec<u32> = scene.objects.groups[0]
+            .parts
+            .iter()
+            .map(|part| part.local_id)
+            .collect();
+        assert_eq!(admitted.len(), 2, "the fixture is a linkset of two");
+        // One runtime prim, worn: `set_attachment` is the attach writer's
+        // registry half and `IsAttachment` reads that registry.
+        let worn = 300u32;
+        sit_part(
+            &mut scene,
+            0x7100_0003,
+            worn,
+            [160.0, 160.0, 25.0],
+            &no_seat,
+        );
+        scene.objects.set_attachment(worn, 4);
+        assert!(scene.objects.is_attachment(worn), "the prim is worn");
+        assert_eq!(
+            scene.objects.physics_roots(),
+            vec![admitted[0], worn],
+            "the two live roots the walk reads"
+        );
+
+        let removed = scene.apply_delete_all_scene_objects();
+
+        assert_eq!(removed, 1, "only the admitted group was not worn");
+        for id in &admitted {
+            assert!(
+                scene.objects.describe(*id).is_none(),
+                "root {id} left the scene"
+            );
+        }
+        assert!(
+            scene.objects.describe(worn).is_some(),
+            "the worn prim stayed"
+        );
+        assert_eq!(scene.objects.physics_roots(), vec![worn]);
+        // The gap: nothing in this crate removes from `StoredScene::groups`, so
+        // the admitted snapshot — and with it `TerrainFrame::stored_groups` —
+        // still lists the group that left.
+        assert_eq!(
+            scene.objects.groups.len(),
+            1,
+            "the admitted snapshot keeps the deleted group"
+        );
+    }
+
+    /// Q690's delete-every-object door through the frame: two admitted groups,
+    /// one of them worn, and the door answers the one that left. This is the
+    /// entry and the dispatch arm's witness — the test above calls
+    /// [`Scene::apply_delete_all_scene_objects`] directly.
+    #[test]
+    fn the_delete_all_scene_objects_door_answers_the_groups_it_removed() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+
+        let groups = vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![{
+                    let mut part = blank_part();
+                    part.uuid = Uuid::from_u128(0x81);
+                    part
+                }],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![{
+                    let mut part = blank_part();
+                    part.uuid = Uuid::from_u128(0x82);
+                    part
+                }],
+            },
+        ];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let plain_root = take_local(&frame, 0x81);
+        let worn_root = take_local(&frame, 0x82);
+        frame.objects.set_attachment(worn_root, 4);
+        assert!(frame.objects.describe(plain_root).is_some());
+        assert!(frame.objects.describe(worn_root).is_some());
+
+        let removed = frame
+            .delete_all_scene_objects()
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        assert_eq!(removed, 1, "the worn group was not removed");
+        assert!(
+            frame.objects.describe(plain_root).is_none(),
+            "the plain group left"
+        );
+        assert!(
+            frame.objects.describe(worn_root).is_some(),
+            "the worn group stayed"
+        );
+        // The snapshot keeps both, deleted group included.
+        assert_eq!(frame.stored_groups().len(), 2);
+    }
+
+    /// Q690's voice door at the handler: the pin writes both
+    /// `ParcelFlags` voice bits onto every parcel
+    /// (`RemoteAdminPlugin.cs` 1105-1114), so each seed below comes back with
+    /// `0x6000_0000` — `AllowVoiceChat | UseEstateVoiceChan`, `1 << 29 |
+    /// 1 << 30` — set when the request said on and cleared when it said off,
+    /// and every other bit of the word stands. Dropping the handler or the bit
+    /// pair fails this: a door that wrote nothing leaves the seed's own word,
+    /// and one that wrote a single bit leaves the other half clear.
+    #[test]
+    fn set_parcels_voice_writes_both_bits_and_clears_both() {
+        let owner = Uuid::from_u128(0x91);
+        // (seed, the word with voice on, the word with voice off). The third
+        // seed is an unrelated mask: neither voice bit stands in it, so the
+        // clear must leave it exactly as it was.
+        let cases = [
+            (0x0000_0000u32, 0x6000_0000, 0x0000_0000),
+            (0xFFFF_FFFF, 0xFFFF_FFFF, 0x9FFF_FFFF),
+            (0x0000_1234, 0x6000_1234, 0x0000_1234),
+        ];
+        for (seed, on, off) in cases {
+            let map = Arc::new(crate::parcels::test_parcel_cover(owner, seed));
+            let mut scene = scene_with(&map);
+
+            let voice_on = scene
+                .apply_set_parcels_voice(crate::parcels::ParcelVoice { on: true })
+                .expect("the scene holds a map");
+            assert_eq!(
+                voice_on.parcels()[0].flags,
+                on,
+                "seed {seed:#010x} with voice on"
+            );
+            // The frame holds what the door answered.
+            assert_eq!(
+                scene
+                    .parcels
+                    .as_ref()
+                    .expect("the frame holds a map")
+                    .parcels()[0]
+                    .flags,
+                on,
+                "seed {seed:#010x} stored with voice on"
+            );
+
+            let voice_off = scene
+                .apply_set_parcels_voice(crate::parcels::ParcelVoice { on: false })
+                .expect("the scene holds a map");
+            assert_eq!(
+                voice_off.parcels()[0].flags,
+                off,
+                "seed {seed:#010x} with voice off"
+            );
+            assert_eq!(
+                scene
+                    .parcels
+                    .as_ref()
+                    .expect("the frame holds a map")
+                    .parcels()[0]
+                    .flags,
+                off,
+                "seed {seed:#010x} stored with voice off"
+            );
+        }
+    }
+
+    /// Q690's voice door through the frame, over three parcels at once: the pin
+    /// runs `UpdateLandObject` for every parcel of `LandChannel.AllParcels()`
+    /// (1101-1115), so the answer carries all three words written and not only
+    /// the first. This is the entry and the dispatch arm's witness for the
+    /// voice door; the test above calls [`Scene::apply_set_parcels_voice`]
+    /// directly.
+    #[test]
+    fn the_set_parcels_voice_door_answers_the_map_it_then_holds() {
+        let owner = Uuid::from_u128(0x92);
+        let band = |min_x: i32, max_x: i32, flags: u32, name: &str| crate::parcels::ParcelBand {
+            min_x,
+            max_x,
+            owner,
+            group: Uuid::nil(),
+            flags,
+            name: name.to_owned(),
+        };
+        let map = crate::parcels::test_parcel_bands(&[
+            band(0, 64, 0x0000_0000, "west"),
+            band(64, 128, 0xFFFF_FFFF, "middle"),
+            band(128, 256, 0x0000_1234, "east"),
+        ]);
+        let frame = TerrainFrame::start_region(None, Some(map)).unwrap();
+
+        let on = frame
+            .set_parcels_voice(crate::parcels::ParcelVoice { on: true })
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the region holds its parcel map");
+        let words: Vec<u32> = on.parcels().iter().map(|parcel| parcel.flags).collect();
+        assert_eq!(words, vec![0x6000_0000, 0xFFFF_FFFF, 0x6000_1234]);
+
+        let off = frame
+            .set_parcels_voice(crate::parcels::ParcelVoice { on: false })
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the region holds its parcel map");
+        let words: Vec<u32> = off.parcels().iter().map(|parcel| parcel.flags).collect();
+        assert_eq!(words, vec![0x0000_0000, 0x9FFF_FFFF, 0x0000_1234]);
     }
 
     /// The frame keeps the stock pose from the heartbeat reply and matches

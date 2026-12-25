@@ -61,7 +61,7 @@ use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
-use ferroan_region::region_stop::{LiveBackup, finish_object_backup};
+use ferroan_region::region_stop::{BackupSink, LiveBackup, finish_object_backup};
 use ferroan_region::remote_admin::RemoteAdmin;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{AcceptedAgent, SimulationState};
@@ -6342,7 +6342,7 @@ mod tests {
         pool.close().await;
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
         let inbox = frame.take_backup_inbox().expect("backup inbox");
-        let mut backup = Some(LiveBackup::new(
+        let mut backup = Some(BackupSink::Owned(LiveBackup::new(
             frame.backup_sender(),
             ferroan_region::objects::spawn_backup_writer(
                 inbox,
@@ -6358,7 +6358,7 @@ mod tests {
                     local_id: 1,
                 },
             ),
-        ));
+        )));
         install_backup(&frame, ferroan_scene::BackupPolicy::default())
             .await
             .unwrap();
@@ -7094,7 +7094,7 @@ mod tests {
         // loop, and it lands on the cover row - this test's removal target - so
         // drain past it with a message of its own and mark the log after it.
         send_backup(
-            &live,
+            &live.tx,
             ferroan_scene::BackupBatch::default(),
             None,
             Vec::new(),
@@ -8150,6 +8150,123 @@ mod tests {
             squashed.matches("frame:terrain.clone()").count(),
             1,
             "the admin region closure hands the loaded frame to the region, not `None`"
+        );
+    }
+
+    /// `serve` attaches the region's runtime stop to the slot the listener
+    /// carries (Q690). `admin_delete_region` and `admin_close_region` run the
+    /// region's stop through that slot and answer `the region has no runtime
+    /// stop attached` when it holds nothing, so with the install deleted a
+    /// production region answers the pin's `success` true reply and stops
+    /// nothing — and every behavioural test of those two bodies builds its own
+    /// `AdminRegion` over its own slot, so each stays green. A second
+    /// `StopSlot` handed to the stage that builds the listener is the same hole
+    /// from the other side: the handle installs, the reply is identical, and no
+    /// listener reads the slot it went into. The arrangement is
+    /// `serve_hands_the_loaded_frame_to_the_remote_admin`'s, for the same
+    /// reason: `serve`'s body is the subject, so the argument is asserted in it.
+    /// A test that built its own slot and drove a delete would pass with
+    /// `serve`'s install deleted, which is the mutation this one exists to
+    /// refuse.
+    #[test]
+    fn serve_attaches_the_runtime_stop_to_the_listeners_slot() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // The driver's own text and the stage that builds the listener, sliced
+        // the way the test above slices them: the install is in the driver and
+        // the closure that reads the slot is in the stage.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let open = below
+            .find("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let after = &below[open..];
+        let close = after.find("\n}\n").expect("the stage's close");
+        let squashed_driver: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
+        let squashed_stage: String = after[..close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        // One slot, built in the driver and handed on. `AdminRegion::stop` is a
+        // required field, so a closure that drops it does not compile; these
+        // two are what name the lines a reader has to keep together.
+        assert_eq!(
+            squashed_driver.matches("StopSlot::new()").count(),
+            1,
+            "serve builds the region's stop slot once, and the listener reads that \
+             one"
+        );
+        assert!(
+            squashed_driver.contains("stage_listeners(&config,&terrain,&start_chat,&stop_slot)"),
+            "serve hands the slot it built to `stage_listeners`; a fresh slot at the \
+             call installs the handle where no listener reads it"
+        );
+        assert!(
+            squashed_stage.contains("stop_slot:&Arc<ferroan_region::remote_admin::StopSlot>"),
+            "`stage_listeners` takes the slot as a parameter"
+        );
+        assert_eq!(
+            squashed_stage.matches("stop:Arc::clone(stop_slot)").count(),
+            1,
+            "the region closure hands the slot to `AdminRegion`, once, for both binds"
+        );
+        // The install sits in the gap between the two stages that bracket it:
+        // `stage_workers` yields the simulation the handle stops and
+        // `stage_estate` takes that simulation mutably, so the code as written
+        // compiles in neither other order — and the assertion is what says so,
+        // in the words a reader needs when the gap moves.
+        let workers = driver
+            .find("stage_workers(")
+            .expect("the driver calls stage_workers");
+        let estate = driver
+            .find("stage_estate(")
+            .expect("the driver calls stage_estate");
+        let install = driver
+            .find("stop_slot.install(")
+            .expect("the driver installs the handle");
+        // `stage_http` is the bound that makes `STOP_NOT_ATTACHED` unreachable in
+        // production, and the reason is where the sockets are read rather than
+        // where they are bound: `stage_listeners` binds them and spawns nothing
+        // but the shutdown signal, and the `axum::serve` tasks that accept are
+        // spawned inside `stage_http`, so a request arriving earlier waits in the
+        // kernel's backlog. The two bounds above do not reach that far: an install
+        // moved past `stage_estate` and still before `stage_http` satisfies them,
+        // compiles — the mutable borrow `stage_estate` takes has ended by then —
+        // and would leave a delete served in that window destroying every scene
+        // object before answering a refusal the pin cannot produce.
+        let http = driver
+            .find("stage_http(")
+            .expect("the driver calls stage_http");
+        assert!(
+            workers < install && install < estate && install < http,
+            "the handle is installed after `stage_workers`, before `stage_estate` and \
+             before `stage_http`, whose stage spawns the tasks that accept"
+        );
+        assert_eq!(
+            squashed_driver.matches("stop_slot.install(").count(),
+            1,
+            "serve installs one handle into the slot"
+        );
+        // The handle's eight arguments, and the one seat this row leaves empty.
+        // `kick` is the sender that flips the circuits watch, which ends the
+        // dispatch task that answers the very call the stop runs for, so the stop
+        // takes `Scene.Close`'s kick loop over the sessions when it is `None`;
+        // `save` is the process's writer through the queue-only seat, so a stop
+        // writes the batch `Backup(true)` collected and leaves the writer's task
+        // handle to the shutdown that ends and joins it. A watch sender in the
+        // `kick` seat, an owned writer in the `save` seat, or a ninth argument
+        // reddens this.
+        assert!(
+            squashed_driver.contains(concat!(
+                "stop_slot.install(Arc::new(",
+                "ferroan_region::region_stop::RegionStop::new(",
+                "config.id,config.name.clone(),terrain.clone(),simulation.clone(),",
+                "None,start_chat.clone(),",
+                "object_backup.as_ref().map(|live|BackupSink::Shared(live.sender())),",
+                "ferroan_region::region_stop::STOP_BOUND,)))"
+            )),
+            "the handle takes the region's id, name, frame, simulation and chat \
+             route with the stop bound, no circuits watch, and the process's \
+             writer through the queue-only seat"
         );
     }
 
