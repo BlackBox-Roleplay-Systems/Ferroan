@@ -675,37 +675,56 @@ fn get_environment_reads_a_null_element_as_zero() {
 /// that set is **six** code points — U+0009 through U+000D and U+0020. It is not
 /// the five Rust's `char::is_ascii_whitespace` carries, which drops U+000B and
 /// so refuses a string the pin parses, and it is not the whole Unicode set
-/// `char::is_whitespace` takes, which accepts the eleven Unicode spaces the pin
-/// throws `FormatException` on. All seventeen were measured on the toolchain's
-/// own runtime (SDK 10.0.114, runtime 10.0.15, en-US) by calling
+/// `char::is_whitespace` takes, which is **twenty-five** code points and so
+/// accepts the **nineteen** the pin throws `FormatException` on. Those
+/// twenty-five are the whole of the predicate and not a sample of it: a `rustc`
+/// walk of `0..=0x10FFFF` answers `is_whitespace` for nothing else, so the sweep
+/// below is exhaustive over every code point on which the two readings of
+/// "whitespace" could part company. All twenty-five were measured on the
+/// toolchain's own runtime (SDK 10.0.114, runtime 10.0.15, en-US) by calling
 /// `Convert.ToInt32` itself: the six answer `200` padded either side, and each
-/// of the eleven throws, which 20822's `catch { continue; }` turns into a
+/// of the nineteen throws, which 20822's `catch { continue; }` turns into a
 /// skipped element and no shout.
 ///
 /// **Where these expectations come from, and what the recording carries.** A
 /// compiled .NET probe of `Convert.ToInt32`, not an oracle under `tools/`. The
-/// recording carries three of the seventeen — `conv-string-vertical-tab`,
+/// recording carries three of the twenty-five — `conv-string-vertical-tab`,
 /// `conv-string-vertical-tab-trail` and `conv-string-nel` in `convert-shapes`,
 /// reached through `llBase64ToString` because `LSL.g4`'s `ESC_SEQ` (267-270)
 /// offers no escape for a vertical tab — and those three are the pin's answers
-/// and the row's pass criterion. This sweep is the other fourteen, so that a
-/// predicate widened to `char::is_whitespace` reddens on ten code points the
-/// recording never reaches instead of on the one it does. docs/found/Q462.md
-/// bullet 17 carries the sweep as measured, and `frame.rs`'s `parse_detail_int`
-/// (Q496) and `xmlrpc.rs`'s `trim_pin_whitespace` (Q568) are the two in-repo
-/// precedents: Q568's five-point set is right for the XML-RPC deserializer's own
-/// route, which throws on U+000B, and wrong for this one, which does not.
+/// and the row's pass criterion. The sweep runs all twenty-five, so that a
+/// predicate widened to `char::is_whitespace` reddens here on all nineteen
+/// refused code points and not only on the one the recording reaches.
+/// docs/found/Q462.md bullet 17 carries the sweep as measured, and `frame.rs`'s
+/// `parse_detail_int` (Q496) and `xmlrpc.rs`'s `trim_pin_whitespace` (Q568) are
+/// the two in-repo precedents: Q568's five-point set is right for the
+/// XML-RPC deserializer's own route, which throws on U+000B, and wrong for this
+/// one, which does not.
 #[test]
 fn the_conversion_trims_the_pins_six_and_no_more() {
     let frame = env_frame(Some(env_parcels()));
     install(&frame, loaded_module());
     // The six the pin trims: U+0009 through U+000D, then U+0020.
     let trimmed = [0x09u32, 0x0A, 0x0B, 0x0C, 0x0D, 0x20];
-    // The eleven Unicode spaces it refuses, which is also every code point
-    // `char::is_whitespace` adds to the six.
+    // The other nineteen, which is every code point beyond the six that
+    // `char::is_whitespace` answers true for — the whole of what the `rustc`
+    // walk in the doc above found, and not a sample of it.
     let refused = [
-        0x85, 0xA0, 0x1680, 0x2000, 0x2007, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+        0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008,
+        0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
     ];
+    // The gap this round's self-review found was a hand-typed subset of a
+    // contiguous run standing in for the whole of it — U+2000, U+2007 and
+    // U+200A carried, the eight between them not — so the run is asserted and
+    // not typed. Asserting the run and not the whole predicate keeps this test
+    // off a toolchain upgrade that widens Unicode, which would redden it for a
+    // reason that is not this file's.
+    for code in 0x2000u32..=0x200A {
+        assert!(
+            refused.contains(&code),
+            "U+{code:04X} is a Unicode space and the sweep must carry it"
+        );
+    }
     let sweep = trimmed
         .iter()
         .map(|code| (*code, true))

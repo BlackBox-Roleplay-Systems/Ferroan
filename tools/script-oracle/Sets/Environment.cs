@@ -177,8 +177,9 @@
 // `NumberStyles.Integer` trims U+0009 through U+000D and U+0020, and U+000B is
 // one of the six — the one Rust's `char::is_ascii_whitespace` does not carry,
 // so a port that trims with that predicate refuses a string the pin parses.
-// `char::is_whitespace` is the other wrong answer: it takes the eleven Unicode
-// spaces `Convert.ToInt32` throws `FormatException` on. All seventeen were
+// `char::is_whitespace` is the other wrong answer: it is the whole Unicode
+// White_Space set, twenty-five code points, and so takes the nineteen
+// `Convert.ToInt32` throws `FormatException` on. All twenty-five were
 // measured on the toolchain's own runtime (SDK 10.0.114, runtime 10.0.15,
 // en-US), and three cases record the pin's answers through
 // `llBase64ToString` (`LSLSystemAPI.cs` 15819): a leading vertical tab, a
@@ -621,7 +622,7 @@ internal static partial class Program
         // The whitespace set `NumberStyles.Integer` trims, which is six code
         // points — U+0009 through U+000D and U+0020 — and Rust's
         // `char::is_ascii_whitespace` carries five of them, dropping U+000B,
-        // while `char::is_whitespace` is far wider, taking the eleven Unicode
+        // while `char::is_whitespace` is far wider, taking the nineteen Unicode
         // spaces `Convert.ToInt32` refuses. The grammar offers no escape for a
         // vertical tab inside a string literal (`LSL.g4`'s `STRING_LITERAL`
         // 263-265 and `ESC_SEQ` 267-270 allow `\t`, `\n`, `\"` and `\\` and

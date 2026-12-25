@@ -185,13 +185,14 @@ fn text_to_int32(text: &str) -> Option<i32> {
     // The trimmed set is written out rather than named, because neither of
     // Rust's two whitespace predicates is the pin's: `is_ascii_whitespace`
     // drops U+000B, which `NumberStyles.Integer` takes, and `is_whitespace` is
-    // the Unicode set, which adds the eleven spaces below U+0085 that the pin
-    // refuses. Measured on .NET 10.0.15 through `Convert.ToInt32` over all
-    // seventeen, and carried by the three `conv-*` cases the `environment`
-    // recording records; the walk that refuses the eleven is
-    // `the_conversion_trims_the_pins_six_and_no_more`, and `xmlrpc.rs`'s
-    // `trim_pin_whitespace` keeps the narrower five on purpose because that
-    // route's own deserializer throws on U+000B first (`docs/found/Q462.md`).
+    // the Unicode set, which is twenty-five code points and so takes the
+    // nineteen beyond the six that the pin refuses. Measured on .NET 10.0.15
+    // through `Convert.ToInt32` over all twenty-five, and carried by the three
+    // `conv-*` cases the `environment` recording records; the walk that refuses
+    // the nineteen is `the_conversion_trims_the_pins_six_and_no_more`, and
+    // `xmlrpc.rs`'s `trim_pin_whitespace` keeps the narrower five on purpose
+    // because that route's own deserializer throws on U+000B first
+    // (`docs/found/Q462.md`).
     let trimmed = text.trim_matches(|c: char| matches!(c, '\t'..='\r' | ' '));
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
