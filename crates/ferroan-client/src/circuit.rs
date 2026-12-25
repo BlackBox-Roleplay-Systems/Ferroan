@@ -105,16 +105,16 @@ use ferroan_protocol::msgs::{
     AgentPause, AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle,
     AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
     ConfirmXferPacket, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ImprovedInstantMessage, KickUser,
-    LayerData, LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand,
-    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
-    ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
-    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup,
-    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
-    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
-    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
+    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
+    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
+    ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
+    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
+    ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck,
@@ -635,6 +635,16 @@ pub enum SceneCall {
     /// session, which the packet's `AgentData` carries at the two offsets the
     /// template marks.
     ParcelObjectOwners { local_id: i32 },
+    /// `FreezeUser` (Q658a): the packet's `Data.Flags` and `Data.TargetID`.
+    /// `LLClientView.HandleFreezeUser` (8922-8932) reads no id of its own — it
+    /// invokes the handler with `c.m_agentId` and those two fields — so the
+    /// general id check is the whole of the session gate, and the pin's own table
+    /// marks the handler `doasync` (8745). One post, no answer.
+    ParcelFreeze { flags: u32, target: Uuid },
+    /// `EjectUser` (Q658a): the same two fields, read by
+    /// `LLClientView.HandleEjectUser` (8934-8944) and registered `doasync`
+    /// (8746). One post, no answer.
+    ParcelEject { flags: u32, target: Uuid },
     /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
     /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
     /// circuit's own agent, which the frame reads as the wearer. One post, no
@@ -3498,6 +3508,34 @@ impl State {
                     expect.agent_id,
                     SceneCall::ParcelObjectOwners {
                         local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == FreezeUser::ID {
+            // HandleFreezeUser (LLClientView.cs 8922-8932) reads no id of its
+            // own: it invokes the handler with `c.m_agentId`, `Data.Flags` and
+            // `Data.TargetID`. NeedValidateIDs already dropped a packet whose
+            // agent or session mismatched the circuit. The pin returns early
+            // when no module subscribed to the event (8924-8925); the frame is
+            // the handler here, so there is no such leg.
+            if let Ok(request) = packet.decode::<FreezeUser>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelFreeze {
+                        flags: request.data.flags,
+                        target: request.data.target_id,
+                    },
+                );
+            }
+        } else if packet.id == EjectUser::ID {
+            // HandleEjectUser (8934-8944) is the same three reads, and the same
+            // null-delegate leg (8936-8937) with no counterpart here.
+            if let Ok(request) = packet.decode::<EjectUser>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelEject {
+                        flags: request.data.flags,
+                        target: request.data.target_id,
                     },
                 );
             }
@@ -8000,6 +8038,8 @@ mod tests {
                 | SceneCall::ParcelGodForceOwner { .. }
                 | SceneCall::ParcelGodMark { .. }
                 | SceneCall::ParcelObjectOwners { .. }
+                | SceneCall::ParcelFreeze { .. }
+                | SceneCall::ParcelEject { .. }
                 | SceneCall::ObjectAttach { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::ObjectDrop(_)

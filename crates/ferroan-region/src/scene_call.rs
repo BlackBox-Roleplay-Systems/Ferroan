@@ -278,6 +278,12 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         SceneCall::ParcelObjectOwners { local_id } => {
             queued(frame.parcel_object_owners(agent, local_id))
         }
+        SceneCall::ParcelFreeze { flags, target } => {
+            queued(frame.parcel_freeze(agent, flags, target))
+        }
+        SceneCall::ParcelEject { flags, target } => {
+            queued(frame.parcel_eject(agent, flags, target))
+        }
         SceneCall::ParcelDwellRequest { local_id } => {
             queued(frame.parcel_dwell_request(agent, local_id))
         }
