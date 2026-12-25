@@ -819,6 +819,30 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Attachments one presence wears (`region.attachments`, Q571c). The count is
+/// the pin's `Constants.MaxAgentAttachments` (38,
+/// `Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the
+/// test is `AttachmentsModule.AttachObjectInternal` 703, which refuses when
+/// what would remain already reaches it, so 38 are held and the 39th is
+/// refused. The pin reads the count before it takes `sp.AttachmentsSyncLock`
+/// (677 against 714) and its frame is single-threaded, so the window cannot
+/// open there; Ferroan re-reads the presence list and re-tests inside the
+/// list's lock at the append, because P2.13f's crossing receiver calls the
+/// same writer off the frame loop. A second attach arriving in that window is
+/// refused and reported here, which the pin's pre-lock snapshot would admit.
+pub const REGION_ATTACHMENTS: &str = "region.attachments";
+/// The attachment point one attach may resolve to (`region.attachment-point`,
+/// Q571c). The packet's byte is masked at `AttachmentsModule.cs` 632
+/// (`attachmentPt &= 0x7f`, Pin10 `7dbaf74dd6`), which leaves 0 to 127; the
+/// four fallback steps at 637–669 then run, and 671–675 refuse whatever they
+/// left above `AttachmentPoint.LastValid` (55) with a `LogWarning` and a false.
+/// The refusal is reachable from the wire alone — a packet asking 100 is masked
+/// to 100 and refused — and the stored and saved points the steps fall back to
+/// reach 255, so the bound is not only the packet's. Ferroan keeps the pin's
+/// warning line and reports the refusal here as well, because a bound that
+/// refuses outside input owes a readout whether or not the reference leaves
+/// one, and the pin's `LogWarning` is neither a wire nor a log contract.
+pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -921,6 +945,10 @@ pub const LIVE_HG_REPLY_BYTES: &str = "live.hg-reply-bytes";
 /// schema server's `mysql` client (Q37a1b): the read stops at the bound and
 /// refuses past it.
 pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
+/// One `global.json` blob the hypergrid cross leg reads out of the pin to
+/// override the NGC 1.2 revision's `sdk` stanza (Q37a1c): the read refuses
+/// past the bound, so nothing oversized reaches the clone.
+pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 pub const GATE_MANIFEST: &str = "gate.manifest";
@@ -1001,6 +1029,27 @@ pub const OAR_OBJECTS: &str = "oar.objects";
 /// Bytes in all the `objects/` members of one OAR load (Q219). Pin8 has no
 /// bound.
 pub const OAR_OBJECT_XML_BYTES: &str = "oar.object-xml-bytes";
+/// Events one OAR object load may leave for the frame before the walk has to
+/// wait for it (Q219b). The pin places every object it has read inside the
+/// calling thread's one run, so it has no queue and no bound; this is
+/// Ferroan's, and it is the back-pressure between the two threads.
+pub const OAR_OBJECT_QUEUE: &str = "oar.objects-queue";
+/// Events one frame applies from an OAR object load (Q219b). The pin's
+/// `LoadObjects` loop is not bounded per frame.
+pub const OAR_OBJECTS_PER_FRAME: &str = "oar.objects-per-frame";
+/// Roots one frame deletes for an OAR load's clear (Q219b), standing in for
+/// the pin's synchronous `DeleteAllSceneObjects`.
+pub const OAR_OBJECTS_CLEAR_PER_FRAME: &str = "oar.objects-clear-per-frame";
+/// OAR object loads one region may hold at once (Q219b). The pin's console
+/// command is what serialises two of them, and this row's driver answers a
+/// second one itself.
+pub const OAR_OBJECTS_CONCURRENT: &str = "oar.objects-concurrent";
+/// An OAR object load abandoned when its queue closed under it (Q219b), which
+/// the region's reader reports when the frame is gone.
+pub const OAR_OBJECTS_STOPPED: &str = "oar.objects-stopped";
+/// Scenes one OAR object load may name (Q219b). The pin's clear is scoped
+/// because each dearchive context carries its own `Scene`; the frame owns one.
+pub const OAR_OBJECTS_SCENES: &str = "oar.objects-scenes";
 pub const YENGINE_SOURCE_CHARS: &str = "yengine.source-chars";
 pub const YENGINE_NAME_CHARS: &str = "yengine.name-chars";
 pub const YENGINE_STRING_CHARS: &str = "yengine.string-chars";

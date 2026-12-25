@@ -167,8 +167,43 @@ mod tests {
                 "the jolt row's own URL is used",
             ),
             (
-                "remote.jolt.promisor true",
-                "the jolt remote stays a promisor",
+                "remote.$remote.promisor true",
+                "a second revision's remote stays a promisor",
+            ),
+            // Q37a1c: the hypergrid baselines' cross leg builds a second
+            // Tranquillity revision beside the pin, from the same checkout,
+            // under a remote name of its own, and caches its tree under a key
+            // that carries the revision. Every one of those is a wrong-able
+            // detail: an unreadable pin, the fork's URL, the jolt remote's
+            // name, a cache every job pays for, or a cache written at another
+            // revision.
+            (
+                "ngc12=\"$(pin OpenSim-Tranquillity-ngc12)\"",
+                "the NGC 1.2 pin is read from REFERENCES.md",
+            ),
+            (
+                "\"$(repository OpenSim-Tranquillity-ngc12)\"",
+                "the NGC 1.2 row's own URL is used",
+            ),
+            (
+                "test -n \"$ngc12\"",
+                "an unreadable NGC 1.2 pin fails before the clone",
+            ),
+            (
+                "\"$root/OpenSim-Tranquillity\" \"$jolt\" \"$tranq\" jolt",
+                "the jolt revision is added under the jolt remote name",
+            ),
+            (
+                "\"$root/OpenSim-Tranquillity\" \"$ngc12\" \"$tranq\" ngc12",
+                "the NGC 1.2 revision is added under its own remote name",
+            ),
+            (
+                ".scratch/live/stamp-ngc12\n          .scratch/live/src-ngc12",
+                "the cross leg's cache carries its own stamp and tree",
+            ),
+            (
+                "if: inputs.ngc12-key != ''",
+                "only the job that runs the cross leg restores its tree",
             ),
             // Q800: the retry helper, its four attempts and its waits, its
             // one line per retry, and the low-speed exports that bound a
@@ -210,8 +245,8 @@ mod tests {
                 "the blobless clone retries",
             ),
             (
-                "retry \"jolt fetch of $rev\" git -C \"$dest\" fetch --no-tags --filter=blob:none jolt",
-                "the jolt fetch retries",
+                "retry \"$remote fetch of $rev\" git -C \"$dest\" fetch --no-tags --filter=blob:none \"$remote\"",
+                "a second revision's fetch retries",
             ),
             (
                 "retry \"checkout back of $main\" git -C \"$dest\" checkout --detach \"$main\"",
@@ -265,9 +300,11 @@ mod tests {
     /// [`setup_text_failures`] red *with the pin that names it*, so a stale
     /// pin, or an unrelated one firing instead, cannot pass as a catch. The
     /// first six are the shapes the 18 December 2026 merge-queue failures
-    /// could hide behind; the last four are the self-review's: a guard that
+    /// could hide behind; the next four are the self-review's: a guard that
     /// retries three times, a loop that never runs the command, a counter
-    /// that skips an attempt, and a retry that never waits.
+    /// that skips an attempt, and a retry that never waits; and the last two
+    /// are the cross leg's (Q37a1c), a second revision added under the first
+    /// one's remote name and a cross-leg cache every job restores.
     #[test]
     fn the_setup_pins_catch_the_wrong_implementations() {
         let workflows = crate::repo_root().join(".github");
@@ -277,10 +314,10 @@ mod tests {
         // pin whose failure must name the change).
         let mutations = [
             (
-                "the jolt fetch unwrapped",
-                "retry \"jolt fetch of $rev\" git -C \"$dest\" fetch",
+                "the second revision's fetch unwrapped",
+                "retry \"$remote fetch of $rev\" git -C \"$dest\" fetch",
                 "git -C \"$dest\" fetch",
-                "retry \"jolt fetch of $rev\" git -C \"$dest\" fetch --no-tags --filter=blob:none jolt",
+                "retry \"$remote fetch of $rev\" git -C \"$dest\" fetch --no-tags --filter=blob:none \"$remote\"",
             ),
             (
                 "the backoffs changed",
@@ -335,6 +372,18 @@ mod tests {
                 "sleep \"$delay\"",
                 "true",
                 "sleep \"$delay\"",
+            ),
+            (
+                "the second revision added under the jolt remote name",
+                "\"$root/OpenSim-Tranquillity\" \"$ngc12\" \"$tranq\" ngc12",
+                "\"$root/OpenSim-Tranquillity\" \"$ngc12\" \"$tranq\" jolt",
+                "\"$root/OpenSim-Tranquillity\" \"$ngc12\" \"$tranq\" ngc12",
+            ),
+            (
+                "the cross-leg cache restored by every job",
+                "if: inputs.ngc12-key != ''",
+                "if: always()",
+                "if: inputs.ngc12-key != ''",
             ),
         ];
         for (name, old, new, pin) in mutations {

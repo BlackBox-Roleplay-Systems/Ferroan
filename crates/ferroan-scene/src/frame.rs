@@ -335,6 +335,27 @@ mod scene_capability_light_share;
 // this file already imports are `ferroan_scripting::scene_ids`'s, which the
 // door does not use.
 mod scene_environment_door;
+// Q461: the fifteen sun, moon and day names' frame half, in its own file per
+// the row's busy-file rule, beside Q803's door — the first row to read the
+// region's installed environment module from a scene call, where Q803 exposed
+// one getter through a region-side API. `frame.rs` carries the `mod` line and
+// the fifteen dispatch arms below, and adds no import: the module's types are
+// reached from the child by full path and the three clock helpers it reads are
+// `ferroan_scripting`'s, imported there.
+mod scene_sun_moon_day;
+// Q219b: the frame half of the OAR object load — the admission, the bounded
+// queue the region's reader feeds and one frame drains, and the placement each
+// event becomes. Its own file per this file's busy-file rule, and beside Q803's
+// because the load's telehub save rides that queue. `frame.rs` carries the
+// `mod` line, the re-export below, the `oar_objects` and `oar_jobs_rx` /
+// `oar_events_tx` / `oar_state` fields, the `OarObjectsStart` variant and its
+// arm, and the one `tick` call site, and adds no import: the module reaches
+// this file's through `use super::*`.
+mod oar_objects;
+pub use oar_objects::{
+    OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
+    OarObjectState, OarObjectsRefusal,
+};
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -3064,6 +3085,16 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// An OAR object load handed to the region's reader (Q219b). The frame
+    /// thread decides whether the load may start — one at a time, and not at a
+    /// region that has stopped — and the walk runs off it, so the frame never
+    /// reads an archive and never writes a row. `reply` is the caller's answer
+    /// to the admission: `Ok(())` once the job is on the reader's queue, and
+    /// `Err` with the refusal otherwise.
+    OarObjectsStart {
+        job: crate::oar::OarObjectsJob,
+        reply: oneshot::Sender<Result<(), OarObjectsRefusal>>,
+    },
     /// One typed object chat line (Q364): the caller blocks on `reply`, and
     /// the frame thread resolves the part, applies the API cut and returns the
     /// computed chat. A missing part is `None`, the pin's `HostSimChat`
@@ -4429,6 +4460,27 @@ pub struct TerrainFrame {
     /// frame thread; the handle keeps only the receiver, to hand the worker
     /// once through [`Self::settings_save_inbox`], as Q450d's script rez does.
     settings_save_rx: Mutex<Option<crate::environment_door::SettingsSaveInbox>>,
+    /// OAR object load jobs [`Scene`] has admitted and the region's reader has
+    /// not taken yet, bounded by
+    /// [`OAR_OBJECT_JOBS`](oar_objects::OAR_OBJECT_JOBS) — one, which is what
+    /// `oar.objects-concurrent` bounds (Q219b). The sender lives on [`Scene`],
+    /// because the admission runs on the frame thread; the handle keeps only the
+    /// receiver, to hand the reader once through [`Self::oar_object_inbox`], as
+    /// Q803's settings save and Q450d's script rez do.
+    oar_jobs_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::oar::OarObjectsJob>>>,
+    /// The event queue's writer, taken by [`Self::oar_object_inbox`] so the
+    /// reader that takes the inbox is the queue's only writer and the frame's
+    /// drain can answer `Disconnected` when that reader ends without its tail
+    /// (Q219b). An option taken once, as `oar_jobs_rx` above is: a sender the
+    /// handle kept for its own life would stay alive for the region's whole
+    /// life, so `Disconnected` could never fire, and a reader that died would
+    /// leave `busy` set with every later admission answering `Running` under
+    /// `oar.objects-concurrent` against the `oar.objects-stopped` the reader had
+    /// already written.
+    oar_events_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::oar::OarObjectMessage>>>,
+    /// What the last admitted OAR object load left, shared with [`Scene`] so a
+    /// read of it needs neither the frame thread nor a request (Q219b).
+    oar_state: Arc<Mutex<oar_objects::OarObjectState>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -10138,6 +10190,12 @@ fn answer(
             let answer = scene.npc_stand(agent);
             let _ = reply.send(answer);
         }
+        Request::OarObjectsStart { job, reply } => {
+            // The admission, on the frame thread: the job goes to the region's
+            // reader's queue and the answer goes back with it, so the frame
+            // never waits on the walk and never reads an archive (Q219b).
+            scene.oar_objects_admit(job, reply);
+        }
         Request::ObjectChat {
             source,
             kind,
@@ -10629,8 +10687,13 @@ fn answer(
         } => {
             // The admit, on the frame thread: the job goes to the region's
             // write worker and the answer goes back with it, so the frame never
-            // waits on the row (Q803).
-            scene.admit_settings_save(use_estate_sun, done);
+            // waits on the row (Q803). The column is the one the script named;
+            // an OAR load's telehub save is admitted from the frame's own tick,
+            // not from a request (Q219b).
+            scene.admit_settings_save(
+                crate::environment_door::SettingsSave::Sun(use_estate_sun),
+                done,
+            );
         }
         #[cfg(test)]
         Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
@@ -20327,6 +20390,31 @@ impl Scene {
             SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
             SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
             SCENE_GET_ENV => self.scene_get_env(call),
+            // The Q461 sun, moon and day: the fifteen names over the
+            // environment module's day cycle, in their own module
+            // `scene_sun_moon_day`, read through Q803's door. The two
+            // time-of-day names reach no module, and the two region day names
+            // read no host, so those four take no call; the other eleven read
+            // the installed module and the host's position. Nine of those
+            // eleven take an instant with them, `llGetDayLength` and
+            // `llGetDayOffset` do not, and the two time-of-day names take one
+            // and nothing else — so of the fifteen eleven read an instant and
+            // the four day length and day offset names read none.
+            SCENE_GET_TIME_OF_DAY => self.scene_get_time_of_day(),
+            SCENE_GET_REGION_TIME_OF_DAY => self.scene_get_region_time_of_day(),
+            SCENE_GET_SUN_DIRECTION => self.scene_get_sun_direction(call),
+            SCENE_GET_MOON_DIRECTION => self.scene_get_moon_direction(call),
+            SCENE_GET_MOON_ROTATION => self.scene_get_moon_rotation(call),
+            SCENE_GET_SUN_ROTATION => self.scene_get_sun_rotation(call),
+            SCENE_GET_REGION_SUN_DIRECTION => self.scene_get_region_sun_direction(call),
+            SCENE_GET_REGION_SUN_ROTATION => self.scene_get_region_sun_rotation(call),
+            SCENE_GET_REGION_MOON_DIRECTION => self.scene_get_region_moon_direction(call),
+            SCENE_GET_REGION_MOON_ROTATION => self.scene_get_region_moon_rotation(call),
+            SCENE_GET_REGION_LIGHT_DIR => self.scene_get_region_light_dir(call),
+            SCENE_GET_DAY_LENGTH => self.scene_get_day_length(call),
+            SCENE_GET_DAY_OFFSET => self.scene_get_day_offset(call),
+            SCENE_GET_REGION_DAY_LENGTH => self.scene_get_region_day_length(),
+            SCENE_GET_REGION_DAY_OFFSET => self.scene_get_region_day_offset(),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -31711,7 +31799,7 @@ impl Scene {
                             &linkset,
                             root,
                             scheduled.steps,
-                            self.objects.is_attachment(root),
+                            self.objects.attachment(root),
                         )
                     })
                     .map_err(|err| crate::stored_scene::copy_update_error(&err));
@@ -31810,7 +31898,7 @@ impl Scene {
 
         // `HandleIncomingSceneObject` 3091–3092: the entry position replaces
         // the group's own when it is not zero. The clamp is
-        // `AddRestoredSceneObject`'s (SceneGraph.cs 302–347): a bound that
+        // `AddRestoredSceneObject`'s (SceneGraph.cs 300–347): a bound that
         // moved the position zeroes the root's velocities, and the pin's loop
         // writes the placed position to every part. A child's `GroupPosition`
         // getter answers the root's anyway (SceneObjectPart.cs 893–896), so
@@ -31834,8 +31922,8 @@ impl Scene {
             parts[0].acceleration = [0.0; 3];
         }
 
-        // `SceneGraph.AddSceneObject` 452–465: a zero uuid and an uuid the
-        // scene graph already holds are both refused, "the caller must not go
+        // `SceneGraph.AddSceneObject` 451–456 and 458–463: a zero uuid and an uuid
+        // the scene graph already holds are both refused, "the caller must not go
         // on as if this one had been added". Ferroan's lookup is stricter
         // than the pin's `Entities` map, which keys groups by their root uuid
         // and avatars by theirs: `root_of_uuid` also answers for an uuid an
@@ -31878,9 +31966,9 @@ impl Scene {
             return IncomingCreateOutcome::Refused;
         }
 
-        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 470–487)
+        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 474–487)
         // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
-        // `AddToPhysics` → `ClampScale` (SceneObjectGroup.cs 5040–5042)
+        // `AddToPhysics` → `ClampScale` (SceneObjectPart.cs 5039–5042)
         // clamps the parts that receive an actor; `clamp_new_part` is that
         // pair.
         for part in parts.iter_mut() {
@@ -31888,7 +31976,7 @@ impl Scene {
         }
 
         // `Scene.AddSceneObject` forced every `LocalId` to 0 (3260–3262) and
-        // `AttachToScene` (SceneObjectGroup.cs 2377–2408) allocates fresh
+        // `AttachToScene` (SceneObjectGroup.cs 2378–2413) allocates fresh
         // ones: the root first — its `ParentID` takes 0 for a
         // non-attachment shape — then the children in `PartsInLinkOrder`'s
         // stable order, each child's `ParentID` the new root's.
@@ -31911,7 +31999,7 @@ impl Scene {
 
         // The commit installs the group over the runtime layer (Q71). The
         // root takes the dirty mark `ForceInventoryPersistence` and
-        // `HasGroupChanged` leave (SceneGraph.cs 353–356), so the next backup
+        // `HasGroupChanged` leave (SceneGraph.cs 355–359), so the next backup
         // persists the group where it stands.
         let meta = (job.group.from_item_id, job.group.rez_parameter.clone());
         self.commit_new_group(&parts, &schedules, meta);
@@ -31956,7 +32044,7 @@ impl Scene {
                 linkset,
                 root,
                 scheduled.steps,
-                self.objects.is_attachment(root),
+                self.objects.attachment(root),
             ),
             Err(err) => Err(crate::stored_scene::copy_update_error(err)),
         };
@@ -33367,22 +33455,40 @@ impl Scene {
     /// field writes are P2.13c's: the parent, `AttachedPos`, the group position,
     /// `AttachedAvatar` and the experience id, `AttachToAgent` 1144–1150.
     ///
-    /// The bound is one id, `region.attachments` (38 per presence); P2.13c adds
-    /// the refusal, so this appends without one and is the list's only writer.
+    /// The bound is one id, `region.attachments` (38 per presence), and Q571c
+    /// adds the refusal here, at the append: [`AttachmentList::add_within`]
+    /// re-reads the list and re-tests it under one hold of its lock, so the
+    /// count the test reads is the one the list holds at the moment the entry
+    /// lands and not one a caller read earlier. A refusal writes neither half
+    /// and reports the id, which is why the list is seated first and the
+    /// registry second — the pin writes the byte at 710 before the lock and the
+    /// entry at 1152 inside it, and a Ferroan refusal that left the byte behind
+    /// would mark a group no presence wears. The pin's own 703 test stays in
+    /// `AttachmentsModule.AttachObjectInternal`, ahead of both, so on a
+    /// single-threaded frame the two answer together and only the racing
+    /// crossing receiver reaches this one.
     /// Returns the seated root uuid, or `None` when the presence or the group is
-    /// absent, and then writes neither half. (Q571a)
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// absent or the bound refused, and then writes neither half. (Q571a, Q571c)
     fn add_attachment(&self, agent: Uuid, local_id: u32, point: u8) -> Option<Uuid> {
         let avatar = self.presences.get(&agent)?;
         let (_, root) = self.objects.parts_of(local_id)?;
         let root_id = root.local_id;
         let uuid = root.uuid;
+        match avatar.attachments.add_within(
+            PresenceAttachment {
+                root_local_id: root_id,
+                uuid,
+                point,
+            },
+            crate::attachments::MAX_AGENT_ATTACHMENTS,
+        ) {
+            Ok(()) => {}
+            Err(observed) => {
+                scene_attachments::refuse_attachment_bound(agent, observed);
+                return None;
+            }
+        }
         self.objects.set_attachment(root_id, point);
-        avatar.attachments.add(PresenceAttachment {
-            root_local_id: root_id,
-            uuid,
-            point,
-        });
         Some(uuid)
     }
 
@@ -34513,6 +34619,7 @@ mod tests {
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
+    mod attach;
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;
@@ -34585,6 +34692,11 @@ mod tests {
     mod notecard_sync_oracle_replay;
     mod notecard_sync_replay;
     mod npc_movement_replay;
+    // Q219b's frame test, named for the fixture it replays and not for the
+    // production module beside it: a child module called `oar_objects` would
+    // shadow `frame::oar_objects` inside this one, and the two hand-built
+    // scenes below name its driver and its wires by that path.
+    mod oar_objects_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod object_owners_replay;
@@ -34617,6 +34729,7 @@ mod tests {
     mod stand_pose_replay;
     mod status_replay;
     mod stored_arrival;
+    mod sun_moon_day_replay;
     mod teleports;
     mod teleports_replay;
     mod text_replay;
@@ -34681,6 +34794,10 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        // Q219b: the load's two queues, built and left unowned. These tests drive
+        // a scene and not a load, so nothing admits a job and nothing drains;
+        // the scene still holds both ends, as a real one does.
+        let oar_wires = oar_objects::oar_objects_wires();
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
             None,
@@ -34804,6 +34921,11 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            oar_objects: oar_objects::OarObjectDriver::new(
+                oar_wires.jobs_tx,
+                oar_wires.events_rx,
+                Arc::clone(&oar_wires.state),
+            ),
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
@@ -58692,6 +58814,9 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        // Q219b: the load's two queues, built and left unowned, as the other
+        // hand-built scene above does. Nothing here admits a job.
+        let oar_wires = oar_objects::oar_objects_wires();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -58814,6 +58939,11 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            oar_objects: oar_objects::OarObjectDriver::new(
+                oar_wires.jobs_tx,
+                oar_wires.events_rx,
+                Arc::clone(&oar_wires.state),
+            ),
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
