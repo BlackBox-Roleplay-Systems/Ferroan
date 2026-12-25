@@ -61,16 +61,14 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use axum::response::IntoResponse;
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::remote_admin::{AdminRegion, RemoteAdmin, Reply};
-use ferroan_scene::{
-    Heightmap, HeightmapInstall, InitialTerrain, SceneXmlFormat, TerrainFrame,
-};
+use ferroan_scene::{Heightmap, HeightmapInstall, InitialTerrain, SceneXmlFormat, TerrainFrame};
 
 /// The recording, next to the other remote-admin fixtures.
 const FIXTURE: &str = concat!(
@@ -181,7 +179,9 @@ fn input_bodies(fixture: &Value) -> Vec<(String, Vec<u8>)> {
 /// The pin's pattern body: `size * size` little-endian `f32` cells, the cell
 /// at order `i` holding `i / 65536`.
 fn pattern_cells(size: usize) -> Vec<f32> {
-    (0..size * size).map(|index| index as f32 / 65_536.0).collect()
+    (0..size * size)
+        .map(|index| index as f32 / 65_536.0)
+        .collect()
 }
 
 /// [`pattern_cells`] as the RAW32 file body.
@@ -714,20 +714,14 @@ fn divergence(label: &str, cases: &[Value]) -> Option<Divergence> {
         // answers the region-miss shape of each method family, two members
         // for the heightmap pair and four for the XML pair.
         "a scene without a terrain module refuses the load"
-        | "a scene without a terrain module refuses the save" => {
-            Some(Divergence::Members(vec![
-                (
-                    "error".to_owned(),
-                    "string".to_owned(),
-                    format!("Region {BARE_REGION} not found"),
-                ),
-                (
-                    "success".to_owned(),
-                    "boolean".to_owned(),
-                    "0".to_owned(),
-                ),
-            ]))
-        }
+        | "a scene without a terrain module refuses the save" => Some(Divergence::Members(vec![
+            (
+                "error".to_owned(),
+                "string".to_owned(),
+                format!("Region {BARE_REGION} not found"),
+            ),
+            ("success".to_owned(), "boolean".to_owned(), "0".to_owned()),
+        ])),
         "a scene without a serialiser loads nothing and answers true" => {
             Some(Divergence::Members(vec![
                 (
@@ -800,8 +794,18 @@ async fn the_q734_recording_replays_case_by_case() {
         let mut problems: Vec<String> = vec![];
         let cases = fixture["cases"].as_array().expect("the cases array");
         for (index, case) in cases.iter().enumerate() {
-            run_case(index, case, cases, &base, &inputs, &seed, &seeded, port, &mut problems)
-                .await;
+            run_case(
+                index,
+                case,
+                cases,
+                &base,
+                &inputs,
+                &seed,
+                &seeded,
+                port,
+                &mut problems,
+            )
+            .await;
         }
         let seen: Vec<String> = targets.lock().expect("the recorder").clone();
         let recorded: Vec<String> = fixture["http_targets"]
@@ -934,7 +938,10 @@ async fn run_case(
     let request = case["request"]
         .as_str()
         .expect("the case requests")
-        .replace("<case>", case_dir.to_str().expect("the case directory is UTF-8"))
+        .replace(
+            "<case>",
+            case_dir.to_str().expect("the case directory is UTF-8"),
+        )
         .replace("<port>", &port.to_string())
         .replace("<scene-id>", KITTED_ID);
     let caller: IpAddr = "127.0.0.1".parse().expect("the caller");
@@ -963,7 +970,10 @@ async fn run_case(
                 ));
             }
         }
-        Some(Divergence::Copy { reply_label, channel }) => {
+        Some(Divergence::Copy {
+            reply_label,
+            channel,
+        }) => {
             let source = cases
                 .iter()
                 .find(|other| other["label"].as_str() == Some(reply_label))
@@ -1001,8 +1011,7 @@ async fn run_case(
                 .expect("the snapshot settles");
             let map = snapshot.expect("the kitted frame holds a channel");
             let actual = channel_json(&map);
-            let expected = expected_channel
-                .unwrap_or_else(|| case["channel"].clone());
+            let expected = expected_channel.unwrap_or_else(|| case["channel"].clone());
             if actual != expected {
                 problems.push(format!(
                     "case {index} ({label}) channel:\nrecorded {expected:#?}\nactual   {actual:#?}"
@@ -1040,7 +1049,13 @@ async fn run_case(
     if let Some(recorded_files) = case.get("files").and_then(Value::as_array) {
         let mut names: Vec<String> = std::fs::read_dir(&case_dir)
             .expect("the case folder reads")
-            .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .filter(|name| {
                 !input_names.contains(&name.as_str())
                     && pre_saved_name.as_deref() != Some(name.as_str())
@@ -1049,7 +1064,12 @@ async fn run_case(
         names.sort();
         let recorded_names: Vec<String> = recorded_files
             .iter()
-            .map(|node| node["name"].as_str().expect("the recorded names").to_owned())
+            .map(|node| {
+                node["name"]
+                    .as_str()
+                    .expect("the recorded names")
+                    .to_owned()
+            })
             .collect();
         if names != recorded_names {
             problems.push(format!(
@@ -1113,15 +1133,22 @@ fn oracle_apphost(artifacts: &Path) -> PathBuf {
     let mut best: Option<PathBuf> = None;
     let mut stack = vec![artifacts.to_path_buf()];
     while let Some(directory) = stack.pop() {
-        let entries = std::fs::read_dir(&directory)
-            .unwrap_or_else(|error| panic!("the artifacts folder {} reads: {error}", directory.display()));
+        let entries = std::fs::read_dir(&directory).unwrap_or_else(|error| {
+            panic!(
+                "the artifacts folder {} reads: {error}",
+                directory.display()
+            )
+        });
         for entry in entries {
             let path = entry.expect("an artifacts entry").path();
             if path.is_dir() {
                 stack.push(path);
                 continue;
             }
-            if path.file_name().is_some_and(|name| name == "RemoteAdminOracle.dll") {
+            if path
+                .file_name()
+                .is_some_and(|name| name == "RemoteAdminOracle.dll")
+            {
                 let in_bin = path.to_string_lossy().contains("/bin/");
                 let better = match &best {
                     Some(previous) => in_bin && !previous.to_string_lossy().contains("/bin/"),
@@ -1263,7 +1290,10 @@ async fn the_pin_loads_the_heightmap_ferroan_wrote() {
             .to_owned();
         let (saved, _, _) = ferroan_saved_documents(&base).await;
         let saved = saved.to_str().expect("the saved path is UTF-8").to_owned();
-        let reading = run_oracle(&artifacts, &["load-heightmap", &saved, "--revision", &revision]);
+        let reading = run_oracle(
+            &artifacts,
+            &["load-heightmap", &saved, "--revision", &revision],
+        );
         assert_eq!(
             reading_member(&reading, "accepted"),
             json!(1),
@@ -1352,7 +1382,10 @@ async fn the_pin_regenerates_ids_loading_the_v1_document_ferroan_wrote() {
             .to_owned();
         let (_, saved, _) = ferroan_saved_documents(&base).await;
         let saved = saved.to_str().expect("the saved path is UTF-8").to_owned();
-        let reading = run_oracle(&artifacts, &["load-xml", &saved, "1", "--revision", &revision]);
+        let reading = run_oracle(
+            &artifacts,
+            &["load-xml", &saved, "1", "--revision", &revision],
+        );
         assert_eq!(
             reading_member(&reading, "loaded"),
             json!(1),
@@ -1390,7 +1423,11 @@ async fn the_pin_regenerates_ids_loading_the_v1_document_ferroan_wrote() {
             );
         }
         names.sort();
-        assert_eq!(names, ["Q734APart1", "Q734BPart1"], "the pin placed the document's two groups");
+        assert_eq!(
+            names,
+            ["Q734APart1", "Q734BPart1"],
+            "the pin placed the document's two groups"
+        );
     })
     .await;
     dir.finish(outcome);

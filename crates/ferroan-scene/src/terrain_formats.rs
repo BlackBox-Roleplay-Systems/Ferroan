@@ -654,9 +654,9 @@ pub fn save_to_file(filename: &str, map: &Heightmap) -> Result<FileSave, Terrain
             // catch at 420-423 takes it: its .NET message rides the `Io` arm
             // and the remote-admin body logs it and still answers `success`
             // true — the recording's case 18 witnesses exactly that.
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Ok(
-                FileSave::Io(format!("Could not find a part of the path '{filename}'.")),
-            ),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Ok(FileSave::Io(
+                format!("Could not find a part of the path '{filename}'."),
+            )),
             _ => Ok(FileSave::Io(io_message(&error))),
         },
     }
@@ -1921,8 +1921,10 @@ mod tests {
         // `UnauthorizedAccessException` of the denied text, which the catch
         // does not take — the pin answers the latter on both paths.
         let missing_parent = dir.join("nodir").join("terrain.r32");
-        let missing_text =
-            format!("Could not find a part of the path '{}'.", missing_parent.display());
+        let missing_text = format!(
+            "Could not find a part of the path '{}'.",
+            missing_parent.display()
+        );
         assert!(matches!(
             save_to_file(missing_parent.to_str().expect("a path"), &ladder)
                 .expect("the caught write answers"),
