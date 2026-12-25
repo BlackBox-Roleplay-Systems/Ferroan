@@ -1491,7 +1491,7 @@ fn a_seated_avatar_turns_by_the_seat_part_s_rotation_times_its_own() {
         other => panic!("the case this test seats is not an avatar target: {other:?}"),
     };
     let seat = push_seat(&pushee, PUSH_TURN_Z90);
-    let mut rig = push_rig_with(&case, &[seat.clone()]);
+    let mut rig = push_rig_with(&case, std::slice::from_ref(&seat));
 
     // The viewer's door, `avatar.seat`, the one `clear_seat` releases; the body's
     // `set_sit` door reads the same `seated_stand_seat` and answers the same way.
