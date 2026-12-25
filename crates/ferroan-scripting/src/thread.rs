@@ -983,6 +983,21 @@ enum Command {
         item: Uuid,
         root: [u8; 16],
     },
+    /// Post one `attach` event to the held region-start session `item`
+    /// (Q478's channel): the wearer's key, for the scripts of the prim the
+    /// attach named. The never-wait shape of `PostChanged`, and one post per
+    /// item the caller's own walk makes — the pin's `PhloxEngine.OnAttach`
+    /// posts the avatar's key through `PostObjectEvent` and its
+    /// `DrainPrimLane` hands the one `EventParams` to every `LSLText` item of
+    /// the prim it walked (`PhloxEngine.cs` 1315-1323 and 2036-2044 at Pin10),
+    /// so the frame walks the prim's items and sends this command once per
+    /// script, as `PostObjectRez` does. An item the thread does not hold is
+    /// dropped, as the pin's `PostScriptEvent` answers false and its lane
+    /// ignores the answer.
+    PostAttach {
+        item: Uuid,
+        key: [u8; 16],
+    },
     /// Post one `linkset_data` event to the held region-start session `item`
     /// (Q440's channel): the frame posts the store's action, name and value to
     /// every script of the linkset when a `llLinksetData*` body changes it, as
@@ -2440,6 +2455,15 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // leaves with the clear and reports
             // `FERROAN_RAN_RUN_TIME_PERMISSIONS` (26).
             SessionPost::RunTimePermissions(_) => RanEvent::RunTimePermissions,
+            // The attach kind is Q478's and arrived after this match was
+            // written: the pin posts the wearer's key to the prim's scripts
+            // through `EventManager.TriggerOnAttach` and
+            // `PhloxEngine.OnAttach` (`AttachmentsModule.cs` 743 into
+            // `PhloxEngine.cs` 1315-1323 at Pin10), and `Reset` signals each
+            // queued `PostedEvent` and clears it whatever its kind
+            // (RuntimeState.cs 410-423), so a post still queued at a reset
+            // leaves with the clear and reports `FERROAN_RAN_ATTACH` (31).
+            SessionPost::Attach(_) => RanEvent::Attach,
             // The target kind is Q466's and arrived after this match was
             // written. The pin's frame check posts each of the four through
             // the same `PostScriptEvent` path every other kind rides
@@ -5904,6 +5928,35 @@ impl ScriptThread {
         self.submit(Command::PostObjectRez { item, root })
     }
 
+    /// Post one `attach` event to the held region-start session `item`
+    /// (Q478's channel): the wearer's key, the one value the pin's
+    /// `PhloxEngine.OnAttach` posts (`PhloxEngine.cs` 1315-1323 at Pin10
+    /// `7dbaf74dd6`, the key at 1317-1319 as `new object[] {
+    /// avatarID.ToString() }`, the post reached from
+    /// `AttachmentsModule.AttachObjectInternal`'s `TriggerOnAttach` at 743,
+    /// which `EventManager.TriggerOnAttach` 1170-1189 hands to the engine's
+    /// delegate). The caller's own walk makes one call per script: the pin's
+    /// lane hands the one `EventParams` to every `LSLText` item of the prim it
+    /// named (`PhloxEngine.DrainPrimLane`, 2036-2044), so
+    /// [`crate::events::SessionPost::Attach`] joins the queue the same way
+    /// [`Self::post_object_rez`]'s does.
+    ///
+    /// The never-wait shape of [`Self::post_remote_data`], for the reason it
+    /// states: the post happens while the script thread may sit inside a scene
+    /// call whose answer the frame owes, and a wait for admission would
+    /// deadlock that call. An item the thread does not hold is dropped on the
+    /// command loop, as the pin's `PostScriptEvent` answers false and its lane
+    /// ignores the answer. A script whose state has no `attach()` handler drops
+    /// the event at delivery, as the pin's `FindEventHandler` does, and that is
+    /// the engine's drop and not this method's.
+    ///
+    /// The key is fixed at 16 bytes — the engine's compact key, the order
+    /// [`ControlPost`]'s agent field states — so there is no length to bound
+    /// and no cap to refuse at, as with the object_rez post's.
+    pub fn post_attach(&self, item: Uuid, key: [u8; 16]) -> Result<(), ScheduleError> {
+        self.submit(Command::PostAttach { item, key })
+    }
+
     /// Post one `linkset_data` event to the held region-start session `item`
     /// (Q440's channel): the frame posts the store's action, name and value to
     /// every script of the linkset when a `llLinksetData*` body changes it, as
@@ -8149,6 +8202,25 @@ fn script_main(
                 // 1811-1813), and that drop is the engine's, not this loop's.
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::ObjectRez(root));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostAttach { item, key } => {
+                // The same drop-not-held shape and the same runnable mark as
+                // the object_rez post, for the same reason: the pin reaches
+                // the scheduler through `TriggerOnAttach`,
+                // `PhloxEngine.OnAttach` and `DrainPrimLane` exactly as a rez's
+                // does (`AttachmentsModule.cs` 743 into `PhloxEngine.cs`
+                // 1315-1323 at Pin10), so a script the region let go between
+                // the frame's walk and this post loses the event with no
+                // readout. A state with no `attach` handler drops the post at
+                // the delivery point, as the pin's `FindEventHandler` null does
+                // (`PhloxExecutionScheduler.cs` 1811-1813), and that drop is
+                // the engine's, not this loop's.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Attach(key));
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }

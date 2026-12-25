@@ -585,7 +585,10 @@ impl Scene {
     /// internal form, with `resumeScripts` false. P2.13f's crossing receiver is
     /// the other caller at the pin, and it arrives off the frame loop, which is
     /// why the bound's re-test sits at the append and not only at 703.
-    fn attach_object(
+    /// `pub(super)` for Q478's script attach forms — the pin's callers at
+    /// `LSLSystemAPI.cs` 3932 and 3968, which reach it through the sibling
+    /// module `scene_script_attach`.
+    pub(super) fn attach_object(
         &mut self,
         agent: Uuid,
         root: u32,
@@ -602,7 +605,7 @@ impl Scene {
 
     /// `AttachmentsModule.AttachObjectInternal` (613–746), in the pin's order.
     ///
-    /// Five of the pin's calls have no Ferroan counterpart at this part and
+    /// Four of the pin's calls have no Ferroan counterpart at this part and
     /// are recorded in [docs/found/Q571c.md](../../../../docs/found/Q571c.md):
     /// `group.DetachFromBackup()` (709), the backup event's subscription, which
     /// Q571a's registry already answers — a seated group leaves the store out
@@ -611,11 +614,12 @@ impl Scene {
     /// row's "not fired" stance (Q649); `DetachSingleAttachmentToInv` (721),
     /// which is Q571d's second part and not landed, so a wear-replaced group is
     /// lifted off the wearer's list and left in the scene rather than rezzed on
-    /// the ground with its inventory row; `CreateScriptInstances`/`ResumeScripts`
-    /// (734–735), which `resumeScripts` false skips here and the ground detach
-    /// already records as having no asynchronous door for the frame thread
-    /// (D6); and `TriggerOnAttach` (743), the `attach` script event, which has
-    /// no Ferroan trigger.
+    /// the ground with its inventory row; and `CreateScriptInstances`/
+    /// `ResumeScripts` (734–735), which `resumeScripts` false skips here and
+    /// the ground detach already records as having no asynchronous door for
+    /// the frame thread (D6). The fifth the list carried — `TriggerOnAttach`
+    /// (743), the `attach` script event — landed with Q478: the tail below
+    /// posts it through `Scene::offer_attach` (`scene_script_attach.rs`).
     ///
     /// The bound is tested twice and the second test is the one that holds. 703
     /// is the pin's own, on the copy `sp.GetAttachments()` took at 677, and
@@ -782,11 +786,20 @@ impl Scene {
         // read above and the append must not queue one.
         //
         // 730–743: `resumeScripts` is false on this path, so the pin fires the
-        // `attach` event and not the script instances. Ferroan holds no script
-        // event trigger for the frame thread to call (the ground detach records
-        // the same gap for 895), so neither half lands and the comment is here
-        // for the row that does.
-        self.attach_to_agent(agent, root, point, attach_pos, silent)
+        // `attach` event and not the script instances; the instance half stays
+        // the ground detach's gap (895-900, D6). The event half is Q478's: 743's
+        // `TriggerOnAttach(group.LocalId, group.FromItemID, sp.UUID)` reaches
+        // `PhloxEngine.OnAttach` (1315–1323), which carries the wearer's key
+        // alone and drops the item id, and the event walks to every LSLText
+        // item of the prim. The pin fires it behind a seat that cannot refuse
+        // and answers true at 745 whatever the seat did; Ferroan's seat can,
+        // and a group the seat refused is not worn, so the event rides the
+        // seat's answer here.
+        let attached = self.attach_to_agent(agent, root, point, attach_pos, silent);
+        if attached {
+            self.offer_attach(root, agent);
+        }
+        attached
     }
 
     /// `AttachmentsModule.AttachToAgent` (1122–1181), in the pin's order except
