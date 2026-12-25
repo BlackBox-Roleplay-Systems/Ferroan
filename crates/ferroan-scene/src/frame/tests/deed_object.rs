@@ -539,3 +539,92 @@ fn the_gate_refuses_a_foreign_group_and_a_missing_membership() {
     // Both refusals left the object where it was, so neither marked anything.
     assert!(marked(&scene).is_empty(), "neither refusal wrote");
 }
+
+/// A second agent, carrying the god mark and nothing else. [`region`] installs
+/// both god rules for `ADMIN`, which is what the shipped `[Permissions]`
+/// section does, so every case above names one agent for both and cannot tell
+/// the two reads apart. The two rules are different predicates behind the same
+/// pair of callbacks: [`Scene::is_god`] (3584's `Permissions.IsGod`) and
+/// [`Scene::is_god_mode`] (`CanDeedObject`'s 1214 `sp.IsGod`).
+const GODMARK: Uuid = Uuid::from_u128(33);
+
+/// Install the god mark for `agent` alone and leave the administrator rule
+/// where [`region`] put it, so the two reads can be given different answers.
+/// This re-installs the callback the way the region does, from the same parcel
+/// map, rather than reaching into the scene's own god state.
+fn god_mark(scene: &Scene, agent: Uuid) {
+    scene
+        .parcels
+        .as_ref()
+        .expect("the fixture installs a parcel map")
+        .set_god_mode(Arc::new(move |other| other == agent));
+}
+
+/// The caller the two god reads disagree about: god-marked, not an
+/// administrator, and holding no membership at all.
+///
+/// 3584 gates only on `ownerID.IsNotZero()` (3586), so a caller who names no
+/// owner reaches the deed branch whatever their standing, and there 1214 admits
+/// on `sp.IsGod` — the mark — before the gate asks who owns the object (1218)
+/// or whether the caller holds the group (1225–1228). The CRC stepping **once**
+/// is the other half of the witness: 3584 answered no for this caller, so the
+/// god branch at 3604 never ran and 3635 stepped alone. Collapse either read
+/// into the other and this case fails — on the administrator rule the gate
+/// falls past 1218 and is refused at 1225–1228, and on the mark 3584 admits and
+/// 4224 then 3404 step twice. `docs/found/Q757.md`'s eighth bullet.
+#[test]
+fn a_god_marked_caller_with_no_membership_deeds_on_the_deed_branch() {
+    let mut scene = region(MEMBER, GROUP, 1, true, u32::MAX);
+    god_mark(&scene, GODMARK);
+    // powers 0 installs no membership, so 1225–1228 would refuse a caller the
+    // mark does not admit.
+    let feed = viewer(&mut scene, GODMARK, GROUP, 0);
+    let before = part_of(&scene, 200);
+    let _ = feed.take_avatar_packets(usize::MAX);
+
+    post(&mut scene, GODMARK, Uuid::nil(), GROUP, vec![200]);
+
+    let (part, crc) = part_of(&scene, 200);
+    let (_, old_crc) = before;
+    assert_eq!(part.owner_id, GROUP, "1214 admitted and 3624 deeded");
+    assert_eq!(part.items[0].owner_id, GROUP, "3640 moved the contents");
+    assert_eq!(crc.wrapping_sub(old_crc), 1, "3635 ran once, not twice");
+    // 3607 did not run: the group the packet named is the one the object
+    // already carried, so nothing wrote it and the branch's absent group write
+    // stands.
+    assert_eq!(part.group_id, GROUP, "the deed branch writes no group");
+    assert_eq!(properties(&feed), vec![200], "3651 answered the asker");
+    assert_eq!(marked(&scene), vec![200], "one group, one mark");
+}
+
+/// The other half of the split: an administrator who carries no god mark. 3584
+/// admits on the administrator rule, so 3606 moves the owner and 3607 the group
+/// whatever the mark says. Were 3584 to read the mark instead, this caller
+/// would fail the `ownerID.IsNotZero()` test at 3586 and 3587 would return
+/// before either walk ran, leaving the owner where it was and stepping nothing.
+#[test]
+fn an_administrator_with_no_god_mark_still_takes_the_god_branch() {
+    let mut scene = region(MEMBER, GROUP, 1, true, u32::MAX);
+    god_mark(&scene, GODMARK);
+    let feed = viewer(&mut scene, ADMIN, GROUP, 0);
+    let before = part_of(&scene, 200);
+    let _ = feed.take_avatar_packets(usize::MAX);
+
+    post(&mut scene, ADMIN, NEW_OWNER, Uuid::nil(), vec![200]);
+
+    let (part, crc) = part_of(&scene, 200);
+    let (_, old_crc) = before;
+    // 3584 admitted on the administrator rule, so both writes ran.
+    assert_eq!(part.owner_id, NEW_OWNER, "3606 ran");
+    assert_eq!(part.group_id, Uuid::nil(), "3607 un-grouped");
+    assert_eq!(part.items[0].owner_id, NEW_OWNER, "3613 moved the row");
+    // 6607's `ChangeInventoryGroup` bumps at 278 before its loop and 3613's
+    // `ChangeInventoryOwner` at 259 after its own.
+    assert_eq!(part.inventory_serial, Some(2), "278 then 259");
+    assert_eq!(
+        crc.wrapping_sub(old_crc),
+        2,
+        "4224 then 3404 stepped the part twice"
+    );
+    assert_eq!(marked(&scene), vec![200], "the new owner is marked");
+}
