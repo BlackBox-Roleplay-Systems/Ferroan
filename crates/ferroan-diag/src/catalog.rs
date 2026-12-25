@@ -540,6 +540,19 @@ pub const REGION_BAN_MARCH_STEPS: &str = "region.ban-march-steps";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_REQUEST_BYTES: &str = "groups.request-bytes";
 pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
+/// The region's own bound on the viewer's group-search text (Q749): the
+/// `GroupsModule.FindGroups` entry (`crates/ferroan-region/src/groups.rs`)
+/// measures the decoded text in bytes before any search runs and answers the
+/// empty list past 8,192, reporting the hit here. [`GROUPS_QUERY_BYTES`]
+/// bounds the same text at the service's Robust entry and answers the failure
+/// document past it, which the pin's connector shape reads as no hits; the
+/// region's figure is the service's, so a search the region lets through is
+/// one the remote service would not refuse either, and both arms answer the
+/// same for text past it. The pin caps no text on this path —
+/// `SQLiteGroupsData.cs` 74-82 binds the `LIKE` parameter with no length
+/// limit — so this is Ferroan's own bound under AGENTS.md section 6, and the
+/// refusal searches nothing and truncates nothing.
+pub const GROUPS_FIND_QUERY_BYTES: &str = "groups.find-query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
