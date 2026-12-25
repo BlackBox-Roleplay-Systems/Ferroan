@@ -49,9 +49,11 @@
 //! # The process-end door
 //!
 //! [`arm`], [`request`], [`requested`] and [`disarm`] are the door a delayed
-//! [`Lifecycle::ShutDown`] reaches, and they are [`crate::region_restart`]'s
-//! door in the same shape for the same reason: level-triggered, armed by the
-//! start now running, and answered by state rather than by a permit. The pin's
+//! process end reaches: [`Lifecycle::ShutDown`], and [`Lifecycle::RestartShutsDown`]
+//! as well, which is the same end reached from the restart's own countdown. They
+//! are [`crate::region_restart`]'s door in the same shape for the same reason:
+//! level-triggered, armed by the start now running, and answered by state rather
+//! than by a permit. The pin's
 //! equivalent is `m_application.Shutdown()`, which
 //! `OpenSimBase.Shutdown` (`Source/OpenSim.Server.RegionServer/OpenSimBase.cs`)
 //! runs from the console's `shutdown` command and from `Scene.RestartNow`'s
@@ -61,7 +63,7 @@
 //! is a second receiver for the one `select!` in `startup.rs` that waits for an
 //! end, and `RegionEnd::ShutDown` is what the process leaves on.
 //!
-//! A restart is not here. `Lifecycle::Restart` fires
+//! A restart that starts the region again is not here. `Lifecycle::Restart` fires
 //! [`crate::region_restart::request`], the one door Q819 built, and this module
 //! adds no second way to start a region again.
 
@@ -96,18 +98,37 @@ pub const MAX_DELAY: Duration = Duration::from_secs(3600);
 /// replacement and a duplicate and neither is a queue.
 pub const PENDING_ACTIONS: u64 = 1;
 
-/// What a scheduled action ends.
+/// What a scheduled action does, and which of the pin's two waits armed it.
+///
+/// Three variants and not two doors with an origin beside them, because the pin
+/// holds two waits and the startup key moves only one of them. A restart's
+/// countdown is `RestartModule`'s `m_CountdownTimer` (46), armed by
+/// `ScheduleRestart` 119–176 and stopped by `AbortRestart` 285–298; the shutdown's
+/// is built inside its own method at 614–620 and nothing else can reach it.
+/// `[Startup] InworldRestartShutsDown` changes what the restart's countdown
+/// *reaches* when it fires — `Scene.RestartNow` 1503–1505 runs the console's
+/// `shutdown` instead of closing and rebuilding — and leaves whose countdown it
+/// is alone. A slot keyed on the door alone therefore loses the operator's two
+/// requests as one thing, and 331–337's cancel can no longer tell a restart it
+/// may abort from an end it must not. The fourth combination, a shutdown request
+/// reaching the region's own restart, the pin does not have and so is not a
+/// variant here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lifecycle {
     /// The region starts again in this process, through
     /// [`crate::region_restart`]'s door. `XmlRpcRestartMethod` 375–387's
-    /// `ScheduleRestart`, and — with `[Startup] InworldRestartShutsDown` set —
-    /// `Scene.RestartNow`'s console `shutdown` branch instead, which is
-    /// [`Self::ShutDown`] and not this.
+    /// `ScheduleRestart` with `[Startup] InworldRestartShutsDown` unset, which is
+    /// the shipped `RegionServerDefaults.ini` 185's own value.
     Restart,
-    /// The process ends. `shutdownTimer_Elapsed`'s one line,
-    /// `m_application.Shutdown()` (627–630), and the same call
-    /// `Scene.RestartNow` runs at 1503–1505 when the startup key is set.
+    /// A restart that ends the process: the same countdown and the same request,
+    /// with the startup key set, so `Scene.RestartNow` answers at 1503–1505 by
+    /// running the console's `shutdown`. The wait is still the restart module's,
+    /// which is why 331–337's cancel stops it and answers the pin's three members.
+    RestartShutsDown,
+    /// The process ends, armed by `XmlRpcShutdownMethod`'s own timer:
+    /// `shutdownTimer_Elapsed`'s one line, `m_application.Shutdown()` (627–630).
+    /// Built inside the method at 614–620, so the pin has no cancel for it at
+    /// all and a restart's cancel must not drop one.
     ShutDown,
 }
 
@@ -281,6 +302,14 @@ pub fn schedule(kind: Lifecycle, delay: Duration) -> Result<(), Refusal> {
 /// an unrelated restart, so the kind is half of the question and a mismatch
 /// answers `false` with the slot untouched.
 ///
+/// And the kind is the one a restart arms, not the door it reaches. The caller
+/// reads `[Startup] InworldRestartShutsDown` once and names the same variant at
+/// 331–337 and at 375–387, so with the key set a cancel drops the
+/// [`Lifecycle::RestartShutsDown`] the restart scheduled and answers the pin's
+/// three members over a process it has really stopped. A cancel that named only
+/// [`Lifecycle::Restart`] would answer `success` true over an end that then
+/// fired anyway, which is the reply's own lie and not a divergence in the wait.
+///
 /// A cancel that finds nothing answers `false` and changes nothing. The pin's
 /// `AbortRestart` on a scene with no countdown does the same, its guard being
 /// the timer at 287, and the method answers `success` true and `rebooting`
@@ -337,6 +366,10 @@ fn clear() {
 fn fire(kind: Lifecycle) {
     let (what, reached) = match kind {
         Lifecycle::Restart => ("region restart", crate::region_restart::request()),
+        // The key set, so `Scene.RestartNow` 1503–1505 would run the console's
+        // `shutdown`: the same end a shutdown request arms, reached from the
+        // restart's own countdown, and the same door.
+        Lifecycle::RestartShutsDown => ("region shutdown", request()),
         Lifecycle::ShutDown => ("region shutdown", request()),
     };
     if reached {

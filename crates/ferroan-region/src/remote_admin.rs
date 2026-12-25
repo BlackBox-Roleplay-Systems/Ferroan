@@ -1354,6 +1354,16 @@ impl RemoteAdmin {
         // or first one. A Ferroan process hosts one, so that is the region the
         // listener carries and the parameters are not read on this path.
         let restart_all = self.startup.restart_shuts_down;
+        // The variant is named here, at the key's own reading (274–278), and not
+        // beside the schedule at 375–387, because 331–337's cancel has to name
+        // the same one: with the key set the restart's countdown ends the
+        // process, and a cancel that could not drop what it armed would answer
+        // the pin's `success` true over an end that then fired.
+        let kind = if restart_all {
+            crate::region_lifecycle::Lifecycle::RestartShutsDown
+        } else {
+            crate::region_lifecycle::Lifecycle::Restart
+        };
         let mut region = if restart_all {
             self.region.as_ref()
         } else {
@@ -1400,10 +1410,12 @@ impl RemoteAdmin {
             // only one of them is the countdown 333 aborts: the shutdown's timer
             // is built inside its own method at 614 and nothing outside it can
             // reach it, so a restart cancel that dropped a standing shutdown
-            // would undo an end the operator asked for. [`Refusal`] is not in
-            // this reply — 334–335 answer the same three members either way.
-            let cancelled =
-                crate::region_lifecycle::cancel(crate::region_lifecycle::Lifecycle::Restart);
+            // would undo an end the operator asked for. `kind` is the variant
+            // this request would have scheduled at 375–387, `RestartShutsDown`
+            // with the key set, so the cancel takes the restart's own countdown
+            // back whatever door it reaches. [`Refusal`] is not in this reply:
+            // 334–335 answer the same three members either way.
+            let cancelled = crate::region_lifecycle::cancel(kind);
             tracing::info!(
                 target: "ferroan::remote-admin",
                 cancelled,
@@ -1438,12 +1450,8 @@ impl RemoteAdmin {
         }
         // 375–387: the list, and the schedule. One scene means one entry, and
         // the key that set `restartAll` is the key that makes `RestartNow` run
-        // the console's `shutdown`, so the two are one door each.
-        let kind = if restart_all {
-            crate::region_lifecycle::Lifecycle::ShutDown
-        } else {
-            crate::region_lifecycle::Lifecycle::Restart
-        };
+        // the console's `shutdown`, so the two are one door each — and the door
+        // is the `kind` named at 274–278, which the cancel above can also reach.
         let delay = match u64::try_from(seconds) {
             Ok(seconds) => Duration::from_secs(seconds),
             Err(_) => {
@@ -6161,7 +6169,7 @@ mod p575c_rules {
     use crate::region_restart::{
         arm as restart_arm, disarm as restart_disarm, requested as restart_requested,
     };
-    use ferroan_scene::{DeleteRights, ViewerLink};
+    use ferroan_scene::{AvatarPacket, DeleteRights, ViewerLink};
     use std::sync::atomic::AtomicBool;
 
     const REGION_ID: &str = "00000692-0000-4000-8000-000000000001";
@@ -6571,7 +6579,7 @@ mod p575c_rules {
         );
         assert_eq!(
             pending().map(|(kind, _)| kind),
-            Some(Lifecycle::ShutDown),
+            Some(Lifecycle::RestartShutsDown),
             "{reply}"
         );
         forget();
@@ -6992,5 +7000,228 @@ mod p575c_rules {
         );
         // A value that is neither text nor nil throws at 587.
         assert!(shutdown_notice(&[("noticetype".to_owned(), Value::Integer(1))]).is_err());
+    }
+
+    /// One root viewer seated and arrived, with the feed its own link carries.
+    /// [`seated`] seats the same shape and keeps the feed to itself; a round that
+    /// has to read what the notice walk sent cannot. The arrival is what makes the
+    /// presence a root — `arrive_at_rest` holds no actor until it runs — and both
+    /// of the pin's walks read that, at 593–595 and 606–608.
+    async fn seated_with_feed() -> (Arc<TerrainFrame>, Arc<ferroan_scene::terse::ViewerFeed>) {
+        let frame = TerrainFrame::start_without_map().expect("a frame");
+        let root = Uuid::from_u128(69203);
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look(&root.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame
+            .attach(root, link)
+            .expect("the attach posts")
+            .wait()
+            .await
+            .expect("the attach answers");
+        frame
+            .arrive(root, pose([128.0, 128.0, 25.0]), [0.0; 3])
+            .expect("the arrive posts")
+            .wait()
+            .await
+            .expect("the arrive answers");
+        (Arc::new(frame), feed)
+    }
+
+    /// The general alerts one feed carries, bounded. The frame delivers on its own
+    /// thread, so the walk's answer is not the delivery, and
+    /// `take_avatar_packets` removes what it hands over — every poll's packets are
+    /// kept and the predicate reads their union, as `attachment_save.rs`'s delivery
+    /// bound does. An empty feed at the deadline is a failure and not a return: a
+    /// round that witnesses a packet has to be able to reddened on its absence.
+    async fn alert_texts(feed: &ferroan_scene::terse::ViewerFeed) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut arrived: Vec<String> = Vec::new();
+        loop {
+            arrived.extend(
+                feed.take_avatar_packets(usize::MAX).into_iter().filter_map(
+                    |packet| match packet {
+                        AvatarPacket::Alert(text) => Some(text),
+                        _ => None,
+                    },
+                ),
+            );
+            if !arrived.is_empty() {
+                return arrived;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the general alert never reached the seated viewer"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// 331–337's cancel over a restart the startup key turned into an end. The
+    /// pin's countdown is `RestartModule`'s `m_CountdownTimer` (46) whichever door
+    /// it will reach, and `AbortRestart` 285–298 stops it without reading
+    /// `InworldRestartShutsDown` — `Scene.RestartNow` 1503–1505 decides the door at
+    /// fire time, not at arm time. So with the key set the cancel still takes the
+    /// restart back, and a cancel that named only the region's own restart would
+    /// answer the pin's `success` true over a process it could not stop.
+    ///
+    /// Four acts and not one. The control is what makes the empty slot the
+    /// cancel's rather than a slot never filled; the keyed restart at no wait is
+    /// what makes the slot reusable and the door the variant names, waited for
+    /// rather than assumed; and the shutdown is what makes it not "drop anything
+    /// standing", because 614's timer is the operator's own end and the pin has no
+    /// cancel for it. The doors' state is asserted only in that last-but-one act,
+    /// where the wait is zero: a `false` read against the 60-second wait would
+    /// witness the clock and not the cancel.
+    #[tokio::test]
+    async fn a_restart_under_the_key_is_cancelled_and_a_shutdown_stands() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let _restart = restart_arm();
+        // The process-end door is armed per start, by `serve` and not by a test,
+        // and an unarmed one answers `request()` false — so the keyed restart's
+        // fire would leave `requested()` false and the wait below a wait on a door
+        // that cannot answer it. Fully qualified, as this file's other calls into
+        // the module are, and closed by `disarm` at the end.
+        let _end = crate::region_lifecycle::arm();
+        let cancel = format!("{}{}", name_member(), string_member("alerts", "-1"));
+        let minute = format!("{}{}", name_member(), string_member("alerts", "60"));
+        let keyed = listener()
+            .with_region(region(None))
+            .with_startup(RestartStartup {
+                restart_shuts_down: true,
+                skip_delay_on_empty_region: false,
+            });
+
+        // The control: the key set, so the restart stands as the end it becomes.
+        let standing = call(&keyed, &request(ADMIN_RESTART, PASSWORD, &minute)).await;
+        assert!(
+            standing.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{standing}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::RestartShutsDown),
+            "{standing}"
+        );
+
+        // The cancel takes it back: 334–335's three members and an empty slot.
+        let answer = call(&keyed, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            answer.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{answer}"
+        );
+        assert_eq!(
+            pending(),
+            None,
+            "the cancel left the keyed restart standing, so the process would end \
+             after the operator was told it had been called off: {answer}"
+        );
+
+        // And the slot takes the keyed restart again, at no wait, into the
+        // process-end door and not into Q819's: 1503–1505's branch, waited for.
+        let at_once = call(
+            &keyed,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                &format!("{}{}", name_member(), string_member("alerts", "0")),
+            ),
+        )
+        .await;
+        assert!(
+            at_once.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{at_once}"
+        );
+        fired(requested, "the keyed restart to fire").await;
+        assert!(
+            !restart_requested(),
+            "a restart under the key reached Q819's door, so the region would have \
+             started again instead of ending the process"
+        );
+        forget();
+
+        // The shutdown's own end is not the restart's countdown, so the cancel
+        // answers the same three members and leaves it standing.
+        let end = call(
+            &keyed,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown("600000")),
+        )
+        .await;
+        assert!(
+            end.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{end}"
+        );
+        let refused = call(&keyed, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            refused.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{refused}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::ShutDown),
+            "a restart cancel dropped a pending shutdown, so the process would live \
+             on an end the operator asked for: {refused}"
+        );
+
+        stopped(worker).await;
+        restart_disarm();
+        crate::region_lifecycle::disarm();
+    }
+
+    /// 586–611's notices go out before 614's timer refuses the interval, and the
+    /// ordering is the thing this round measures: a request whose wait is negative
+    /// still tells every avatar what is happening, which is 578's text over 577's
+    /// division reaching a viewer and not only the refusal reaching the caller.
+    ///
+    /// The witness is the packet and not the reply. Every assertion
+    /// `a_negative_delay_is_refused_after_the_notices_have_gone_out` makes reads the
+    /// reply and the slot, so moving the `u64::try_from` above the walk leaves all
+    /// of them green while the seated viewer hears nothing; this round reddens on
+    /// that move, because [`alert_texts`] fails at its deadline on the empty feed
+    /// rather than returning it. The text is 578's own arithmetic written out for
+    /// -5000 and not a constant the code divides by, for the reason
+    /// `the_delayed_notice_divides_by_a_thousand_and_not_by_the_default_wait` gives.
+    #[tokio::test]
+    async fn the_notice_reaches_the_viewer_before_a_negative_wait_is_refused() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let (frame, feed) = seated_with_feed().await;
+        let admin = listener().with_region(region(Some(frame)));
+
+        let reply = call(
+            &admin,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown("-5000")),
+        )
+        .await;
+        assert!(
+            reply.contains(&format!("<string>{DELAY_NEGATIVE}</string>")),
+            "{reply}"
+        );
+        assert_eq!(pending(), None, "a refused wait stood in the slot: {reply}");
+
+        assert_eq!(
+            alert_texts(&feed).await,
+            vec![
+                "Region is going down in -5 second(s). Please save what you are \
+                 doing and log out."
+                    .to_owned()
+            ],
+            "608's general alert did not reach the seated viewer, so the refusal ran \
+             before the notices went out: {reply}"
+        );
+
+        stopped(worker).await;
     }
 }
