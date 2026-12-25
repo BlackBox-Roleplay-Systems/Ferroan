@@ -35393,6 +35393,7 @@ mod tests {
     mod time_replay;
     mod vehicle_replay;
     mod viewer_cache_fixture;
+    mod viewer_time_replay;
     mod xfer_wiring;
     use std::time::Duration;
 
