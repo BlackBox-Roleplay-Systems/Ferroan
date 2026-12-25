@@ -2471,7 +2471,7 @@ pub(crate) enum Request {
         link: ViewerLink,
         reply: oneshot::Sender<u32>,
     },
-    /// `AttachmentsModule.RezAttachments`'s gates (399–545) for one arrival,
+    /// `AttachmentsModule.RezAttachments`'s gates (399–544) for one arrival,
     /// with `ScenePresence.IsRealLogin` (1694–1697) in front of them (Q571e1).
     /// The walk's own fetch is 495's `GetMultipleItems`, which is the region's:
     /// the frame thread does no I/O (D39), so the answer is the plan and the
@@ -9667,7 +9667,7 @@ fn answer(
             let _ = reply.send(local_id);
         }
         Request::AttachmentWalk { agent, reply } => {
-            // `AttachmentsModule.RezAttachments`'s gates (399–545) with
+            // `AttachmentsModule.RezAttachments`'s gates (399–544) with
             // `ScenePresence.IsRealLogin` (1694–1697) in front (Q571e1). The
             // fetch at 495 is the region's, so the answer is the plan.
             let _ = reply.send(scene.rez_attachments(agent));

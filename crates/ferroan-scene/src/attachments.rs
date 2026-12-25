@@ -121,23 +121,23 @@ pub struct StoredAttachment {
     pub item: Uuid,
 }
 
-/// What the gates in front of `AttachmentsModule.RezAttachments` (399–545)
+/// What the gates in front of `AttachmentsModule.RezAttachments` (399–544)
 /// leave for the region to fetch (Q571e1).
 ///
 /// The walk is the one part of the port that reads from outside the frame: 495's
 /// `GetMultipleItems` is a service call and the frame thread does no I/O (D39),
 /// so the region runs it and this is the answer the frame gives it first. The
 /// gates stay in the frame's order — the caller's real-login test at
-/// `ScenePresence.cs` 2532, then 400, then 410 — because each one reads state
+/// `ScenePresence.cs` 2532, then 401, then 410 — because each one reads state
 /// only the frame holds.
 ///
 /// Two of the pin's reads have no counterpart and are named rather than folded
-/// into one of the arms below. 403–408's `sp.Appearance is null` cannot happen
+/// into one of the arms below. 404–408's `sp.Appearance is null` cannot happen
 /// here: the appearance is a field on the presence (`Avatar::appearance_attachments`)
 /// that exists from the presence's birth, so there is no uninitialised one to
 /// warn about. 421–449's `IAttachmentsService` block is the pin's own empty
 /// `if` over an avination service that was never donated, so `itemData` is
-/// empty on every path and the `XmlDocument d` at 523 is always null; the walk
+/// empty on every path and the `XmlDocument d` at 524 is always null; the walk
 /// therefore always takes the item form at 1303 and never loads a saved state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AttachmentWalk {
@@ -147,9 +147,9 @@ pub enum AttachmentWalk {
     /// trigger for the frame thread to call, so that arm has no counterpart
     /// either and the walk answers this for it.
     NotRealLogin,
-    /// 400: `if (!Enabled) return;`.
+    /// 401–402: `if (!Enabled) return;`.
     Disabled,
-    /// 410–418: the viewer has already rezzed attachments, which the debug line
+    /// 410–416: the viewer has already rezzed attachments, which the debug line
     /// names as the reason. The pin returns without touching the appearance.
     AlreadyRezzed,
     /// 453–487's NPC branch: rezzes from assets for a presence with no
@@ -467,7 +467,16 @@ pub(crate) const LEFT_HAND_POINT: u8 = 5;
 /// The append bit the viewer's `AttachmentPt` carries and 1485–1486 splits
 /// off, and the mask 632 and 1486 both apply.
 pub(crate) const APPEND_BIT: u8 = 0x80;
-pub(crate) const POINT_MASK: u8 = 0x7f;
+
+/// The mask 632 and 1486 both apply, and the point 1486 masks is masked
+/// again inside `attach_object_internal` through `resolve_point`.
+///
+/// Public for the arrival walk (Q571e1) in `crates/ferroan-region`: an
+/// appearance row's `attachPoint` is an `int` at the pin and reaches
+/// [`crate::inventory_rez::AttachmentRez`]'s `u8` field, so the walk masks here
+/// and the narrowing that follows is lossless. `APPEND_BIT` stays crate-private
+/// because the walk's own call at 534 hardcodes `append` true.
+pub const POINT_MASK: u8 = 0x7f;
 
 /// `AttachmentPoint.HUDCenter2` (31) and `HUDBottomRight` (38), the inclusive
 /// range `SceneObjectGroup.HasPrivateAttachmentPoint` (467–473) tests, and

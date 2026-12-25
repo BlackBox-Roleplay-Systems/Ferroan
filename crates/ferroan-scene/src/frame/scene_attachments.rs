@@ -1041,7 +1041,7 @@ impl Scene {
 
 impl TerrainFrame {
     /// `AttachmentsModule.RezAttachments`'s gates (`AttachmentsModule.cs`
-    /// 399–545) as one answered post, with the caller's real-login test
+    /// 399–544) as one answered post, with the caller's real-login test
     /// (`ScenePresence.cs` 2532) in front of them.
     ///
     /// The walk is the port's one part that reads from outside the frame: 495's
@@ -1090,7 +1090,7 @@ impl TerrainFrame {
     /// The region posts what the answer carries to its own rez worker, which
     /// reads the item and its asset and calls [`TerrainFrame::rez_from_inventory`];
     /// that is the pin's own order, `RezObject` being the module that does the
-    /// I/O (`InventoryAccessModule.cs` 902–931) and the seat being the frame's.
+    /// I/O (`InventoryAccessModule.cs` 902–930) and the seat being the frame's.
     pub fn rez_attachment_from_inv(
         &self,
         agent: Uuid,
@@ -1130,19 +1130,19 @@ impl TerrainFrame {
 }
 
 impl Scene {
-    /// `AttachmentsModule.RezAttachments` (399–545) in the pin's order, with
+    /// `AttachmentsModule.RezAttachments` (399–544) in the pin's order, with
     /// the three reads that need I/O left to the region.
     ///
-    /// 403–408's `sp.Appearance is null` has no counterpart: the appearance is
+    /// 404–408's `sp.Appearance is null` has no counterpart: the appearance is
     /// a field on the presence that exists from its birth, so there is no
     /// uninitialised one to warn about, and the warning's text is not carried.
-    /// 421–449's `IAttachmentsService` block is the pin's own empty `if` over a
-    /// service that was never donated, so `itemData` is empty on every path,
-    /// `d` at 523 is always null and the walk always takes the item form at
-    /// 1303. The NPC branch at 453–487 is cited and not ported
-    /// ([`crate::npc::NpcAttachments`] names the same gap): it rezzes from
-    /// assets for a presence with no inventory, and an NPC presence holds no
-    /// viewer circuit here, so 2532's NPC arm never raises a walk.
+    /// 421–449's `IAttachmentsService` block never runs: 423's `if (attServ is
+    /// not null)` is over the service 425's own comment names as never donated,
+    /// so `itemData` is empty on every path, `d` at 524 is always null and the
+    /// walk always takes the item form at 1303. The NPC branch at 453–487 is
+    /// cited and not ported ([`crate::npc::NpcAttachments`] names the same gap):
+    /// it rezzes from assets for a presence with no inventory, and an NPC
+    /// presence holds no viewer circuit, so 2532's NPC arm raises no walk.
     pub(super) fn rez_attachments(&mut self, agent: Uuid) -> crate::attachments::AttachmentWalk {
         // 2532, the caller's own test: `IsNPC || IsRealLogin(m_teleportFlags)`.
         let npc = self
@@ -1160,14 +1160,14 @@ impl Scene {
             // nothing for it to resume and no second notion of a wearer to read.
             return crate::attachments::AttachmentWalk::NotRealLogin;
         }
-        // 400: `if (!Enabled) return;`. `Enabled` is 111–121's gate, which
+        // 401–402: `if (!Enabled) return;`. `Enabled` is 111–121's gate, which
         // already carries 1282's `m_invAccessModule is null` — the region's
         // verdict on the shipped `[Modules] InventoryAccessModule` key is the
         // one input the gate reads beside the config (Q571b).
         if !self.attachments.enabled() {
             return crate::attachments::AttachmentWalk::Disabled;
         }
-        // 410–418: the viewer has already rezzed attachments. 414's line names
+        // 410–416: the viewer has already rezzed attachments. 414's line names
         // the reason; the pin interpolates `sp.Name` and `m_scene.Name` there
         // and Ferroan carries the agent id, as [`Self::client_on_object_attach`]
         // records for the same two interpolations.
@@ -1180,17 +1180,17 @@ impl Scene {
             }
             return crate::attachments::AttachmentWalk::AlreadyRezzed;
         }
-        // 420: the debug line every walked arrival raises.
+        // 418–419: the debug line every walked arrival raises.
         if self.attachments.debug_level() > 0 {
             tracing::debug!(
                 "[ATTACHMENTS MODULE]: Rezzing any attachments for {agent} from simulator-side"
             );
         }
-        // 451: `sp.Appearance.GetAttachments()` (`AvatarAppearance.cs` 568–579),
+        // 451: `sp.Appearance.GetAttachments()` (`AvatarAppearance.cs` 568–580),
         // flattened, which the pin's own comment notes may hold duplicate
         // points. `StoredAttachment` carries the point and the item and not the
         // asset, because the service writes a nil asset for every row
-        // (`IAvatarService.cs` 408).
+        // (`IAvatarService.cs` 406 and 411).
         let attachments: Vec<crate::attachments::StoredAttachment> = self
             .presences
             .get(&agent)
@@ -1347,7 +1347,7 @@ impl Scene {
         point: u8,
         append: bool,
     ) -> Option<inventory_rez::RezObjectRequest> {
-        // 1282's `m_invAccessModule is null` is 400's gate (above), so a caller
+        // 1282's `m_invAccessModule is null` is 401's gate (above), so a caller
         // that got here holds the interface.
         // 1303–1305: `RezObject(sp.ControllingClient, itemID, rezGroupID,
         // Vector3.Zero, Vector3.Zero, UUID.Zero, (byte)1, true, false, false,
