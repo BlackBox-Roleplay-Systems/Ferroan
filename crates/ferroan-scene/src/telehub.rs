@@ -506,9 +506,32 @@ mod tests {
         }
     }
 
-    /// The round trip 38-56 and 58-69 make: a point's offset comes back as the
-    /// point, to within the float the two conversions keep. The literal cases
-    /// are the fixture's, and the pin's own answers are recorded beside them.
+    /// The round trip (`RegionSettings.cs` 38-56 and 58-69) makes: a point's
+    /// offset comes back as the point, to within the float the two conversions
+    /// keep.
+    ///
+    /// **These literals are not the fixture's and this is not a pin answer.**
+    /// None of the seven offsets below, and no rotation but this test's own
+    /// `create_from_eulers(0.1, 0.2, 0.3)`, occurs in
+    /// `fixtures/telehub/observations.json`, whose four rotations are the
+    /// identity and three turned ones — none of them a `(0.1, 0.2, 0.3)` euler
+    /// composition — and whose `set-*` offsets are the zero, the unit axes,
+    /// `(0, 0, ±3)`, the sub-millimetre guard at `0.0001`, the `(2, 2, 2.5)`
+    /// diagonal and the thirty-metre arm.
+    ///
+    /// The fixture records the pin answering each half of the pair separately —
+    /// `set_location` against `expected.set`, `get_location` against
+    /// `expected.get` — and never the two composed, so the composition has no
+    /// recorded answer to be checked against and none is claimed here.
+    ///
+    /// What this test measures is therefore Ferroan's own pair against its own
+    /// input, which proves nothing about the pin on its own. The pin's witness
+    /// for both halves is `the_recorded_conversions_are_the_transcriptions_own`
+    /// (`frame/tests/telehub_replay.rs` 251); this test's share is the shapes
+    /// the recording does not carry — the two-metre axis offsets, the `(2, 2, 2)`
+    /// diagonal beside the fixture's `(2, 2, 2.5)`, the negative `(-2, -1, 1)`,
+    /// the hundred-metre `(-15, -19.75, 70)`, the half-metre fractions, and each
+    /// of them composed with a turned rotation rather than the identity.
     #[test]
     fn a_point_comes_back_where_it_was_put() {
         let rot = create_from_eulers(0.1, 0.2, 0.3);
