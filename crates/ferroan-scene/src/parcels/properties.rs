@@ -2480,7 +2480,7 @@ mod tests {
         // Every other cell stays 0, the empty cell, which is also the shape
         // parcel 0's id reads.
         let mut heights = vec![0.0f32; 64 * 64];
-        heights[0 * 64 + 0] = 30.0;
+        heights[0] = 30.0; // heightmap row 0, column 0: `0 * 64 + 0` is `0`
         heights[3 * 64 + 2] = 11.25;
         heights[5 * 64 + 4] = -7.5;
         let heightmap = super::Heightmap::from_cells(64, 64, heights);
