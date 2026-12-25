@@ -70,13 +70,27 @@ async fn lookup(accounts: &Arc<dyn AccountNames>, job: &AccountJob) -> AccountAn
         AccountQuery::ByName(first, last) => {
             AccountAnswer::Key(accounts.key_by_name(job.scope, first, last).await)
         }
+        AccountQuery::Facts(agent, _code) => {
+            // Q485's data codes: the code rides the job because the worker
+            // reads the agent and not the code — `DATA_BORN`,
+            // `DATA_ACCOUNT_TYPE`, `DATA_PAYINFO` and `DATA_NAME`'s account
+            // leg each read a different field of the one account (16799-16803,
+            // 4937-4946, 5031-5035), and the frame's answer arm formats it.
+            AccountAnswer::Facts(accounts.facts_by_key(job.scope, *agent).await)
+        }
+        AccountQuery::UserKey(first, last) => {
+            // `llRequestUserKey`'s lookup (21032): the same form and the same
+            // answer as `ByName`, and the frame's arm differs — the fan-out
+            // owed-ness reading instead of the parked reply.
+            AccountAnswer::Key(accounts.key_by_name(job.scope, first, last).await)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferroan_scene::name_requests::AccountFuture;
+    use ferroan_scene::name_requests::{AccountFacts, AccountFuture};
     use uuid::Uuid;
 
     const SCOPE: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_4840_0021);
@@ -88,24 +102,32 @@ mod tests {
     /// A reach that holds one account, or none, and answers the pin's null
     /// account for anything it does not hold.
     ///
-    /// Three gates, each standing for a way `lookup` could get it wrong and
+    /// Four gates, each standing for a way `lookup` could get it wrong and
     /// still produce an answer:
     ///
     /// - the scope must be `SCOPE`, so a `lookup` that lost `job.scope` reads as
     ///   a miss rather than as a hit. The pin's `GetUserAccount` takes the scope
-    ///   as its first argument at 4916 and 5189, and a call that lost it is not
-    ///   the call the pin makes.
+    ///   as its first argument at 4916, 5189, 16799-16800 and 21032, and a call
+    ///   that lost it is not the call the pin makes.
     /// - `key_by_name` compares both name parts, so a dispatch that asked for
     ///   the wrong form, or split the name into the wrong words, reads as the
     ///   null account rather than as the seeded key.
-    /// - the two forms carry different answers, so a `lookup` with its arms
-    ///   transposed reads as the wrong variant.
+    /// - the forms carry different answers, so a `lookup` with its arms
+    ///   transposed reads as the wrong variant: `Name` for the name form,
+    ///   `Key` for the two key forms and `Facts` for the data codes.
+    /// - the seeded facts carry a cell of their own — `created`, `title` and
+    ///   `flags` — so a `Facts` answer that dropped one reads as the wrong
+    ///   cell rather than as the null account.
     ///
     /// The reach holds no state a lookup writes, so it needs no lock to keep the
     /// trait's `Send + Sync`.
     struct SeededAccount {
-        first: String,
-        last: String,
+        /// The account's cells, the one `GetUserAccount(scopeID, agent)`'s
+        /// `DATA_NAME` account leg (16799-16803), `DATA_BORN` (4937-4942),
+        /// `DATA_ACCOUNT_TYPE` (4945-4946) and `DATA_PAYINFO` (5031-5035) each
+        /// read a different field of.
+        facts: AccountFacts,
+        /// The account's `PrincipalID` (21033), the two key forms' answer.
         key: Uuid,
     }
 
@@ -123,7 +145,9 @@ mod tests {
             _agent: Uuid,
         ) -> AccountFuture<'_, Option<(String, String)>> {
             let answer = match (scope == SCOPE, &self.account) {
-                (true, Some(account)) => Some((account.first.clone(), account.last.clone())),
+                (true, Some(account)) => {
+                    Some((account.facts.first.clone(), account.facts.last.clone()))
+                }
                 _ => None,
             };
             Box::pin(std::future::ready(answer))
@@ -137,10 +161,23 @@ mod tests {
         ) -> AccountFuture<'_, Option<Uuid>> {
             let answer = match (scope == SCOPE, &self.account) {
                 (true, Some(account))
-                    if account.first.as_str() == first && account.last.as_str() == last =>
+                    if account.facts.first.as_str() == first
+                        && account.facts.last.as_str() == last =>
                 {
                     Some(account.key)
                 }
+                _ => None,
+            };
+            Box::pin(std::future::ready(answer))
+        }
+
+        fn facts_by_key(
+            &self,
+            scope: Uuid,
+            _agent: Uuid,
+        ) -> AccountFuture<'_, Option<AccountFacts>> {
+            let answer = match (scope == SCOPE, &self.account) {
+                (true, Some(account)) => Some(account.facts.clone()),
                 _ => None,
             };
             Box::pin(std::future::ready(answer))
@@ -181,10 +218,10 @@ mod tests {
     /// fallback for `llName2Key`, which answers the account's `PrincipalID` and
     /// leaves a principal it cannot parse answering `UUID.Zero` at 5191.
     ///
-    /// The two tests together are what make the arms of `lookup` non-interchangeable:
-    /// the reach holds one account carrying both a name and a key, so a dispatch
-    /// with its arms transposed answers the wrong variant and one of the two
-    /// reads it.
+    /// The key-form tests together are what make the arms of `lookup`
+    /// non-interchangeable: the reach holds one account carrying both a name
+    /// and a key, so a dispatch with its arms transposed answers the wrong
+    /// variant and one of them reads it.
     #[tokio::test]
     async fn the_by_name_form_asks_the_reach_for_the_principal_id() {
         let reach: Arc<dyn AccountNames> = Arc::new(seeded());
@@ -234,14 +271,68 @@ mod tests {
         );
     }
 
-    /// The reach holding one account. `Nora Present` / `PRINCIPAL`.
+    /// `Facts` asks `facts_by_key` and answers its `Facts`. That is Q485's
+    /// 16799-16800 `GetUserAccount(scopeID, agent)`, whose cells the four
+    /// account-backed data codes each read a different field of.
+    #[tokio::test]
+    async fn the_facts_form_asks_the_reach_for_the_account_cells() {
+        let reach: Arc<dyn AccountNames> = Arc::new(seeded());
+
+        // `3` is DATA_BORN (`SlConst.cs` 67): the worker reads the agent and
+        // not the code, so any code answers the same cells.
+        let answer = lookup(&reach, &seeded_job(AccountQuery::Facts(AGENT, 3))).await;
+
+        assert_eq!(
+            answer,
+            AccountAnswer::Facts(Some(seeded_facts())),
+            "16799-16800's GetUserAccount did not reach the reach as a Facts lookup"
+        );
+    }
+
+    /// `UserKey` asks `key_by_name` and answers its `Key`: Q485's 21032
+    /// `GetUserAccount(scopeID, firstName, lastName)`, the same form the
+    /// `ByName` arm asks and the frame's arm answers differently.
+    #[tokio::test]
+    async fn the_user_key_form_asks_the_reach_for_the_principal_id() {
+        let reach: Arc<dyn AccountNames> = Arc::new(seeded());
+
+        let answer = lookup(
+            &reach,
+            &seeded_job(AccountQuery::UserKey(
+                "Nora".to_owned(),
+                "Present".to_owned(),
+            )),
+        )
+        .await;
+
+        assert_eq!(
+            answer,
+            AccountAnswer::Key(Some(PRINCIPAL)),
+            "21032's GetUserAccount did not reach the reach as a UserKey lookup"
+        );
+    }
+
+    /// The reach holding one account. `Nora Present` / `PRINCIPAL`, with the
+    /// cells Q485's data codes read: `created` a known date, `title` set and
+    /// unset on the two seeded accounts' shapes, `flags` carrying both payment
+    /// bits above the shift.
     fn seeded() -> SeededReach {
         SeededReach {
             account: Some(SeededAccount {
-                first: "Nora".to_owned(),
-                last: "Present".to_owned(),
+                facts: seeded_facts(),
                 key: PRINCIPAL,
             }),
+        }
+    }
+
+    /// The cells the seeded account carries.
+    fn seeded_facts() -> AccountFacts {
+        AccountFacts {
+            first: "Nora".to_owned(),
+            last: "Present".to_owned(),
+            created: 1_000_000_000,
+            title: Some("Resident".to_owned()),
+            flags: 0b1100,
         }
     }
 }

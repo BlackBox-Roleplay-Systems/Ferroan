@@ -65,8 +65,8 @@
 use super::notecard_replay::{notecard_config, notecard_frame, script_row};
 use super::*;
 use crate::name_requests::{
-    ACCOUNT_JOBS, AccountAnswer, AccountFuture, AccountJob, AccountNames, AccountQuery,
-    NAME_REQUEST_PLACES, NAME_REQUEST_WAITING,
+    ACCOUNT_JOBS, AccountAnswer, AccountFacts, AccountFuture, AccountJob, AccountNames,
+    AccountQuery, NAME_REQUEST_PLACES, NAME_REQUEST_WAITING,
 };
 use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 use std::sync::mpsc::{Receiver, Sender};
@@ -197,6 +197,16 @@ impl AccountNames for RecordingReach {
             .find(|(word_first, word_last, _)| word_first == first && word_last == last)
             .and_then(|(_, _, key)| *key);
         Box::pin(async move { answer })
+    }
+
+    /// `GetUserAccount(scopeID, agent)`'s cells, Q485's data codes' one call
+    /// (16799-16800). No case in this file posts one — Q484b's scripts ask only
+    /// the two forms above — so the arm the worker's match carries answers the
+    /// null account, which is what the pin's connector answers for an account it
+    /// does not hold. `agent_data_scene_replay.rs` carries the reach that does
+    /// answer cells, for the recording that reads them back.
+    fn facts_by_key(&self, _scope: Uuid, _agent: Uuid) -> AccountFuture<'_, Option<AccountFacts>> {
+        Box::pin(async move { None })
     }
 }
 
@@ -456,6 +466,18 @@ fn nr_run_worker(
             AccountAnswer::Name(nr_block(reach.name_by_key(job.scope, *agent)))
         }
         AccountQuery::ByName(first, last) => {
+            AccountAnswer::Key(nr_block(reach.key_by_name(job.scope, first, last)))
+        }
+        // Q485's two forms, answered the way the region's worker answers them
+        // (`crates/ferroan-region/src/account_drive.rs`'s `lookup`): the data
+        // codes read the account's cells and the user key reads the principal.
+        // No case in this file posts one — Q484b's own scripts ask only the two
+        // forms above — and the arms exist so the match stays exhaustive the
+        // way the worker's is.
+        AccountQuery::Facts(agent, _code) => {
+            AccountAnswer::Facts(nr_block(reach.facts_by_key(job.scope, *agent)))
+        }
+        AccountQuery::UserKey(first, last) => {
             AccountAnswer::Key(nr_block(reach.key_by_name(job.scope, first, last)))
         }
     };
@@ -731,16 +753,16 @@ fn the_fallback_answers_the_seeded_accounts_principal_id() {
 /// A first-pass review read `pending_name_reply` as never reclaimed, so that one
 /// parked call whose session died would leave every later `llName2Key` answering
 /// the zero key for the rest of the region's life. The slot is taken at
-/// `scene_name_requests.rs` 545, before its `send`, so a send that fails because
+/// `scene_name_requests.rs` 578, before its `send`, so a send that fails because
 /// the waiter is gone still clears it; and the job was already on the account
-/// queue at 423 when the call parked, so the answer that lands has nothing to do
+/// queue at 440 when the call parked, so the answer that lands has nothing to do
 /// with the receiver's liveness. This test is that measurement: it drops the
 /// receiver before the worker runs, and the next `llName2Key` through the same
 /// door is answered the seeded principal id rather than `NR_ZERO`.
 ///
 /// What is **not** reclaimed is a parked call whose answer never lands at all,
 /// which leaves the slot set and later calls answering the zero key with the
-/// warning at 402. That needs the region's own worker to abandon a job it had
+/// warning at 419. That needs the region's own worker to abandon a job it had
 /// already taken off the queue, which is shutdown
 /// (`crates/ferroan-region/src/account_drive.rs` 26-31) and no route a script
 /// reaches; `docs/found/Q484b.md` discloses it and this row does not change it,
@@ -753,7 +775,7 @@ fn a_parked_call_whose_waiter_is_gone_still_leaves_the_fallback_working() {
 
     let rx = nr_call_parked(&frame, SCENE_NAME2KEY, vec![b"Ade Account".to_vec()]);
     // The session is killed while the call is parked: nobody reads the reply and
-    // the frame's parked `send` at 552 fails on it.
+    // the frame's parked `send` at 585 fails on it.
     drop(rx);
 
     let job = nr_run_worker(&frame, &reach, &mut inbox, "the call whose waiter is gone");
@@ -765,7 +787,7 @@ fn a_parked_call_whose_waiter_is_gone_still_leaves_the_fallback_working() {
 
     // The slot is free again. The same name through the same door is asked of
     // the reach a second time and answered the recording's account id; a slot
-    // that stayed set would answer `NR_ZERO` here and warn at 402 instead.
+    // that stayed set would answer `NR_ZERO` here and warn at 419 instead.
     let rx = nr_call_parked(&frame, SCENE_NAME2KEY, vec![b"Ade Account".to_vec()]);
     let job = nr_run_worker(&frame, &reach, &mut inbox, "the second call's lookup");
     assert_eq!(
@@ -888,7 +910,7 @@ fn a_root_presence_answers_the_key_and_hands_the_worker_nothing() {
 /// The two counters are read **before** the answer is posted below, and that
 /// ordering is the case's and not a tidiness. `TerrainFrame::account_resolved`
 /// posts `Request::AccountFetched` and the worker does not wait (`frame.rs`
-/// 6316-6322), so the frame thread gives the place back on its own request loop
+/// 6380-6386), so the frame thread gives the place back on its own request loop
 /// and a read taken after the post races it: 1 while the answer is still in
 /// flight, 0 once it has landed. What this case witnesses is the take, and the
 /// take is synchronous with the call — the body enqueues the job before it hands
@@ -1722,6 +1744,14 @@ fn nr_drive(
                         AccountAnswer::Name(nr_block(reach.name_by_key(job.scope, *agent)))
                     }
                     AccountQuery::ByName(first, last) => {
+                        AccountAnswer::Key(nr_block(reach.key_by_name(job.scope, first, last)))
+                    }
+                    // Q485's two forms, as the worker's match answers them; no
+                    // case in this file posts one.
+                    AccountQuery::Facts(agent, _code) => {
+                        AccountAnswer::Facts(nr_block(reach.facts_by_key(job.scope, *agent)))
+                    }
+                    AccountQuery::UserKey(first, last) => {
                         AccountAnswer::Key(nr_block(reach.key_by_name(job.scope, first, last)))
                     }
                 };

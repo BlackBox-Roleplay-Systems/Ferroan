@@ -146,12 +146,45 @@ fn reply_parts(
     (text(0), text(1), counts, ids)
 }
 
+/// One ban delta run the way the frame's arm runs it (Q619's reshape): the
+/// branch, then — only where the branch answered `queued` — the flush's pair
+/// built off the live model the way the arm builds it (845, 877–884). The
+/// branch answers the flag and not the packets, because the pin's dictionary
+/// holds one entry per client and a delta can carry the allow bits beside
+/// them, so these read the pair here and the frame reads it there.
+struct BanRun {
+    alerts: Vec<String>,
+    queued: bool,
+    replies: Vec<ferroan_protocol::msgs::EstateOwnerMessage>,
+}
+
+fn run_ban(scene: &mut Scene, agent: Uuid, delta: &EstateBansDelta) -> BanRun {
+    let sends = scene.estate_ban_delta(agent, delta);
+    let replies = if sends.queued {
+        let estate = &scene.region_info.estate;
+        crate::estate::estate_allowed_or_ban_packets(
+            agent,
+            delta.invoice,
+            estate.estate_id,
+            &estate.allowed,
+            &estate.bans,
+        )
+    } else {
+        Vec::new()
+    };
+    BanRun {
+        alerts: sends.alerts,
+        queued: sends.queued,
+        replies,
+    }
+}
+
 /// The new add: the row the pin builds at 1126-1133 with the stamp the wall
 /// seam carries, the two lists the flush answers at 877-884, and no alert.
 #[test]
 fn the_ban_add_commits_the_row_and_answers_the_two_lists() {
     let (mut scene, seen) = ban_scene();
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     assert!(sends.alerts.is_empty(), "a new add answers no alert");
     assert_eq!(
         scene.region_info.estate.bans,
@@ -192,7 +225,7 @@ fn the_ban_add_takes_the_target_off_the_allow_list() {
     let (mut scene, _seen) = ban_scene();
     scene.region_info.estate.deny_anonymous = true;
     scene.region_info.estate.allowed = vec![STRANGER];
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     assert!(sends.alerts.is_empty());
     assert!(
         scene.region_info.estate.allowed.is_empty(),
@@ -216,7 +249,7 @@ fn the_duplicate_alerts_and_still_answers() {
     scene.region_info.estate.bans = seeded_bans(&[STRANGER]);
     scene.region_info.estate.allowed = vec![STRANGER];
     seat(&mut scene, STRANGER, false);
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     assert_eq!(sends.alerts, vec![BAN_ALREADY_ALERT]);
     assert_eq!(
         scene.region_info.estate.bans.len(),
@@ -260,7 +293,7 @@ fn the_cap_alerts_at_the_fiftieth_and_stores_nothing() {
     scene.region_info.estate.bans = seeded_bans(&ids);
     seat(&mut scene, STRANGER, false);
     let before = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     let after = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
     assert_eq!(sends.alerts, vec![BAN_FULL_ALERT]);
     assert!(sends.replies.is_empty(), "the cap answers no reply");
@@ -278,7 +311,7 @@ fn the_cap_alerts_at_the_fiftieth_and_stores_nothing() {
     let (mut scene, _seen) = ban_scene();
     scene.region_info.estate.bans = seeded_bans(&ids[..ESTATE_BAN_LIMIT - 1]);
     let before = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     let after = crate::parcels::limit_hits(ferroan_diag::ESTATE_MAX_BANS, "refuse");
     assert!(sends.alerts.is_empty());
     assert_eq!(after, before, "the committing add reports nothing");
@@ -311,7 +344,7 @@ fn the_admin_refusal_alerts_and_answers_nothing() {
     seat(&mut scene, STRANGER, false);
     let mut delta = ban_delta(true, false, STRANGER);
     delta.target_is_admin = true;
-    let sends = scene.estate_ban_delta(OWNER, &delta);
+    let sends = run_ban(&mut scene, OWNER, &delta);
     assert_eq!(sends.alerts, vec![BAN_ADMIN_ALERT]);
     assert!(sends.replies.is_empty());
     assert!(scene.region_info.estate.bans.is_empty());
@@ -350,7 +383,7 @@ fn the_remove_takes_every_row_and_a_miss_alerts_and_still_answers() {
         },
     ];
     seat(&mut scene, STRANGER, false);
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(false, true, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(false, true, STRANGER));
     assert!(sends.alerts.is_empty(), "the hit answers no alert");
     assert_eq!(
         scene.region_info.estate.bans,
@@ -373,7 +406,7 @@ fn the_remove_takes_every_row_and_a_miss_alerts_and_still_answers() {
     // The miss: the alert, the reply still queued, the list untouched.
     let (mut scene, _seen) = ban_scene();
     scene.region_info.estate.bans = seeded_bans(&[ADDED]);
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(false, true, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(false, true, STRANGER));
     assert_eq!(sends.alerts, vec![BAN_NOT_LIST_ALERT]);
     assert_eq!(scene.region_info.estate.bans.len(), 1);
     assert_eq!(sends.replies.len(), 2);
@@ -390,7 +423,7 @@ fn the_deny_anonymous_fold_stores_nothing_but_the_rest_runs() {
     let (mut scene, seen) = ban_scene();
     scene.region_info.estate.deny_anonymous = true;
     seat(&mut scene, STRANGER, false);
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     assert!(sends.alerts.is_empty(), "the fold is silent");
     assert!(
         scene.region_info.estate.bans.is_empty(),
@@ -418,7 +451,7 @@ fn the_fold_stores_for_access_staff_and_a_clear_factor() {
     let (mut scene, _seen) = ban_scene();
     scene.region_info.estate.deny_anonymous = true;
     scene.region_info.estate.allowed = vec![STRANGER];
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     assert!(sends.alerts.is_empty());
     assert_eq!(scene.region_info.estate.bans.len(), 1);
 
@@ -428,7 +461,7 @@ fn the_fold_stores_for_access_staff_and_a_clear_factor() {
         let (mut scene, _seen) = ban_scene();
         scene.region_info.estate.deny_anonymous = true;
         scene.region_info.estate.deny_minors = true;
-        let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, target));
+        let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, target));
         assert!(sends.alerts.is_empty());
         assert_eq!(
             scene.region_info.estate.bans.len(),
@@ -440,7 +473,7 @@ fn the_fold_stores_for_access_staff_and_a_clear_factor() {
     // DenyMinors alone never refuses (411-417).
     let (mut scene, _seen) = ban_scene();
     scene.region_info.estate.deny_minors = true;
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     assert!(sends.alerts.is_empty());
     assert_eq!(
         scene.region_info.estate.bans.len(),
@@ -453,7 +486,7 @@ fn the_fold_stores_for_access_staff_and_a_clear_factor() {
     let (mut scene, _seen) = ban_scene();
     scene.region_info.estate.deny_anonymous = true;
     scene.region_info.estate.do_deny_anonymous = false;
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, STRANGER));
     assert!(sends.alerts.is_empty());
     assert_eq!(
         scene.region_info.estate.bans.len(),
@@ -469,14 +502,14 @@ fn the_no_reply_bit_silences_the_lists_on_both_branches() {
     let (mut scene, _seen) = ban_scene();
     let mut delta = ban_delta(true, false, STRANGER);
     delta.need_reply = false;
-    let sends = scene.estate_ban_delta(OWNER, &delta);
-    assert!(sends.replies.is_empty());
+    let sends = run_ban(&mut scene, OWNER, &delta);
+    assert!(!sends.queued, "919: the bit clear answers nothing");
     assert_eq!(scene.region_info.estate.bans.len(), 1, "the commit stands");
 
     let mut delta = ban_delta(false, true, ADDED);
     delta.need_reply = false;
-    let sends = scene.estate_ban_delta(OWNER, &delta);
-    assert!(sends.replies.is_empty(), "the miss answers nothing");
+    let sends = run_ban(&mut scene, OWNER, &delta);
+    assert!(!sends.queued, "the miss answers nothing");
 }
 
 /// Both ban bits in one delta (192): the add runs, then the remove finds the
@@ -487,7 +520,7 @@ fn the_no_reply_bit_silences_the_lists_on_both_branches() {
 fn the_both_bits_run_add_then_remove() {
     let (mut scene, seen) = ban_scene();
     seat(&mut scene, STRANGER, false);
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, true, STRANGER));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, true, STRANGER));
     assert!(sends.alerts.is_empty(), "the remove found the add's row");
     assert!(scene.region_info.estate.bans.is_empty());
     assert_eq!(sends.replies.len(), 2, "one answer for the delta");
@@ -507,7 +540,7 @@ fn the_both_bits_run_add_then_remove() {
 #[test]
 fn the_zero_id_ban_is_dropped_from_the_reply() {
     let (mut scene, _seen) = ban_scene();
-    let sends = scene.estate_ban_delta(OWNER, &ban_delta(true, false, Uuid::nil()));
+    let sends = run_ban(&mut scene, OWNER, &ban_delta(true, false, Uuid::nil()));
     assert!(sends.alerts.is_empty());
     assert_eq!(scene.region_info.estate.bans.len(), 1, "the row is stored");
     let (_, _, counts, ids) = reply_parts(&sends.replies[1]);
@@ -606,7 +639,9 @@ fn the_estate_ban_delta_answers_the_feed_and_sends_the_root_home() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                groups: None,
                 alert: None,
+                access: None,
                 managers: None,
                 bans: Some(EstateBansDelta {
                     invoice: INVOICE,
@@ -849,7 +884,9 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    rides. The alert precedes both lists.
     reset(&[]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: Some(PERMISSIONS.to_owned()),
+        access: None,
         managers: None,
         bans: Some(EstateBansDelta {
             invoice: INVOICE,
@@ -883,7 +920,9 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    code-8 entry is the only list the feed carries.
     reset(&[]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: None,
+        access: None,
         managers: Some(crate::estate::EstateManagersReply {
             invoice: INVOICE,
             managers: vec![MANAGER, ADDED],
@@ -920,7 +959,9 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    separate sequences cannot interleave.
     reset(&[STRANGER]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: None,
+        access: None,
         managers: Some(crate::estate::EstateManagersReply {
             invoice: INVOICE,
             managers: vec![MANAGER, STRANGER],
@@ -964,7 +1005,9 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    tie above reads it back.
     reset(&[STRANGER]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: Some(PERMISSIONS.to_owned()),
+        access: None,
         managers: None,
         bans: Some(EstateBansDelta {
             invoice: INVOICE,
@@ -1222,7 +1265,8 @@ fn the_recorded_ban_rows_replay_through_the_frame() {
             },
             ..Default::default()
         };
-        let sends = scene.estate_ban_delta(
+        let sends = run_ban(
+            &mut scene,
             actor,
             &EstateBansDelta {
                 invoice,
