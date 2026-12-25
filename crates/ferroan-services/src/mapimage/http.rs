@@ -99,11 +99,13 @@ use super::zoom::ZoomQueue;
 
 /// The pin's section, and the three connector module strings Robust's lists
 /// name them by (`GridServer.ini.example` 125–126 carries the add and get
-/// ones; the remove connector is not in the shipped example).
-const SECTION: &str = "MapImageService";
-const ADD_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:MapAddServiceConnector";
-const REMOVE_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:MapRemoveServiceConnector";
-const GET_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:MapGetServiceConnector";
+/// ones; the remove connector is not in the shipped example). `ferroan-robust`'s
+/// service table (`plan.rs`) reads these four to give the three connectors
+/// their rows in the one walk every other connector takes.
+pub const SECTION: &str = "MapImageService";
+pub const ADD_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:MapAddServiceConnector";
+pub const REMOVE_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:MapRemoveServiceConnector";
+pub const GET_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:MapGetServiceConnector";
 
 /// The pin's wire default content type (`HttpResponse.cs` 10), which carries
 /// no space after the semicolon. The fixtures record .NET's normalized
@@ -159,15 +161,6 @@ struct Inner {
 }
 
 impl MapImageHttp {
-    /// Whether this process serves any of the three connectors (see
-    /// [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, MapImageError> {
-        let add = one_selected(config, ADD_CONNECTOR, listen_port)?;
-        let remove = one_selected(config, REMOVE_CONNECTOR, listen_port)?;
-        let get = one_selected(config, GET_CONNECTOR, listen_port)?;
-        Ok(add || remove || get)
-    }
-
     /// A test constructor: all three connectors served, the given shard gate.
     pub fn new(
         service: Arc<MapImageService>,
@@ -254,7 +247,16 @@ impl MapImageHttp {
 }
 
 fn one_selected(config: &Config, module: &str, listen_port: u16) -> Result<bool, MapImageError> {
-    connector::selected(config, SECTION, module, listen_port).map_err(MapImageError::Config)
+    // Q821's plan reads the three rows through the shared `selected`; this
+    // applies the same rule to the one port `open` is given: an entry naming
+    // another port is not served here, and one naming none folds onto this
+    // port.
+    let selection =
+        connector::selected(config, SECTION, module, listen_port).map_err(MapImageError::Config)?;
+    Ok(matches!(
+        selection,
+        connector::Selection::Serve { port, .. } if port == listen_port
+    ))
 }
 
 async fn dispatch(

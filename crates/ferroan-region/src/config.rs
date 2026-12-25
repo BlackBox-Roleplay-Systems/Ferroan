@@ -154,6 +154,44 @@ pub struct RegionConfig {
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
+    /// `Scene.m_generateMaptiles` (P5.59, Q675): `[Map]` then `[Startup]`
+    /// `GenerateMaptiles`, `Scene.cs` 1085–1089, default true, and the
+    /// condition `RegisterRegionWithGrid` (2401–2426) puts in front of the tile
+    /// it draws and uploads before it registers with the grid (2409).
+    /// [`Self::from_configs`] refuses every value but `false` until P5.58
+    /// (Q674) lands, so no configuration this build starts raises that upload.
+    /// The pin's condition is resolved here and read at the gate rather than
+    /// assumed there, so lifting the refusal restores the registration upload
+    /// with no second change.
+    pub generate_maptiles: bool,
+    /// The region's map image service module (P5.59, Q675): `[Modules]
+    /// MapImageService` naming `MapImageServiceModule`, the `[MapImageService]`
+    /// section, its `RefreshTime` and `LocalServiceModule`, its
+    /// `MapImageServerURI`, and the `AuthType` credentials `BaseServiceConnector`
+    /// reads over `["Network", section]`. The field starts
+    /// [`MapImageService::off`](crate::map_upload::MapImageService::off).
+    /// `LocalServiceModule` is the pin's empty-string gate and nothing more
+    /// (91–95): empty or blank is off with the pin's warning, and any other
+    /// name is taken as [`MapUploadClient`](crate::map_upload::MapUploadClient),
+    /// the one map image connector Ferroan ships, so the pin's `LoadPlugin`
+    /// null answer (99–103) is not reproduced —
+    /// [D-Q675-the-map-service-plugin-name-is-the-empty-string-gate](../../../docs/decisions/D-Q675-the-map-service-plugin-name-is-the-empty-string-gate.md).
+    /// An absent `MapImageServerURI` leaves the module off here and the region
+    /// going. At the pin that is the outcome only for the name `Grid.ini`
+    /// carries: the connector's constructor throws, `ServerUtils.LoadPlugin`
+    /// catches it and answers null (255–271), the module takes its second gate
+    /// (99–103) and returns with `m_enabled` false. `Standalone.ini` 128–129
+    /// names the in-process `MapImageService`, whose constructor reads
+    /// `TilesStoragePath` and no URI, so on the shape the merge queue ran the
+    /// pin is enabled and registers `IMapImageUploadModule` on the scene
+    /// (144) while moving no tile by itself; the decision named above records
+    /// both directions of that gap. A URI that is present and unusable is no
+    /// gate at the pin — the constructor trims it (79) and the post fails
+    /// later — and Ferroan's own bound refuses it. `serve` spawns
+    /// its one worker from it before the stages start, `stage_register` raises
+    /// the registration request under [`Self::generate_maptiles`] and
+    /// `stage_shutdown` aborts the worker.
+    pub map_image: crate::map_upload::MapImageService,
     /// The region's experience connector, as the shipped includes select it:
     /// `Grid.ini` 29 and `GridHypergrid.ini` 35 load the remote connector a
     /// grid region uses, `Standalone.ini` 26 and 134–135 the local connector
@@ -717,11 +755,15 @@ impl RegionConfig {
         let location = [coordinate(x)?, coordinate(y)?];
         // Util.GetConfigVarFromSections visits Map, then Startup; the latter
         // overrides values already found, including an explicitly empty value.
+        // The resolved value is `Scene.m_generateMaptiles` (1085–1089), and the
+        // refusal admits one value only, so the field is false in every
+        // configuration that reaches a running region.
         let generate_maps = server
             .get("Startup", "GenerateMaptiles")
             .or_else(|| server.get("Map", "GenerateMaptiles"))
             .unwrap_or("true");
-        if !generate_maps.eq_ignore_ascii_case("false") {
+        let generate_maptiles = !generate_maps.eq_ignore_ascii_case("false");
+        if generate_maptiles {
             return Err(value(
                 "Map",
                 "GenerateMaptiles",
@@ -949,6 +991,8 @@ impl RegionConfig {
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
+            generate_maptiles,
+            map_image: crate::map_upload::MapImageService::from_config(server)?,
             experience: crate::experience::ExperienceClient::off(),
             grid_home,
             estate_store: estate_connection(server),
@@ -6458,9 +6502,14 @@ mod tests {
         server.set("Startup", "MaptileStaticUUID", ZERO_TILE);
         // Startup's key is present, so it is the section read, and its zero names
         // no asset. The region section names none either, so the region starts:
-        // this is the half a refusal widened to every region would fail.
-        RegionConfig::from_configs(&server, &regions())
+        // this is the half a refusal widened to every region would fail. The
+        // region that starts carries the pin's closed gate, which is the
+        // condition `stage_register` reads before it raises the registration
+        // upload: the refusal above admits `false` and nothing else, so no
+        // configuration that reaches a running region posts a tile there.
+        let started = RegionConfig::from_configs(&server, &regions())
             .expect("a region that names no static tile starts");
+        assert!(!started.generate_maptiles);
 
         server.set("Map", "GenerateMaptiles", "false");
         server.set("Startup", "GenerateMaptiles", "true");

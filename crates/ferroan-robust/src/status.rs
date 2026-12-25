@@ -5,8 +5,9 @@
 //!
 //! Asset, account and alias connectors register no status route. `/get_grid_info`,
 //! `/json_grid_info` and `/get_grid_stats` follow
-//! `Source/OpenSim.Server.Handlers/Grid/GridInfoHandlers.cs` when
-//! `[GridInfoService]` is present. The root `POST /` XML-RPC dispatch is
+//! `Source/OpenSim.Server.Handlers/Grid/GridInfoHandlers.cs` and mount through
+//! the plan, so a list that leaves `[GridInfoService]` out mounts none of
+//! them. The root `POST /` XML-RPC dispatch is
 //! **not** here: `/` has one owner, `ferroan_services::root` merged the
 //! content-type switch of `Source/OpenSim.Framework.Servers.HttpServer/
 //! BaseHttpServer.cs` (659–693, 1133–1287) into one table, and
@@ -14,9 +15,11 @@
 //! to it. The
 //! refusals' shapes are the pin server's own: the default content type and the
 //! closed connection come from `OSHttpServer/HttpResponse.cs` 10 and 255–288
-//! (docs/found/Q29e.md). `/helo` follows `HeloServerGetAndHeadHandler`
-//! when `[HeloService]` is present. C# loads that connector from `ServiceList`;
-//! this process has no service list, so the section is the switch.
+//! (docs/found/Q29e.md). `/helo` follows `HeloServerGetAndHeadHandler` and
+//! mounts through the same plan. C# loads that connector from `ServiceList`,
+//! and this process reads the list the same way: a section a list does not
+//! name mounts no route, and the section is the switch only when the ini
+//! carries no list.
 //! `/metrics`, `/healthz` and `/readyz` are off unless `[Monitoring] Metrics`
 //! is set. Logging stays on P0.13.
 
@@ -337,12 +340,44 @@ pub fn metrics_listen(config: &Config) -> Result<Option<SocketAddr>, String> {
     }
 }
 
+/// Whether `[GridInfoService]` is present. That is the rule an ini with no
+/// connector list serves by, and what `tests/hg_baseline.rs`'s two fixtures
+/// carry; an ini that carries a list answers through
+/// [`crate::plan::plan`] and not through this.
 pub fn grid_info_enabled(config: &Config) -> bool {
     config.section_names().any(|name| name == "GridInfoService")
 }
 
+/// Whether `[HeloService]` is present, under the same rule as
+/// [`grid_info_enabled`].
 pub fn helo_enabled(config: &Config) -> bool {
     config.section_names().any(|name| name == "HeloService")
+}
+
+/// The module strings the pin's `[ServiceList]` names the two connectors that
+/// register a simple-stream route of their own: `GridInfoServerInConnector`
+/// (`GridServer.ini.example` 114, on `${Const|PublicPort}`) and
+/// `HeloServiceInConnector`. Neither section is in the shipped list's key set
+/// for helo, and the grid-info key is the one the shipped list carries.
+pub const GRIDINFO_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:GridInfoServerInConnector";
+pub const HELO_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:HeloServiceInConnector";
+
+/// The sections those two connectors read. `GridInfoServerInConnector` has its
+/// `m_ConfigName` commented out (`GridInfoServerInConnector.cs` 36) and reads
+/// `config.Configs["GridInfoService"]` itself; `HeloServiceInConnector` takes
+/// the entry's config name and registers `/helo` whatever it is.
+pub const GRIDINFO_SECTION: &str = "GridInfoService";
+pub const HELO_SECTION: &str = "HeloService";
+
+/// Which of the two simple-stream connectors a listener serves. Each is `false`
+/// when that connector is served on another listener, or not at all: the pin
+/// registers them on the server its entry names
+/// (`GridInfoServerInConnector.cs` 42-52, `HeloServerConnector.cs` 41), so a
+/// route is on one listener's table and no other's.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StatusRoutes {
+    pub grid_info: bool,
+    pub helo: bool,
 }
 
 pub fn with_request_counts(router: Router, meters: Arc<RobustMeters>) -> Router {
@@ -418,16 +453,16 @@ struct StatusApp {
     helo: String,
 }
 
-pub fn status_router(config: &Config) -> Router {
+pub fn status_router(config: &Config, routes: StatusRoutes) -> Router {
     let app = StatusApp {
         info: grid_info(config),
         helo: config
-            .get("HeloService", "Handlers")
+            .get(HELO_SECTION, "Handlers")
             .unwrap_or("opensim-robust")
             .to_owned(),
     };
     let mut router = Router::new();
-    if grid_info_enabled(config) {
+    if routes.grid_info {
         // The connector's routes are `SimpleStreamHandler`s: they match every
         // method and the handler answers a non-GET with the 405
         // (`GridInfoHandlers.cs` 209–213, 254–258, 333–337), so axum's own
@@ -457,21 +492,66 @@ pub fn status_router(config: &Config) -> Router {
         // the root answers whatever the other selected connectors registered,
         // which is the pin's answer.
     }
-    if helo_enabled(config) {
+    if routes.helo {
         router = router.route("/helo", any(helo));
     }
     router.with_state(app)
 }
 
-/// The last two routers `ferroan-robust` mounts: the merged root dispatch,
-/// which owns `/` for every connector that registered a method on it, and
-/// [`status_router`], which owns the status paths and the grid-info
-/// simple-stream routes. `/` has one owner, so the root route is on the
-/// dispatch alone and `status_router` mounts no route for it (Q816).
-pub fn mount_root_and_status(router: Router, config: &Config, root: RootDispatch) -> Router {
+/// The last routers `ferroan-robust` mounts on one listener: the merged root
+/// dispatch, which owns `/` for every connector that registered a method on
+/// it, [`status_router`], which owns the status paths and the two
+/// simple-stream routes [`StatusRoutes`] names for this listener, and the
+/// pin's answer for a path this listener serves no route for. `/` has one
+/// owner, so the root route is on the dispatch alone and `status_router`
+/// mounts no route for it (Q816).
+///
+/// Every listener gets this mount, so a route the pin registers on another
+/// server — a private connector's path requested on the public port, say — is
+/// answered here as an unknown path and not as a missing route with no body.
+pub fn mount_root_and_status(
+    router: Router,
+    config: &Config,
+    root: RootDispatch,
+    routes: StatusRoutes,
+) -> Router {
     router
         .merge(root.into_router())
-        .merge(status_router(config))
+        .merge(status_router(config, routes))
+        .fallback(not_found)
+}
+
+/// The mount for the listener serving a map image connector (Q30): the same
+/// root and status routers as [`mount_root_and_status`], but the answer for a
+/// path no route claimed is the router the caller passes — the pin's dispatch
+/// and its `HandleRequest` tail — rather than the unknown-path page. axum
+/// keeps one fallback per router and `.fallback(not_found)` replaces any
+/// fallback already on the router, so the map dispatch joins as the fallback
+/// itself; merged among the routers it would both lose to this page and, on a
+/// second such merge, panic the startup (Q821).
+pub fn mount_root_and_status_with_fallback(
+    router: Router,
+    config: &Config,
+    root: RootDispatch,
+    routes: StatusRoutes,
+    fallback: Router,
+) -> Router {
+    router
+        .merge(root.into_router())
+        .merge(status_router(config, routes))
+        .fallback_service(fallback)
+}
+
+/// `BaseHttpServer.SendHTML404` (1961-1973): the status, the content type and
+/// the page a request for a path this server has no handler for gets
+/// (1744-1747). The content type carries no charset, as the pin's does not.
+///
+/// The pin reads `./http_404.html` into `HTTP404` when it starts and uses the
+/// knomes default when that file is absent, empty or unreadable
+/// (`SetHTTP404` 2197-2213). This build serves the captured default and does
+/// not read the file; `docs/found/Q821.md` records the gap.
+async fn not_found() -> Response {
+    typed(StatusCode::NOT_FOUND, "text/html", ferroan_http::HTTP_404)
 }
 
 /// `GridInfoServerInConnector.cs` 51's registration —
@@ -967,7 +1047,14 @@ mod tests {
     async fn junk_paths_share_one_row_and_a_known_route_is_still_counted() {
         let config =
             Config::parse("[GridInfoService]\nlogin = http://127.0.0.1:8002/\n").expect("ini");
-        let router = status_router(&config).route("/assets/{id}/data", get(|| async { "ok" }));
+        let router = status_router(
+            &config,
+            StatusRoutes {
+                grid_info: true,
+                helo: false,
+            },
+        )
+        .route("/assets/{id}/data", get(|| async { "ok" }));
         let meters = Arc::new(RobustMeters::new(Pools::default()));
         let app = with_request_counts(router, Arc::clone(&meters));
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))

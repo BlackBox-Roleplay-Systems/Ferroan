@@ -102,7 +102,7 @@
 //! [D-Q694b](../../../docs/decisions/D-Q694b-the-region-auth-client-offers-the-pins-asymmetry.md)
 //! records the decision and [docs/found/Q694b.md](../../../docs/found/Q694b.md)
 //! the readings. P5.76a3's own list of the six region clients it needs names
-//! `setpassword` among them (TASKS.md 972); this is the client that answers it,
+//! `setpassword` among them (TASKS.md 973); this is the client that answers it,
 //! and the answer is the pin's.
 //!
 //! `Verify` (112-133) and `Release` (135-153) are the connector's other two
