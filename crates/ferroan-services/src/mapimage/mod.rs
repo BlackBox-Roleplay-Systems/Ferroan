@@ -32,8 +32,10 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The map image service: three connectors over Robust's one port, the tile
-//! folder a C# server and this one share, and the bounded zoom worker.
+//! The map image service: three connectors each on the listener its own entry
+//! names, the tile folder a C# server and this one share, and the bounded
+//! zoom worker — one per [`MapImageHttp::open`], where the pin's queue is
+//! static.
 //!
 //! [`MapAddServerConnector`] and [`MapRemoveServerConnector`] are the pin's
 //! simple stream handlers — an exact `/map` and `/removemap` path, any method
@@ -64,5 +66,7 @@ mod http;
 mod service;
 mod zoom;
 
-pub use http::{MapImageError, MapImageHttp};
+pub use http::{
+    ADD_CONNECTOR, GET_CONNECTOR, MapImageError, MapImageHttp, REMOVE_CONNECTOR, SECTION,
+};
 pub use service::{MapImageService, ServiceError};
