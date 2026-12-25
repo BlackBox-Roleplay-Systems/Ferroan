@@ -670,18 +670,6 @@ pub fn hover_height_at(
     at_least(base + height, ground + stand_half)
 }
 
-/// What `PushHover` (`JoltCharacter.cs` 556-562) hands the backend: whether hover
-/// is acting, and the tau it is given. The height delegate is `None` (null) when
-/// hover is off; the backend then computes the height live from the terrain.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HoverPush {
-    /// Whether hover acts: asked for with a height other than zero and a tau
-    /// above zero.
-    pub on: bool,
-    /// The tau the backend stores, finite even when hover is off.
-    pub tau: f32,
-}
-
 /// What `PushHover` (`JoltCharacter.cs` 556-562) forwards when hover is on: the
 /// height and base the pin's `HoverAt` delegate (`HoverHeightAt`, 569-581)
 /// closes over. The delegate reads the terrain, the water and the stand half
@@ -690,77 +678,10 @@ pub struct HoverPush {
 /// pin's null delegate, hover off.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoverRequest {
-    /// The clamped height above the base, in metres — [`HoverState`]'s height.
-    pub height: f32,
-    /// Which base the height reads — [`HoverState`]'s kind.
-    pub kind: HoverKind,
-}
-
-/// The hover state an attachment's `llSetHoverHeight` leaves on the wearer
-/// (`JoltCharacter.cs` 502-505): the height, the tau, which base it reads and
-/// whether it is active. The actor starts at a zero height, a zero tau, the
-/// ground base and inactive, so hover is off until it is asked on.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct HoverState {
     /// The clamped height above the base, in metres.
     pub height: f32,
-    /// The spring's timescale, in seconds.
-    pub tau: f32,
     /// Which base the height reads.
     pub kind: HoverKind,
-    /// Whether hover is asked for.
-    pub active: bool,
-}
-
-impl HoverState {
-    /// `PIDHoverHeight` setter (522-530). A non-finite height is refused by the
-    /// actor's guard and nothing changes; a finite one is clamped to
-    /// ±`MaxHoverHeight` and re-pushed. The return is whether the value was
-    /// stored.
-    pub fn set_height(&mut self, value: f32) -> bool {
-        if !value.is_finite() {
-            return false;
-        }
-        self.height = clamp_hover_height(value);
-        true
-    }
-
-    /// `PIDHoverType` setter (532-535): an enum, so no guard, stored and
-    /// re-pushed.
-    pub fn set_kind(&mut self, kind: HoverKind) {
-        self.kind = kind;
-    }
-
-    /// `PIDHoverTau` setter (537-545). A non-finite tau is refused and nothing
-    /// changes; a finite one is stored and re-pushed. The return is whether the
-    /// value was stored.
-    pub fn set_tau(&mut self, value: f32) -> bool {
-        if !value.is_finite() {
-            return false;
-        }
-        self.tau = value;
-        true
-    }
-
-    /// `PIDHoverActive` setter (547-551): a flag, so no guard, stored and
-    /// re-pushed.
-    pub fn set_active(&mut self, active: bool) {
-        self.active = active;
-    }
-
-    /// `PushHover` (556-562): what the backend receives, or `None` when the
-    /// character is not valid and nothing is forwarded. Hover acts while it is
-    /// asked for with a height other than zero and a tau above zero, as ubODE's
-    /// avatar requires; a height of `-0.0` is zero, so it is off. `llStopHover`
-    /// ends it and the avatar falls from where it was held.
-    #[must_use]
-    pub fn push(&self, character_valid: bool) -> Option<HoverPush> {
-        if !character_valid {
-            return None;
-        }
-        let on = self.active && self.height != 0.0 && self.tau > 0.0;
-        Some(HoverPush { on, tau: self.tau })
-    }
 }
 
 fn finite3(value: [f32; 3]) -> bool {
