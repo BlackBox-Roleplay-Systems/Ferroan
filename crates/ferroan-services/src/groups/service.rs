@@ -377,6 +377,17 @@ impl GroupsService {
             .is_some_and(|cleanup| cleanup.stopped())
     }
 
+    /// Test-only: whether this service carries a retention pass at all, which
+    /// is what tells the open in `groups/open.rs` from a service a test built
+    /// by hand. [`GroupsService::retention_pass_stopped`] answers `false` for
+    /// both, so it alone cannot witness that the production open starts the
+    /// pass; the pair is what a test reads to tell an attached pass that is
+    /// running from one that was never attached.
+    #[cfg(test)]
+    pub(crate) fn retention_pass_attached(&self) -> bool {
+        self.cleanup.is_some()
+    }
+
     pub fn store(&self) -> &GroupsStoreBackend {
         &self.store
     }

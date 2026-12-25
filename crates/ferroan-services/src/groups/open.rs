@@ -854,4 +854,53 @@ mod tests {
         service.close().await;
         stores.dir.assert_removed();
     }
+
+    /// `open_service` is the production caller of the retention pass, and this
+    /// is the only witness that reaches it. Every retention test in
+    /// `groups/tests.rs` builds its service by hand and calls
+    /// `start_cleanup_after` itself, so a pass that `open_service` never started
+    /// would leave the whole suite green and `delete_old_notices` and
+    /// `delete_old_invites` back with no caller but a test — the defect this
+    /// item's second point exists to close. Both opens are read here, the
+    /// connector's and the region's, each over its own temporary stores: the
+    /// pin starts its timer in the constructor each of its connectors runs
+    /// (`GroupsService.cs` 150-165), and Ferroan's one `open_service` stands in
+    /// for that constructor.
+    #[tokio::test]
+    async fn both_opens_attach_the_retention_pass_and_close_stops_it() {
+        let stores = sealed_stores("ferroan-groups-open-retention");
+        let http = GroupsHttp::open(&config_for(&stores, None))
+            .await
+            .expect("the connector opens");
+        assert!(
+            http.service().retention_pass_attached(),
+            "the connector's open attaches the pin's once-a-day pass"
+        );
+        assert!(
+            !http.service().retention_pass_stopped(),
+            "the pass reads as running before the close"
+        );
+        http.close().await;
+        assert!(
+            http.service().retention_pass_stopped(),
+            "the connector's close stopped the pass its open attached"
+        );
+        stores.dir.assert_removed();
+
+        let stores = sealed_stores("ferroan-groups-local-open-retention");
+        let service = open_local_service(&config_for(&stores, None))
+            .await
+            .expect("the local service opens");
+        assert!(
+            service.retention_pass_attached(),
+            "the region's open attaches the same pass"
+        );
+        assert!(!service.retention_pass_stopped());
+        service.close().await;
+        assert!(
+            service.retention_pass_stopped(),
+            "the region's close stopped the pass its open attached"
+        );
+        stores.dir.assert_removed();
+    }
 }
