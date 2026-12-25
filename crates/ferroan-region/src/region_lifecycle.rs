@@ -332,6 +332,14 @@ pub async fn run() {
         // the inner future first, so a change in that window wins, the loop
         // re-reads the slot, and the deadline fires only where nothing stood in
         // its way.
+        //
+        // The window is a production one and not a testable one. Two wakeups
+        // coalesce into a single poll whenever the timer fires and the operator's
+        // cancel lands in the same breath, and there a `select!` does choose at
+        // random; no test in this module can build that state, because a paused
+        // clock lands the sends before the jump and the elapsed timer is not
+        // ready at the poll that follows. The round named for the window
+        // witnesses the behaviour under this wait, and not the choice above.
         let delay = pending.deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(delay, receiver.changed()).await {
             // The slot changed under the wait — a cancel, or a schedule that
@@ -771,37 +779,37 @@ mod tests {
         disarm();
     }
 
-    /// The window where the deadline and a change land at the same poll: a
-    /// cancel that arrives after the deadline but before the worker's next poll
-    /// must fire nothing, and must not drop the request that replaced it.
+    /// A cancel and a deadline that have both landed by the time the worker next
+    /// polls: the cancelled action must fire nothing, and the request that
+    /// replaced it must survive.
     ///
-    /// The clock is paused so the window is built rather than waited for, and
-    /// the deadline has to be a reading of that same paused clock. It was not at
-    /// first — `Pending`'s deadline was a `std::time::Instant` while the wait is
-    /// armed from the runtime's — and the cost of that was a witness that
-    /// witnessed nothing. Advancing the runtime's clock a minute left the
-    /// deadline a minute away, so the window never opened, and a `select!` put
-    /// back where [`run`]'s wait is stayed green in twenty-five processes of ten
-    /// rounds each: twenty-three plain, and two with `biased;` and the deadline
-    /// arm first, which fires whenever the window opens. The instrumented process
-    /// printed the reason — the deadline arm was not ready in any of its
-    /// nineteen resolutions, with `59.99983` of the minute still standing on a
-    /// clock the advance had never touched.
-    /// [docs/found/Q692.md](../../../docs/found/Q692.md) carries the printout.
+    /// What this round witnesses is the behaviour and not the implementation
+    /// behind it. It shows that under [`run`]'s wait a cancel in the window fires
+    /// nothing and the replacement stands. It cannot show that the wait is the
+    /// reason. The two arms of a `select!` are never ready together here: the
+    /// sends land before the clock jumps, and at the worker's next poll the
+    /// change arm is ready while the elapsed timer is not, so a `select!` put
+    /// back where [`run`]'s wait is stayed green in every process this round ran,
+    /// and the deadline arm won none of its ninety-five resolutions. The choice
+    /// is argued from `Timeout::poll`'s source, which polls the inner future
+    /// first; [docs/found/Q692.md](../../../docs/found/Q692.md) carries the
+    /// measurement and the counts.
     ///
-    /// Each round has the worker read a minute and park on the wait, lands a
-    /// cancel and a replacement with no poll between them — both sends are
-    /// synchronous — and then advances the clock one second past the minute, so
-    /// at the worker's next poll the deadline is gone and the slot has changed
-    /// and the two arms are ready together. One second past and not the minute
-    /// exactly, because a deadline due at the instant the clock reads is a
-    /// boundary and this one is not.
+    /// The clock is paused so the deadline is gone rather than waited for, and it
+    /// has to be a reading of that same paused clock — `Pending::deadline` was a
+    /// `std::time::Instant` at first, and a deadline on `std`'s is one no
+    /// `advance` reaches. Each round has the worker read a minute and park on the
+    /// wait, lands a cancel and a replacement with no poll between them — both
+    /// sends are synchronous — and then advances the clock one second past the
+    /// minute, so at the worker's next poll the deadline is a second gone and the
+    /// slot has changed. One second past and not the minute exactly, because a
+    /// deadline due at the instant the clock reads is a boundary and this one is
+    /// not.
     ///
-    /// Ten rounds and not one, because the window is a choice between two ready
-    /// arms and a `select!` makes it at random: a single round reddens about
-    /// half the time on a worker that fires from its copy and passes on one
-    /// that does not, which is not a witness. [`run`]'s wait tries the change
-    /// first, so every round is the same and none is a coin toss.
+    /// Ten rounds and not one because one round is one pass, and the pass is
+    /// where the copy is read: a worker that fired from the copy it read would
+    /// empty the slot, and ten rounds are ten chances to see the slot emptied or
+    /// drift between passes.
     #[tokio::test(start_paused = true)]
     async fn a_cancel_in_the_deadline_window_fires_nothing_and_keeps_the_replacement() {
         let _hold = hold().await;
