@@ -440,6 +440,18 @@ pub(super) fn scene_call_with_address(
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        // `ObjectOwner` (100, Q757): the header's new owner and group and
+        // every local id the packet listed, in its own order. The gate that
+        // refuses a deed and the walk that answers the asker both run in the
+        // frame, so one post carries the whole request. One post, no answer,
+        // as `Scene.ObjectOwner` (`Scene.Inventory.cs` 3581–3653) returns
+        // nothing and `HandleObjectOwner` (`LLClientView.cs` 11536–11547)
+        // invokes it without waiting.
+        SceneCall::ObjectOwner {
+            owner_id,
+            group_id,
+            local_ids,
+        } => queued(frame.object_owner(agent, owner_id, group_id, local_ids)),
         SceneCall::AgentDataUpdateRequest => {
             // The login-scene closure routes this call to the groups bridge
             // before it reaches the frame; the arm keeps the match exhaustive

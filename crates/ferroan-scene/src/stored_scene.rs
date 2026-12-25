@@ -124,6 +124,7 @@ use crate::linkset_store::{self, LinksetStore};
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
+use crate::object_owner::OwnerPlan;
 use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
@@ -6908,6 +6909,78 @@ impl StoredScene {
                 );
             }
         }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root_local, window);
+        Some(())
+    }
+
+    /// One linkset's `ObjectOwner` commit (Q757): the pin's `Scene.ObjectOwner`
+    /// (`Scene.Inventory.cs` 3581–3653) resolves a listed id to its group, runs
+    /// one of the two branches over that group and then schedules a full update
+    /// for every part of it. This is the branch's body over the store, for the
+    /// one group the frame admitted; the frame runs it once per distinct group
+    /// the packet's list names, and the second properties walk is the frame's
+    /// alone.
+    ///
+    /// The shape is [`Self::set_allowed_drop`]'s — hidden check, the group's
+    /// views, `with_edits` clones, the plan applied, revised blocks, the
+    /// runtime write, the stamp — with the pin's per-part writes replaced by
+    /// [`OwnerPlan::apply`] and the step count taken from
+    /// [`OwnerPlan::steps`] rather than fixed at one, because the god branch's
+    /// `SetGroup` steps every part's `PseudoCRC` itself (`SceneObjectPart.cs`
+    /// 4224) before the schedule does. `None` is the gone, hidden or partless
+    /// local id, which the pin's `GetSceneObjectPart` null guards (3595–3596,
+    /// 3649–3650) answer with a `continue`.
+    pub(crate) fn object_owner(&self, local_id: u32, plan: &OwnerPlan) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        let ids = self.group_local_ids(root)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        // The pin's two branches write every part of `sog.Parts` (3609, 3637),
+        // the root included, and `Parts` is the insertion order with the root
+        // first (2900), which the store's link order already is.
+        plan.apply(&mut parts);
+        let root_local = ids[0];
+        let (root_only, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_only, children);
+        let attachment = self.attachment(root_local);
+        // `ScheduleGroupForFullUpdate` runs `ScheduleFullUpdate` on the root
+        // and on every other part (`SceneObjectGroup.cs` 4047–4063), and each
+        // of those increments that part's `PseudoCRC` once
+        // (`SceneObjectPart.cs` 3404), so every part is revised with the
+        // branch's own steps even where its content does not move.
+        let steps = plan.steps();
+        for (view, part) in views.iter().zip(parts.iter()) {
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root_local, steps, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        // The owner and the group are persisted columns, so the stamp is what
+        // carries a deed across a restart.
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root_local, window);
         Some(())
