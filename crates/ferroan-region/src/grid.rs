@@ -1615,13 +1615,15 @@ fn parse_region_server(map: &FieldMap) -> Option<RegionServer> {
     };
     // `(string)` then `UInt32.TryParse` (377-381): a malformed cell is the
     // zero `TryParse` leaves in `out port`, and an absent key the zero the
-    // field starts at. A cell that is not text fails the cast the way the
-    // other string cells' do. As in [`endpoint_port`], the text is not
-    // trimmed — the grid writes plain digits.
+    // field starts at. The `(string)` is a hard cast on the constructor's
+    // `Dictionary<string, object>` value, so a cell that is not text throws
+    // there exactly as it does at the string cells, and the connector's catch
+    // answers the row null (GridServicesConnector.cs 232-248) — refused here
+    // rather than read as a number. As in [`endpoint_port`], the text is not
+    // trimmed: the grid writes plain digits.
     let http_port = match map.get("serverHttpPort") {
         None => 0,
         Some(Field::Str(text)) => text.parse::<u32>().unwrap_or(0),
-        Some(Field::Int(number)) => u32::try_from(*number).ok()?,
         _ => return None,
     };
     // The setter (162-178) then the getter (150-161): an absent cell leaves
@@ -2393,13 +2395,25 @@ mod tests {
             map.insert(key.to_owned(), Field::List(vec!["a".to_owned()]));
             assert_eq!(parse_region_server(&map), None, "a non-string {key} parsed");
         }
-        let mut map = map_with(&[], &[]);
-        map.insert("serverHttpPort".to_owned(), Field::Bool(true));
-        assert_eq!(
-            parse_region_server(&map),
-            None,
-            "a non-string serverHttpPort parsed"
-        );
+        // A numeric cell is refused too, and the reason is worth writing down:
+        // the `(string)` at 377-381 is a hard cast on the constructor's
+        // `Dictionary<string, object>` value, so an int throws there and the
+        // connector's catch answers the row null. The reply's parser yields
+        // text and maps only, so no peer can send this shape today; the row is
+        // here so the tolerance cannot come back untested.
+        for cell in [
+            Field::Bool(true),
+            Field::Int(8080),
+            Field::List(vec!["8080".to_owned()]),
+        ] {
+            let mut map = map_with(&[], &[]);
+            map.insert("serverHttpPort".to_owned(), cell);
+            assert_eq!(
+                parse_region_server(&map),
+                None,
+                "a non-text serverHttpPort parsed"
+            );
+        }
         // access is Convert.ToByte (350-354): outside 0..=255 the throw
         // refuses the row, as in the neighbour's read.
         for access in ["300", "-1", "256"] {
