@@ -969,25 +969,40 @@ impl SimulationState {
     /// `client.Kick("The simulator is going down.")` only when
     /// `!avatar.IsChildAgent`, followed by `client.SendShutdownConnectionNotice()`
     /// for every presence. Ferroan's two packets are the two kinds
-    /// `finish_close` already sends (`crates/ferroan-client/src/circuit.rs`
-    /// 2887–2894): `Shutdown` is the reliable `KickUser` carrying that same text
-    /// and then `DisableSimulator`, and `Disable` is the notice alone, so a root
-    /// takes `Shutdown` and a child takes `Disable`, which is the pin's own split
-    /// on `IsChildAgent`.
+    /// `finish_close` already sends in `crates/ferroan-client/src/circuit.rs`:
+    /// `Shutdown` is the reliable `KickUser` carrying that same text and then
+    /// `DisableSimulator`, and `Disable` is the notice alone, so a root takes
+    /// `Shutdown` and a child takes `Disable`, which is the pin's own split on
+    /// `IsChildAgent`.
+    ///
+    /// The pin's first step inside that walk is not performed here, and is
+    /// recorded rather than left for the next reader to find in the pin.
+    /// `avatar.RemoveNeighbourRegion(RegionInfo.RegionHandle)` (`Scene.cs` 1593)
+    /// drops this region's own handle from the presence's known-neighbour map,
+    /// which pairs each handle with the caps path it was added under
+    /// (`ScenePresence.AddNeighbourRegion` and `RemoveNeighbourRegion`,
+    /// `ScenePresence.cs` 2121 and 2151) and which the entity-transfer module
+    /// fills (`EntityTransferModule.cs` 1935 and 2551). Ferroan's counterpart of
+    /// that bookkeeping is the child book, which remembers destinations per root
+    /// circuit generation rather than per presence; a session's own `known_seeds`
+    /// are the `ChildrenCapSeeds` stored for its agent. The kick clears neither.
+    /// No viewer packet is missing by that: the pin's own call only drops the two
+    /// map entries and sends nothing (`ScenePresence.cs` 2151–2162), so the leg
+    /// this kick omits is server-side bookkeeping, not a packet.
     ///
     /// Each kind goes down that session's own `cancel` channel — the one
     /// `begin_root_close` and `close_if_authorized` already send on — so
     /// the dispatch task ends *that* agent and `dispatch_circuits` goes on taking
     /// logins until the process ends. That is what lets a runtime stop answer the
     /// call that asked for it: the process shutdown flips the circuits watch
-    /// instead (`startup.rs` 1869), which ends the dispatch and with it the
-    /// listener.
+    /// instead, in `startup.rs`'s `stage_circuits`, which ends the dispatch and
+    /// with it the listener.
     ///
     /// Returns how many circuits were told. A session whose `cancel` sender an
     /// earlier close already took is not counted and is not told twice: its
     /// circuit is on its way out under a kind of its own, which is the case the
     /// pin's own loop skips by returning on a presence whose controlling client
-    /// is gone (1590–1592).
+    /// is gone (1590–1591).
     pub fn kick_every_circuit(&self) -> usize {
         let mut sessions = self
             .sessions
