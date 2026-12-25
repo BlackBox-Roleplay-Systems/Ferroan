@@ -1067,3 +1067,56 @@ async fn an_ipv4_mapped_circuit_peer_is_carried_in_the_mapped_form() {
     // `.Address` half alone; carrying it is what lets Q374 take that half.
     assert_eq!(published.port(), 9000);
 }
+
+/// Q374a: the handle the region's login-scene closure holds must be the address
+/// board and not the server, and this is the only witness that can tell the two
+/// shapes apart. The closure is stored on `CircuitInner`'s `login_scene` field,
+/// and `CircuitServer` is a cloneable `Arc<CircuitInner>`, so a closure capturing
+/// a server holds an `Arc` from inside the very field that owns it: the strong
+/// count never reaches zero, `Drop for CircuitInner` never runs to abort the
+/// reader task or stop the installed map's workers, and the shared UDP socket is
+/// never dropped. No serve-level test can see that — the count is private, and
+/// nothing asserts on the socket or the reader after a stop — so the weak half of
+/// the `Arc` is the witness: it upgrades only while the strong count is above
+/// zero. The first half below is the shape an earlier draft of this part had,
+/// kept here so the hazard is measured rather than asserted in a comment.
+#[tokio::test]
+async fn a_login_scene_holding_the_server_keeps_it_alive_and_holding_the_board_does_not() {
+    let agent = Uuid::from_u128(1);
+
+    // The cyclic shape: the closure holds a server, and the closure lives on the
+    // inner that server points at. Dropping the outer handle leaves the one the
+    // closure took, which is the whole of the leak.
+    let server = CircuitServer::bind().await.unwrap();
+    let cyclic = Arc::downgrade(&server.inner);
+    let holding = server.clone();
+    server.set_login_scene(Arc::new(move |_agent, _call| {
+        let _ = holding.viewer_addresses();
+        let result: crate::circuit::SceneResult = Ok(crate::circuit::SceneReply::Missing);
+        result.into()
+    }));
+    drop(server);
+    assert!(
+        cyclic.upgrade().is_some(),
+        "a closure holding a CircuitServer keeps the Arc<CircuitInner> alive, so \
+         Drop for CircuitInner never runs and the reader and the map stay up"
+    );
+
+    // The shape the arrival seat uses: the handle holds the board and nothing
+    // that points back, so the same install leaves the count free to reach zero
+    // and the closure, the board and the socket all go with it.
+    let server = CircuitServer::bind().await.unwrap();
+    let freed = Arc::downgrade(&server.inner);
+    let addresses = server.viewer_addresses();
+    server.set_login_scene(Arc::new(move |_agent, _call| {
+        let _ = addresses.address(agent);
+        let result: crate::circuit::SceneResult = Ok(crate::circuit::SceneReply::Missing);
+        result.into()
+    }));
+    drop(server);
+    assert!(
+        freed.upgrade().is_none(),
+        "the handle points only at the board, so the circuit is dropped and its \
+         reader task and map workers stop with it"
+    );
+}

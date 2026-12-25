@@ -6035,9 +6035,10 @@ struct PublishedPeer {
 /// circuit serves (Q374a). The pin's `IsFromOwnersViewerInRegion` reads the
 /// owner viewer's own address off `ControllingClient.RemoteEndPoint.Address`
 /// (`LSLSystemAPI.cs` 15387); Ferroan's circuit keeps that peer in its private
-/// `State`, so this board is the public per-agent lookup beside it, published
-/// when `UseCircuitCode` opens the peer and again when a child re-opens it from
-/// another endpoint. It mirrors [`ThrottleBoard`]: the lease removes this
+/// `State`, so this board is the per-agent lookup beside it, published when
+/// `UseCircuitCode` opens the peer and again when a child re-opens it from
+/// another endpoint, and read from outside the crate through
+/// [`ViewerAddresses`]. It mirrors [`ThrottleBoard`]: the lease removes this
 /// generation's entry when the serve ends, so a logout clears the address the
 /// way the pin's `ControllingClient` goes null with the presence, and a re-login
 /// that overlaps an ending serve cannot have the older lease drop the newer
@@ -6081,6 +6082,24 @@ impl ViewerPeerBoard {
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&agent)
             .map(|slot| slot.address)
+    }
+}
+
+/// The region's read of one circuit's viewer addresses (Q374a). It holds the
+/// board and nothing that points back at the server, which is the whole reason
+/// it exists as a type of its own: the login-scene closure the region installs
+/// is stored on `CircuitInner`, so a closure capturing a [`CircuitServer`]
+/// would keep the `Arc<CircuitInner>` alive through its own field and neither
+/// the reader abort nor the map stop in `Drop for CircuitInner` would ever run.
+/// See [`CircuitServer::viewer_addresses`].
+pub struct ViewerAddresses(Arc<ViewerPeerBoard>);
+
+impl ViewerAddresses {
+    /// The address `agent`'s circuit was reached from, or `None` while that
+    /// viewer has no peer yet or its serve has ended. The value is the UDP peer
+    /// and nothing else: no packet field, header or script argument feeds it.
+    pub fn address(&self, agent: Uuid) -> Option<SocketAddr> {
+        self.0.address(agent)
     }
 }
 
@@ -6794,15 +6813,22 @@ impl CircuitServer {
         Ok(self.inner.shared.socket.local_addr()?)
     }
 
-    /// The viewer's circuit address for `agent` (Q374a), published when its
-    /// `UseCircuitCode` opened the peer and cleared when the serve ends. The
-    /// region reads this at the arrival seat to carry the owner viewer's address
-    /// into the scene; the pin's `IsFromOwnersViewerInRegion` compares it to the
+    /// A handle on this server's viewer-address board (Q374a), for the region's
+    /// login-scene closure to read at the arrival seat: the address published
+    /// for an agent is the peer its `UseCircuitCode` opened, cleared when that
+    /// serve ends. The pin's `IsFromOwnersViewerInRegion` compares it to the
     /// request's trimmed `x-remote-ip` (`LSLSystemAPI.cs` 15387, 15389–15390),
-    /// reading the IP half with no port and no forwarded-for header. `None` while
-    /// the viewer has no peer yet or the serve has ended.
-    pub fn peer_address(&self, agent: Uuid) -> Option<SocketAddr> {
-        self.inner.peers.address(agent)
+    /// reading the IP half with no port and no forwarded-for header.
+    ///
+    /// The handle is deliberately not the server. The closure the region hands
+    /// to [`Self::set_login_scene`] is stored on `CircuitInner`, so one that
+    /// captured this server would hold an `Arc<CircuitInner>` from inside the
+    /// very field that owns it: the reference count would never reach zero,
+    /// `Drop for CircuitInner` would never run, and a region stop would leave
+    /// the reader task spawned and the UDP socket bound. [`ViewerAddresses`]
+    /// holds the board and nothing that points back.
+    pub fn viewer_addresses(&self) -> ViewerAddresses {
+        ViewerAddresses(Arc::clone(&self.inner.peers))
     }
 
     /// Reserve `expect` when the login is accepted, before the group and
