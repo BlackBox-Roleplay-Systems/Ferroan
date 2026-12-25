@@ -3841,6 +3841,14 @@ pub(crate) enum Request {
         settings: crate::terrain_handshake::TerrainSettings,
         reply: oneshot::Sender<()>,
     },
+    /// The owner viewer's circuit address for an arrival (Q374a), carried from
+    /// the circuit onto the presence the frame seated. The region posts it
+    /// behind [`Request::Arrive`] on the same channel, so the presence exists
+    /// when this lands; a stopped frame drops it without an answer.
+    SetViewerAddress {
+        agent: Uuid,
+        address: std::net::SocketAddr,
+    },
     /// `attachments show` (Q571b): the words after the two the console
     /// consumed — none for the all-avatars walk, a first and last name for
     /// the named report. The answer is the command's console output.
@@ -4017,6 +4025,13 @@ pub(crate) enum Request {
         pose: Presence,
         owner: Uuid,
         reply: oneshot::Sender<Presence>,
+    },
+    /// The owner viewer's circuit address the arrival seat stored on the
+    /// presence (Q374a), read back off it. `None` when the scene holds no such
+    /// agent, or holds one whose arrival was given no address.
+    ViewerAddress {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<std::net::SocketAddr>>,
     },
     ViewerGod {
         agent: Uuid,
@@ -8039,6 +8054,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The owner viewer's circuit address for an arrival (Q374a). The region
+    /// posts it behind [`Self::arrive`] on the same channel, so the presence
+    /// the arrival seated exists when the frame applies this; a stopped frame
+    /// refuses it. The pin's `IsFromOwnersViewerInRegion` reads the address off
+    /// the owner's `ControllingClient.RemoteEndPoint.Address`
+    /// (`LSLSystemAPI.cs` 15387); Q374 is the first reader of this field, so
+    /// nothing reads it at this pin (docs/found/Q374a.md).
+    pub fn set_viewer_address(
+        &self,
+        agent: Uuid,
+        address: std::net::SocketAddr,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::SetViewerAddress { agent, address })
+    }
+
     /// The parcel element `sendClientInitialLandInfo` queues after
     /// `AgentMovementComplete` (`ScenePresence.cs` 2441, then 2475). A child,
     /// or no parcel, queues nothing.
@@ -8755,6 +8785,24 @@ impl TerrainFrame {
     pub fn viewer_god(&self, agent: Uuid) -> Result<Pending<Option<bool>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ViewerGod { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The owner viewer's own circuit address as the arrival seat stored it on
+    /// the presence (Q374a): the UDP peer the viewer's circuit opened from, held
+    /// whole and port included, because the pin compares the `.Address` half as a
+    /// string and .NET 10.0.14 keeps an IPv4-mapped address in its mapped form
+    /// (docs/found/Q374a.md). `None` when no presence carries that agent or the
+    /// one it holds was given no address. The frame's own reader of it is Q374's
+    /// predicate, which runs on this thread and reads the presence directly; this
+    /// read is the seat's witness from outside the crate, on the precedent of
+    /// [`Self::viewer_god`]. This does not take an inbound slot.
+    pub fn viewer_address(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<std::net::SocketAddr>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerAddress { agent, reply })?;
         Ok(answer)
     }
 
@@ -11325,6 +11373,17 @@ fn answer(
             scene.terrain = settings;
             let _ = reply.send(());
         }
+        Request::SetViewerAddress { agent, address } => {
+            // Q374a: the owner viewer's circuit address lands on the presence
+            // the arrival seated, the way the pin reads it off the owner's
+            // `ControllingClient` (`LSLSystemAPI.cs` 15387). An id the scene
+            // does not hold is dropped, as the pin's null-presence guard
+            // answers; a re-arrival or a crossed presence keeps whichever
+            // address its own circuit last published.
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.viewer_address = Some(address);
+            }
+        }
         Request::ShowAttachments { names, reply } => {
             let _ = reply.send(scene.show_attachments(&names));
         }
@@ -11653,6 +11712,18 @@ fn answer(
             let stored = avatar.pose;
             scene.presences.insert(agent, avatar);
             let _ = reply.send(stored);
+        }
+        Request::ViewerAddress { agent, reply } => {
+            // Q374a: the read back off the presence the arrival seat wrote, the
+            // pin's `ControllingClient?.RemoteEndPoint?.Address`
+            // (`LSLSystemAPI.cs` 15387). An agent the scene does not hold answers
+            // `None`, as the pin's null-presence guard at 15384 answers false.
+            let _ = reply.send(
+                scene
+                    .presences
+                    .get(&agent)
+                    .and_then(|avatar| avatar.viewer_address),
+            );
         }
         Request::ViewerGod { agent, reply } => {
             let _ = reply.send(
@@ -92247,5 +92318,139 @@ mod tests {
         assert_eq!(heard[0].owner_id, owner);
         assert_eq!(heard[0].object_id, prim);
         assert_eq!(heard[0].parent_id, prim);
+    }
+
+    /// Q374a on the frame side: the owner viewer's circuit address is a field of
+    /// the presence, written at the arrival seat. The pin's
+    /// `IsFromOwnersViewerInRegion` answers false while it finds no owner
+    /// (`LSLSystemAPI.cs` 15384) or no address on the owner's client (15388), so
+    /// an arrival that has not been given one holds `None` and an id the scene
+    /// does not hold is dropped, as that null guard answers. An address posted
+    /// before the presence exists is dropped too, which is the order the region
+    /// depends on and why it posts behind `Request::Arrive` on the frame's own
+    /// FIFO channel rather than ahead of it. The address is the transport peer
+    /// carried verbatim, so the mapped form the oracle records for .NET 10.0.14
+    /// survives the seat, and it is a field of the presence, so the frame's own
+    /// remove takes it with them.
+    #[test]
+    fn the_viewer_address_lands_on_the_presence_and_leaves_with_it() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(7374);
+        let mapped: std::net::SocketAddr = "[::ffff:203.0.113.8]:9000".parse().unwrap();
+
+        // The order the region depends on, witnessed: the scene holds no
+        // presence yet, so the post is dropped and creates nothing.
+        // `SetViewerAddress` carries no reply, as `Request::Wake` does not.
+        assert!(answer(
+            Request::SetViewerAddress {
+                agent,
+                address: mapped,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            !scene.presences.contains_key(&agent),
+            "an address posted for an absent presence creates none"
+        );
+
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        // The owner is present, and no address has been published for it yet.
+        assert_eq!(scene.presences[&agent].viewer_address, None);
+
+        // An id the scene does not hold is dropped, and creates nothing.
+        let absent = Uuid::from_u128(7375);
+        assert!(answer(
+            Request::SetViewerAddress {
+                agent: absent,
+                address: mapped,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            !scene.presences.contains_key(&absent),
+            "a dropped address creates no presence"
+        );
+
+        // The seat writes it, and a second post replaces the first. The pin reads
+        // the presence's current `ControllingClient` on every call rather than the
+        // one the arrival saw (`LSLSystemAPI.cs` 15387), so the seat keeps the
+        // field current; production posts only for `SceneCall::Arrive`, so a
+        // child that re-opens the circuit from another endpoint moves the
+        // circuit's board and leaves this presence holding the arrival's address
+        // until its next arrival (docs/found/Q374a.md).
+        let plain: std::net::SocketAddr = "203.0.113.8:9000".parse().unwrap();
+        for address in [mapped, plain] {
+            assert!(answer(
+                Request::SetViewerAddress { agent, address },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+                None,
+            ));
+            assert_eq!(scene.presences[&agent].viewer_address, Some(address));
+        }
+        // The pin compares the `.Address` half alone, as a string
+        // (`LSLSystemAPI.cs` 15387, 15389–15390); the port rides along so the
+        // reader can take that half without the circuit publishing twice.
+        assert_eq!(
+            scene.presences[&agent]
+                .viewer_address
+                .expect("published")
+                .ip()
+                .to_string(),
+            "203.0.113.8"
+        );
+
+        // The serve ends and the frame's own remove takes the presence, and the
+        // address held inside it — the pin's `RemoveClient` path, driven through
+        // the same request the departure rides. What drops the published address
+        // on the circuit side is the lease, witnessed by
+        // `the_published_viewer_address_is_the_circuit_peer_and_leaves_with_the_serve`
+        // in `circuit_root_tests.rs`.
+        let (gone, _gone_stored) = pending();
+        assert!(answer(
+            Request::Remove {
+                agent,
+                owner: None,
+                reply: gone,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            !scene.presences.contains_key(&agent),
+            "the remove takes the presence and the address inside it"
+        );
+        assert!(scene.presences.is_empty());
     }
 }
