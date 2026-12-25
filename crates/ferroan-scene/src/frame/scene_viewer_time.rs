@@ -67,7 +67,7 @@
 //! because that is where the pin declares it and where its two resets
 //! (205, 241) live, and
 //! [`advance_framets`](crate::EnvironmentModule::advance_framets) is the whole
-//! of 934 and 938. The frame thread reads it through the guard Q803's door
+//! of 934 and 937. The frame thread reads it through the guard Q803's door
 //! already exposes, and the guard is taken only once the region has a viewer —
 //! see the hoist below.
 //!
@@ -168,13 +168,13 @@ impl Scene {
         let Some(shared) = self.environment.clone() else {
             return;
         };
-        // 933: `Util.GetTimeStamp()`, read once and used by both 934 and 938.
+        // 933: `Util.GetTimeStamp()`, read once and used by both 934 and 937.
         let now = gate_clock();
         // The guard is held across the walk, which reads the module's stored
         // row and default for every viewer; `blocking_lock` and not a mutable
         // variant, as Q462's two setters record — tokio's `Mutex` has no
         // `blocking_lock_mut`, and the guard's own `DerefMut` is what makes
-        // `advance_framets`'s write at 938 possible.
+        // `advance_framets`'s write at 937 possible.
         let mut module = shared.blocking_lock();
         // 933-938: the gate. `false` is 935's return and leaves the clock.
         if !module.advance_framets(now) {

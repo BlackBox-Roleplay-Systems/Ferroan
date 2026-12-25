@@ -14,6 +14,23 @@
 //! a number the recording carries, and the only arithmetic this file does is the
 //! pin's, run through the two functions under test.
 //!
+//! **Two halves, and the second one is not about bytes.** Twelve of the fifteen
+//! tests below replay the recording through `viewer_time`'s arithmetic and
+//! `light_share`'s caps word. The last three run the recording's own presences
+//! through the production doors — `EnvironmentModule::advance_framets`,
+//! `Scene::update_env_time` and `Scene::avatar_entering_new_parcel` — over a
+//! hand-built scene, and what they witness is reach and refusal, not bytes: the
+//! packet's content is already compared against the recording's bytes by
+//! [`the_bytes_the_pin_recorded_are_the_bytes_ferroan_builds`], and running it
+//! through a door as well would only add a second copy of the same expectation.
+//! They are here because before them no test called any of the three, so deleting
+//! the tick's `scene.update_env_time();` or the comparison in `advance_framets`
+//! left the whole suite green. What none of the fifteen runs is the tick's own
+//! call site at `frame/run.rs` 754 and `TerrainFrame::set_viewer_delivery`, both
+//! of which need a frame loop or a frame thread, 950's `IsDeleted` and
+//! `IsInTransit`, for which this frame holds no state, and 918's two halves.
+//!
+//! **What the recording cannot repeat.**
 //! **What the recording cannot repeat.** `walk.json` carries two readings off a
 //! clock — `framets_before` and `framets_after`, which come off the monotonic
 //! clock `Util.GetTimeStamp()` reads (`Util.cs` 3678-3681), and `day_offset`,
@@ -582,7 +599,7 @@ fn every_walked_viewer_gets_the_phase_its_fraction_and_word_predict() {
             let reached: Vec<&Leg> = legs.iter().filter(|leg| leg.walked).collect();
             let sent = sent_bits(candidate);
             if !gate_opened(candidate) {
-                // 934-936: the gate was shut, the walk at 948 never ran and the
+                // 934-935: the gate was shut, the walk at 948 never ran and the
                 // rig recorded nothing. The legs are read here anyway, so a
                 // packet on a shut gate fails as an unexpected phase instead of
                 // passing unexamined.
@@ -1454,7 +1471,7 @@ const CELL: &str = r#"{"day_length":3600,"day_offset":7200}"#;
 /// so 934's gate is the only thing between them and the wire. The other five are
 /// the two `entry` steps, which raise 916-929 and never reach 934, and the three
 /// the rig left a null delta on: `branches/gate-again`, whose `framets_before`
-/// equals its `framets_after` because 936 returned without writing, and `reset`'s
+/// equals its `framets_after` because 935 returned without writing, and `reset`'s
 /// two, which sit either side of the 205 write.
 const GATE_STEPS: usize = 10;
 
@@ -1468,7 +1485,7 @@ const GATE_STEPS: usize = 10;
 const ENTRY_VIEWERS: [&str; 4] = ["legacy", "advanced", "npc", "own"];
 const SEATABLE: [&str; 2] = ["legacy", "advanced"];
 
-/// 934's comparison and 938's write, run: every step of the recording that left
+/// 934's comparison and 937's write, run: every step of the recording that left
 /// a delta on the pin's clock is fed to `advance_framets` here, and the answer
 /// each one gives is the step's own - the delta the rig wrote and the packets the
 /// pin put on the wire. That is the comparison
@@ -1477,7 +1494,7 @@ const SEATABLE: [&str; 2] = ["legacy", "advanced"];
 /// witnesses both halves of the boundary: 2.4 refuses, 2.6 opens.
 ///
 /// The clock's own state is asserted too, because the gate is the only thing in
-/// this row that writes `m_framets` from the tick, and 936's refusal is what
+/// this row that writes `m_framets` from the tick, and 935's refusal is what
 /// makes `gate-again` and `reset/after-reset` read as closed on the pin.
 #[test]
 fn the_gate_is_run_and_answers_every_clock_the_recording_left() {
@@ -1506,7 +1523,7 @@ fn the_gate_is_run_and_answers_every_clock_the_recording_left() {
             assert_eq!(
                 module.framets(),
                 if opened { now } else { now - delta },
-                "{where_}: 938 writes `now` only past the gate, so a refusal leaves \
+                "{where_}: 937 writes `now` only past the gate, so a refusal leaves \
                  the clock for the next frame to compare again"
             );
             assert_eq!(
@@ -1531,18 +1548,22 @@ fn the_gate_is_run_and_answers_every_clock_the_recording_left() {
     );
     assert!(
         !reset.advance_framets(gate_clock()),
-        "938's write is what the next frame compares against, and a second call \
+        "937's write is what the next frame compares against, and a second call \
          microseconds later is under the gate"
     );
 }
 
 /// `Scene::update_env_time`, run over a hand-built scene: the hoist at 943-944,
-/// the two no-wiring returns at 945-947, the gate at 934-936 as the tick reads
-/// it, the lookup's null at 987-1004, and one delivery at 948-982.
+/// the two returns the pin has no counterpart for — no wiring installed, no
+/// module stored — the gate at 934-935 as the tick reads it, the lookup's null
+/// at 987-1004, and one delivery at 948-982.
 ///
-/// Every case sets its clock to a value the gate would act on, so a return that
-/// should have happened first and one that should not have happened at all are
-/// both witnessed by the clock the module ends holding rather than by a count of
+/// The six cases set their clocks on purpose rather than leaving one where a
+/// fixture put it: four an opening delta of 3.0 s, past 934's literal; the
+/// closed-gate case a second back at 1.0 s, short of it; and the no-module case
+/// none at all, because there is no module to hold one. A return that should have
+/// happened first and one that should not have happened at all are therefore both
+/// witnessed by the clock the module ends holding rather than by a count of
 /// packets alone. The pin's 931-939 runs the gate before it looks at the scene,
 /// which is the one divergence the hoist makes;
 /// [docs/found/Q569e.md](../../../../../docs/found/Q569e.md) records it.
@@ -1568,9 +1589,9 @@ fn the_tick_returns_where_the_pin_returns_and_sends_where_it_sends() {
          frame no lock, no comparison and no write"
     );
 
-    // 945: a module and a viewer but no wiring. The pin has no counterpart - its
-    // two subscribers do not exist before `RegionLoaded` attaches them at
-    // 208-209 - so the clock must not move.
+    // The port's no-wiring return: a module and a viewer but no wiring. The pin
+    // has no counterpart - its two subscribers do not exist before `RegionLoaded`
+    // attaches them at 208-209 - so the clock must not move.
     let unwired_clock = gate_clock() - OPENING_DELTA;
     let unwired = installed_module(unwired_clock, "no-wiring");
     let mut scene = bare_scene();
@@ -1586,7 +1607,8 @@ fn the_tick_returns_where_the_pin_returns_and_sends_where_it_sends() {
     );
     assert_eq!(viewer_time_packets(&feed), 0, "and no packet leaves");
 
-    // 947: a viewer and wiring but no module. Same shape, the other half.
+    // The port's no-module return: a viewer and wiring but no module, the other
+    // half of the same shape.
     let mut no_module = bare_scene();
     no_module.parcels = Some(covered(Some(CELL)));
     let (feed, _open) = open_viewer_flags(&mut no_module, legacy, true, 0);
@@ -1648,8 +1670,8 @@ fn the_tick_returns_where_the_pin_returns_and_sends_where_it_sends() {
     );
     scene.viewer_delivery = Some(delivery(queue()));
 
-    // 934-936, closed: a second back, so the comparison is under the literal and
-    // 938 does not run. The recording's own closed steps are the three that left
+    // 934-935, closed: a second back, so the comparison is under the literal and
+    // 937 does not run. The recording's own closed steps are the three that left
     // a delta of 0 or a null, and [`the_gate_is_run_and_answers_every_clock_the_recording_left`]
     // feeds them all to the function.
     let closed = gate_clock() - 1.0;
@@ -1663,7 +1685,7 @@ fn the_tick_returns_where_the_pin_returns_and_sends_where_it_sends() {
             .blocking_lock()
             .framets(),
         closed,
-        "934's comparison is under 2.5, so 938's write does not run"
+        "934's comparison is under 2.5, so 937's write does not run"
     );
     assert_eq!(
         (
@@ -1675,7 +1697,7 @@ fn the_tick_returns_where_the_pin_returns_and_sends_where_it_sends() {
         "a closed gate sends to nobody"
     );
 
-    // 934-936 open over a module that has not loaded: the gate moves the clock
+    // 934-935 open over a module that has not loaded: the gate moves the clock
     // and 987-1004 answers the pin's null, because the parcel holds no cell and
     // neither the region's nor the default environment is set. 987-989 skips the
     // viewer, so the delivery is silent with the gate open.
@@ -1687,7 +1709,7 @@ fn the_tick_returns_where_the_pin_returns_and_sends_where_it_sends() {
     assert_ne!(
         module.blocking_lock().framets(),
         unloaded,
-        "the gate opened, so 938 wrote the reading it compared against"
+        "the gate opened, so 937 wrote the reading it compared against"
     );
     assert_eq!(
         (

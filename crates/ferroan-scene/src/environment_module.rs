@@ -181,7 +181,7 @@ pub struct EnvironmentModule {
     /// `m_regionEnvVersion` (71).
     region_env_version: i32,
     /// `m_framets` (73): the clock the 2.5 s gate reads at 934 and writes at
-    /// 938, through [`EnvironmentModule::advance_framets`]. Reset by
+    /// 937, through [`EnvironmentModule::advance_framets`]. Reset by
     /// `RegionLoaded` 205 and by a `StoreOnRegion` that completed (241).
     framets: f64,
 }
@@ -258,24 +258,24 @@ impl EnvironmentModule {
     }
 
     /// `UpdateEnvTime`'s gate (931-939), the half that lives on the field: the
-    /// comparison at 934 and the write at 938, answered as whether the
+    /// comparison at 934 and the write at 937, answered as whether the
     /// delivery runs.
     ///
     /// `now` is the caller's reading of `Util.GetTimeStamp()`
     /// ([`crate::viewer_time::gate_clock`]), taken before the call: the pin
-    /// reads it at 932 and both 934 and 938 use the one value, and a reader
+    /// reads it at 933 and both 934 and 937 use the one value, and a reader
     /// taken inside would let the write land on a different instant than the
-    /// comparison did. `false` answers 936's `return` and leaves the clock
+    /// comparison did. `false` answers 935's `return` and leaves the clock
     /// where it was, so the next call compares against the same value and the
     /// delivery runs at the first call past 2.5 s — the pin's behaviour, and
     /// why a reset to 0 (205, 241) fires on the very next call whatever the
     /// clock reads.
     ///
     /// The caller is the frame thread's `update_env_time`, which holds the
-    /// guard; this method takes `&mut self` because 938 writes.
+    /// guard; this method takes `&mut self` because 937 writes.
     pub fn advance_framets(&mut self, now: f64) -> bool {
         if now - self.framets < crate::viewer_time::GATE_SECONDS {
-            // 934-936.
+            // 934-935.
             return false;
         }
         self.framets = now;
