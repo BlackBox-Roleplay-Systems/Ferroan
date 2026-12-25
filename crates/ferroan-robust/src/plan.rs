@@ -33,11 +33,10 @@ use crate::status;
 /// The module strings the pin's `[ServiceList]` names the connectors of the
 /// services this build serves by section alone, with no `selected` of their own
 /// in the services crate. Each is the shipped ini's own string: asset 109,
-/// inventory 110, grid 113, authentication 115, avatar 118, presence 120,
-/// user account 121, grid user 122, agent preferences 123, friends 124,
-/// mute list 147 — all on `${Const|PrivatePort}` — and user alias,
-/// authorization, profiles (142, commented) and helo, which the shipped list
-/// does not name at all.
+/// grid 113, authentication 115, avatar 118, presence 120, user account 121,
+/// grid user 122, agent preferences 123, friends 124, mute list 147 — all on
+/// `${Const|PrivatePort}` — and user alias, authorization and profiles (142,
+/// commented), none of them an active entry of the shipped list.
 const ACCOUNT_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserAccountServiceConnector";
 const AGENTPREFS_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AgentPreferencesServiceConnector";
 const ALIAS_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserAliasServiceConnector";
@@ -55,14 +54,17 @@ const PROFILES_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserProfilesConnec
 /// Every connector `ferroan-robust` can serve: the label this build calls it,
 /// the ini section it reads, and the module string the pin's list names it by.
 ///
-/// The section and the module string are each service's own constants, so a
-/// connector cannot drift from the list the pin reads. The two simple-stream
-/// connectors are [`status`]'s, and the twelve connectors the services crate
-/// gates further (`[AuthType]`, `AllowllHTTPRequestIn`, the section's own
-/// module) carry theirs — the hypergrid groups connector among them, reading
-/// the `[Groups]` section [`groups::CONNECTOR`] reads under a module name of
-/// its own, and the three map image connectors, which share the one
-/// `[MapImageService]` section their single `open` reads.
+/// The module string of every row is a constant of its own: the two
+/// simple-stream connectors are [`status`]'s, the twelve connectors the
+/// services crate gates further (`[AuthType]`, `AllowllHTTPRequestIn`, the
+/// section's own module) carry theirs — the hypergrid groups connector among
+/// them, reading the `[Groups]` section [`groups::CONNECTOR`] reads under a
+/// module name of its own, and the three map image connectors, which share
+/// the one `[MapImageService]` section their single `open` reads — and the
+/// thirteen the constants block above lists are this file's own, each with
+/// its shipped-ini line or its absence recorded there. The shipped-list
+/// replay in `tests/service_ports.rs` pins every connector the dump names,
+/// so a row that drifts from the list the pin reads fails the test leg.
 pub const SERVICES: &[(&str, &str, &str)] = &[
     ("AssetService", "AssetService", ASSET_CONNECTOR),
     (

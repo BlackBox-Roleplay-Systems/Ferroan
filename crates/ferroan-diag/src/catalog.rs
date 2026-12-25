@@ -2166,3 +2166,35 @@ pub const MONEY_TRANS_PAGE_ROWS: &str = "money.trans-page-rows";
 /// so the database decides how much one open materialises. Ferroan streams the
 /// same rows and refuses the row that would pass this count.
 pub const MONEY_MIGRATE_ROWS: &str = "money.migrate-rows";
+
+/// Tiles one region's map upload worker may have in flight at once
+/// (`mapupload.busy`, Q675). One drawing per region and no queue is this
+/// side's property and not the pin's. `MapImageServiceModule.HandleMaptileRefresh`
+/// (`MapImageServiceModule.cs` 169–170 at Pin10) guards on `m_lastrefresh`,
+/// but that field is stamped at 188 after the `foreach` (175) and its
+/// `UploadMapTile` (179), so the guard measures the time since the last refresh
+/// *finished* and never looks at whether a handler is running, and
+/// `System.Timers.Timer` with `AutoReset = true` (110–114) raises `Elapsed`
+/// again while one is still drawing: a tick that lands during a draw passes the
+/// guard and starts a second upload of the same region. Measured, 8 to 9 of
+/// 12 guarded fires overlapped. Ferroan's worker holds the one slot instead: a
+/// request that arrives while it draws is refused here and reported, never
+/// queued. [TB434](../../../docs/tranquillity-bugs/tb434-a-second-map-refresh-starts-while-the-first-is-drawing.md)
+/// files the defect and [docs/found/Q675.md](../../../docs/found/Q675.md)
+/// carries the measurement. The configured count is the one slot and the
+/// observed count is the second request that found it taken.
+pub const MAPUPLOAD_BUSY: &str = "mapupload.busy";
+
+/// The largest `RefreshTime` one region's map upload timer may be given
+/// (`mapupload.refresh-minutes`, Q675). `MapImageServiceModule.Initialise`
+/// computes `m_refreshtime = refreshminutes * 60 * 1000`
+/// (`MapImageServiceModule.cs` 108 at Pin10) in unchecked `int` arithmetic, so
+/// past 35791 minutes — where the product is 2147460000, the last that fits —
+/// it wraps, and the wrapped value does two different things: 35792 minutes
+/// wraps to a negative interval and `System.Timers.Timer.Interval` (113) throws
+/// `ArgumentException` out of `Initialise`, which the module loader does not
+/// catch, while 100000 minutes wraps to a positive 1705032704 that is installed
+/// silently as an interval of just under twenty days. Ferroan refuses the whole
+/// range instead of reproducing either answer. The configured count is the
+/// bound and the observed count is the minutes the configuration asked for.
+pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";

@@ -451,7 +451,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -587,7 +588,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -726,7 +728,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -862,7 +865,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -998,7 +1002,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1058,7 +1063,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1118,7 +1124,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1178,7 +1185,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1314,7 +1322,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1450,7 +1459,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1510,7 +1520,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1569,7 +1580,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1631,7 +1643,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [],
@@ -1686,7 +1699,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [],
@@ -1741,7 +1755,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1800,7 +1815,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1859,7 +1875,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -1995,7 +2012,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -2131,7 +2149,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -2267,7 +2286,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -2403,7 +2423,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -2539,7 +2560,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -2675,7 +2697,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -2811,7 +2834,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -2947,7 +2971,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -3083,7 +3108,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -3219,7 +3245,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -3356,7 +3383,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -3519,7 +3547,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -3685,7 +3714,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -3821,7 +3851,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -3832,6 +3863,117 @@
         ],
         "agentAlerts": [],
         "alerts": [],
+        "added": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-000000000041",
+            "folder": "00000000-0000-4000-8000-000000000010",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "name": "Given Item",
+            "description": "a description",
+            "assetType": 6,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000004",
+            "creatorData": "",
+            "currentPermissions": 532480,
+            "basePermissions": 532481,
+            "nextPermissions": 532480,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 256,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "deleted": [],
+        "bulkUpdates": [],
+        "recipientMessages": [],
+        "transferred": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000001",
+            "fromAgentName": "Fixture Sender",
+            "toAgentId": "00000000-0000-4000-8000-000000000002",
+            "dialog": 4,
+            "fromGroup": false,
+            "message": "here you go",
+            "sessionId": "\u00ABid\u00BB",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06\u00ABid-hex\u00BB",
+            "bucketLength": 17,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "elements": [],
+        "folders": [],
+        "folderItems": [],
+        "bulkFolder": null
+      }
+    },
+    {
+      "input": {
+        "name": "recipient-absent-send-fails",
+        "present": false,
+        "selfRecipient": false,
+        "propagate": true,
+        "bypass": false,
+        "bucketType": 6,
+        "bucketLength": 17,
+        "zeroItemId": false,
+        "itemType": 6,
+        "itemInvType": 6,
+        "itemCurrent": 647168,
+        "itemBase": 647168,
+        "itemNext": 532480,
+        "itemEveryone": 0,
+        "itemGroup": 0,
+        "itemFlags": 0,
+        "ownedByOther": false,
+        "missingItem": false,
+        "noFolderForType": false,
+        "noRootFolder": false,
+        "addItemFails": false,
+        "itemName": "Given Item",
+        "itemDescription": "a description",
+        "salePrice": 0,
+        "saleType": 0,
+        "giveFolder": false,
+        "folderType": 6,
+        "folderName": "Given Folder",
+        "folderVersion": 1,
+        "missingFolder": false,
+        "zeroFolderId": false,
+        "singleIdBucket": false,
+        "trailingPartialBucket": false,
+        "folderChild": false,
+        "childDeniedType": false,
+        "topItemNoTransfer": false,
+        "noRecipientRoot": false,
+        "transferFails": true
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "folderForType:6",
+          "addItem",
+          "transferSend",
+          "alert"
+        ],
+        "agentAlerts": [],
+        "alerts": [
+          "User not online. Inventory has been saved"
+        ],
         "added": [
           {
             "idGenerated": true,
@@ -3928,7 +4070,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -4064,7 +4207,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -4200,7 +4344,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -4336,7 +4481,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -4472,7 +4618,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -4608,7 +4755,8 @@
         "folderChild": true,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -4893,7 +5041,8 @@
         "folderChild": true,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5071,7 +5220,8 @@
         "folderChild": true,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5249,7 +5399,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5308,7 +5459,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5368,7 +5520,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": true
+        "noRecipientRoot": true,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5429,7 +5582,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5489,7 +5643,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5549,7 +5704,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5609,7 +5765,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5669,7 +5826,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5729,7 +5887,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5789,7 +5948,8 @@
         "folderChild": false,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -5849,7 +6009,8 @@
         "folderChild": true,
         "childDeniedType": true,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -6059,7 +6220,8 @@
         "folderChild": true,
         "childDeniedType": false,
         "topItemNoTransfer": true,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -6299,7 +6461,8 @@
         "folderChild": true,
         "childDeniedType": false,
         "topItemNoTransfer": false,
-        "noRecipientRoot": false
+        "noRecipientRoot": false,
+        "transferFails": false
       },
       "expected": {
         "calls": [
@@ -6320,6 +6483,183 @@
         ],
         "agentAlerts": [],
         "alerts": [],
+        "added": [],
+        "deleted": [],
+        "bulkUpdates": [],
+        "recipientMessages": [],
+        "transferred": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000001",
+            "fromAgentName": "Fixture Sender",
+            "toAgentId": "00000000-0000-4000-8000-000000000002",
+            "dialog": 4,
+            "fromGroup": false,
+            "message": "here you go",
+            "sessionId": "00000000-0000-4000-8000-0000000f0000",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "08000000000000400080000000000F0000",
+            "bucketLength": 17,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "elements": [],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000f0000",
+            "parent": "00000000-0000-4000-8000-000000000012",
+            "type": 6,
+            "name": "Given Folder",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8000-0000000f0001",
+            "parent": "00000000-0000-4000-8000-0000000f0000",
+            "type": 6,
+            "name": "Child Folder",
+            "version": 1
+          }
+        ],
+        "folderItems": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000e0000",
+            "asset_id": "00000000-0000-4000-8000-000000000085",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000f0000",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Given Folder Item A",
+            "description": "a folder item",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 532481,
+            "owner_mask": 532480,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 256,
+            "creation_date": 1700000000
+          },
+          {
+            "item_id": "00000000-0000-4000-8000-0000000e0001",
+            "asset_id": "00000000-0000-4000-8000-000000000085",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000f0000",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Given Folder Item B",
+            "description": "a folder item",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 532481,
+            "owner_mask": 532480,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 256,
+            "creation_date": 1700000000
+          },
+          {
+            "item_id": "00000000-0000-4000-8000-0000000e0002",
+            "asset_id": "00000000-0000-4000-8000-000000000085",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000f0001",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Given Folder Item C",
+            "description": "a folder item",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 532481,
+            "owner_mask": 532480,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 256,
+            "creation_date": 1700000000
+          }
+        ],
+        "bulkFolder": null
+      }
+    },
+    {
+      "input": {
+        "name": "folder-absent-send-fails",
+        "present": false,
+        "selfRecipient": false,
+        "propagate": true,
+        "bypass": false,
+        "bucketType": 6,
+        "bucketLength": 17,
+        "zeroItemId": false,
+        "itemType": 6,
+        "itemInvType": 6,
+        "itemCurrent": 647168,
+        "itemBase": 647168,
+        "itemNext": 532480,
+        "itemEveryone": 0,
+        "itemGroup": 0,
+        "itemFlags": 0,
+        "ownedByOther": false,
+        "missingItem": false,
+        "noFolderForType": false,
+        "noRootFolder": false,
+        "addItemFails": false,
+        "itemName": "Given Item",
+        "itemDescription": "a description",
+        "salePrice": 0,
+        "saleType": 0,
+        "giveFolder": true,
+        "folderType": 6,
+        "folderName": "Given Folder",
+        "folderVersion": 1,
+        "missingFolder": false,
+        "zeroFolderId": false,
+        "singleIdBucket": false,
+        "trailingPartialBucket": false,
+        "folderChild": true,
+        "childDeniedType": false,
+        "topItemNoTransfer": false,
+        "noRecipientRoot": false,
+        "transferFails": true
+      },
+      "expected": {
+        "calls": [
+          "getFolder",
+          "rootFolder",
+          "addFolder",
+          "getFolderContent",
+          "getItem",
+          "addItem",
+          "getItem",
+          "addItem",
+          "getFolder",
+          "addFolder",
+          "getFolderContent",
+          "getItem",
+          "addItem",
+          "transferSend",
+          "alert"
+        ],
+        "agentAlerts": [],
+        "alerts": [
+          "User not online. Inventory has been saved"
+        ],
         "added": [],
         "deleted": [],
         "bulkUpdates": [],

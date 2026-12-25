@@ -48,6 +48,9 @@ xml = "1.4.0"
 ferroan-testkit = { path = "../ferroan-testkit" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
 tower = { version = "0.5", features = ["util"] }
+# `storelog`'s tests read the line it writes, as `ferroan-region` and
+# `ferroan-scene` read theirs. Already in the tree through those two.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
 
 [lints]
 workspace = true
