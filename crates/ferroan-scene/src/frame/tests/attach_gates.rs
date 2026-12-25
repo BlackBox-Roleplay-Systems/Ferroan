@@ -51,7 +51,9 @@
 //! all seven through the engine and the frame's own match table — so each call
 //! names its handler and carries the id the binding posts.
 
-use super::attach::{attach_group, attach_post, attach_scene, root_of_uuid, wearer, worn_item};
+use super::attach::{
+    attach_group, attach_post, attach_scene, bound_guard, root_of_uuid, wearer, worn_item,
+};
 use super::*;
 use ferroan_scripting::SceneArgs;
 
@@ -501,8 +503,14 @@ fn the_attach_point_reaches_the_mask_the_way_the_pins_does() {
 /// decide it: 632 leaves 72, which is above `LastValid` and 671-675 refuses, and
 /// the pin refuses the same 72. The case pins the mask and the bound together,
 /// and with the wear above it brackets 632 from both sides.
+///
+/// It takes `bound_guard` as well. The refusal it causes reports
+/// `region.attachment-point`, and the case in `attach.rs` that reads that id's
+/// delta would otherwise count it as a second hit; `attach.rs` documents the
+/// guard and this is the point bound's second driver.
 #[test]
 fn the_attach_point_above_the_bound_is_refused_after_the_mask() {
+    let _guard = bound_guard();
     let (mut scene, _feed, _save) =
         attach_scene(vec![script_group(FIRST_GROUP, wearer(), ATTACH_PERM)]);
     let part = Uuid::from_u128(FIRST_GROUP);

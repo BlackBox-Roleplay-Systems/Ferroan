@@ -363,10 +363,14 @@ fn attachment_hits() -> u64 {
 }
 
 /// The count of `region.attachment-point` refusals reported with the `refuse`
-/// action, which is 671–675's readout. No test needs [`bound_guard`] for this
-/// one: the oracle replay's sixteen cases ask points 0, 1 and 2 — 129 in one,
-/// which 1485–1486's append bit and 632's mask both reduce to 1 — so the only
-/// driver of this id in the binary is the test below.
+/// action, which is 671–675's readout. Two cases drive this id and both take
+/// [`bound_guard`]: the one below reads the delta, and Q478's
+/// `attach_gates::the_attach_point_above_the_bound_is_refused_after_the_mask`
+/// causes a refusal of the same id — 200 is 72 at 632's mask, above `LastValid`
+/// — without reading one, which would land as a second hit inside the measuring
+/// window. The oracle replay's sixteen cases need no guard: they ask points 0, 1
+/// and 2, and 129 in one reduces to 1 under both 1485–1486's append bit and
+/// 632's mask.
 fn attachment_point_hits() -> u64 {
     let prefix = "ferroan_limit_hits_total{limit=\"region.attachment-point\",action=\"refuse\"} ";
     ferroan_diag::metrics()
@@ -375,8 +379,10 @@ fn attachment_point_hits() -> u64 {
         .unwrap_or(0)
 }
 
-/// The guard every test that drives a `region.attachments` refusal takes,
-/// because three of them do and two of them read [`attachment_hits`]'s delta.
+/// The guard every test that drives a bound refusal takes, because five do:
+/// three drive `region.attachments`, two of those reading
+/// [`attachment_hits`]'s delta, and two drive `region.attachment-point`, one of
+/// them reading [`attachment_point_hits`]'s.
 ///
 /// The counter is process-wide and `ferroan-scene`'s lib test binary runs
 /// `#[test]` fns in parallel, so a test that only *causes* a refusal disturbs a
@@ -386,11 +392,13 @@ fn attachment_point_hits() -> u64 {
 /// the delta as two where one happened. That is not a theory here: the third
 /// test landed without the guard and `the_bound_admits_the_38th_and_refuses_the_39th`
 /// went red on one run of the suite and green on the next. The guard
-/// serialises all three; nothing else in the file reaches the bound, and no
-/// other test module in the binary seats thirty-eight attachments.
+/// serialises all five; nothing else in the file drives either id's report, and
+/// no other test module in the binary seats thirty-eight attachments.
 static BOUND_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
+/// `pub(super)` because Q478's `attach_gates` is the point bound's second driver
+/// and has to take the same guard.
+pub(super) fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
     BOUND_GUARD
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -496,6 +504,9 @@ fn the_point_chain_resolves_the_way_the_pins_does() {
 /// afterwards.
 #[test]
 fn a_point_above_last_valid_is_refused_and_reports() {
+    // Q478's `attach_gates` causes a refusal of this same id, so the delta below
+    // is exact only under the guard.
+    let _guard = bound_guard();
     let (mut scene, _feed, asked) = scene_with_worn(0);
     let rejected = crate::attachments::LAST_VALID_POINT + 1;
     let before = attachment_point_hits();

@@ -31,12 +31,12 @@ open. `llAttachToAvatar`'s own permission gate (3917–3921) reads the same
 be worn by the call the recording runs; `Client_OnObjectAttach` (1454–1503) checks
 `CanTakeObject` (1479) and calls `AttachObject` (1489) without reading the item's
 mask at all, and Q571c's `frame/tests/attach.rs` lends `attach_post`, which applies
-that post, and `root_of_uuid`, which resolves the root's local id, both widened to
-`pub(super)` for this. The wearer gate needs no door at all: `Request::Remove`
-removes a presence and lifts no attachment, which is 4027–4028's worn group with no
-wearer, and `wearer_of` reads the presence-side lists because the group side
-carries no wearer (Q571a), so removing the presence is what makes the read answer
-none.
+that post, and `root_of_uuid`, which resolves the root's local id, with the other
+fixture builders and the bound guard widened to `pub(super)` for this. The wearer
+gate needs no door at all: `Request::Remove` removes a presence and lifts no
+attachment, which is 4027–4028's worn group with no wearer, and `wearer_of` reads
+the presence-side lists because the group side carries no wearer (Q571a), so
+removing the presence is what makes the read answer none.
 
 The options form's positive result is the other half of the round. No recorded
 section makes the list form return an entry: `lfo` (`[1, 1, 1, 5]`, `attach.lsl` 36)
