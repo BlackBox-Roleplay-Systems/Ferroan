@@ -13684,9 +13684,16 @@ mod tests {
         // the answer, so no row of 499's loop has run for any of the four.
         let asked = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                let recorded = calls.lock().unwrap_or_else(|poison| poison.into_inner());
-                let first = recorded.first().cloned();
-                drop(recorded);
+                // The guard lives in a block of its own, as the arrival walk's
+                // own read of the same list does further up: clippy's
+                // `await_holding_lock` reads the sleep below as still inside a
+                // hold the explicit `drop` ended, and a test that will not
+                // compile under `-D warnings` proves nothing about the
+                // departure.
+                let first = {
+                    let recorded = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.first().cloned()
+                };
                 if let Some(body) = first {
                     break body;
                 }
