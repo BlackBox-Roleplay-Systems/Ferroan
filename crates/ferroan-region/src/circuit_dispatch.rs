@@ -479,7 +479,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // one number, and the pose the region steps from stays the seat. A region
     // with no map, or a frame that cannot answer, reports the seat it has, as
     // `terrain_login` does.
-    let reported = match terrain.as_deref() {
+    let arrival_centre = match terrain.as_deref() {
         Some(frame) => match frame.arrival_centre(position) {
             Ok(pending) => match pending.wait().await {
                 Ok(centre) => centre,
@@ -510,7 +510,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         .await;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
-        let mut arrival = config.arrival(reported);
+        let mut arrival = config.arrival(arrival_centre);
         arrival.land = land;
         arrival.teleport_flags = agent.teleport_flags;
         arrival.crossing_flags = 0;
@@ -771,7 +771,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                                     &presence,
                                     &config,
                                     &agent,
-                                    reported,
+                                    arrival_centre,
                                 )
                                 .await;
                             }
