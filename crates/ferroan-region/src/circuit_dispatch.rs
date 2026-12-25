@@ -1007,7 +1007,7 @@ fn rez_single_attachment_post(
         Ok(pending) => {
             tokio::spawn(async move {
                 match pending.wait().await {
-                    // 763–764's disabled gate and 777–794's already-worn
+                    // 765–766's disabled gate and 777–794's already-worn
                     // refusal both answer null, and the pin sends nothing for
                     // either: 9385 invokes the event and drops its
                     // `ISceneEntity`.

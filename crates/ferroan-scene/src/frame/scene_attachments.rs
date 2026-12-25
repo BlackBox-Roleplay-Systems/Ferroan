@@ -1231,7 +1231,7 @@ impl Scene {
     /// `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800), packet
     /// 395's handler body, in the pin's order.
     ///
-    /// 766–770's debug line interpolates `(AttachmentPoint)AttachmentPt`, the
+    /// 768–771's debug line interpolates `(AttachmentPoint)AttachmentPt`, the
     /// enum's own name for the raw value the packet carried, and
     /// [`crate::attachments::attachment_point_name`] is that table: an undefined
     /// value reads as its number, as a C# enum `ToString` does. 777–794 reads
@@ -1252,11 +1252,11 @@ impl Scene {
         item_id: Uuid,
         point: u8,
     ) -> Option<inventory_rez::RezObjectRequest> {
-        // 763–764: `if (!Enabled) return null;`.
+        // 765–766: `if (!Enabled) return null;`.
         if !self.attachments.enabled() {
             return None;
         }
-        // 766–770: the first debug line, with the raw point.
+        // 768–771: the first debug line, with the raw point.
         if self.attachments.debug_level() > 0 {
             tracing::debug!(
                 "[ATTACHMENTS MODULE]: RezSingleAttachmentFromInventory to point {} from item {item_id} for {agent} in {}",

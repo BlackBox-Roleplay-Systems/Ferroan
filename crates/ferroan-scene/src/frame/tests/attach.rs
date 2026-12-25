@@ -2523,7 +2523,7 @@ fn a_single_rez_of_an_item_the_appearance_already_holds_answers_nothing() {
     );
 }
 
-/// 763–764's `if (!Enabled) return null;`, which runs ahead of the debug line,
+/// 765–766's `if (!Enabled) return null;`, which runs ahead of the debug line,
 /// of the already-worn test and of the `RezObject` the internal builds at 1303.
 /// The item rezzed is one the appearance does **not** hold, and that is what
 /// makes the reading 763's: rezzed the row this test posted instead, 777–794
