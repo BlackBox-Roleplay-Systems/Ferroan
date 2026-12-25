@@ -9046,7 +9046,11 @@ async fn estate_owner_message_terrain_download_posts_the_call() {
     }
     // 11248 reads the second block only when the list is longer than one: a
     // lone `download filename` falls to the case's end (11262) and fires
-    // nothing, and neither does a message with no block at all.
+    // nothing. The word is set here because the loop above leaves the first
+    // block at its last word, the empty one, and an empty first block is the
+    // `default`'s nothing rather than this case's — which is what the loop's
+    // own last row already sends, with the second block still attached.
+    message.param_list[0].parameter = b"download filename".to_vec();
     message.param_list.truncate(1);
     let bytes = wire(&message, 9, &[]);
     state

@@ -15,7 +15,13 @@ owner gate, unlike the bake's (`TerrainModule.cs` 1551), because
 gate and `TerrainFrame::request_terrain` posts it as one inbound slot and no
 answer, whose full-queue refusal is the pin's packet-queue drop reported under
 the bound it already carries, while `src/scene_call.rs`'s own arm refuses as the
-exhaustive fallback for a direct reach where the gate has not run. Everything past the gate — the
+exhaustive fallback for a direct reach where the gate has not run. The gate's
+own witnesses are in `src/main.rs`'s test module:
+`a_260_terrain_download_packet_answers_the_owner_and_nothing_for_a_stranger`,
+which sends a real (260) packet through the closure
+`src/circuit_dispatch.rs` installs, and
+`a_direct_terrain_download_call_is_refused_by_the_dispatcher`, which reaches
+the arm with no gate above it. Everything past the gate — the
 save, the two alerts, the Xfer registration and the opening `InitiateDownload` —
 is the scene crate's, in
 [`ferroan-scene's terrain download section`](../../ferroan-scene/entries/terrain-download-q737.md)
