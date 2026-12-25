@@ -595,6 +595,14 @@ mod character;
 // request and its arm and the two literals below are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_targets;
+// Q758's group-title row (P5.24a, activate): the frame half of
+// `SendScenePresenceUpdate` (`GroupsModule.cs` 1507–1527) — the activated
+// group title's store on the presence's look and the full-update broadcast
+// a root presence gets when it changes. New methods of this row land there
+// and not in this file, which is busy; the declaration, the `Request`
+// variant, the public method and the dispatch arm are the whole of its edit
+// here, as Q483's and Q490's rows did.
+mod scene_group_title;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2907,6 +2915,16 @@ pub(crate) enum Request {
     GivePresent {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
+    },
+    /// One agent's activated group title (Q758), posted by the region's
+    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799). The
+    /// frame stores the title on the presence's look and, when it changed and
+    /// the presence is root, sends the full avatar update to the open
+    /// viewers — `SendScenePresenceUpdate` (1507–1527). No answer: the
+    /// module does not wait on the delivery.
+    GroupTitle {
+        agent: Uuid,
+        title: String,
     },
     Height {
         x: f32,
@@ -6792,6 +6810,17 @@ impl TerrainFrame {
         self.request(Request::LandmarkFetched { job, fetch })
     }
 
+    /// One agent's activated group title (Q758), posted by the region's
+    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799): the
+    /// frame stores the title on the presence's look and, when it changed and
+    /// the presence is root, sends the full avatar update to the open
+    /// viewers — `SendScenePresenceUpdate` (1507–1527), the body in
+    /// `frame/scene_group_title.rs`. The module does not wait. A stopped
+    /// frame refuses the post.
+    pub fn group_title(&self, agent: Uuid, title: String) -> Result<(), TerrainError> {
+        self.request(Request::GroupTitle { agent, title })
+    }
+
     /// Install the sink a given copy's bulk-update element is queued through.
     /// The region points it at one agent's event queue before logins are
     /// enabled. A missing sink logs and drops the element.
@@ -10443,6 +10472,9 @@ fn answer(
         }
         Request::GivePresent { agent, reply } => {
             let _ = reply.send(scene.presences.contains_key(&agent));
+        }
+        Request::GroupTitle { agent, title } => {
+            scene.group_title(agent, title);
         }
         Request::Height { x, y, reply } => {
             let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
