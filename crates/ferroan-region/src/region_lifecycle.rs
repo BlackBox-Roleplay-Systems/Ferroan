@@ -166,13 +166,48 @@ struct Pending {
 ///
 /// A `watch` and not a `Notify` or a `tokio::sync::Mutex` plus a condition: the
 /// worker reads the state out of it, the slot is what [`schedule`] and
-/// [`cancel`] refuse against, and one primitive carries all three. There is no
-/// `Option<Sender>` layer as [`crate::region_restart::arm`] has, because this
-/// slot is not armed per start — the worker outlives every start and the next
-/// start reads whatever stands in it.
+/// [`cancel`] refuse against, and one primitive carries the state for all
+/// three. There is no `Option<Sender>` layer as [`crate::region_restart::arm`]
+/// has, because this slot is not armed per start — the worker outlives every
+/// start and the next start reads whatever stands in it.
+///
+/// The `watch` carries the state and not the test of it: [`SLOT_LOCK`] is what
+/// makes a refuse-against-then-write one step, because `borrow` and `send` are
+/// two calls and two threads.
 fn scheduled() -> &'static watch::Sender<Option<Pending>> {
     static SCHEDULED: OnceLock<watch::Sender<Option<Pending>>> = OnceLock::new();
     SCHEDULED.get_or_init(|| watch::channel(None).0)
+}
+
+/// The critical section over the slot: held across a test of the slot and the
+/// write that follows it, and across nothing else.
+///
+/// The listener serves every request on its own task over the binary's
+/// multi-thread runtime, so two requests reach [`schedule`] on two threads at
+/// once. `Sender::borrow` and `Sender::send` are separate calls with a window
+/// between them: both threads read an empty slot, both write, and each is
+/// answered `success` true while the second overwrites the first — so
+/// `region.lifecycle-pending`, registered as one pending action, would not hold
+/// under the concurrency the listener actually serves. The same window loses an
+/// action the other way round: a [`cancel`] and a [`schedule`] interleaved
+/// through it can leave the worker's own clear emptying the action that arrived
+/// after the one it fired.
+///
+/// A lock and not `Sender::send_if_modified`, which does take the value's write
+/// lock across its closure: that publishes the action before anything has asked
+/// whether a receiver stands to fire it, and trading a bound this module
+/// reports through a limit id for a [`Refusal::NoWorker`] answer that can no
+/// longer be trusted would be the wrong trade. `send` keeps its own check.
+///
+/// Never held across an await: [`schedule`] and [`cancel`] are not async, and
+/// the worker's arm below holds it across [`fire`], whose two callees are
+/// unbounded sends that never block — the reason [`crate::region_restart::request`]
+/// holds its own lock the same way. A poisoned lock is read rather than skipped,
+/// for the reason [`END`] gives.
+static SLOT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn slot_lock() -> &'static Mutex<()> {
+    SLOT_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 /// Hold a delayed [`Lifecycle`], or report why the request was refused.
@@ -200,6 +235,11 @@ pub fn schedule(kind: Lifecycle, delay: Duration) -> Result<(), Refusal> {
         );
         return Err(Refusal::TooLong);
     }
+    // One step across the test and the write, so two requests on two threads
+    // cannot both read an empty slot: see [`SLOT_LOCK`].
+    let _section = slot_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     if sender.borrow().is_some() {
         ferroan_diag::refuse(
             REGION_LIFECYCLE_PENDING,
@@ -250,6 +290,13 @@ pub fn schedule(kind: Lifecycle, delay: Duration) -> Result<(), Refusal> {
 /// way; [docs/found/Q692.md](../../../docs/found/Q692.md) records the difference.
 pub fn cancel(what: Lifecycle) -> bool {
     let sender = scheduled();
+    // The same step as [`schedule`]'s, and for the same reason: a cancel read
+    // against the slot and a schedule writing to it are two threads, and the
+    // cancel's send landing after the schedule's would empty the action that
+    // had just been answered `success` true. See [`SLOT_LOCK`].
+    let _section = slot_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     if !sender.borrow().is_some_and(|pending| pending.kind == what) {
         return false;
     }
@@ -348,11 +395,21 @@ pub async fn run() {
             Ok(Ok(())) => {}
             // The sender went away, which nothing in the process does.
             Ok(Err(_)) => return,
-            // The deadline elapsed with the slot untouched, so the action that
-            // elapsed is the action that stands.
+            // The deadline elapsed. The slot is re-read under [`SLOT_LOCK`] and
+            // not trusted from the copy above: a [`cancel`] landing in the same
+            // poll as the timer has already emptied it, and firing and clearing
+            // out of the copy would fire an action the operator cancelled and
+            // then empty whatever a [`schedule`] put in its place. Test and
+            // clear are one step, so neither can land between them.
             Err(_) => {
-                fire(pending.kind);
-                clear();
+                let _section = slot_lock()
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                let stands: Option<Pending> = *scheduled().borrow();
+                if stands == Some(pending) {
+                    fire(pending.kind);
+                    clear();
+                }
             }
         }
     }
@@ -653,6 +710,77 @@ mod tests {
             pending().map(|(kind, _)| kind),
             Some(Lifecycle::Restart),
             "the refusal moved or dropped the action that was already standing"
+        );
+        stopped(worker).await;
+    }
+
+    /// Several requests on several threads at once: exactly one takes the slot,
+    /// and the rest are refused [`Refusal::Busy`] and reported.
+    ///
+    /// A sequential round cannot show that [`schedule`]'s test of the slot and
+    /// its write are one step. The two threads disagree only inside the window
+    /// between its `borrow` and its `send`, which is a few hundred
+    /// nanoseconds, and one request after another never lands in it. So the
+    /// round widens the chance and not the window: [`THREADS`] tasks released
+    /// together by a barrier, over [`ROUNDS`] rounds, counting what each round
+    /// admitted.
+    ///
+    /// What it witnesses is therefore statistical. With the critical section in
+    /// place no round can admit two and the count is one by construction;
+    /// without it a round admits two whenever the window is crossed, so a green
+    /// here is the guard holding and not the race being absent. The rate
+    /// measured on the unfixed code is in
+    /// [docs/found/Q692.md](../../../docs/found/Q692.md), and it is that
+    /// measurement rather than the green that makes this a witness.
+    ///
+    /// The delay is the ceiling and not zero, so the worker parks for an hour
+    /// and fires nothing inside the round; the slot is emptied by hand between
+    /// rounds, whatever kind won it, because a round that left one standing
+    /// would refuse the next round's first request for a reason of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn several_requests_at_once_take_one_slot_and_refuse_the_rest() {
+        const THREADS: usize = 4;
+        const ROUNDS: usize = 200;
+        let _hold = hold().await;
+        let worker = worker().await;
+        let mut admitted = 0_usize;
+        for round in 0..ROUNDS {
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(THREADS));
+            let mut tasks = Vec::with_capacity(THREADS);
+            for index in 0..THREADS {
+                let barrier = std::sync::Arc::clone(&barrier);
+                tasks.push(tokio::spawn(async move {
+                    barrier.wait().await;
+                    let kind = if index % 2 == 0 {
+                        Lifecycle::Restart
+                    } else {
+                        Lifecycle::ShutDown
+                    };
+                    schedule(kind, MAX_DELAY)
+                }));
+            }
+            let mut answers = Vec::with_capacity(THREADS);
+            for task in tasks {
+                answers.push(task.await.expect("a scheduling task panicked"));
+            }
+            let took = answers.iter().filter(|answer| answer.is_ok()).count();
+            admitted += took;
+            assert_eq!(
+                took, 1,
+                "round {round} admitted {took} of {THREADS} requests ({answers:?}): \
+                 the slot's test and its write are not one step"
+            );
+            let stood = pending().map(|(kind, _)| kind);
+            if let Some(kind) = stood {
+                assert!(
+                    cancel(kind),
+                    "round {round} left a {kind:?} standing and the cancel did not take it"
+                );
+            }
+        }
+        assert_eq!(
+            admitted, ROUNDS,
+            "fewer rounds admitted an action than were run"
         );
         stopped(worker).await;
     }
