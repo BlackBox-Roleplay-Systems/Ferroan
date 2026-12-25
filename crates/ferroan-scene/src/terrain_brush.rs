@@ -1186,6 +1186,12 @@ mod tests {
         true
     }
 
+    /// `FloodWorld::may_terraform`'s own signature, the parcel id alone (1487)
+    /// rather than a cell's.
+    fn allow_parcel(_id: i32) -> bool {
+        true
+    }
+
     fn raise_input() -> BrushInput {
         BrushInput {
             action: effects::RAISE,
@@ -1237,6 +1243,129 @@ mod tests {
         let centre = map.cell_height(16, 16);
         assert!(centre > 20.0, "the centre rose: {centre}");
         assert!(map.any_patch_tainted());
+    }
+
+    /// The flood's four corners are the packet's own floats, so the extremes of
+    /// the range reach this branch and not only the in-region metres the 21
+    /// recorded rows carry, and no recorded row carries one. The guard (1439-
+    /// 1440) refuses a NaN corner on all four of its comparisons at once — `>=`
+    /// and `<` are both false of a NaN, so the pin's `!(...)` is true — and the
+    /// truncations (1445-1448) saturate at both ends of the int range, Rust's
+    /// `as i32` answering `i32::MAX`, `i32::MIN` and 0 for a NaN exactly where
+    /// the pin's `(int)` cast does (docs/found/Q570.md, measured on the pinned
+    /// runtime), so the clamps that follow hold the box inside the map and the
+    /// mask allocation at or below the region's own cell count. Running them is
+    /// what makes that allocation bound a measurement rather than a reading of
+    /// the clamps: the whole test is driven under `prlimit --as`, which a box
+    /// left at `i32::MAX - i32::MIN + 1` could not survive.
+    #[test]
+    fn a_flood_selection_at_the_extremes_of_the_float_range_is_clamped_not_allocated() {
+        let flood = FloodWorld {
+            may_terraform: &allow_parcel,
+            parcel: None,
+        };
+
+        // A NaN in any one corner refuses the whole selection: that corner's
+        // comparison is false of a NaN, so the guard takes and nothing is
+        // marked, no cell moves and no patch is tainted. The action is known,
+        // so this is not the unknown-action road.
+        for corner in 0..4 {
+            let mut map = flat();
+            let baked = flat();
+            let mut world = BrushWorld {
+                map: &mut map,
+                baked: &baked,
+                may_terraform: &allow_all,
+                god: false,
+                raise_limit: 100.0,
+                lower_limit: -100.0,
+            };
+            let mut input = raise_input();
+            match corner {
+                0 => input.west = f32::NAN,
+                1 => input.east = f32::NAN,
+                2 => input.south = f32::NAN,
+                _ => input.north = f32::NAN,
+            }
+            let outcome = flood_brush(&input, &mut world, &flood);
+            assert!(
+                outcome.known_action && !outcome.painted,
+                "a NaN in the {corner}th corner refuses the selection"
+            );
+            assert!(
+                map.cells().iter().all(|cell| *cell == 20.0),
+                "a NaN in the {corner}th corner changed a cell"
+            );
+            assert!(
+                !map.any_patch_tainted(),
+                "a NaN in the {corner}th corner tainted a patch"
+            );
+        }
+
+        // The far end of both axes at once: the guard admits an infinity on each
+        // side it reads as non-negative or below the map, the truncations
+        // saturate to both ends of the int range and the clamps bring them back
+        // to 0 and to the last row and column, so the box is the whole map. The
+        // mask is then the region's own 1024 cells, one byte each, and every
+        // cell rises by the strength.
+        {
+            let mut map = flat();
+            let baked = flat();
+            let mut world = BrushWorld {
+                map: &mut map,
+                baked: &baked,
+                may_terraform: &allow_all,
+                god: false,
+                raise_limit: 100.0,
+                lower_limit: -100.0,
+            };
+            let mut input = raise_input();
+            input.west = f32::NEG_INFINITY;
+            input.east = f32::INFINITY;
+            input.south = f32::NEG_INFINITY;
+            input.north = f32::INFINITY;
+            let outcome = flood_brush(&input, &mut world, &flood);
+            assert!(
+                outcome.known_action && outcome.painted,
+                "a selection spanning every float paints"
+            );
+            assert!(
+                map.cells().iter().all(|cell| *cell == 22.0),
+                "the saturating corners clamp to the whole map, each cell raised by the strength"
+            );
+        }
+
+        // The same saturation on one axis alone: `west` inside the region and
+        // `east` past every float the map can hold, so the box is the last
+        // column and its 32 cells and not the region's 1024. `f32::MAX` on
+        // `west` instead would fail the guard's `west < width` and refuse.
+        {
+            let mut map = flat();
+            let baked = flat();
+            let mut world = BrushWorld {
+                map: &mut map,
+                baked: &baked,
+                may_terraform: &allow_all,
+                god: false,
+                raise_limit: 100.0,
+                lower_limit: -100.0,
+            };
+            let mut input = raise_input();
+            input.west = 31.5;
+            input.east = f32::MAX;
+            input.south = 0.0;
+            input.north = 31.0;
+            let outcome = flood_brush(&input, &mut world, &flood);
+            assert!(
+                outcome.known_action && outcome.painted,
+                "a high-side saturation inside the guard paints"
+            );
+            assert_eq!(
+                map.cells().iter().filter(|cell| **cell != 20.0).count(),
+                32,
+                "the saturating east corner opens one column of 32 cells"
+            );
+        }
     }
 
     // ---- The fixture replay: fixtures/terrain-brush/observations.json ----
