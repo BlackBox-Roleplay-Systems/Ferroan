@@ -549,6 +549,12 @@ mod scene_agent_information;
 // `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
 // the Q483 shape above asks.
 mod character;
+// Q466's target row (P4.G8.3): the four waypoint calls and the region's
+// per-frame target walk. New methods of this row land there and not in this
+// file, which is busy; the declaration, the four dispatch arms, the one test
+// request and its arm and the two literals below are the whole of its edit
+// here, as Q483's and Q490's rows did.
+mod scene_targets;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3857,6 +3863,24 @@ pub(crate) enum Request {
         reply: oneshot::Sender<u32>,
     },
     Stop,
+    /// Tests only: stop the region's script thread in place, so its command
+    /// channel disconnects and every later post answers
+    /// [`ferroan_scripting::ScheduleError::Closed`] (Q466). The state it
+    /// reproduces is the one the region reaches when its script worker exits —
+    /// on `Command::Stop`, on the command channel ending, or on a panic
+    /// unwinding through a drive — while the scene keeps its handle and its
+    /// target walk, which is the state the walk's undelivered-post bound reads.
+    /// The stop reaches the thread through an `Arc` and needs that `Arc` to be
+    /// the scene's alone, so the run drops the handle it took from
+    /// [`TerrainFrame::script_thread_handle`] first and this retires the
+    /// reporter's timer, the other strong count (`FrameScriptClock`'s own
+    /// comment on that field names it). The
+    /// answer says whether it could stop the thread, so a run that cannot fails
+    /// there instead of reading a live thread's queue as a gone one's.
+    #[cfg(test)]
+    StopScriptThread {
+        reply: oneshot::Sender<bool>,
+    },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
     /// `7dbaf74dd6`), the estate half of the live model replaced in place.
@@ -3878,6 +3902,20 @@ pub(crate) enum Request {
         x: i32,
         y: i32,
         value: f32,
+        reply: oneshot::Sender<()>,
+    },
+    /// Tests only: hold the region's target walk off, or raise it once by hand
+    /// (Q466). `hold` writes the flag [`Scene::check_targets`] reads at the top
+    /// of every tick; `run` raises the walk once before the reply, so the posts
+    /// are queued when the answer arrives. The pin's oracle harness never runs
+    /// `Scene.Update` and calls `SceneObjectGroup.CheckAtTargets` itself
+    /// (`YEngineTargetsStateChangeTests.cs` 133, 147 and 179), so a replay
+    /// raises it the same way; an automatic walk at every tick would post to
+    /// the same 64-deep queues the hand raise fills.
+    #[cfg(test)]
+    TargetWalk {
+        hold: bool,
+        run: bool,
         reply: oneshot::Sender<()>,
     },
     Teleport {
@@ -5873,6 +5911,26 @@ impl TerrainFrame {
     /// Draw from the frame's single region-wide counter (`SceneBase.AllocateLocalId`).
     pub fn allocate_local_id(&self) -> u32 {
         self.local_ids.allocate()
+    }
+
+    /// Put the region's one id counter at a literal (Q466's replay seam).
+    ///
+    /// A recording asserts the target handles the C# server answered, and its
+    /// harness writes `m_lastAllocatedLocalId` back to 720000 before it creates
+    /// anything (`tools/script-oracle/Sets/Damage.cs` 120-122), so the first
+    /// handle that scene answers is 720001. This puts Ferroan's counter where
+    /// the pin's is, so [`TerrainFrame::allocate_local_id`] — the door the four
+    /// target registrations draw from — answers the same literals from the same
+    /// seed.
+    ///
+    /// Test-only, and the reason is the gate rather than the taste: production
+    /// has no caller for it, and a `pub(crate)` door with no caller is a
+    /// dead-code warning under `-D warnings`. The precedent for a `#[cfg(test)]`
+    /// `pub(crate)` door on a runtime type is `avatars.rs` 734-735 and
+    /// `bits.rs` 71-72.
+    #[cfg(test)]
+    pub(crate) fn seed_local_ids(&self, seed: u32) {
+        self.local_ids.seed(seed);
     }
 
     /// The admitted groups retained by the simulation service.
@@ -8748,6 +8806,25 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Tests only: hold the region's target walk off, or raise it once by hand,
+    /// through the request channel every scene mutation rides (D39) — Q466's
+    /// replay seam. The pin's oracle harness never runs `Scene.Update` and calls
+    /// `SceneObjectGroup.CheckAtTargets` itself
+    /// (`YEngineTargetsStateChangeTests.cs` 133, 147 and 179), so a replay of
+    /// its recording holds the automatic walk off and raises it where the pin
+    /// raised it.
+    ///
+    /// The answer arrives after the frame thread has posted to the script
+    /// thread, not after the script thread has taken the post: delivery is the
+    /// thread's own, and a replay waits for the trace the way every other
+    /// replay waits for one.
+    #[cfg(test)]
+    pub(crate) fn target_walk(&self, hold: bool, run: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::TargetWalk { hold, run, reply })?;
+        Ok(answer)
+    }
+
     /// The scale one part reports, read the way a scene call reads it
     /// (Q432c's `llGetScale`, `m_host.Scale`). Tests only: the scene-call
     /// replay drives the script through the real path and reads the part's
@@ -8983,6 +9060,17 @@ impl TerrainFrame {
     ) -> Result<Pending<Option<Arc<ScriptThread>>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ScriptThreadHandle { reply })?;
+        Ok(answer)
+    }
+
+    /// Stops the region's script thread in place, for the run that reads the
+    /// walk's undelivered-post bound (Q466). The answer is whether the stop
+    /// reached the thread, which needs the caller's own handle from
+    /// [`TerrainFrame::script_thread_handle`] to be gone first.
+    #[cfg(test)]
+    pub(crate) fn stop_script_thread(&self) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::StopScriptThread { reply })?;
         Ok(answer)
     }
 
@@ -11226,6 +11314,31 @@ fn answer(
             let _ = reply.send(scene.stats_region_flags);
         }
         Request::Stop => return false,
+        #[cfg(test)]
+        Request::StopScriptThread { reply } => {
+            // Q466's undelivered-post seam. The scene keeps its thread handle
+            // after the worker exits and this is that state: the stop retires
+            // the worker and joins it, so the next post finds the channel gone
+            // and answers `Closed`. Two strong counts have to go first and the
+            // answer carries whether they did, so a run that cannot stop the
+            // thread reddens here instead of reading a live thread's queue as a
+            // gone one's. The run's own handle from
+            // [`TerrainFrame::script_thread_handle`] is the first and the test
+            // drops it; the second is the reporter's timer, which holds its own
+            // handle on the script thread (`FrameScriptClock`'s own comment on
+            // that field says so), and it is retired here because its
+            // interval is not what the run is about. The stop runs after it, so
+            // a report in flight finishes on a live thread and the join cannot
+            // wait on a worker that is already gone.
+            drop(scene.script_clock.reporter.take());
+            let stopped = scene
+                .script_clock
+                .thread
+                .as_mut()
+                .and_then(|thread| Arc::get_mut(thread))
+                .is_some_and(|thread| thread.stop().is_ok());
+            let _ = reply.send(stopped);
+        }
         Request::SwapEstate { estate, reply } => {
             // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
             // estate half alone; the settings half keeps its live values.
@@ -11237,6 +11350,22 @@ fn answer(
             // The frame loop answers this with the map it owns, before this
             // match. A direct call holds the map by reference and has nothing
             // to write.
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::TargetWalk { hold, run, reply } => {
+            // Q466's replay seam. The flag gates the tick's own call, read
+            // inside `check_targets` and not at the call site, so a request that
+            // both holds and raises has to clear it for the raise and put it
+            // back: the flag says what the *next* tick does, and the raise is
+            // this request's own walk whatever the flag says. Its posts are
+            // queued when the reply lands.
+            scene.targets_walk_held = hold;
+            if run {
+                scene.targets_walk_held = false;
+                scene.check_targets();
+                scene.targets_walk_held = hold;
+            }
             let _ = reply.send(());
         }
         Request::Teleport {
@@ -12602,6 +12731,24 @@ impl LocalIds {
                 return id;
             }
         }
+    }
+
+    /// Write the counter back to a literal, so the next [`LocalIds::allocate`]
+    /// answers `seed + 1` (Q466's replay seam).
+    ///
+    /// `SceneBase.AllocateIntId` (295-298) is an `Interlocked.Increment` over
+    /// the same field, so the harness writing 720000 into
+    /// `m_lastAllocatedLocalId` and Ferroan storing 720000 here leave the two
+    /// answering 720001 next. Handles are never recycled on either side, so a
+    /// seed only ever moves the counter forward from what a region has already
+    /// drawn; a replay seeds before it registers anything and draws nothing
+    /// else first.
+    ///
+    /// `cfg(test)` with its only caller, `TerrainFrame::seed_local_ids`: a
+    /// non-test build has neither and the dead-code gate refuses the pair.
+    #[cfg(test)]
+    fn seed(&self, seed: u32) {
+        self.0.store(seed, Ordering::Relaxed);
     }
 }
 
@@ -20351,6 +20498,18 @@ impl Scene {
             SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
             SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
             SCENE_TARGET_OMEGA => self.scene_target_omega(call),
+
+            // Q466's four waypoint calls (P4.G8.3): the two registers answer the
+            // handle the region's one id allocator gave them, and -1 for the
+            // gone part the pin's null host answers; the two removes answer the
+            // pin's `void`, whether or not the handle was held. The bodies, the
+            // region's per-frame walk and the test seam are the row's own
+            // module `frame/scene_targets.rs`, and no body of one lives here.
+            SCENE_TARGET => self.scene_target(call),
+            SCENE_TARGET_REMOVE => self.scene_target_remove(call),
+            SCENE_ROT_TARGET => self.scene_rot_target(call),
+            SCENE_ROT_TARGET_REMOVE => self.scene_rot_target_remove(call),
+
             SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
             SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
@@ -34943,6 +35102,7 @@ mod tests {
     mod status_replay;
     mod stored_arrival;
     mod sun_moon_day_replay;
+    mod targets_replay;
     mod teleports;
     mod teleports_replay;
     mod terrain_download;
@@ -35155,6 +35315,7 @@ mod tests {
             collision_clock: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
             sale_seam: None,
+            targets_walk_held: false,
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -59191,6 +59352,7 @@ mod tests {
             collision_clock: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
             sale_seam: None,
+            targets_walk_held: false,
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
