@@ -60,6 +60,7 @@ pub use alias::AliasHttp;
 pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
+pub use dotnet::parse_bool;
 pub use dotnet::parse_i32;
 pub use dotnet::parse_u32;
 pub use dotnet::parse_u64;
