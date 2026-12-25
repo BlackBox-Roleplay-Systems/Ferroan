@@ -837,7 +837,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q571b | P2.13b: the `[Attachments]` config section, the disable gate and the console commands | READY after Q571a |
 | Q571c | P2.13c: attach (`Client_OnObjectAttach` and `AttachObjectInternal`) | READY after Q571a, Q571b and Q571d |
 | Q571d | P2.13d: detach to ground and to inventory, the appearance write and `tools/attachments-oracle` | READY after Q571a and Q571b |
-| Q571e | P2.13e: rez from inventory, the arrival rez and the appearance rows to the region | READY after Q571a, Q571b, Q571c and Q73 |
+| Q571e | P2.13e: the stored attachment rows, the attachment form of the inventory rez, the seat and the refusal's cleanup | READY after Q571a, Q571b, Q571c and Q73 |
+| Q571e1 | P2.13e1: the arrival rez, the module's rez methods, the 395/396 arms, the oracle round and the live compare | READY after Q571a, Q571b, Q571c, Q73 and Q571e |
 | Q571f | P2.13f: the logout derez, the scene delete and both copy directions | SPLIT into Q571h and Q571i |
 | Q571h | P2.13f1: the logout derez, the scene delete and the worn item back to the inventory | IN PROGRESS (feat/q571h-attachment-save) |
 | Q571i | P2.13f2: the copy at a crossing in both directions, and the bound `region.cross-attachments` | READY after Q571a, Q571b, Q571c, Q571d and Q571h |

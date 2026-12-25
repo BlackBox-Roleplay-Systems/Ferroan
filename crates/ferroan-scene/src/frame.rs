@@ -4027,6 +4027,25 @@ pub(crate) enum Request {
     StopScriptThread {
         reply: oneshot::Sender<bool>,
     },
+    /// The stored `_ap_` rows one presence's appearance carries, read back
+    /// after [`Request::Arrive`] drained them (Q571e). The answer is the
+    /// region's witness that the post it made between the attach and the
+    /// arrival is the record the presence holds.
+    StoredAttachmentRows {
+        agent: Uuid,
+        reply: oneshot::Sender<Vec<crate::attachments::StoredAttachment>>,
+    },
+    /// The stored `_ap_` rows one attached viewer's arrival carries (Q571e),
+    /// posted by the region between its attach and its arrival. The
+    /// [`Request::Arrive`] that follows drains them into the presence it
+    /// builds; an entry for an agent that never arrives is taken with its
+    /// departure. No answer: the region posts and moves on, as the pin's
+    /// service connector does, and the row count is the reply's own bound
+    /// (`ferroan_region::avatar::parse_attachments`).
+    StoredAttachments {
+        agent: Uuid,
+        rows: Vec<crate::attachments::StoredAttachment>,
+    },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
     /// `7dbaf74dd6`), the estate half of the live model replaced in place.
@@ -6363,6 +6382,34 @@ impl TerrainFrame {
     pub fn attach(&self, agent: Uuid, link: ViewerLink) -> Result<Pending<u32>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Attach { agent, link, reply })?;
+        Ok(answer)
+    }
+
+    /// The stored `_ap_` rows one viewer's appearance carries, posted between
+    /// this viewer's [`TerrainFrame::attach`] and its [`TerrainFrame::arrive`]
+    /// (Q571e). The arrival drains them into the presence it builds. A second
+    /// post for the agent replaces the first, as the pin holds one appearance
+    /// per presence, and a frame that has stopped refuses it.
+    pub fn stored_attachments(
+        &self,
+        agent: Uuid,
+        rows: Vec<crate::attachments::StoredAttachment>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::StoredAttachments { agent, rows })
+    }
+
+    /// The stored `_ap_` rows the presence this agent's arrival built holds,
+    /// read back after [`TerrainFrame::arrive`] drained the post
+    /// ([`TerrainFrame::stored_attachments`]) into it (Q571e). The region's
+    /// own witness that the rows it posted are the rows the arrival wore. An
+    /// agent with no presence answers the empty vector, which is the shape an
+    /// arrival that drained nothing leaves.
+    pub fn stored_attachment_rows(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Vec<crate::attachments::StoredAttachment>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::StoredAttachmentRows { agent, reply })?;
         Ok(answer)
     }
 
@@ -10030,6 +10077,18 @@ fn answer(
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
+            // Q571e: the stored `_ap_` rows the region posted for this viewer
+            // land in the presence the pin builds its appearance into, and the
+            // entry leaves either way so the map holds nothing for an agent no
+            // longer in flight. An arrival for an agent the scene already holds
+            // replays the rows rather than replacing the model: each key's
+            // clear lifts the appends the pass before it left at that raw
+            // point, so a point the new reply clears does not stay populated,
+            // and a point the reply does not name keeps its records
+            // (`AppearanceAttachments::load`).
+            if let Some(rows) = scene.pending_attachments.remove(&agent) {
+                avatar.appearance_attachments.load(&rows);
+            }
             arrive_at_rest(avatar);
             // `CompleteMovement` turns a non-crossing arrival to the look it
             // sends in `AgentMovementComplete` (`RotateToLookAt`).
@@ -11278,6 +11337,10 @@ fn answer(
                 }
             }
             scene.appearance.remove(&agent);
+            // Q571e: a departure takes the stored rows an arrival never drained
+            // with the viewer and the presence beside it, so the map holds one
+            // entry per attached agent that has not arrived.
+            scene.pending_attachments.remove(&agent);
             // The departure releases the sitter's claim with the presence, as
             // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
             // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
@@ -11836,6 +11899,41 @@ fn answer(
                 .and_then(|thread| Arc::get_mut(thread))
                 .is_some_and(|thread| thread.stop().is_ok());
             let _ = reply.send(stopped);
+        }
+        Request::StoredAttachmentRows { agent, reply } => {
+            // The presence's own model, projected to the rows the region
+            // posted: every record a model holds is a worn item, so every
+            // projected row carries `Some` — a clear row (`item: None`) is a
+            // write the reader emits and the model never keeps. A record a
+            // service row produced carries a nil asset (`IAvatarService.cs`
+            // 411), the field `StoredAttachment` does not repeat. An agent
+            // with no presence answers empty, which is the shape an arrival
+            // that drained nothing leaves.
+            let _ = reply.send(
+                scene
+                    .presences
+                    .get(&agent)
+                    .map(|avatar| {
+                        avatar
+                            .appearance_attachments
+                            .get_attachments()
+                            .into_iter()
+                            .map(|record| crate::attachments::StoredAttachment {
+                                point: record.point,
+                                item: Some(record.item),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            );
+        }
+        Request::StoredAttachments { agent, rows } => {
+            // Q571e: the region posts the stored `_ap_` rows between the
+            // viewer's attach and its arrival, and the entry waits here until
+            // `Request::Arrive` drains it into the presence the arrival builds.
+            // One posted for an agent that never arrives leaves with its
+            // departure, which takes the viewer and the presence beside it.
+            scene.pending_attachments.insert(agent, rows);
         }
         Request::SwapEstate {
             estate,
@@ -20568,7 +20666,7 @@ impl Scene {
     /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal
     /// to that same element is a later row.
     fn rez_inventory(
-        &self,
+        &mut self,
         agent: Uuid,
         mut rez: inventory_rez::RezFromInventory,
     ) -> RezInventoryAnswer {
@@ -20616,6 +20714,7 @@ impl Scene {
             let inventory_rez::RezzedGroup {
                 group, selected, ..
             } = rezzed;
+            let from_item = group.from_item_id;
             let Some(mut part) = group.parts.into_iter().next() else {
                 continue;
             };
@@ -20645,6 +20744,62 @@ impl Scene {
                 }
             }
             self.objects.insert_runtime(part, update, flags, selected);
+            // `InventoryAccessModule.cs` 1092–1095's `else` arm marks the group
+            // an attachment at 1094, and 1119–1120 adds it with
+            // `sendClientUpdates` false: the comment at 1101–1107 is that
+            // scheduling a full update here makes some clients fail to display
+            // the attachment, because the seat sends the group's own update
+            // later. So this branch takes no `offer_new_prim`, which is the pin's
+            // 1117 `ScheduleGroupForUpdate` for the plain path, and the mark
+            // itself is written by the seat through [`Scene::attach_to_agent`]
+            // rather than here — the pin's `IsAttachment` setter is the same
+            // single write (SceneObjectGroup.cs 319–330), so the group sits
+            // inserted-and-unmarked only inside this one call, on the frame
+            // thread, where no client can read it. (Q571e)
+            if let Some(attachment) = rez.attachment {
+                // `InventoryAccessModule.cs` 1307–1308's item id, which the plan
+                // wrote onto the group and the insert does not carry: the seat's
+                // inventory add reads it back through `group_meta` to choose
+                // between the wearer's own item and a fresh copy of the group.
+                self.objects.set_from_item(local_id, from_item);
+                // `AttachmentsModule.cs` 1359, whose eight arguments are
+                // `(sp, objatt, attachmentPt, silent: false, add_to_inventory:
+                // true, resumeScripts: true, append, UUID.Zero)`. The point is
+                // the masked one 796–797 left, and the append is the bit it
+                // split off; `resumeScripts` is true here where 600's
+                // `AttachObject` — the packet's own door — passes it false.
+                let seated = self.attach_object_internal(
+                    agent,
+                    local_id,
+                    attachment.point,
+                    false,
+                    true,
+                    true,
+                    attachment.append,
+                );
+                if !seated {
+                    // 1368–1374, and the answer is null as 1373's return is.
+                    self.lift_failed_attachment(agent, local_id);
+                    return RezInventoryAnswer {
+                        consumed: false,
+                        seeds: Vec::new(),
+                    };
+                }
+                // 1355–1356's `LoadScriptState` and `ResetOwnerChangeFlag` and
+                // 1339's `HasGroupChanged = false` have no Ferroan field, and
+                // 1376–1379's re-mark has no counterpart either (Q571h records
+                // the flag as not carried). What 1359's `resumeScripts` true
+                // buys is the seeds above: the pin's 1114
+                // `CreateScriptInstances` sits inside `if (!attachment)`, so the
+                // rez starts nothing, and the attach's own 730–735 does — with
+                // `StateSource.AttachedRez`, whose `ArrivalChange` is the
+                // `default` arm's 0 (`PhloxExecutionScheduler.cs` 634–636), the
+                // shape [`rez_arrival`] already builds. The worker starts them
+                // after this answer, so the pin's order — seat, then create —
+                // holds. `ResumeScripts` at 735 has no asynchronous door for the
+                // frame thread (D6), as the ground detach records. (Q571e)
+                continue;
+            }
             self.offer_new_prim(id, local_id, position);
         }
         RezInventoryAnswer {
@@ -36066,6 +36221,7 @@ mod tests {
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
+            pending_attachments: HashMap::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),
@@ -60356,6 +60512,7 @@ mod tests {
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
+            pending_attachments: HashMap::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
             watch: Arc::new(ChildWatch::new()),
@@ -78972,6 +79129,290 @@ mod tests {
         assert_eq!(position, [128.0, 130.0, 30.0]);
     }
 
+    /// An attachment rez seats what it rezzed and does nothing else to it: the
+    /// group lands worn at the masked point carrying the item's id, the wearer's
+    /// list takes it, the item stays and the answer carries no seeds
+    /// (`InventoryAccessModule.cs` 1094's mark, 1114's `CreateScriptInstances`
+    /// inside `if (!attachment)`, 1119–1120's update-free add, 1303–1305's
+    /// `RemoveItem` false, `AttachmentsModule.cs` 1359's seat). (Q571e)
+    ///
+    /// The seat's false and the cleanup that follows it
+    /// (`AttachmentsModule.cs` 1368–1374) are witnessed on the shipped path by
+    /// `a_refused_seat_lifts_the_rezzed_group_and_answers_nothing_consumed`
+    /// below, and off it in
+    /// `frame::tests::attach::a_refused_seat_lifts_the_group_and_leaves_the_scene`,
+    /// which calls `lift_failed_attachment` on the `Scene` directly. Three of
+    /// the seat's `return false` sites report a bound — 698's
+    /// `region.attachment-point`, and 733's and 783's `region.attachments` — and
+    /// `region.attachment-point`'s ring line is held once a minute by
+    /// `ferroan_diag::RATE_INTERVAL` on a key that does not name the agent, so a
+    /// second driver of that id in this binary would suppress the line
+    /// `a_point_above_last_valid_is_refused_and_reports` reads; the duplicate at
+    /// 683–691 cannot be reached from a rez either, because the plan's
+    /// `reset_ids` gives every rezzed part a random uuid
+    /// (`SceneObjectGroup.ResetIDs` 3971–3983). The fourth silent site, 849's,
+    /// is the one below drives.
+    #[test]
+    fn an_attachment_rez_seats_its_group_and_nothing_else() {
+        use crate::inventory_rez::{AttachmentRez, RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let item_id = Uuid::from_u128(0x71);
+        let asset = |part: u128| {
+            let mut stored = blank_part();
+            stored.uuid = Uuid::from_u128(part);
+            stored.name = "Cuff".into();
+            stored.owner_id = owner;
+            stored.owner_mask = PERM_ALL_AND_EXPORT;
+            stored.base_mask = PERM_ALL_AND_EXPORT;
+            stored.shape.pcode = 9;
+            stored.shape.scale = [0.5; 3];
+            to_original_xml(&ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![stored],
+            })
+            .into_bytes()
+        };
+        // 1303's arguments: the bypass set, the intersection true, and
+        // `RezSelected` and `RemoveItem` both false. Its rays are both zero and
+        // the seat overrides the position anyway, so this places the ray on the
+        // wearer's parcel to read like the rest of the file; neither of the
+        // pin's two parcel checks can refuse an attachment, 1020–1033's and
+        // 1183–1195's guards both ending `&& !isAttachment`.
+        let rez = |point: u8, append: bool, data: Vec<u8>| RezFromInventory {
+            attachment: Some(AttachmentRez { point, append }),
+            item: RezItem {
+                id: item_id,
+                asset_id: Uuid::from_u128(0x72),
+                folder: Uuid::nil(),
+                owner,
+                name: "Cuff".into(),
+                description: String::new(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: 0,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(data),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: true,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: true,
+            region_name: "Fixture".into(),
+        };
+
+        let answer = frame
+            .rez_from_inventory(owner, rez(4, true, asset(0x73)))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            !answer.consumed,
+            "1305 passes `RemoveItem` false, so a no-copy attachment stays"
+        );
+        assert!(
+            answer.seeds.is_empty(),
+            "1114 sits inside `if (!attachment)`, so the rez starts nothing"
+        );
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let ids = frame.objects.runtime_ids();
+        assert_eq!(ids.len(), 1, "1119 added the group");
+        let local_id = ids[0];
+        assert!(
+            frame.objects.is_attachment(local_id),
+            "1094's mark, written by the seat"
+        );
+        assert_eq!(frame.objects.attachment_point(local_id), 4);
+        // The presence side of the seat — `add_attachment` writing the wearer's
+        // list and the group's mark in one call — is Q571c's fixture's subject,
+        // so what this reads is the group side and the id the seat's inventory
+        // add takes.
+        let part = frame.objects.view(local_id).unwrap().part;
+        assert_eq!(
+            part.shape.state, 4,
+            "the seat writes the point onto the root"
+        );
+        assert_eq!(
+            frame.objects.group_meta(local_id).0,
+            item_id,
+            "InventoryAccessModule.cs 1307–1308's id, which the seat's inventory \
+             add reads back through `group_meta` and would otherwise take a copy \
+             of the group instead"
+        );
+    }
+
+    /// The seat's refusal on the shipped path: a rez whose seat answers false
+    /// lifts the group it rezzed and answers nothing consumed
+    /// (`AttachmentsModule.cs` 1368–1374, whose 1373 return is the null answer
+    /// `consumed: false` with no seeds). (Q571e)
+    ///
+    /// The refusal is the no-presence one, and that is chosen for what it does
+    /// not report. `attach_to_agent`'s seat is `add_attachment`, which opens
+    /// with the presence read and answers `None` for an agent the scene holds a
+    /// viewer for and no presence — the shape the region leaves between
+    /// registering the viewer at `circuit_dispatch.rs` 523 and the arrival the
+    /// circuit raises inside `serve_login`. Of the seat's `return false` sites
+    /// three report a limit id and four do not: the three that do would put a
+    /// second driver on `region.attachment-point` or `region.attachments`, and
+    /// `ferroan_diag::RATE_INTERVAL`'s ring line is held once a minute on a key
+    /// that does not name the agent, so that driver would take the line off
+    /// `a_point_above_last_valid_is_refused_and_reports`. This one reports
+    /// nothing, so the test needs no hold of `frame::tests::attach::BOUND_GUARD`
+    /// and cannot be the reason that test goes red.
+    ///
+    /// The second half is the control, and it is what keeps the first half from
+    /// passing on a rez the plan refused before the seat. The plan reads no
+    /// presence: `inventory_rez.rs` calls `scene.place` and, at 689 and 714,
+    /// `scene.can_rez` behind an `attachment.is_none()` guard, so an attachment
+    /// rez reaches `rez_inventory`'s insert and its seat branch whatever the
+    /// presence holds. Re-rezzing the same item on the same frame and the same
+    /// parcel once a presence exists is therefore the witness that the empty
+    /// scene after the first answer is 1368–1374's cleanup and not a plan that
+    /// never produced a group — and a group that had survived the refusal would
+    /// show up there as a second id.
+    #[test]
+    fn a_refused_seat_lifts_the_rezzed_group_and_answers_nothing_consumed() {
+        use crate::inventory_rez::{AttachmentRez, RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+
+        let owner = Uuid::from_u128(79);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _owner_feed, _) = attach(&frame, owner);
+        // No `login` here, and the whole first half depends on that: the scene
+        // holds a viewer and no presence, so the seat answers `None`.
+
+        let item_id = Uuid::from_u128(0x81);
+        let asset = |part: u128| {
+            let mut stored = blank_part();
+            stored.uuid = Uuid::from_u128(part);
+            stored.name = "Cuff".into();
+            stored.owner_id = owner;
+            stored.owner_mask = PERM_ALL_AND_EXPORT;
+            stored.base_mask = PERM_ALL_AND_EXPORT;
+            stored.shape.pcode = 9;
+            stored.shape.scale = [0.5; 3];
+            to_original_xml(&ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![stored],
+            })
+            .into_bytes()
+        };
+        let rez = |point: u8, append: bool, data: Vec<u8>| RezFromInventory {
+            attachment: Some(AttachmentRez { point, append }),
+            item: RezItem {
+                id: item_id,
+                asset_id: Uuid::from_u128(0x82),
+                folder: Uuid::nil(),
+                owner,
+                name: "Cuff".into(),
+                description: String::new(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: 0,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(data),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: true,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: true,
+            region_name: "Fixture".into(),
+        };
+
+        // The refusal. `blocking_wait` returns after the frame has run
+        // `rez_inventory` to its answer, so the insert and the cleanup that
+        // follows a false seat have both happened by the line below.
+        let answer = frame
+            .rez_from_inventory(owner, rez(4, true, asset(0x83)))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            !answer.consumed,
+            "1373's return is the null answer, and a refused rez consumes \
+             nothing whatever the item's copyability"
+        );
+        assert!(
+            answer.seeds.is_empty(),
+            "a refused rez starts nothing, and 1114's `CreateScriptInstances` \
+             sits inside `if (!attachment)` beside it"
+        );
+        assert!(
+            frame.objects.runtime_ids().is_empty(),
+            "1368–1374 lifted the group the seat refused, so the scene holds \
+             neither a worn attachment nor an orphan"
+        );
+
+        // The control: the same frame, the same parcel and the same item once a
+        // presence exists.
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let answer = frame
+            .rez_from_inventory(owner, rez(4, true, asset(0x84)))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!answer.consumed, "790's `attachment.is_none()`");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let ids = frame.objects.runtime_ids();
+        assert_eq!(
+            ids.len(),
+            1,
+            "the plan produced a group all along, and the refused one left no \
+             second behind"
+        );
+        assert!(
+            frame.objects.is_attachment(ids[0]),
+            "and the seat took it this time"
+        );
+    }
+
     /// Q73: the whole `RezObject` path at the frame — the queue slot the
     /// packet's post fills, the item and asset the worker read handed to
     /// [`TerrainFrame::rez_from_inventory`], the plan the rez oracle records,
@@ -79023,6 +79464,7 @@ mod tests {
         };
         let asset = to_original_xml(&group).into_bytes();
         let rez = |asset: RezAsset, current: u32| RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: item_id,
                 asset_id,
@@ -79055,6 +79497,7 @@ mod tests {
         // The packet's post fills one queue slot, its fields untouched.
         frame
             .rez_object(RezObjectRequest {
+                attachment: None,
                 agent: owner,
                 item_id,
                 group: Uuid::from_u128(0x99),
@@ -79231,6 +79674,7 @@ mod tests {
         };
         let linked_asset = to_original_xml(&linked).into_bytes();
         let rez = |item: RezItem, asset: RezAsset| RezFromInventory {
+            attachment: None,
             item,
             asset,
             ray_start: [128.0, 128.0, 40.0],
@@ -79373,6 +79817,7 @@ mod tests {
         )
         .unwrap();
         let request = |item: u128| RezObjectRequest {
+            attachment: None,
             agent: Uuid::from_u128(1),
             item_id: Uuid::from_u128(item),
             group: Uuid::nil(),
@@ -81883,6 +82328,7 @@ mod tests {
         };
         let asset = to_original_xml(&group).into_bytes();
         let rez = |with: Uuid| RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: item_id,
                 asset_id,
@@ -82083,6 +82529,7 @@ mod tests {
         // A lone rez renames the root to the item's, so the parts are found
         // by their item names.
         let rez = |name: &str, asset: Vec<u8>| RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x51),
                 asset_id: Uuid::from_u128(0x52),
@@ -92477,6 +92924,7 @@ mod tests {
             .rez_from_inventory(
                 owner,
                 RezFromInventory {
+                    attachment: None,
                     item: RezItem {
                         id: Uuid::from_u128(0x516),
                         asset_id: Uuid::from_u128(0x517),
@@ -92678,6 +93126,7 @@ mod tests {
             .rez_from_inventory(
                 owner,
                 RezFromInventory {
+                    attachment: None,
                     item: RezItem {
                         id: Uuid::from_u128(0x517),
                         asset_id: Uuid::from_u128(0x518),
