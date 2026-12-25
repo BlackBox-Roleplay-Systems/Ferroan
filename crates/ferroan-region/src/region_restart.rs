@@ -427,22 +427,36 @@ pub fn requested() -> bool {
         .is_some_and(|sender| *sender.borrow())
 }
 
+/// The gate every test in this crate that touches a process-global lifecycle
+/// slot holds (Q692).
+///
+/// One gate and not one per module, because the slots are not independent: a
+/// scheduled [`crate::region_lifecycle::Lifecycle::Restart`] fires
+/// [`request`] below, so a test of the worker and a test of this loop read and
+/// write the same two channels and either one running while the other does would
+/// answer the other's assertion. Tests in different modules of one crate share a
+/// process and therefore share these slots.
+///
+/// A `tokio` mutex and not `std`'s: the guard is held across awaits, and a `std`
+/// guard across an await point blocks whichever runtime worker the executor parks
+/// it on — the very thread the test's own `start` closure is about to need.
+#[cfg(test)]
+pub(crate) async fn test_gate() -> tokio::sync::MutexGuard<'static, ()> {
+    static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Every test in this module reads and writes one process-global channel,
-    /// so they run one at a time.
-    ///
-    /// A `tokio` mutex and not `std`'s: the guard is held across the awaits
-    /// below, and a `std` guard across an await point blocks whichever runtime
-    /// worker the executor parks it on — the very thread the test's own `start`
-    /// closure is about to need.
+    /// and so does every test in [`crate::region_lifecycle`]; the two share
+    /// [`test_gate`].
     async fn hold() -> tokio::sync::MutexGuard<'static, ()> {
-        static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-        GATE.get_or_init(|| tokio::sync::Mutex::new(()))
-            .lock()
-            .await
+        test_gate().await
     }
 
     /// The loop runs a start, runs it again on a restart, and leaves on a shut

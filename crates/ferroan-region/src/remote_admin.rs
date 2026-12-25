@@ -120,8 +120,9 @@ use flate2::read::GzDecoder;
 use std::future::poll_fn;
 use std::io::Read;
 use std::pin::Pin;
+use std::time::Duration;
 
-use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
+use ferroan_diag::{self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY};
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
 use ferroan_scene::{PresenceRow, ServerTeleport, TerrainError, TerrainFrame};
@@ -165,6 +166,12 @@ const ADMIN_REGION_QUERY: &str = "admin_region_query";
 /// `XmlRpcUserExistsMethod` (1264–1301), registered as `admin_exists_user`
 /// (146). P5.76a1 (Q694a), the first of the five user bodies.
 const ADMIN_EXISTS_USER: &str = "admin_exists_user";
+/// `XmlRpcShutdownMethod` (558–625), registered as `admin_shutdown` (131).
+/// P5.75c (Q692).
+const ADMIN_SHUTDOWN: &str = "admin_shutdown";
+/// `XmlRpcRestartMethod` (261–399), registered as `admin_restart` (133).
+/// P5.75c (Q692).
+const ADMIN_RESTART: &str = "admin_restart";
 
 /// `Constants.TeleportFlags.ViaLocation` (`Constants.cs` 122, `1 << 4`), the
 /// flag `XmlRpcTeleportAgentMethod` passes at 2258.
@@ -212,6 +219,79 @@ pub struct AdminRegion {
 /// through the pin's catch at 232–239. Every production listener has one
 /// attached before it serves, and the pin has no state this answers.
 const STOP_NOT_ATTACHED: &str = "the region has no runtime stop attached";
+
+/// `XmlRpcShutdownMethod` 568: `int timeout = 2000;`, the wait a shutdown takes
+/// when the request does not name one. The constant is also 578's divisor, which
+/// is what turns a member the pin reads in milliseconds into the seconds its
+/// message quotes.
+const SHUTDOWN_WAIT_MS: i32 = 2_000;
+
+/// 583: the message the pin announces when the request does not ask for the
+/// delayed branch, and the one a delayed request without a `milliseconds` member
+/// announces too, because 571–573's chain fails as a whole.
+const SHUTDOWN_NOW: &str = "Region is going down now.";
+
+/// `XmlRpcRestartMethod` 294: `int timeout = 30;`, the wait a restart takes when
+/// the request names neither `alerts` nor `milliseconds`.
+const RESTART_WAIT_SECONDS: i32 = 30;
+
+/// [`remote-admin.alert-count`](../../../docs/limits/remote-admin.alert-count.md):
+/// the entries one request's `alerts` member may hold. The pin puts no bound here
+/// — 299 splits and 310 sums whatever the body bound admitted — so this is
+/// Ferroan's own, and it bites before any entry is converted.
+const ALERT_COUNT_LIMIT: u64 = 64;
+
+/// Ferroan's own message for a list [`ALERT_COUNT_LIMIT`] long, carried through
+/// the catch at 232–239 the way [`STOP_NOT_ATTACHED`] is. The pin has no face
+/// this answers: it sums the list and schedules.
+const ALERT_COUNT_EXCEEDED: &str = "the request names too many alert entries";
+
+/// Ferroan's own message for a delay the request named as a negative number,
+/// carried through the catch at 232–239 the way [`STOP_NOT_ATTACHED`] is.
+///
+/// The pin answers both faces with an unhandled exception from the runtime
+/// rather than with a bound of its own: `XmlRpcShutdownMethod` 614 hands a
+/// negative `timeout` to `new System.Timers.Timer(timeout)`, and
+/// `RestartModule.ScheduleRestart` 144's `while (seconds > 0)` builds an empty
+/// list for a negative countdown so that 166's `m_Alerts[0]` indexes past its
+/// end. Neither message is Ferroan's to repeat — it is the runtime's, it names a
+/// parameter of a type Ferroan does not hold, and the second belongs to a module
+/// this port does not have — so the body refuses with a text of its own and the
+/// two agree on the shape that matters: `success` false, `accepted` true, and no
+/// action scheduled.
+///
+/// The refusal carries no limit id, and [`STOP_NOT_ATTACHED`] is the precedent:
+/// a sign is not a size. [`ferroan_diag::refuse`] takes an unsigned `observed`,
+/// so the value that crossed would have to be reported as its magnitude beside a
+/// `configured` of zero, which reads as a bound the request did not cross. The
+/// delay's ceiling is a size and does carry one,
+/// [`region.end-delay`](../../../docs/limits/region.end-delay.md), and its row
+/// records this half and the reason.
+const DELAY_NEGATIVE: &str = "the requested delay is negative";
+
+/// The two `[Startup]` keys the restart reads, as [`RegionConfig`] resolved
+/// them (Q692).
+///
+/// The pin reads both from `m_configSource.Configs["Startup"]` at the moment of
+/// the request — `XmlRpcRestartMethod` 274 and 341 — and `RestartModule` reads
+/// the same two again at its own `Initialise` (64–65). Ferroan resolves them
+/// once with the rest of the configuration and attaches them here, because a
+/// listener is built from the configuration alone and the row's range is the
+/// plugin's, not the module's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RestartStartup {
+    /// `[Startup] InworldRestartShutsDown`: whether an in-world restart ends the
+    /// process instead of starting the region again. `RemoteAdminPlugin.cs` 274
+    /// reads it to restart every scene rather than the one named, and
+    /// `Scene.RestartNow` (`Scene.cs` 1503–1505) reads the same key to run the
+    /// console's `shutdown` command instead of closing and rebuilding, so with
+    /// it set the row's "restart of all" is the process ending.
+    pub restart_shuts_down: bool,
+    /// `[Startup] SkipDelayOnEmptyRegion`: whether a restart with no avatar in
+    /// the region waits out its countdown. `XmlRpcRestartMethod` 341–373 reads
+    /// it and sets the delay to zero when it counts none.
+    pub skip_delay_on_empty_region: bool,
+}
 
 /// A slot holding the region's [`crate::region_stop::RegionStop`], and whether
 /// the region is still in the manager.
@@ -491,6 +571,16 @@ pub struct RemoteAdmin {
     /// holding no scene: `CurrentOrFirstScene` is then null and the body's
     /// first read, the scope at 1280, throws the runtime's null-reference text.
     services: Option<AdminServices>,
+    /// The two `[Startup]` keys `admin_restart` reads (Q692). The pin reads them
+    /// from its own configuration source at the request (272, 341), and a
+    /// listener a test built without one carries [`RestartStartup::default`],
+    /// the two `false` the shipped `RegionServerDefaults.ini` 185 gives. Those
+    /// are not what the pin answers when the section is absent: it guards at
+    /// 272 and dereferences at 341 with no guard of its own, so it faults after
+    /// the caller's region was accepted, which
+    /// [TB428](../../../docs/tranquillity-bugs/tb428-a-restart-with-no-startup-section.md)
+    /// records and which Ferroan does not reproduce.
+    startup: RestartStartup,
     /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
     /// the body's frame-gone branch — the one reply shape the pin never emits —
     /// is reachable by a capture without a public stop API no production path
@@ -518,6 +608,7 @@ impl RemoteAdmin {
             create_context: None,
             region: None,
             services: None,
+            startup: RestartStartup::default(),
             #[cfg(test)]
             door_refused: false,
         })
@@ -554,6 +645,17 @@ impl RemoteAdmin {
     /// which is what its scene manager answers when it holds no scene.
     pub fn with_services(mut self, services: AdminServices) -> Self {
         self.services = Some(services);
+        self
+    }
+
+    /// Attach the two `[Startup]` keys `admin_restart` reads (Q692). The pin
+    /// reaches them through its own configuration source, which the plugin
+    /// builds in `Initialise` (272); Ferroan resolves them with the rest of the
+    /// configuration and attaches them here, at both of `serve`'s construction
+    /// points. A listener without one restarts one region and keeps its delay on
+    /// an empty region, the two `false` the shipped file gives.
+    pub fn with_startup(mut self, startup: RestartStartup) -> Self {
+        self.startup = startup;
         self
     }
     /// What the configuration decides about the listener.
@@ -736,9 +838,22 @@ impl RemoteAdmin {
                     target: "ferroan::remote-admin",
                     "Method {name} failed.  Exception {message}"
                 );
-                data.extend(members);
-                data.push(("success".to_owned(), Value::Boolean(false)));
-                data.push(("error".to_owned(), Value::String(message)));
+                // Both tables go in by key and not by append, because
+                // `responseData` is the pin's `Hashtable` (219) and a dictionary
+                // write replaces the key it names. 237–238 therefore overwrite a
+                // `success` or `error` the body had already set rather than
+                // standing a second one beside it: [`restart_rows`] carries
+                // `success` because 290 set it, and appended, the reply would
+                // answer two members of one name — which [`MethodCall::parse`]
+                // refuses on the way in, as the pinned deserializer does. This
+                // is the one place the two meet: [`Self::check`] pushes into a
+                // table no body has written and returns at once, so its
+                // `accepted` cannot reach the catch's two.
+                for (name, value) in members {
+                    overwrite(&mut data, &name, value);
+                }
+                overwrite(&mut data, "success", Value::Boolean(false));
+                overwrite(&mut data, "error", Value::String(message));
             }
         }
         data.sort_by(|left, right| left.0.cmp(&right.0));
@@ -798,6 +913,14 @@ impl RemoteAdmin {
             ADMIN_MODIFY_REGION => self.modify_region(members).await,
             ADMIN_REGION_QUERY => self.region_query(members).await,
             ADMIN_EXISTS_USER => self.user_exists(members).await,
+            // Q692's two, the pin's registrations 131 and 133. They are methods
+            // of this type rather than functions beside it because each reaches
+            // the region and the process's own doors, and neither takes the
+            // request lock the pin holds elsewhere: `m_requestLock` is taken at
+            // 703, 974, 1027, 1085, 1172, 1353, 1501, 1637 and 1836 and at
+            // neither body.
+            ADMIN_SHUTDOWN => self.shutdown(members).await,
+            ADMIN_RESTART => self.restart(members).await,
             _ => Err(Throw::new(format!(
                 "method {name} is not implemented in this build"
             ))),
@@ -1078,6 +1201,341 @@ impl RemoteAdmin {
             "CloseRegion: request complete"
         );
         Ok(rows)
+    }
+
+    /// `XmlRpcShutdownMethod` (558–625), registered as [`ADMIN_SHUTDOWN`]: the
+    /// notices, then the process ending after a wait the request may name.
+    ///
+    /// The body reads no region parameter. 563 takes the request table and 571
+    /// is its first read of anything else, so `admin_shutdown` names no region
+    /// and reaches every scene the process hosts, which is what separates it
+    /// from Q690's four; it takes no `m_requestLock` either, held at 703, 974,
+    /// 1027, 1085, 1172, 1353, 1501, 1637 and 1836 and at neither of this row's
+    /// two bodies. It also has no `try`, so every throw below reaches
+    /// `InvokeXmlRpcMethod`'s catch (232–239) whole, with `accepted` true — set
+    /// at 565, before any read that can fault — riding into the reply beside
+    /// the `success` false and the `error` the catch writes.
+    ///
+    /// 568 sets the wait to two seconds and 571–584 choose it and the message
+    /// the pin announces. The delayed branch needs `shutdown` to read as the
+    /// text `delayed` **and** `milliseconds` to be present, and `ContainsKey` at
+    /// 573 is the dictionary's test and not [`member_value`]'s: a `<nil/>`
+    /// member is present with a null value, so 575 stringifies the null and
+    /// faults. The message quotes `timeout / 1000`, C#'s integer division, which
+    /// truncates toward zero, so a negative wait announces a negative number of
+    /// seconds before the timer at 614 refuses it.
+    ///
+    /// 586–611 are the notices, and they run **before** the timer, so a request
+    /// the timer refuses still tells every avatar what is happening. The pin
+    /// walks `m_application.SceneManager.ForEachScene` and asks each scene for
+    /// its `IDialogModule`; a Ferroan region process hosts one scene, so the
+    /// walk is [`TerrainFrame::admin_dialog`] for a `noticetype` of `dialog` and
+    /// [`TerrainFrame::admin_broadcast`] for every other value the 600–601 test
+    /// leaves in. Both walks and their `DialogModule` implementations are Q691's.
+    ///
+    /// 614–620 are the timer, and the one piece here with no counterpart in the
+    /// pin: `new System.Timers.Timer(timeout)` with `AutoReset = false` and an
+    /// `Elapsed` handler of one line, `m_application.Shutdown()` (627–630).
+    /// Ferroan's region has no `Shutdown()`; [`crate::region_lifecycle`] holds
+    /// the wait and the door the process leaves through, refuses a second action
+    /// while one stands where the pin arms a second timer and ends the process
+    /// twice, and bounds the wait the pin leaves open to `Int32.MaxValue`
+    /// milliseconds.
+    ///
+    /// 622 answers `success` true and 624 logs, both before the wait elapses.
+    /// That order is the pin's and it is why the caller's reply is not the
+    /// region's last word: a wrong password and an address that is not allowed
+    /// are the two requests that must never reach any of it, and
+    /// [`RemoteAdmin::check`] refuses both before `body` runs, so neither
+    /// schedules anything, and `p575c_rules::a_wrong_password_or_a_denied_address_stops_nothing`
+    /// is the proof over both methods.
+    async fn shutdown(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 560: the entry log, which runs before the reply table is read at 563.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Shutdown Administrator Request"
+        );
+        // 565: `accepted` true, and 566's re-assignment of `response.Value` to
+        // the table it already held is inert, as `close_region`'s 1040 is.
+        // 568, then 571–584: the wait in the request's own unit, and the message.
+        // The raw `Int32` is kept rather than a `Duration` because 577's message
+        // quotes its truncated seconds and 614's timer refuses a negative one
+        // only once the notices have gone out.
+        let (milliseconds, message) = shutdown_wait(members).map_err(|message| Throw {
+            members: shutdown_members(),
+            message,
+        })?;
+        // 586–611: the notices, one walk over the scene the process hosts.
+        let notice = shutdown_notice(members).map_err(|message| Throw {
+            members: shutdown_members(),
+            message,
+        })?;
+        if let Some(notice) = notice {
+            self.shutdown_walk(notice, &message).await;
+        }
+        // 614–620: the wait, and the door it fires. A negative interval is
+        // refused here and after the notices, which is the pin's own order: the
+        // notices at 586–611 run before the timer at 614, so a request the timer
+        // refuses still tells every avatar what is happening.
+        let delay = match u64::try_from(milliseconds) {
+            Ok(milliseconds) => Duration::from_millis(milliseconds),
+            Err(_) => {
+                return Err(Throw {
+                    members: shutdown_members(),
+                    message: DELAY_NEGATIVE.to_owned(),
+                });
+            }
+        };
+        if let Err(refusal) =
+            crate::region_lifecycle::schedule(crate::region_lifecycle::Lifecycle::ShutDown, delay)
+        {
+            return Err(Throw {
+                members: shutdown_members(),
+                message: refusal.to_string(),
+            });
+        }
+        // 622: `success` true, over nothing — the method never set it false —
+        // and 624: the complete log, both before the wait elapses.
+        let mut rows = shutdown_members();
+        rows.push(("success".to_owned(), Value::Boolean(true)));
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Shutdown Administrator Request complete"
+        );
+        Ok(rows)
+    }
+
+    /// `XmlRpcRestartMethod` (261–399), registered as [`ADMIN_RESTART`]: the
+    /// region started again in this process, or the process ended, after a wait
+    /// the request may name, cancel or shorten to nothing.
+    ///
+    /// The restart is [`crate::region_restart::request`] and nothing else. Q819
+    /// built the door the binary's loop reads — `serve` answers
+    /// [`crate::region_restart::RegionEnd::Restart`] and `run_starts` calls
+    /// `start_region` again — and this body adds no second way to start a region:
+    /// it holds the wait, reads the two `[Startup]` keys and fires that one door.
+    /// The pin reaches the same place one module further out, through
+    /// `RestartModule.ScheduleRestart` and its countdown timer, whose `Elapsed`
+    /// handler calls `Scene.RestartNow()`; Ferroan has no restart module, no
+    /// marker file and no console command registry, so the module's ladder and
+    /// its `RegionRestartSeconds` alerts (203–217) have no counterpart here and
+    /// [docs/found/Q692.md](../../../docs/found/Q692.md) records the gap.
+    ///
+    /// 271–279 read `[Startup] InworldRestartShutsDown`, and the key does two
+    /// things at once: it sets `restartAll`, so the countdown is scheduled on
+    /// every scene the manager holds, and it makes `Scene.RestartNow`
+    /// (`Scene.cs` 1503–1505) run the console's `shutdown` command instead of
+    /// closing and rebuilding. A Ferroan region process hosts one scene, so the
+    /// fan-out has one destination and the two halves are one answer: with the
+    /// key set the row's "restart of all" **ends the process**, and with it unset
+    /// — the shipped `RegionServerDefaults.ini` 185 — the named region starts
+    /// again. The region parameters are not read at all on the first path, which
+    /// is 281's own condition.
+    ///
+    /// 288 asks the scene for its `IRestartModule` and 331 gates the cancel on
+    /// the answer. Ferroan has no module to ask, so the gate never binds and
+    /// [TB429](../../../docs/tranquillity-bugs/tb429-a-restart-with-no-module-reports-success.md)'s
+    /// "success true for a restart no code scheduled" cannot arise: a request
+    /// here either schedules, cancels, or is refused. The pin's
+    /// `SkipDelayOnEmptyRegion` count (341–373) is the avatar case the row names,
+    /// and it counts root presences that are neither a child nor an NPC, which is
+    /// [`PresenceRow::child`] and [`PresenceRow::kind`] and not
+    /// `Scene.GetRootAgentCount` — that counter includes root NPCs.
+    ///
+    /// The catch at 390–396 logs, sets `rebooting` false and rethrows, so a throw
+    /// after 292 answers `success` false, `accepted` true and `rebooting` false;
+    /// a throw before it — the two region reads — carries only the members those
+    /// reads themselves pushed. The cancel at 331–337 answers `success` true and
+    /// `rebooting` false and **returns**, so 398's log does not run.
+    async fn restart(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 271–279: the key restarts every scene and takes the manager's current
+        // or first one. A Ferroan process hosts one, so that is the region the
+        // listener carries and the parameters are not read on this path.
+        let restart_all = self.startup.restart_shuts_down;
+        let mut region = if restart_all {
+            self.region.as_ref()
+        } else {
+            None
+        };
+        // 281–286: `CurrentOrFirstScene` answers null when the manager holds no
+        // scene and the pin reads the parameters then, so a listener with no
+        // region attached does the same. 283 is `CheckRegionParams`, whose
+        // failure is the one throw that carries a member — `accepted` false at
+        // 2470 — and 285 is `GetSceneFromRegionParams`, whose miss sets `error`
+        // and throws the same text the catch writes back over it.
+        if region.is_none() {
+            check_region_params(members)?;
+            region = Some(self.region_for(members).map_err(Throw::new)?.0);
+        }
+        // 288: the module read, which has no counterpart here. The pin gates the
+        // cancel on its answer at 331 and re-reads it per scene at 384, so a
+        // scene with no module is scheduled by nothing and still answers
+        // `success` true; Ferroan's door is always attached, so every request
+        // this body accepts schedules something and [TB429] has no face here.
+        //
+        // 290–292 set the three flags before the wait is read, so a throw from
+        // it finds a table already carrying all three; the catch at 390–396 sets
+        // `rebooting` false and rethrows, and the outer catch writes `success`
+        // false and the message, so the reply is [`restart_rows`]' `(false,
+        // false)` either way and the intermediate table is not carried.
+        //
+        // [TB429]: ../tranquillity-bugs/tb429-a-restart-with-no-module-reports-success.md
+        // 294–329: the wait, in the request's own unit, or the cancel.
+        let wait = restart_wait(members).map_err(|message| Throw {
+            members: restart_rows(false, false),
+            message,
+        })?;
+        let RestartWait::Seconds(mut seconds) = wait else {
+            // 302 and 321: the cancel log, which the pin writes inside the
+            // request's own branch and before 331's module test, so it runs
+            // whether or not a module is there to abort. 331–337 then answer
+            // `success` true and `rebooting` false and return, which is why 398's
+            // log does not run. The text the pin hands `AbortRestart` is the
+            // module's to log and Ferroan has no module, so it is not carried; a
+            // cancel that finds nothing standing still answers the same reply.
+            //
+            // The kind is named because the pin's two waits are two objects and
+            // only one of them is the countdown 333 aborts: the shutdown's timer
+            // is built inside its own method at 614 and nothing outside it can
+            // reach it, so a restart cancel that dropped a standing shutdown
+            // would undo an end the operator asked for. [`Refusal`] is not in
+            // this reply — 334–335 answer the same three members either way.
+            let cancelled =
+                crate::region_lifecycle::cancel(crate::region_lifecycle::Lifecycle::Restart);
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                cancelled,
+                "[RADMIN]: Request to cancel restart."
+            );
+            return Ok(restart_rows(true, false));
+        };
+        // 339: the entry log, which the cancel path above never reaches.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "[RADMIN]: Request to restart Region."
+        );
+        // 341–373: the avatar count, and the delay it shortens to nothing.
+        if self.startup.skip_delay_on_empty_region {
+            // 343: the pin logs the count before it takes it.
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "[RADMIN]: Counting affected avatars"
+            );
+            let avatars = self.restart_avatars(region).await;
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "[RADMIN]: Avatars in region: {avatars}"
+            );
+            if avatars == 0 {
+                tracing::info!(
+                    target: "ferroan::remote-admin",
+                    "[RADMIN]: No avatars detected, shutting down without delay"
+                );
+                seconds = 0;
+            }
+        }
+        // 375–387: the list, and the schedule. One scene means one entry, and
+        // the key that set `restartAll` is the key that makes `RestartNow` run
+        // the console's `shutdown`, so the two are one door each.
+        let kind = if restart_all {
+            crate::region_lifecycle::Lifecycle::ShutDown
+        } else {
+            crate::region_lifecycle::Lifecycle::Restart
+        };
+        let delay = match u64::try_from(seconds) {
+            Ok(seconds) => Duration::from_secs(seconds),
+            Err(_) => {
+                // A negative countdown is refused here. The pin reaches it only
+                // with avatars in the region — 134–141 restarts an empty one at
+                // once — and `SkipDelayOnEmptyRegion` sets the count to zero at
+                // 371, so a request that names no wait and an empty region does
+                // not reach it either.
+                return Err(Throw {
+                    members: restart_rows(false, false),
+                    message: DELAY_NEGATIVE.to_owned(),
+                });
+            }
+        };
+        if let Err(refusal) = crate::region_lifecycle::schedule(kind, delay) {
+            return Err(Throw {
+                members: restart_rows(false, false),
+                message: refusal.to_string(),
+            });
+        }
+        // 388: `success` true, and 398: the complete log.
+        let rows = restart_rows(true, true);
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "[RADMIN]: Restart Region request complete"
+        );
+        Ok(rows)
+    }
+
+    /// 586–611's walk: the notice the request asked for, to the scene the
+    /// process hosts.
+    ///
+    /// The pin walks every scene and asks each for its `IDialogModule`, and a
+    /// scene without one is skipped; a Ferroan listener with no region attached
+    /// is the same manager holding no scene, so the walk reaches nobody and the
+    /// wait is still held and the process still ends. A frame that refuses the
+    /// question after the guard matched is logged and carried past, as Q691's
+    /// two bodies carry a failed write past.
+    async fn shutdown_walk(&self, notice: ShutdownNotice, message: &str) {
+        let Some(frame) = self
+            .region
+            .as_ref()
+            .and_then(|region| region.frame.as_ref())
+        else {
+            return;
+        };
+        let asked = match notice {
+            // 595: `SendNotificationToUsersInRegion(UUID.Zero, "System", message)`,
+            // whose two from-fields the implementation never reads.
+            ShutdownNotice::Dialog => frame.admin_dialog(message.to_owned()),
+            // 608: `SendGeneralAlert(message)`.
+            ShutdownNotice::Alert => frame.admin_broadcast(message.to_owned()),
+        };
+        match asked {
+            Ok(pending) => {
+                let _walked = pending.wait().await.unwrap_or(0);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the shutdown notice could not reach the frame: {error}"
+                );
+            }
+        }
+    }
+
+    /// 341–373's count: the root presences that are neither a child nor an NPC.
+    ///
+    /// `restartAll` walks every scene the manager holds and the other arm one,
+    /// and a Ferroan region process hosts one scene, so both read the same list
+    /// through [`RemoteAdmin::presence_rows`]. The pin's filter is
+    /// `!sp.IsChildAgent && !sp.IsNPC` over `Scene.GetScenePresences()`, and
+    /// [`PresenceRow::child`] is `IsChildAgent` (ScenePresence.cs 1001) and
+    /// [`PresenceRow::kind`] `PresenceType` (130–137), so the count is the pin's
+    /// and not `Scene.GetRootAgentCount`'s — that counter's walk includes root
+    /// NPCs, which this one drops.
+    ///
+    /// A listener with no region attached, and a frame that refuses the
+    /// question, both count nobody. The pin's own answer for no presences is
+    /// 134–141's "No avatars in region {0}, restarting now...", so counting
+    /// nobody schedules the restart with no wait, which is the same outcome a
+    /// stopped scene gets and the safer of the two readings for a count that
+    /// only ever decides a delay.
+    async fn restart_avatars(&self, region: Option<&AdminRegion>) -> i64 {
+        let rows = self
+            .presence_rows(region.and_then(|region| region.frame.as_ref()))
+            .await
+            // [`SCENE_NOT_RUNNING`] is the pin's answer for a lookup that found
+            // no scene, and the count has no reply member to carry it: an
+            // empty list reads zero, which is the pin's no-presence outcome.
+            .unwrap_or_default();
+        rows.iter()
+            .filter(|row| !row.child && matches!(row.kind, ferroan_scene::npc::PresenceType::User))
+            .count() as i64
     }
 
     /// `XmlRpcModifyRegionMethod` (1078–1125), registered as [`ADMIN_MODIFY_REGION`]:
@@ -3188,6 +3646,25 @@ impl From<String> for Throw {
     }
 }
 
+/// One write into the reply table, replacing a key that already stands.
+///
+/// The pin's `responseData` is a `Hashtable` (`RemoteAdminPlugin.cs` 219) and
+/// every write in it is a dictionary assignment, so a key never stands twice:
+/// 237–238 overwrite whatever the method left under `success` and `error`, and
+/// 291's `accepted` overwrites `CheckRegionParams`' `accepted` false at 2470.
+/// Assembled by appending, a body that carries one of those keys into its throw
+/// would answer two members of one name.
+fn overwrite(data: &mut Vec<(String, Value)>, name: &str, value: Value) {
+    match data
+        .iter_mut()
+        .find(|(known, _)| known == name)
+        .map(|(_, held)| held)
+    {
+        Some(held) => *held = value,
+        None => data.push((name.to_owned(), value)),
+    }
+}
+
 /// One member of a request struct, by key. A repeated member name never reaches
 /// here: [`MethodCall::parse`] refuses the whole request first, as the pin's
 /// deserializer does.
@@ -3255,6 +3732,226 @@ fn optional_string(members: &[(String, Value)], key: &str) -> Result<Option<Stri
             text => Ok(Some(text.to_owned())),
         },
     }
+}
+
+/// The members the pin's shutdown reply carries when it throws: `accepted` true
+/// and nothing else, which the catch at 232–239 answers with `success` false and
+/// `error`.
+///
+/// 565 sets the flag and 566 re-assigns `response.Value` to the table it already
+/// held, so the two together are one member and the re-assignment is inert.
+/// Every read that can fault in this body is after 565 — 560 logs, 563 takes the
+/// reply table and 564 the request table, neither of which throws — so a throw
+/// here always carries this member, and unlike Q690's four bodies no shutdown
+/// throw can answer `accepted` false.
+fn shutdown_members() -> Vec<(String, Value)> {
+    vec![("accepted".to_owned(), Value::Boolean(true))]
+}
+
+/// `XmlRpcShutdownMethod` 568–584: the wait the request names, and the message
+/// the pin announces with it.
+///
+/// The wait is the raw `Int32` in the request's own unit and not a
+/// [`std::time::Duration`], because 578's division quotes its truncated seconds
+/// and the timer at 614 refuses a negative one; the conversion to a duration is
+/// the caller's, after the notices have gone out.
+///
+/// 571–573 are one `&&` chain and every link is a dictionary test, so the three
+/// faces of "not delayed" differ in what they read: an absent `shutdown` fails
+/// 571 and 575 is never reached, a `<nil/>` member passes 571 and casts to the
+/// empty text and so fails 572's `== "delayed"`, and a value that is neither
+/// text nor nil throws the cast fault at 572 itself. 573's `ContainsKey` is the
+/// same test a third time, and it is the one that admits a null `milliseconds`
+/// into 575's `.ToString()` — which is [`member_value`]'s guard turned the other
+/// way, since `ContainsKey` asks the dictionary and not the value.
+///
+/// 578's `(int)` cast over `timeout / 1000` is inert: `timeout` is already an
+/// `Int32`, so the division is C#'s and truncates toward zero, which Rust's
+/// `i32 / i32` does too. A negative wait therefore announces a negative or zero
+/// number of seconds, and the message at 577–579 is built before it is refused.
+fn shutdown_wait(members: &[(String, Value)]) -> Result<(i32, String), String> {
+    // 568: the wait the pin starts with, in milliseconds.
+    let delayed = match find(members, "shutdown") {
+        None => false,
+        Some(value) => cast_string(value)? == "delayed",
+    };
+    // 573: `ContainsKey`, which admits a null value into the parse at 575.
+    let timeout = if delayed {
+        match find(members, "milliseconds") {
+            None => None,
+            Some(value) => Some(int32_member(value)?),
+        }
+    } else {
+        None
+    };
+    match timeout {
+        None => Ok((SHUTDOWN_WAIT_MS, SHUTDOWN_NOW.to_owned())),
+        Some(timeout) => {
+            // 578: `timeout / 1000`, C#'s integer division, which truncates
+            // toward zero and so answers a negative wait with a negative or zero
+            // count of seconds.
+            let seconds = timeout / SHUTDOWN_WAIT_MS;
+            Ok((
+                timeout,
+                format!(
+                    "Region is going down in {seconds} second(s). Please save what you are doing and log out."
+                ),
+            ))
+        }
+    }
+}
+
+/// 586–611's test, folded: which of the pin's two walks the request asks for, or
+/// neither.
+///
+/// 586–587 are `ContainsKey("noticetype")` and the `== "dialog"` test, and the
+/// else branch at 598 inverts the same key at 600–601: `!ContainsKey` or
+/// `!= "none"` asks for the general alert. A `<nil/>` member reads the empty text
+/// through [`cast_string`], fails both tests and reaches the alert, and a value
+/// that is neither text nor nil throws the cast fault at 587 or 601. The three answers
+/// are therefore `dialog`, neither, and the alert, with the alert also carrying
+/// every face the two tests leave in — the empty text, `"none"`'s siblings and
+/// any other word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShutdownNotice {
+    /// 593–595: `IDialogModule.SendNotificationToUsersInRegion(UUID.Zero,
+    /// "System", message)`, whose two from-fields the implementation never
+    /// reads (Q691's `admin_dialog` records it).
+    Dialog,
+    /// 606–608: `IDialogModule.SendGeneralAlert(message)`, which is Q691's
+    /// `admin_broadcast`.
+    Alert,
+}
+
+fn shutdown_notice(members: &[(String, Value)]) -> Result<Option<ShutdownNotice>, String> {
+    let noticetype = match find(members, "noticetype") {
+        // 600: `!ContainsKey` is the alert's own arm, so an absent key never
+        // reaches a cast.
+        None => return Ok(Some(ShutdownNotice::Alert)),
+        Some(value) => cast_string(value)?,
+    };
+    if noticetype == "dialog" {
+        return Ok(Some(ShutdownNotice::Dialog));
+    }
+    if noticetype == "none" {
+        return Ok(None);
+    }
+    Ok(Some(ShutdownNotice::Alert))
+}
+
+/// `XmlRpcRestartMethod` 290–292's three flags, in the order the pin sets them.
+///
+/// The reply is re-ordered into ordinal key order at the dispatch, so the order
+/// here is the pin's and not the answer's. The catch at 390–396 logs, sets
+/// `rebooting` false and rethrows, so a throw after 292 answers `success` false,
+/// `accepted` true and `rebooting` false, and the two throws before it — 283's
+/// `CheckRegionParams` and 285's `GetSceneFromRegionParams` — carry only what
+/// those two reads themselves pushed.
+fn restart_rows(success: bool, rebooting: bool) -> Vec<(String, Value)> {
+    vec![
+        ("success".to_owned(), Value::Boolean(success)),
+        ("accepted".to_owned(), Value::Boolean(true)),
+        ("rebooting".to_owned(), Value::Boolean(rebooting)),
+    ]
+}
+
+/// `XmlRpcRestartMethod` 294–329: the wait the request names, or the cancel.
+///
+/// 297's `ContainsKey("alerts")` wins over 316's `ContainsKey("milliseconds")`,
+/// so a request carrying both reads only the first. 299 splits on
+/// `Util.SplitCommaArray` — the one-character `','` array (`Util.cs`), which is
+/// Rust's `split(',')` including its empty-entry rule, so an empty member is one
+/// entry and not none.
+///
+/// 300's cancel test needs the split to be exactly one entry **and** that entry
+/// to read as `-1`, so `"-1"` cancels and `"-1,30"` sums to 29. 307–310 then set
+/// the total to zero and add every entry to it, which is where
+/// [`remote-admin.alert-count`](../../../docs/limits/remote-admin.alert-count.md)
+/// bites: the pin sums a list of any length its body bound admits, and Ferroan
+/// counts the entries and refuses past sixty-four before it converts any of
+/// them, so a crossing costs one split and one count and not one parse per
+/// entry. Under that bound the running total cannot overflow an `i64` —
+/// sixty-four entries of [`i32::MAX`] is well inside it — so the additions are
+/// plain and the count the pin's `int` wraps at is not a face here.
+///
+/// 318 and 319 are the `milliseconds` arm: `-1` cancels and anything else is
+/// divided by 1000 with C#'s truncating division, so a wait of 1500 ms is one
+/// second and a wait of 999 ms is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RestartWait {
+    /// 302 or 321: the cancel, which 331–337 answers and returns from.
+    Cancel,
+    /// 294, 307 or 326: the wait in seconds, which may be negative.
+    Seconds(i64),
+}
+
+fn restart_wait(members: &[(String, Value)]) -> Result<RestartWait, String> {
+    if let Some(alerts) = find(members, "alerts") {
+        let text = member_text(alerts)?;
+        let times: Vec<&str> = text.split(',').collect();
+        // The bound, counted before any entry is converted.
+        if times.len() > ALERT_COUNT_LIMIT as usize {
+            ferroan_diag::refuse(
+                REMOTE_ADMIN_ALERT_COUNT,
+                Kind::Hard,
+                ALERT_COUNT_LIMIT,
+                times.len() as u64,
+                "remote-admin",
+            );
+            return Err(ALERT_COUNT_EXCEEDED.to_owned());
+        }
+        // 300: the cancel test, whose entry is read with `Convert.ToInt32`
+        // and which an empty member splits into one empty entry that reads the
+        // format fault rather than zero.
+        if times.len() == 1 && crate::create_region::parse_int32_text(times[0])? == -1 {
+            return Ok(RestartWait::Cancel);
+        }
+        // 305–311: the total, which the pin starts at zero and adds every entry
+        // to. An empty entry reads the format fault here too, so the sum never
+        // sees one.
+        let mut seconds = 0_i64;
+        for entry in &times {
+            seconds += i64::from(crate::create_region::parse_int32_text(entry)?);
+        }
+        return Ok(RestartWait::Seconds(seconds));
+    }
+    if let Some(milliseconds) = find(members, "milliseconds") {
+        let milliseconds = int32_member(milliseconds)?;
+        if milliseconds == -1 {
+            return Ok(RestartWait::Cancel);
+        }
+        // 320: `milliseconds / 1000`, C#'s integer division.
+        return Ok(RestartWait::Seconds(i64::from(milliseconds / 1000)));
+    }
+    // 294: the wait the pin starts with.
+    Ok(RestartWait::Seconds(i64::from(RESTART_WAIT_SECONDS)))
+}
+
+/// The `.ToString()` at 299 and 318, on the boxed value the deserializer holds:
+/// the text for a string, the .NET spelling for the rest, and the null
+/// reference for a `<nil/>` member, whose `.ToString()` dereferences nothing.
+///
+/// [`member_value`] filters a null out and [`cast_string`] reads it as the empty
+/// text; neither is the pin's rule here, because 299 and 318 call `.ToString()`
+/// on the boxed object and not a `(string)` cast. A `<nil/>` member therefore
+/// throws the null reference at 299 and 318 exactly as it does at 575.
+fn member_text(value: &Value) -> Result<String, String> {
+    if matches!(value, Value::Nil) {
+        return Err(NULL_REFERENCE.to_owned());
+    }
+    Ok(value.display_text())
+}
+
+/// `Int32.Parse(requestData["milliseconds"].ToString())` at 318 and 575: the
+/// member as the pin's own parse reads it, with the null reference first.
+///
+/// The parse is [`crate::create_region::parse_int32_text`]'s and not a
+/// `str::parse`, because the two disagree on the faces the wire can carry — a
+/// leading plus, surrounding whitespace, a trailing null, and the overflow text
+/// — and the pin's messages for those are recorded rather than derived.
+fn int32_member(value: &Value) -> Result<i32, String> {
+    let text = member_text(value)?;
+    crate::create_region::parse_int32_text(&text)
 }
 
 /// `CheckStringParameters` 2431–2446 for one name: the key present, and its
@@ -5416,5 +6113,798 @@ mod p576a1_rules {
             );
             assert!(!reply.contains("accepted"), "{text} sets no flag: {reply}");
         }
+    }
+}
+
+/// Q692 (P5.75c): the two bodies the row closes on, read against the process
+/// they reach.
+///
+/// Every round here holds [`crate::region_restart::test_gate`] through
+/// [`support::hold`], because both bodies schedule into a slot that is
+/// process-global and the worker that fires it is one task for the process: a
+/// round that left a worker standing, or an action standing in the slot, would
+/// answer the next round's schedule. [`support::forget`] empties the slot and
+/// [`support::stopped`] takes the worker away, and a round that needs neither
+/// says so by not calling them.
+///
+/// The notice walks themselves are Q691's — `TerrainFrame::admin_dialog` and
+/// `TerrainFrame::admin_broadcast` — and [`super::p575b_rules`] already seats a
+/// viewer to read one, so what is tested here is the selection at 586–611 and
+/// not the walk, plus everything the two bodies decide before they reach it.
+#[cfg(test)]
+mod p575c_rules {
+    use super::p575b_rules::{call, listener, look, pose, string_member};
+    use super::*;
+    use crate::region_lifecycle::support::{fired, forget, hold, reported, stopped, worker};
+    use crate::region_lifecycle::{Lifecycle, MAX_DELAY, Refusal, pending, requested};
+    use crate::region_restart::{
+        arm as restart_arm, disarm as restart_disarm, requested as restart_requested,
+    };
+    use ferroan_scene::{DeleteRights, ViewerLink};
+    use std::sync::atomic::AtomicBool;
+
+    const REGION_ID: &str = "00000692-0000-4000-8000-000000000001";
+    const REGION_NAME: &str = "Ferroan Lifecycle";
+    const PASSWORD: &str = "s3cret-pass";
+
+    fn region(frame: Option<Arc<TerrainFrame>>) -> AdminRegion {
+        AdminRegion {
+            id: Uuid::parse_str(REGION_ID).expect("an id"),
+            name: REGION_NAME.to_owned(),
+            frame,
+            stop: Arc::new(StopSlot::new()),
+        }
+    }
+
+    /// One request body: the password, then the caller's own members, spelled the
+    /// way `messages.json` records a request.
+    fn request(method: &str, password: &str, extra: &str) -> Vec<u8> {
+        format!(
+            "<methodCall><methodName>{method}</methodName><params><param><value>\
+             <struct><member><name>password</name><value><string>{password}\
+             </string></value></member>{extra}</struct></value></param></params>\
+             </methodCall>"
+        )
+        .into_bytes()
+    }
+
+    /// A listener that admits one address and not the caller's.
+    fn denied_listener() -> RemoteAdmin {
+        RemoteAdmin::new(&RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: PASSWORD.to_owned(),
+            access_ip_addresses: vec!["10.0.0.1".to_owned()],
+            enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
+        })
+        .expect("a listener")
+    }
+
+    fn name_member() -> String {
+        string_member("region_name", REGION_NAME)
+    }
+
+    /// A delayed shutdown the pin's 571–573 chain admits: `shutdown` reading the
+    /// text `delayed` **and** `milliseconds` present.
+    fn delayed_shutdown(milliseconds: &str) -> String {
+        format!(
+            "{}{}",
+            string_member("shutdown", "delayed"),
+            string_member("milliseconds", milliseconds)
+        )
+    }
+
+    /// A frame with no viewer seated, which is what a region whose scene has
+    /// loaded and hosts nobody carries. [`RemoteAdmin::region_for`] answers the
+    /// not-found text for a region with no frame at all, so every round that
+    /// resolves a region by parameter seats one.
+    fn frame() -> Arc<TerrainFrame> {
+        Arc::new(TerrainFrame::start_without_map().expect("a frame"))
+    }
+
+    /// A frame with one root and one child seated, the shape
+    /// [`super::p575b_rules::the_region_reads_the_frame_it_is_attached_to`] seats
+    /// and the count at 344–362 reads: the root counts, the child does not.
+    async fn seated() -> Arc<TerrainFrame> {
+        let frame = TerrainFrame::start_without_map().expect("a frame");
+        let root = Uuid::from_u128(69201);
+        let child = Uuid::from_u128(69202);
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look(&root.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame
+            .attach(root, link)
+            .expect("the attach posts")
+            .wait()
+            .await
+            .expect("the attach answers");
+        frame
+            .arrive(root, pose([128.0, 128.0, 25.0]), [0.0; 3])
+            .expect("the arrive posts")
+            .wait()
+            .await
+            .expect("the arrive answers");
+        frame
+            .seat_view_child(child, pose([130.0, 130.0, 25.0]), root)
+            .expect("the seat posts")
+            .wait()
+            .await
+            .expect("the seat answers");
+        Arc::new(frame)
+    }
+
+    fn members(pairs: &[(&str, &str)]) -> Vec<(String, Value)> {
+        pairs
+            .iter()
+            .map(|(name, text)| ((*name).to_owned(), Value::String((*text).to_owned())))
+            .collect()
+    }
+
+    /// 226–231: the address list first and the password second, both refused
+    /// before `body` runs, so neither body reaches the schedule at 1276 or 1437.
+    ///
+    /// The control comes first and not last. A `None` read with no worker
+    /// standing, or with a listener that could not schedule at all, answers the
+    /// same and proves nothing; the control is what makes the refusal's `None`
+    /// the refusal's.
+    #[tokio::test]
+    async fn a_wrong_password_or_a_denied_address_stops_nothing() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let admin = listener().with_region(region(Some(frame())));
+
+        let reply = call(&admin, &request(ADMIN_RESTART, PASSWORD, &name_member())).await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>1</boolean>"),
+            "the control scheduled nothing: {reply}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::Restart),
+            "the control left no action standing: {reply}"
+        );
+        forget();
+
+        let restart_extra = name_member();
+        for (method, extra) in [
+            (ADMIN_SHUTDOWN, ""),
+            (ADMIN_RESTART, restart_extra.as_str()),
+        ] {
+            let wrong = call(&admin, &request(method, "not-the-password", extra)).await;
+            assert!(
+                wrong.contains("<string>wrong password</string>"),
+                "{method}: {wrong}"
+            );
+            assert!(
+                wrong.contains("<name>accepted</name><value><boolean>0</boolean>"),
+                "{method}: {wrong}"
+            );
+            assert!(
+                wrong.contains("<name>success</name><value><boolean>0</boolean>"),
+                "{method}: {wrong}"
+            );
+            assert_eq!(
+                pending(),
+                None,
+                "{method} answered a wrong password and still scheduled: {wrong}"
+            );
+
+            let denied = call(&denied_listener(), &request(method, PASSWORD, extra)).await;
+            assert!(
+                denied.contains("<string>not authorized</string>"),
+                "{method}: {denied}"
+            );
+            assert!(
+                denied.contains("<name>accepted</name><value><boolean>0</boolean>"),
+                "{method}: {denied}"
+            );
+            assert_eq!(
+                pending(),
+                None,
+                "{method} answered a denied address and still scheduled: {denied}"
+            );
+        }
+
+        stopped(worker).await;
+    }
+
+    /// The row's "a second request during the first": the slot holds one action
+    /// and 191–200 refuses the second under `region.lifecycle-pending`, over the
+    /// members each body had already set — 565's `accepted` for the shutdown,
+    /// 290–292's three for the restart.
+    ///
+    /// The restart's refusal answers `rebooting` **false** and not 292's true,
+    /// because the refusal is a throw and 393 sets the flag false before it
+    /// rethrows; what survives of 290–292 is `accepted` true, which nothing
+    /// writes over. Each name stands once, because `responseData` is a
+    /// `Hashtable` at 219 and 237–238 write their two keys over whatever the
+    /// body left: a reply assembled by appending would carry a second `success`
+    /// beside the one [`restart_rows`] brings with it.
+    #[tokio::test]
+    async fn a_second_request_during_the_first_is_refused() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let admin = listener().with_region(region(Some(frame())));
+        let busy = Refusal::Busy.to_string();
+        let before = reported(ferroan_diag::REGION_LIFECYCLE_PENDING);
+
+        let first = call(
+            &admin,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown("600000")),
+        )
+        .await;
+        assert!(
+            first.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{first}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::ShutDown),
+            "{first}"
+        );
+
+        let second = call(
+            &admin,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown("1000")),
+        )
+        .await;
+        assert!(
+            second.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{second}"
+        );
+        assert!(
+            second.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "565 set the flag before the refusal and the catch keeps it: {second}"
+        );
+        assert!(
+            second.contains(&format!("<string>{busy}</string>")),
+            "{second}"
+        );
+        assert_eq!(
+            reported(ferroan_diag::REGION_LIFECYCLE_PENDING),
+            before + 1,
+            "the refusal left no readout behind"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::ShutDown),
+            "the refusal moved or dropped the action that stood: {second}"
+        );
+
+        // A restart is refused the same way, and 393's `rebooting` false is what
+        // 292's true becomes on the way out.
+        let third = call(&admin, &request(ADMIN_RESTART, PASSWORD, &name_member())).await;
+        assert!(
+            third.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{third}"
+        );
+        assert!(
+            third.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{third}"
+        );
+        assert!(
+            third.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "393 sets the flag false before it rethrows, and the throw is the \
+             refusal: {third}"
+        );
+        assert!(
+            third.contains(&format!("<string>{busy}</string>")),
+            "{third}"
+        );
+        for name in ["success", "accepted", "rebooting", "error"] {
+            let stood = third.matches(&format!("<name>{name}</name>")).count();
+            assert_eq!(stood, 1, "{name} stood {stood} times in the reply: {third}");
+        }
+        assert_eq!(
+            reported(ferroan_diag::REGION_LIFECYCLE_PENDING),
+            before + 2,
+            "{third}"
+        );
+
+        stopped(worker).await;
+    }
+
+    /// 331–337: the cancel answers the pin's three members and returns, so 398's
+    /// log does not run. The kind is named because the pin's two waits are two
+    /// objects — the countdown `RestartModule` stops at 287, and the shutdown's
+    /// timer is built inside its own method at 614 and nothing else can reach
+    /// it — so a restart cancel leaves a pending shutdown standing and the
+    /// process still ends.
+    #[tokio::test]
+    async fn a_restart_cancel_clears_a_standing_restart_and_not_a_shutdown() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let admin = listener().with_region(region(Some(frame())));
+        let cancel = format!("{}{}", name_member(), string_member("alerts", "-1"));
+
+        let standing = call(
+            &admin,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown("600000")),
+        )
+        .await;
+        assert!(
+            standing.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{standing}"
+        );
+
+        let answer = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            answer.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{answer}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::ShutDown),
+            "a restart cancel dropped a pending shutdown, so the process would \
+             live on an end the operator asked for: {answer}"
+        );
+        forget();
+
+        let scheduled = call(
+            &admin,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                &format!("{}{}", name_member(), string_member("alerts", "60")),
+            ),
+        )
+        .await;
+        assert!(
+            scheduled.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{scheduled}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::Restart),
+            "{scheduled}"
+        );
+
+        let answer = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            answer.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{answer}"
+        );
+        assert_eq!(
+            pending(),
+            None,
+            "the cancel left the restart standing: {answer}"
+        );
+
+        // And one with nothing standing answers the same three members, which is
+        // `AbortRestart` on a scene with no countdown (287's guard).
+        let idle = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            idle.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{idle}"
+        );
+        assert!(
+            idle.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{idle}"
+        );
+
+        stopped(worker).await;
+    }
+
+    /// The restart is Q819's door and nothing else: with
+    /// `[Startup] InworldRestartShutsDown` unset the named region starts again,
+    /// and with it set the same request ends the process, which is
+    /// `Scene.RestartNow` 1503–1505's console `shutdown` branch.
+    #[tokio::test]
+    async fn a_restart_reaches_the_one_door_q819_built_or_ends_the_process() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let _restart = restart_arm();
+
+        let one = listener().with_region(region(Some(frame())));
+        let reply = call(&one, &request(ADMIN_RESTART, PASSWORD, &name_member())).await;
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::Restart),
+            "{reply}"
+        );
+        forget();
+
+        // The key set, and the region parameters are not read at all: 281's own
+        // condition is that `CurrentOrFirstScene` answered null.
+        // This one reaches no frame: 281's own condition is that the manager's
+        // current or first scene answered, and a region the listener carries is
+        // that scene whatever it holds.
+        let all = listener()
+            .with_region(region(None))
+            .with_startup(RestartStartup {
+                restart_shuts_down: true,
+                skip_delay_on_empty_region: false,
+            });
+        let reply = call(&all, &request(ADMIN_RESTART, PASSWORD, "")).await;
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::ShutDown),
+            "{reply}"
+        );
+        forget();
+
+        // And the restart that stands fires the door Q819 built and not the
+        // process-end one, so the region starts again rather than ending.
+        let reply = call(
+            &one,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                &format!("{}{}", name_member(), string_member("alerts", "0")),
+            ),
+        )
+        .await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        fired(restart_requested, "restart to fire").await;
+        assert!(
+            !requested(),
+            "a restart also reached the process-end door, so the region would \
+             end instead of starting again"
+        );
+
+        stopped(worker).await;
+        restart_disarm();
+    }
+
+    /// 341–373: the count, and the delay it shortens to nothing. The key is
+    /// `SkipDelayOnEmptyRegion` and the count is root presences that are neither
+    /// a child nor an NPC (359–362), so a seated root keeps the wait and a region
+    /// hosting nobody shortens it to zero at 371.
+    ///
+    /// The lower bound on a wait that stands is not asserted anywhere below: the
+    /// deadline is a wall-clock reading on a host other lanes share, and a round
+    /// that lost a second to a stall would redden a bound that measures the
+    /// host. What is asserted is the ceiling, the kind, and — for the shortened
+    /// wait — that it arrives.
+    #[tokio::test]
+    async fn an_empty_region_shortens_the_wait_and_a_seated_avatar_keeps_it() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let _restart = restart_arm();
+        let minute = format!("{}{}", name_member(), string_member("alerts", "60"));
+
+        // The control: with the key unset the body never counts.
+        let keeping = listener().with_region(region(Some(frame())));
+        let reply = call(&keeping, &request(ADMIN_RESTART, PASSWORD, &minute)).await;
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        let (kind, left) = pending().expect("the minute stands");
+        assert_eq!(kind, Lifecycle::Restart, "{reply}");
+        assert!(
+            left <= Duration::from_secs(60),
+            "the wait read as {left:?}, which is longer than the minute asked for"
+        );
+        forget();
+
+        // A seated root and a seated child: the root counts and the child does
+        // not, so the count is one and the minute stands.
+        let seated = listener().with_region(region(Some(seated().await)));
+        let reply = call(&seated, &request(ADMIN_RESTART, PASSWORD, &minute)).await;
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        let (kind, left) = pending().expect("the minute stands with an avatar in the region");
+        assert_eq!(kind, Lifecycle::Restart, "{reply}");
+        assert!(left <= Duration::from_secs(60), "{left:?}");
+        forget();
+
+        // The key set and a region hosting nobody: 371 sets the wait to zero and
+        // the worker fires at once, where the same request above waited a minute.
+        let skipping = listener()
+            .with_region(region(Some(frame())))
+            .with_startup(RestartStartup {
+                restart_shuts_down: false,
+                skip_delay_on_empty_region: true,
+            });
+        let reply = call(&skipping, &request(ADMIN_RESTART, PASSWORD, &minute)).await;
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        fired(restart_requested, "shortened restart to fire").await;
+
+        stopped(worker).await;
+        restart_disarm();
+    }
+
+    /// 568 and 294: the waits each body starts with, and the message the pin
+    /// announces with the shutdown's.
+    ///
+    /// The two defaults are read off the functions and not off a clock, because
+    /// a body-level read of the slot competes with the worker's own deadline.
+    #[tokio::test]
+    async fn the_wait_each_body_starts_with_is_the_pins_default() {
+        assert_eq!(
+            shutdown_wait(&members(&[])).expect("568's default"),
+            (SHUTDOWN_WAIT_MS, SHUTDOWN_NOW.to_owned()),
+            "the shutdown's default wait or message is not 568's and 583's"
+        );
+        assert_eq!(
+            restart_wait(&members(&[])).expect("294's default"),
+            RestartWait::Seconds(i64::from(RESTART_WAIT_SECONDS)),
+            "the restart's default wait is not 294's thirty seconds"
+        );
+
+        let _hold = hold().await;
+        let worker = worker().await;
+        let admin = listener().with_region(region(Some(frame())));
+
+        let reply = call(&admin, &request(ADMIN_SHUTDOWN, PASSWORD, "")).await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        let (kind, left) = pending().expect("the default shutdown wait stands");
+        assert_eq!(kind, Lifecycle::ShutDown, "{reply}");
+        assert!(
+            left <= Duration::from_millis(SHUTDOWN_WAIT_MS as u64),
+            "the body scheduled {left:?} rather than 568's two seconds"
+        );
+        forget();
+
+        let reply = call(&admin, &request(ADMIN_RESTART, PASSWORD, &name_member())).await;
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        let (kind, left) = pending().expect("the default restart wait stands");
+        assert_eq!(kind, Lifecycle::Restart, "{reply}");
+        assert!(
+            left <= Duration::from_secs(RESTART_WAIT_SECONDS as u64),
+            "the body scheduled {left:?} rather than 294's thirty seconds"
+        );
+
+        stopped(worker).await;
+    }
+
+    /// A negative wait is refused by the body and not by the timer: 578's
+    /// division announces a negative count of seconds first, the notices at
+    /// 586–611 go out, and only then does 614's `new System.Timers.Timer` refuse
+    /// the interval. The restart reaches it the same way, at 144's
+    /// `while (seconds > 0)` building an empty ladder.
+    ///
+    /// Neither refusal carries a limit id: a sign is not a size, and
+    /// [`ferroan_diag::refuse`] takes an unsigned `observed`.
+    #[tokio::test]
+    async fn a_negative_delay_is_refused_after_the_notices_have_gone_out() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let admin = listener().with_region(region(Some(frame())));
+
+        let reply = call(
+            &admin,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown("-5000")),
+        )
+        .await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{reply}"
+        );
+        assert!(
+            reply.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "565 set the flag before the refusal: {reply}"
+        );
+        assert!(
+            reply.contains(&format!("<string>{DELAY_NEGATIVE}</string>")),
+            "{reply}"
+        );
+        assert_eq!(pending(), None, "a refused wait stood in the slot: {reply}");
+
+        let reply = call(
+            &admin,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                &format!("{}{}", name_member(), string_member("alerts", "-60")),
+            ),
+        )
+        .await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{reply}"
+        );
+        assert!(
+            reply.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "the catch at 393 clears it and the outer one rewrites it: {reply}"
+        );
+        assert!(
+            reply.contains(&format!("<string>{DELAY_NEGATIVE}</string>")),
+            "{reply}"
+        );
+        assert_eq!(pending(), None, "a refused wait stood in the slot: {reply}");
+
+        stopped(worker).await;
+    }
+
+    /// A wait past the ceiling is refused under its own id, and the reply carries
+    /// the members the body had already set. This is the admin surface's half of
+    /// [`ferroan_diag::REGION_END_DELAY`]; the slot's own half is
+    /// `region_lifecycle`'s.
+    #[tokio::test]
+    async fn a_delay_past_the_ceiling_is_refused_and_reported_under_its_id() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let admin = listener().with_region(region(Some(frame())));
+        let before = reported(ferroan_diag::REGION_END_DELAY);
+        let over = (MAX_DELAY.as_millis() + 1).to_string();
+
+        let reply = call(
+            &admin,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown(&over)),
+        )
+        .await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{reply}"
+        );
+        assert!(
+            reply.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        assert!(
+            reply.contains(&format!("<string>{}</string>", Refusal::TooLong)),
+            "{reply}"
+        );
+        assert_eq!(
+            reported(ferroan_diag::REGION_END_DELAY),
+            before + 1,
+            "the refusal left no readout behind, so a bound that cuts is invisible"
+        );
+        assert_eq!(pending(), None, "a refused wait stood in the slot: {reply}");
+
+        stopped(worker).await;
+    }
+
+    /// 294–329, read as the pin reads it: `alerts` wins over `milliseconds`, the
+    /// cancel test needs exactly one entry reading `-1`, the total starts at zero
+    /// and adds every entry, and `milliseconds / 1000` is C#'s truncating
+    /// division — which truncates toward zero, so `-1500` is `-1` and not `-2`.
+    #[test]
+    fn the_alert_list_sums_and_the_milliseconds_divide() {
+        for (text, expected) in [
+            ("10,20,30", RestartWait::Seconds(60)),
+            ("-1", RestartWait::Cancel),
+            ("-1,30", RestartWait::Seconds(29)),
+            ("0", RestartWait::Seconds(0)),
+            ("-60", RestartWait::Seconds(-60)),
+            (" 30 ", RestartWait::Seconds(30)),
+        ] {
+            assert_eq!(
+                restart_wait(&members(&[("alerts", text)])).expect("the list reads"),
+                expected,
+                "alerts={text:?}"
+            );
+        }
+        for (text, expected) in [
+            ("1500", RestartWait::Seconds(1)),
+            ("999", RestartWait::Seconds(0)),
+            ("-1", RestartWait::Cancel),
+            ("-1500", RestartWait::Seconds(-1)),
+            ("2147483647", RestartWait::Seconds(2147483)),
+        ] {
+            assert_eq!(
+                restart_wait(&members(&[("milliseconds", text)])).expect("the wait reads"),
+                expected,
+                "milliseconds={text:?}"
+            );
+        }
+        // 297's `ContainsKey` wins over 316's, so a request carrying both reads
+        // only the first.
+        assert_eq!(
+            restart_wait(&members(&[("alerts", "-1"), ("milliseconds", "60000")]))
+                .expect("the first key wins"),
+            RestartWait::Cancel
+        );
+    }
+
+    /// The bound the pin has none of: 299 splits a list of any length and 310
+    /// converts every entry, so a request can name thousands. Ferroan counts the
+    /// entries before it converts any of them and reports
+    /// [`ferroan_diag::REMOTE_ADMIN_ALERT_COUNT`].
+    #[tokio::test]
+    async fn a_list_past_the_count_bound_is_refused_before_any_entry_is_read() {
+        let _hold = hold().await;
+        let before = reported(ferroan_diag::REMOTE_ADMIN_ALERT_COUNT);
+        let many = (0..=ALERT_COUNT_LIMIT)
+            .map(|_| "1")
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            restart_wait(&members(&[("alerts", many.as_str())])),
+            Err(ALERT_COUNT_EXCEEDED.to_owned()),
+            "a list of {} entries was read rather than counted and refused",
+            ALERT_COUNT_LIMIT + 1
+        );
+        assert_eq!(
+            reported(ferroan_diag::REMOTE_ADMIN_ALERT_COUNT),
+            before + 1,
+            "the refusal left no readout behind"
+        );
+        // The bound itself is not past itself.
+        let at = (0..ALERT_COUNT_LIMIT)
+            .map(|_| "1")
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            restart_wait(&members(&[("alerts", &at)])).expect("the bound admits itself"),
+            RestartWait::Seconds(ALERT_COUNT_LIMIT as i64)
+        );
+    }
+
+    /// 586–611's fold: which walk the request asks for, or neither. A `<nil/>`
+    /// member reads the empty text through [`cast_string`], fails both tests and
+    /// reaches the alert, and a value that is neither text nor nil throws the
+    /// cast fault at 587 or 601.
+    #[test]
+    fn the_shutdown_notice_faces() {
+        for (text, expected) in [
+            ("dialog", Some(ShutdownNotice::Dialog)),
+            ("none", None),
+            ("", Some(ShutdownNotice::Alert)),
+            ("Dialog", Some(ShutdownNotice::Alert)),
+            ("toast", Some(ShutdownNotice::Alert)),
+        ] {
+            assert_eq!(
+                shutdown_notice(&members(&[("noticetype", text)])).expect("the face reads"),
+                expected,
+                "noticetype={text:?}"
+            );
+        }
+        // 600's `!ContainsKey` is the alert's own arm, so an absent key never
+        // reaches a cast.
+        assert_eq!(
+            shutdown_notice(&members(&[])).expect("an absent key is the alert"),
+            Some(ShutdownNotice::Alert)
+        );
+        // 575's and 587's `.ToString()` on a null: the nil reads the empty text
+        // here and the alert with it.
+        assert_eq!(
+            shutdown_notice(&[("noticetype".to_owned(), Value::Nil)]).expect("a nil reads"),
+            Some(ShutdownNotice::Alert)
+        );
+        // A value that is neither text nor nil throws at 587.
+        assert!(shutdown_notice(&[("noticetype".to_owned(), Value::Integer(1))]).is_err());
     }
 }

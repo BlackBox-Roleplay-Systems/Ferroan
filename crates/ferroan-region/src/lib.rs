@@ -56,6 +56,7 @@ pub mod owners;
 pub mod parcel_id;
 pub mod parcel_properties;
 pub mod region_info_write;
+pub mod region_lifecycle;
 pub mod region_restart;
 pub mod region_scripts;
 pub mod region_stop;
