@@ -406,6 +406,11 @@ pub(crate) struct Body {
     animator: Animator,
     /// `Scene.m_useFlySlow`.
     fly_slow: bool,
+    /// `ScenePresence.AllowMovement` (`ScenePresence.cs` 733, the auto-property
+    /// behind the gate at 2863), true from the constructor's write at 1184. Q658a
+    /// writes it through `set_allow_movement`; the parcel freeze is its only
+    /// writer at this pin.
+    allow_movement: bool,
 }
 
 impl Body {
@@ -471,7 +476,28 @@ impl Body {
             camera_at_axis: [0.0, 0.0, 0.0],
             animator: Animator::new(Uuid::nil()),
             fly_slow: false,
+            // 1184: the constructor sets it true, and an avatar is movable until
+            // a freeze says otherwise.
+            allow_movement: true,
         }
+    }
+
+    /// `ScenePresence.AllowMovement`'s setter (733), which the parcel freeze
+    /// writes at 2569, 2578 and 2591 and the god module at 251 and 259
+    /// (`GodsModule.cs`). The gate it feeds is in `handle_movement` below.
+    pub(crate) fn set_allow_movement(&mut self, allow: bool) {
+        self.allow_movement = allow;
+    }
+
+    /// `ScenePresence.AllowMovement`'s getter (733). The pin reads it at the
+    /// movement gate (2863), in `ChatModule.cs` 178 and in
+    /// `EntityTransferModule.cs` 656; this port reads it at the gate alone, so
+    /// the other two readers have no counterpart here and nothing in a region
+    /// reads the flag back. It exists for the test only, the way
+    /// `Body::sit_animation` does.
+    #[cfg(test)]
+    pub(crate) fn allow_movement(&self) -> bool {
+        self.allow_movement
     }
 
     /// `[Startup] enableflyslow`: flying with a direction plays `FLYSLOW`.
@@ -1117,6 +1143,19 @@ impl Body {
         pose.control_flags = flags;
 
         if self.seated || self.object_seat {
+            return;
+        }
+
+        // `ScenePresence.cs` 2863: `if (AllowMovement)` wraps the rotation write
+        // at 2871, the move-to-target writes at 2879-2884 and the whole movement
+        // block below, while STAND_UP (2841), SIT_ON_GROUND (2844-2845),
+        // `m_AgentControlFlags = flags` (2848), `checkCameraCollision` (2852) and
+        // the no-actor leg (2855-2860) all run before it. So a frozen avatar
+        // still takes its control flags, still stands up and still sits on the
+        // ground, and takes no rotation and no movement — the return below sits
+        // where the pin's gate opens, above the rotation write and not above the
+        // flags write. Q658a's parcel freeze is the writer.
+        if !self.allow_movement {
             return;
         }
 
