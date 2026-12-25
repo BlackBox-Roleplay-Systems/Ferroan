@@ -75,8 +75,10 @@ pub const CONNECTOR: &str = "OpenSim.Addons.Groups.dll:GroupsServiceRobustConnec
 /// The connector Robust lists for the hypergrid groups service, and the one
 /// `GridServer.HG.ini.example` names under `[ServiceList]`
 /// (`HGGroupsServiceRobustConnector.cs` 49-95, Q37f1). It is a second connector
-/// over the same `[Groups]` section, so a grid that serves both lists both and
-/// they answer on the same listener: `POST /groups` and `POST /hg-groups`.
+/// over the same `[Groups]` section, and a grid that serves both lists both
+/// gets both routes, each on the listener its own entry names:
+/// `GridServer.HG.ini.example` names them on two (140 the private one, 162 the
+/// public one).
 pub const HG_CONNECTOR: &str = "OpenSim.Addons.Groups.dll:HGGroupsServiceRobustConnector";
 
 /// The `[GridUserService] Realm` default (`GroupsServiceBase.cs` 42).

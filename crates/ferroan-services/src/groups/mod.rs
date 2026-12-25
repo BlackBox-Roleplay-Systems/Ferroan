@@ -71,12 +71,13 @@
 //! `HGGroupsServiceRobustConnector.cs`, `POST /hg-groups` beside `POST
 //! /groups` over the same `[Groups]` section and the same stores, adding to the
 //! rules above rather than restating them. It is a second connector, so a grid
-//! that serves both lists both and Robust mounts both routers on one listener;
-//! `open.rs` carries its ini pass — the `HomeURI` chain, the two `LoadPlugin`
-//! keys and the `ControlPlaneAccess` its handler gates `POSTGROUP` and
-//! `ADDNOTICE` with. `GroupsServiceHGConnector` in the same file is the client
-//! half, the calls this grid makes to a group's **own** grid, which is the
-//! other direction and is what P1.14f2's two-grid scenario drives.
+//! that serves both lists both, each router mounting on the listener its own
+//! entry names and not necessarily on the other's; `open.rs` carries its ini
+//! pass — the `HomeURI` chain, the two `LoadPlugin` keys and the
+//! `ControlPlaneAccess` its handler gates `POSTGROUP` and `ADDNOTICE` with.
+//! `GroupsServiceHGConnector` in the same file is the client half, the calls
+//! this grid makes to a group's **own** grid, which is the other direction and
+//! is what P1.14f2's two-grid scenario drives.
 
 mod backend;
 mod change_notice;

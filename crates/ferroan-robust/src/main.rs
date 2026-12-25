@@ -103,11 +103,13 @@
 //! and the universal identifiers need. `POSTGROUP` and `ADDNOTICE` are the only
 //! two methods `ControlPlaneAccess.Authorize` gates, so they are refused 403
 //! from an address that is not a trusted control-plane host, and the other six
-//! are reached by any grid that holds the group's `AccessToken`. An entry that
-//! names a port of its own is refused at the start, as the estate and Experience
-//! entries are: this build opens one listener, and `GridServer.HG.ini.example`
-//! puts `HGGroupsServiceConnector` on `${Const|PublicPort}` (162), where the
-//! Groups V2 line (140) and `[Network] port` (168) are `${Const|PrivatePort}`.
+//! are reached by any grid that holds the group's `AccessToken`. The entry is a
+//! row of the plan's service table like any other, so nothing is refused for its
+//! naming a port of its own and it is served on the listener that name gives,
+//! `[Network] port` when it names none: `GridServer.HG.ini.example` puts
+//! `HGGroupsServiceConnector` on `${Const|PublicPort}` (162), where the Groups V2
+//! line (140) and `[Network] port` (168) are `${Const|PrivatePort}`, so the two
+//! connectors answer on two listeners and not one.
 //!
 //! The user profiles service (`ferroan_services::profiles`, Q34f) serves
 //! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its
