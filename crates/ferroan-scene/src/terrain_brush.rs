@@ -595,6 +595,10 @@ fn flood_flatten(ctx: &FloodCtx, map: &mut Heightmap, mask: &[bool]) {
     // unchanged, measured over `-0.0`, `0.0`, NaN, `-1.0` and `5000.0`.
     let height = ctx.height.clamp(0.0, MAX_TERRAIN_HEIGHT);
     let strength = ctx.strength * 0.04;
+    // `.999f` (47): the pin's literal is suffixed, so the comparison runs at
+    // float width and the unsuffixed `0.999` here is inferred as f32 to match.
+    // Of the six flood brushes the pin leaves one threshold unsuffixed,
+    // `1e-3` (60), and it is widened below.
     if strength >= 0.999 {
         for x in ctx.start_x..=ctx.end_x {
             for y in ctx.start_y..=ctx.end_y {
@@ -719,6 +723,9 @@ fn flood_noise(ctx: &FloodCtx, map: &mut Heightmap, mask: &[bool]) {
 /// outright where the point brush blends at 1.
 fn flood_revert(ctx: &FloodCtx, world: &mut BrushWorld<'_>, mask: &[bool]) {
     let strength = ctx.strength * 2.0;
+    // `.999f` (53) is suffixed in the pin, as is the `1e-4f` floor (68) below,
+    // so both comparisons run at float width; the unsuffixed `0.999` here is
+    // inferred as f32 to match.
     if strength >= 0.999 {
         for x in ctx.start_x..=ctx.end_x {
             for y in ctx.start_y..=ctx.end_y {
