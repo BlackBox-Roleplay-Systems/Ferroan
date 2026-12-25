@@ -18564,4 +18564,70 @@ mod tests {
         assert_eq!(heard[0].region_info.sim_name, b"Q714 Route\0");
         assert_eq!(heard[0].region_info2.product_name, b"Basic\0");
     }
+
+    /// Q829: the `GridUser` row an arrival writes carries the centre the
+    /// character is created at and not the seat `terrain_login` lifted to. The
+    /// scene test reads the frame's door; this reads the region's own write, so
+    /// a `serve_agent` that went back to reporting the seat fails here. The map
+    /// is the live login's geometry — the captured `start_pos` `<128, 128, 0>`
+    /// (`fixtures/region-login/create-agent.request.json`) over a 25.0 m cell,
+    /// the height of the generated pinhead-island's cell (128, 128) — where
+    /// `movement_z` lifts the seat to 25.81 and the pin's `ArrivalCentreZ`
+    /// (`JoltScene.cs` 1214-1221) puts the actor at 25.0 + 1.05 + 0.0 + 0.01.
+    /// That is the `26.06` the live C# run at the pin with `--physics jolt`
+    /// stores and the scene test asserts, 0.25 m above the seat.
+    #[tokio::test]
+    async fn the_region_reports_the_centre_the_character_is_created_at() {
+        let map = ferroan_scene::Heightmap::from_cells(256, 256, vec![25.0; 256 * 256]);
+        let frame = Arc::new(TerrainFrame::start_region(Some(map), None).unwrap());
+        let mut harness = Harness::with_god_account(Some(frame)).await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, expect, 2).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while harness.count("setposition") == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the root arrival reports a position");
+        // The guard is dropped before `finish`, which needs the harness mutably.
+        let text = {
+            let requests = harness.requests.lock().unwrap();
+            let field = requests
+                .iter()
+                .find(|fields| fields.get("METHOD") == Some(&Field::Str("setposition".into())))
+                .and_then(|fields| fields.get("Position"))
+                .unwrap_or_else(|| panic!("the root arrival posted a position"));
+            match field {
+                Field::Str(text) => text.clone(),
+                _ => panic!("the posted position is not a string"),
+            }
+        };
+        let mut coordinates = text
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or_else(|| panic!("a `<x, y, z>` vector, got {text:?}"))
+            .split(',');
+        let mut values = [0.0f32; 3];
+        for value in &mut values {
+            *value = coordinates
+                .next()
+                .unwrap_or_else(|| panic!("three coordinates, got {text:?}"))
+                .trim()
+                .parse()
+                .unwrap_or_else(|error: std::num::ParseFloatError| panic!("{text:?}: {error}"));
+        }
+        assert!(
+            coordinates.next().is_none(),
+            "no fourth coordinate: {text:?}"
+        );
+        assert_eq!(
+            values,
+            [128.0, 128.0, 26.06],
+            "the row carries the arrival centre and not the 25.81 seat: {text}"
+        );
+        harness.finish().await.unwrap();
+    }
 }
