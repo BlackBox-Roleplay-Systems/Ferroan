@@ -4985,3 +4985,132 @@ async fn the_connector_ini_pass_refuses_before_it_opens_a_pool() {
 
     sealed.dir.assert_removed();
 }
+
+/// `groups.hg-request-bytes` in `docs/LIMITS.md`, as a literal rather than as
+/// the constant `ferroan_services::groups` re-exports, for the reason the caps
+/// at the top of this file are literals: the product compares its own constant
+/// against this one, so the cap moving under either phase turns this test red —
+/// up, and phase one's body no longer crosses the bound; down, and phase two's
+/// at-cap body starts reporting.
+const HG_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+
+/// The refusals the process reported of the request-body bound, `0` when it
+/// reported none, read the way the notice bound's probe reads its own: a
+/// missing line in `ferroan_diag::metrics()` is the zero it reads as, and a
+/// malformed one fails phase one's `+ 1` instead of passing vacuously.
+fn hg_request_refusals() -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+        ferroan_diag::GROUPS_HG_REQUEST_BYTES
+    );
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// One `POST /hg-groups` carrying `body`, with the `ConnectInfo<SocketAddr>`
+/// extension the way the listener carries it, as the replays above insert it.
+/// The path is the literal the fixture's steps carry: this file's imported
+/// `PATH` is the change notice's, and the hypergrid module's own is not
+/// re-exported.
+fn hg_bound_request(body: Vec<u8>, peer: std::net::SocketAddr) -> Request<Body> {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/hg-groups")
+        .body(Body::from(body))
+        .expect("a body");
+    request
+        .extensions_mut()
+        .insert(axum::extract::connect_info::ConnectInfo(peer));
+    request
+}
+
+/// `groups.hg-request-bytes`, the bound `post_hg_groups` puts on the whole
+/// `POST /hg-groups` body before a byte of it is read, and the probe that
+/// drives it. The pin reads the body with a `StreamReader` and no cap
+/// (connector 116-118), so no recorded step carries a 413 and the fixture
+/// cannot cover this: the cap, its refusal and its report are all this port's,
+/// and nothing in the suite drove them — a body over the cap was never posted,
+/// and removing or raising `REQUEST_BYTES` would have left every test green.
+///
+/// Phase one posts one byte past the cap: the handler must answer `413` with
+/// an empty body — the shape `StatusCode::PAYLOAD_TOO_LARGE` gives, no content
+/// type — and the process's `groups.hg-request-bytes` refusal count must move
+/// by exactly one, the `ferroan_diag::refuse` call beside it. Phase two posts
+/// the cap itself: the pin reads a body that size whole, so the port must read
+/// it too and answer on its content — the failure document, since the body
+/// holds no `METHOD` — with `200`, a non-empty body and no refusal. A cap
+/// lowered under phase two turns it red; a cap raised, or the bound or its
+/// report removed, turns phase one red.
+///
+/// The two phases run in one test and in order because the count is process
+/// wide and the tests share the process, as the notice bound's probe does; no
+/// other test in this file posts a body near the cap, so no other refusal can
+/// land inside this one's count window. The connector opens over the sealed
+/// fixture databases but seeds nothing: neither phase reaches a dispatch, so
+/// no row is read.
+#[tokio::test]
+async fn hg_groups_refuses_a_request_body_past_its_bound() {
+    let sealed = hg_sealed("ferroan-hg-request-bytes");
+    let origin = Arc::new(RecordingOrigin::new());
+    let http = HgGroupsHttp::open_with_origin(&hg_config(&sealed), origin)
+        .await
+        .expect("open the hypergrid groups connector");
+    let router = http.clone().into_router();
+    let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 8002));
+
+    let before = hg_request_refusals();
+    let response = router
+        .clone()
+        .oneshot(hg_bound_request(
+            vec![b'X'; HG_REQUEST_BODY_BYTES + 1],
+            peer,
+        ))
+        .await
+        .expect("a response");
+    assert_eq!(
+        response.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "a body one byte past the bound is refused before it is read"
+    );
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    assert!(
+        bytes.is_empty(),
+        "the 413 carries no body, as the port's refusal answers"
+    );
+    assert_eq!(
+        hg_request_refusals(),
+        before + 1,
+        "groups.hg-request-bytes reported the refusal that stopped the read"
+    );
+
+    let before = hg_request_refusals();
+    let response = router
+        .oneshot(hg_bound_request(vec![b'X'; HG_REQUEST_BODY_BYTES], peer))
+        .await
+        .expect("a response");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "the cap itself is read whole and answered on its content"
+    );
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    assert!(
+        !bytes.is_empty(),
+        "the at-cap body is answered with the failure document"
+    );
+    assert_eq!(
+        hg_request_refusals(),
+        before,
+        "a body within the bound reports no refusal"
+    );
+
+    http.close().await;
+    sealed.dir.assert_removed();
+}
