@@ -1420,6 +1420,84 @@ fn the_placed_prim_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
     drop(rig);
 }
 
+/// 6620, the rule of the who-may-push family the recording cannot carry: a prim
+/// is allowed at once, and those rules are the avatar's alone. All five of the
+/// recording's prim cases sit on unrestricted land — `ax-obj-local`,
+/// `ax-obj-region`, `at-wearer` and `at-wearer-local` each read `flags
+/// 00000000` under an owner parcel and `region-restrict 0`, and `gd-phantom`
+/// reads no parcel and `region-restrict 0` — so `push_allowed_for_avatar`
+/// answers true for every one of them, and a handler that ran the avatar's
+/// rules over the prim branch, or one that put the region's restriction over
+/// prims, would leave all thirty-two cases and both turn tests above green. The
+/// pin refuses an avatar under exactly the arrangement built below:
+/// `np-other-parcel` is a stranger host on a parcel its own owner restricts
+/// (`flags 00200000`) and `np-other-region` is one under a region that
+/// restricts (`region-restrict 1`), and both record `forces 0`. A prim under
+/// either of them is delivered.
+#[test]
+fn a_placed_prim_is_pushed_under_a_restriction_that_refuses_an_avatar() {
+    let mut case = push_case("ax-obj-region");
+    // The parcel keeps the owner the recording put under it — 0x…00a1, which is
+    // not the host's owner 0x…00a0 and not the estate's owner either, nil with
+    // no managers — and its flags take the bit the pin reads at 6648, the
+    // 1 << 21 bit `np-other-parcel` records as `flags 00200000`.
+    case.land = case
+        .land
+        .map(|(owner, _flags)| (owner, crate::parcels::edit::flags::RESTRICT_PUSH_OBJECT));
+    // 6633's region restriction, which refuses at once on a null land and puts
+    // the same owner-or-estate test over one that is there.
+    case.region_restrict = true;
+    let mut rig = push_rig(&case);
+    let host_root = *rig
+        .roots
+        .get(&case.host.uuid)
+        .unwrap_or_else(|| panic!("{}: no group for the host", case.key));
+    let root = *rig
+        .roots
+        .get(&case.call.target)
+        .unwrap_or_else(|| panic!("{}: no group for the target", case.key));
+    // The case's own impulse, `00004040` on its `call` line, and the same two
+    // metres the recording puts between the host and the pushee.
+    let impulse = [3.0, 0.0, 0.0];
+    let answer = rig.scene.scene_call(
+        &push_call(&case, host_root, impulse),
+        None,
+        Some(&rig.physics),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
+        case.key
+    );
+    let forwarded = rig.scene.push_forwarded.clone();
+    assert_eq!(
+        forwarded.len(),
+        1,
+        "{}: 6620 allows a prim at once, so both restrictions the avatar cases \
+         are refused under forward nothing here and the frame forwarded {}",
+        case.key,
+        forwarded.len()
+    );
+    assert_eq!(
+        forwarded[0].target,
+        PushTarget::Prim(root),
+        "{}: the push went to the placed target's own root and not to a wearer",
+        case.key
+    );
+    // `local 0`, so no turn, and two metres apart the attenuation is 1: what
+    // the restriction changes is who may push and not what the push carries, so
+    // the delivered force is the impulse's own bits — the same `force
+    // 00004040 00000000 00000000` this case records.
+    assert_eq!(
+        forwarded[0].force.map(f32::to_bits),
+        impulse.map(f32::to_bits),
+        "{}: the restriction changed the rules and not the impulse",
+        case.key
+    );
+    drop(rig);
+}
+
 /// A push the frame delivered moves the avatar it was delivered to, under the
 /// worker's own heartbeat.
 #[test]
