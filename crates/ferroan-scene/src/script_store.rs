@@ -34,11 +34,16 @@
 //! command loop answers the whole save at once, so an expired wait leaves the
 //! store exactly as the last answering save left it.
 //!
-//! The store needs no bound of its own: an entry exists only when a save
-//! carried it, at most one per held script (`script.region-held`, 64), each
-//! payload at most `STATE_BYTES` (8 MiB, `script.state-bytes`), and the
-//! restart's walk prunes the entries for items the region no longer holds, so
-//! count cannot grow past the sessions the thread holds.
+//! The store needs no bound of its own, but the bound it has is not
+//! `script.region-held`. An entry exists only when a save carried it, and a
+//! save carries at most the 64 sessions the thread holds; an entry leaves only
+//! when the walk takes it or the prune drops an item the region no longer
+//! holds. A stopped item's, a failed fetch's and a missing asset's entry
+//! therefore stands across generations, so the count is bounded by the LSL
+//! items the region holds and not by the sessions it holds at a stop. That
+//! count is what `object.task-items` caps — `region.objects` times
+//! `MAX_TASK_ITEMS` (`objects.rs`'s `note_region_items`) — and the retained
+//! bytes are it times `STATE_BYTES` (8 MiB, `script.state-bytes`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
