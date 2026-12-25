@@ -1,0 +1,1054 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateConnector.cs
+//     (the class 41–223: the five sends 56–142, `SendToEstate` 144–189,
+//     `Call` 191–222)
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateModule.cs
+//     (the known-covenant record: `RegionLoaded` 115–130, `SetLocalCovenant`
+//     190–204; the triggers 164–184, 206–214, 216–237)
+//   Source/OpenSim.Server.Base/ServerUtils.cs (`BuildQueryString` 355–414)
+//   Source/OpenSim.Framework/WebUtil.cs (`MakeRequest` 1227–1313,
+//     `GetNewGlobalHttpClient` 278–302)
+//   Source/OpenSim.Services.Interfaces/IGridService.cs (the `ServerURI`
+//     getter and setter 150–179, the `GridRegion` dictionary constructor
+//     326–409)
+//   Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs
+//     (`GetRegionByUUID` 219–249)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (`GetEstateRegions`
+//     6310–6317)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The estate connector: the region's outward half of the estate (Q725,
+//! P5.17c).
+//!
+//! [`EstateConnector`] (`EstateConnector.cs` 41–223 at Pin10
+//! `7dbaf74dd6`) is what a region posts to the estate's OTHER regions when
+//! something here changed: the five forms `teleport_home_one_user`,
+//! `teleport_home_all_users`, `update_covenant`, `update_estate` and
+//! `estate_message` (56–142), each carrying the configured token, each
+//! resolved through `SendToEstate` (144–189) against the estate's region list
+//! and posted to `{ServerURI}estate` by `Call` (191–222). This module is that
+//! shape in Ferroan: one connector per region, built in `stage_estate` when
+//! `[Estates]` is on and the token is set, holding the region's id, the frame,
+//! the `m_knownCovenants` record and the bounded queue; the worker half holds
+//! the token, the grid client, the estate pool, the scope, this region's own
+//! dedup url and one [`reqwest::Client`].
+//!
+//! # The queue, and what the brief asked for
+//!
+//! The pin bounds nothing on this path: `SendUpdateCovenant` hands its post to
+//! `Util.FireAndForget` per call (93–104, a thread per post, no cap) and the
+//! other four post on the caller's own thread through `SendToEstate`'s serial
+//! `foreach` (177–188). Ferroan keeps one bounded queue per region
+//! (`estate.post-queue`, 16 jobs — the `region_info_write` and
+//! `region.response-jobs` shape) drained by ONE long-lived worker, rule 4's
+//! "no detached task per call"; the brief's "one slow region does not hold up
+//! the others" is met inside a job — the posts of one send run concurrently
+//! (`tokio::task::JoinSet`, every post joined before the next job is taken,
+//! the `object_cross.rs` discipline). A full queue refuses the send with the
+//! `estate.post-queue` readout, a warning and the structured error
+//! [`EstateConnectorError`]; the trigger's own write — the covenant save, the
+//! flag write, the local delivery — has already landed and stays landed.
+//!
+//! # The triggers
+//!
+//! Four surfaces raise a send, mirroring `EstateModule`'s three event handlers
+//! (164–184, 206–214, 216–237): the covenant write worker's per-id save
+//! ([`EstateConnector::on_region_info_change`]), the estate flag write's cap
+//! and UDP completions ([`EstateConnector::on_estate_info_change`]), and the
+//! estate message's blue-box raise after its local delivery
+//! ([`EstateConnector::on_estate_message`]). The two teleport-home sends have
+//! no production caller until Q726's raisers land. The receive side adds no
+//! second delivery: the `/estate` route (Q663) stays the one receiver, and its
+//! `SetLocalCovenant` arm records the known covenant through
+//! [`EstateConnector::record_local_covenant`] when the frame's bool is true —
+//! the `m_knownCovenants` write `EstateModule.cs` 200–201 makes, and what keeps
+//! the ping-pong down (A posts, B records, B's own later trigger dedups).
+//!
+//! # Bounds and divergences
+//!
+//! Two bounds are new here and each holds its own limit file:
+//! `estate.post-queue` (16 jobs) and `estate.post-reply-bytes` (65,536,
+//! against the pin's 250 MB buffer, whose overflow lands in `Call`'s catch
+//! anyway). The 30 s POST deadline is the pin's own value
+//! (`GetNewGlobalHttpClient` 278–302), not a new bound; the target count is
+//! bounded by the existing `estate.list-rows` through `load_estate_by_id`'s
+//! refused-not-truncated read. [docs/found/Q725.md](../../../docs/found/Q725.md)
+//! records every divergence in one place: the queue against `FireAndForget`,
+//! the concurrent posts against the serial walk, the reply bound, the
+//! tokenless-no-connector rule, the no-op local reload leg, the
+//! admission-time known record, and the encoder question the fixture settles.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ferroan_db::Pool;
+use ferroan_diag::{self, ESTATE_POST_QUEUE, ESTATE_POST_REPLY_BYTES, Kind};
+use ferroan_http::{Field, FieldMap, FormOptions, HttpError, post_form_with_client_text};
+use ferroan_scene::{TerrainFrame, load_estate_by_id, open_create_pool};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::config::RegionConfig;
+use crate::grid::GridClient;
+
+/// The send queue's depth, jobs not bytes (`estate.post-queue`). The depth the
+/// sibling estate and response queues use.
+const POST_QUEUE: usize = 16;
+/// One POST's reply bound (`estate.post-reply-bytes`), against the pin's
+/// 250 MB `MaxResponseContentBufferSize` (`WebUtil.cs` 278–302, the bound at
+/// 298). The estate answer is the pin's `BoolResult` XML — the recorded
+/// answers in `fixtures/estate-handler/cases.json` run about a hundred bytes.
+const POST_REPLY_BYTES: usize = 65_536;
+/// One POST's deadline, the pin's own value: `MakeRequest`'s default `-1`
+/// answers `timeout > 0 ? timeout : 30000` (`WebUtil.cs` 278–302 at the pin).
+const POST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One admitted send: the queue's job. The variant names the pin's send method
+/// and carries the values its form is built from (`EstateConnector.cs`
+/// 56–142); [`job_fields`] turns one into the pin's `Dictionary` in its
+/// insertion order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SendJob {
+    /// `SendUpdateCovenant` (79–107): the covenant a region-info write landed.
+    UpdateCovenant { estate_id: u32, covenant: Uuid },
+    /// `SendUpdateEstate` (109–128): an estate flag write landed.
+    UpdateEstate { estate_id: u32 },
+    /// `SendEstateMessage` (130–142): the estate message the blue-box raise
+    /// produced, with the sender's id and name as the packet gave them.
+    EstateMessage {
+        estate_id: u32,
+        from_id: Uuid,
+        from_name: String,
+        message: String,
+    },
+    /// `SendTeleportHomeOneUser` (56–66): the prey's id. No production caller
+    /// until Q726's raiser lands.
+    TeleportHomeOneUser { estate_id: u32, prey: Uuid },
+    /// `SendTeleportHomeAllUsers` (68–77). No production caller until Q726's
+    /// raiser lands.
+    TeleportHomeAllUsers { estate_id: u32 },
+}
+
+impl SendJob {
+    /// The estate every form of this job carries (the `EstateID` field, 62–136).
+    fn estate_id(&self) -> u32 {
+        match self {
+            Self::UpdateCovenant { estate_id, .. }
+            | Self::UpdateEstate { estate_id }
+            | Self::EstateMessage { estate_id, .. }
+            | Self::TeleportHomeOneUser { estate_id, .. }
+            | Self::TeleportHomeAllUsers { estate_id } => *estate_id,
+        }
+    }
+}
+
+/// The form's `METHOD` value (`EstateConnector.cs` 59, 71, 82, 112, 133).
+fn method_of(job: &SendJob) -> &'static str {
+    match job {
+        SendJob::UpdateCovenant { .. } => "update_covenant",
+        SendJob::UpdateEstate { .. } => "update_estate",
+        SendJob::EstateMessage { .. } => "estate_message",
+        SendJob::TeleportHomeOneUser { .. } => "teleport_home_one_user",
+        SendJob::TeleportHomeAllUsers { .. } => "teleport_home_all_users",
+    }
+}
+
+/// What a trigger hears when the connector cannot take the send. Both shapes
+/// are structured errors the caller logs and carries on from: the trigger's own
+/// write has already landed by the time the send is refused, so the refusal
+/// costs the estate's knowledge of the change, not the change itself.
+#[derive(Debug, thiserror::Error)]
+pub enum EstateConnectorError {
+    /// The queue holds its [`POST_QUEUE`] jobs (`estate.post-queue`). The send
+    /// is not made, and the known-covenant record does not land either, so the
+    /// next trigger of the same change sends it (docs/found/Q725.md,
+    /// divergence 16).
+    #[error("the estate send queue is full; the send was refused under estate.post-queue")]
+    QueueFull,
+    /// The worker is gone — a shutdown, not a bound, so no readout: the diag
+    /// catalog's ids are sizes, and this is the connector's own life. The
+    /// `frame.rs` `enqueue_response` Closed arm answers the same shape.
+    #[error("the estate send worker is gone; the send was dropped")]
+    WorkerGone,
+}
+
+/// One region's estate connector: the trigger-side half. The worker-side
+/// pieces live in [`SendContext`], owned by the one worker, so when the route
+/// and the circuit dispatch let go of the connector the channel closes and the
+/// worker ends with it — no self-referential `Arc`, no task outliving the
+/// region.
+pub struct EstateConnector {
+    /// This region's id: the known-covenant key (`EstateModule.cs` 120–121,
+    /// 176–179, 200–201).
+    region_id: Uuid,
+    /// The frame the triggers read the live model from, where the pin reads
+    /// its scene's live fields (`EstateModule.cs` 176, 183, 213, 222).
+    frame: Arc<TerrainFrame>,
+    /// `m_knownCovenants` (`EstateModule.cs` 120–121, 176–179, 200–201): the
+    /// covenant this region's settings are known to carry, so a trigger for a
+    /// change that is already known sends nothing. One process is one region,
+    /// so the map holds one live entry — the receive side records this region's
+    /// id too, and a stale entry for a region that left is overwritten or
+    /// ignored, as the pin's is (its `RemoveRegion` 132–141 drops the entry).
+    known: Mutex<HashMap<Uuid, Uuid>>,
+    /// The bounded queue's send half (`estate.post-queue`).
+    jobs: mpsc::Sender<SendJob>,
+}
+
+impl EstateConnector {
+    /// Build the connector when `[Estates]` is on and the token is set. `None`
+    /// in three cases: the module is off, no token is configured — a tokenless
+    /// region posts a form every pin receiver refuses (the token compare at
+    /// `EstateRequestHandler.cs` 90–93 is the first thing it does), so it posts
+    /// nothing rather than burn the queue and the reply bound on a certainty;
+    /// or the HTTP client would not build. A store that will not open is not a
+    /// `None`: the connector runs without a pool, which is the pin's null data
+    /// service (`Scene.cs` 6310–6317) — the empty region list, no posts — and
+    /// warns.
+    ///
+    /// The pool is opened once and held for the worker's life, the Q689
+    /// precedent [`open_create_pool`] documents. The one `reqwest::Client` is
+    /// the analogue of the pin's shared global handler with its per-call
+    /// client (`WebUtil.cs` 278–302: the pool is shared, the 30 s deadline is
+    /// per call); [`reqwest::Client`] is cloneable and owns its pool, so the
+    /// worker clones it per post the way the pin's per-call client borrows the
+    /// shared one.
+    pub async fn build(config: &RegionConfig, frame: Arc<TerrainFrame>) -> Option<Arc<Self>> {
+        if !config.estates.enabled {
+            return None;
+        }
+        let token = config.estates.token.clone()?;
+        let http = match reqwest::Client::builder().timeout(POST_TIMEOUT).build() {
+            Ok(http) => http,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate connector's HTTP client was not built: {error}; this region's changes will not reach the estate"
+                );
+                return None;
+            }
+        };
+        let pool = match (config.estate_store.as_deref(), config.estate_kind) {
+            (Some(connection), Some(kind)) => match open_create_pool(connection, kind).await {
+                Ok(pool) => pool,
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate connector's store was not opened: {error}; the estate's region lists will not be read"
+                    );
+                    None
+                }
+            },
+            _ => None,
+        };
+        let (jobs, inbox) = mpsc::channel(POST_QUEUE);
+        let connector = Arc::new(Self {
+            region_id: config.id,
+            frame,
+            known: Mutex::new(HashMap::new()),
+            jobs,
+        });
+        // The seed (`RegionLoaded` 120–121): the covenant the model carries at
+        // load is known, so the first region-info trigger does not send it
+        // again. `build` runs after the model is installed; a frame that
+        // answers no read leaves the map empty and the first trigger sends the
+        // covenant once more, with the warn inside [`Self::live_model`].
+        connector.seed().await;
+        // The one long-lived worker (docs/found/Q725.md: rule 4's shape, the
+        // `object_cross.rs` worker). The handle is not held because nothing
+        // cancels the worker: it ends when the connector drops and the inbox
+        // closes, and [`run_job`] joins every post of every job before
+        // returning, so no task is in flight at the close.
+        tokio::spawn(run_send_worker(
+            inbox,
+            SendContext {
+                token,
+                grid: GridClient::new(config),
+                pool,
+                scope_id: config.scope_id,
+                region_id: config.id,
+                own_dedup_url: format!("{}:{}", config.external_host, config.http_bind.port()),
+                http,
+            },
+        ));
+        Some(connector)
+    }
+
+    /// `EstateModule.OnRegionInfoChange` (164–184): a region-info write landed
+    /// and the estate's other regions must hear of the covenant. The known
+    /// dedup (176–179) makes the per-id raises of a multi-id covenant change
+    /// no-ops after the first, the way the pin's `SetLocalCovenant` (200–201)
+    /// notes the write before the next trigger runs. The dead `m_InInfoUpdate`
+    /// guard (170) is not ported: the only writes to it in the pin are
+    /// `= false` (`EstateRequestHandler.cs` 110, 132), so it never fires.
+    pub async fn on_region_info_change(&self) -> Result<(), EstateConnectorError> {
+        let Some((covenant, estate_id)) = self.live_model().await else {
+            return Ok(());
+        };
+        if self.known_lock().get(&self.region_id) == Some(&covenant) {
+            return Ok(());
+        }
+        // The record lands after the admission, not before it as
+        // `SetLocalCovenant` (200–201) does unconditionally: a refusal that
+        // still recorded would lose the send until the next covenant change
+        // (docs/found/Q725.md, divergence 16). The pin has no queue to refuse;
+        // here the record still precedes the post, as the pin's does. The
+        // triggers run serially on the write worker, so the check and the
+        // record cannot interleave with each other; the receive side's record
+        // can interleave, exactly as the pin's two lock acquisitions (176–179,
+        // 200–201) allow, and last-writer-wins is the pin's outcome too.
+        self.enqueue(SendJob::UpdateCovenant {
+            estate_id,
+            covenant,
+        })?;
+        self.known_lock().insert(self.region_id, covenant);
+        Ok(())
+    }
+
+    /// `EstateModule.OnEstateInfoChange` (206–214): an estate flag write landed
+    /// and the estate's other regions must reload their estate data. The pin's
+    /// `SendUpdateEstate` reloads every local scene of the estate first
+    /// (119–123); Ferroan's local leg is a **no-op**, and the reason is
+    /// persistence (docs/found/Q725.md, divergence 5): Q716's flag writes apply
+    /// to the live model and write no estate row, so a reload would read the
+    /// stale row and clobber the flags just written. The dead `m_InInfoUpdate`
+    /// guard (212) is not ported.
+    pub async fn on_estate_info_change(&self) -> Result<(), EstateConnectorError> {
+        let Some(estate_id) = self.live_estate_id().await else {
+            return Ok(());
+        };
+        self.enqueue(SendJob::UpdateEstate { estate_id })
+    }
+
+    /// `EstateModule.OnEstateMessage` (216–237): the estate message the
+    /// blue-box raise produced, posted after the local delivery ran. The
+    /// receive-side route action is the local leg and does not re-post — the
+    /// pin's handler calls the dialog module directly (224–233) and never fires
+    /// the event — so this is the one post. The dead `m_InInfoUpdate` guard
+    /// (235) is not ported.
+    pub async fn on_estate_message(
+        &self,
+        from_id: Uuid,
+        from_name: &str,
+        message: &str,
+    ) -> Result<(), EstateConnectorError> {
+        let Some(estate_id) = self.live_estate_id().await else {
+            return Ok(());
+        };
+        self.enqueue(SendJob::EstateMessage {
+            estate_id,
+            from_id,
+            from_name: from_name.to_owned(),
+            message: message.to_owned(),
+        })
+    }
+
+    /// `SendTeleportHomeOneUser` (56–66): the form for Q726's prey-local
+    /// raiser (`OnEstateTeleportOneUserHomeRequest` 239–279, which posts only
+    /// when the prey was not on a local scene). No production caller exists
+    /// yet (docs/found/Q725.md, divergence 8).
+    pub fn send_teleport_home_one_user(
+        &self,
+        estate_id: u32,
+        prey: Uuid,
+    ) -> Result<(), EstateConnectorError> {
+        self.enqueue(SendJob::TeleportHomeOneUser { estate_id, prey })
+    }
+
+    /// `SendTeleportHomeAllUsers` (68–77): the form for Q726's raiser
+    /// (`OnEstateTeleportAllUsersHomeRequest` 281–312, which posts
+    /// unconditionally at 311). No production caller exists yet.
+    pub fn send_teleport_home_all_users(&self, estate_id: u32) -> Result<(), EstateConnectorError> {
+        self.enqueue(SendJob::TeleportHomeAllUsers { estate_id })
+    }
+
+    /// The receive side's record (`EstateModule.SetLocalCovenant` 200–201, run
+    /// from `EstateRequestHandler.UpdateCovenant` 260): the `/estate` route
+    /// wrote the covenant locally, so the known map notes it and this region's
+    /// own later region-info trigger does not send it back — what keeps the
+    /// ping-pong down. The frame's bool gates the call: a refused or failed
+    /// write noted nothing, and nothing is noted here.
+    pub fn record_local_covenant(&self, covenant: Uuid) {
+        self.known_lock().insert(self.region_id, covenant);
+    }
+
+    /// `RegionLoaded`'s seed (`EstateModule.cs` 115–130, the known record at
+    /// 120–121): the covenant this region's settings carry at load is known to
+    /// the estate, so the first region-info trigger does not send it again.
+    async fn seed(&self) {
+        if let Some((covenant, _estate_id)) = self.live_model().await {
+            self.known_lock().insert(self.region_id, covenant);
+        }
+    }
+
+    /// The live model's (covenant, estate id), where the pin's handlers read
+    /// them off the scene (`EstateModule.cs` 176 and 183, 213, 222) rather than
+    /// off a value the caller carries. `None` warns and drops the send: a frame
+    /// that answers no read is stopped or broken, and the write that raised the
+    /// trigger already landed.
+    async fn live_model(&self) -> Option<(Uuid, u32)> {
+        let Ok(pending) = self.frame.region_info_state() else {
+            tracing::warn!(
+                "ferroan-region: the estate connector could not read the live model; the frame is stopped"
+            );
+            return None;
+        };
+        match pending.wait().await {
+            Ok((model, _scripts)) => Some((model.settings.covenant, model.estate.estate_id)),
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate connector could not read the live model: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    /// The estate id off the live model (213, 222).
+    async fn live_estate_id(&self) -> Option<u32> {
+        self.live_model()
+            .await
+            .map(|(_covenant, estate_id)| estate_id)
+    }
+
+    /// The known map's lock. The map holds uuids only, so a panicking holder
+    /// cannot leave it inconsistent, and the lock recovers from the poison
+    /// rather than propagate a panic through a trigger's `?`.
+    fn known_lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Uuid>> {
+        self.known
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// One job into the bounded queue, the `frame.rs` `enqueue_response`
+    /// shape. Full answers the `estate.post-queue` refusal — the readout, the
+    /// warning and the structured error — and the caller's known record does
+    /// not land, so the next trigger of the same change sends it. Gone answers
+    /// the error without the readout: a worker that cannot be reached is a
+    /// shutdown, not a bound.
+    fn enqueue(&self, job: SendJob) -> Result<(), EstateConnectorError> {
+        match self.jobs.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(job)) => {
+                ferroan_diag::refuse(
+                    ESTATE_POST_QUEUE,
+                    Kind::Hard,
+                    POST_QUEUE as u64,
+                    POST_QUEUE as u64 + 1,
+                    "estate-connector",
+                );
+                tracing::warn!(
+                    "ferroan-region: the estate send queue is full; the {} for estate {} was refused under estate.post-queue",
+                    method_of(&job),
+                    job.estate_id()
+                );
+                Err(EstateConnectorError::QueueFull)
+            }
+            Err(mpsc::error::TrySendError::Closed(job)) => {
+                tracing::warn!(
+                    "ferroan-region: the estate send worker is gone; the {} for estate {} was dropped",
+                    method_of(&job),
+                    job.estate_id()
+                );
+                Err(EstateConnectorError::WorkerGone)
+            }
+        }
+    }
+}
+
+/// The worker-side pieces, owned by the one long-lived worker: the token every
+/// form carries, the grid client the targeting walks, the estate pool, the
+/// region's scope and id, the dedup url this region's own rows resolve to, and
+/// the HTTP client every post borrows.
+struct SendContext {
+    token: String,
+    grid: GridClient,
+    pool: Option<Pool>,
+    scope_id: Uuid,
+    region_id: Uuid,
+    own_dedup_url: String,
+    http: reqwest::Client,
+}
+
+/// The worker loop: one job at a time, every post of a job joined before the
+/// next is taken. There is nothing to reap at the close — [`run_job`] drains
+/// its own set — so the inbox closing ends the worker, and the connector
+/// dropping closes the inbox.
+async fn run_send_worker(mut inbox: mpsc::Receiver<SendJob>, context: SendContext) {
+    while let Some(job) = inbox.recv().await {
+        run_job(&context, &job).await;
+    }
+}
+
+/// One admitted send: the targeting (`SendToEstate` 144–189), then the
+/// per-region posts (`Call` 191–222). The form is built once per job and shared
+/// by every post as an `Arc`: the pin builds the dictionary once per send
+/// (56–142) and each `Call` re-encodes the same values (193), so the bytes are
+/// identical per target and one allocation is carried, not one per target.
+async fn run_job(context: &SendContext, job: &SendJob) {
+    let Some(targets) = target(context, job).await else {
+        return;
+    };
+    let fields = Arc::new(job_fields(&context.token, job));
+    let mut posts = tokio::task::JoinSet::new();
+    for url in targets {
+        let http = context.http.clone();
+        let fields = Arc::clone(&fields);
+        posts.spawn(async move { post_one(http, url, fields).await });
+    }
+    // Every post finishes — or dies at its 30 s deadline — before the next job
+    // is taken, so one slow region does not hold up the others' jobs either.
+    // `join_all` drains the set; no task outlives the job (the bound the frame
+    // keeps crossings to, `object_cross.rs` 115–129).
+    posts.join_all().await;
+}
+
+/// `SendToEstate`'s targeting (144–189): the estate's region list from the
+/// store, the local leg that removes this region and seeds the dedup set, and
+/// the per-row grid lookup. `None` is the pin's every early return — no pool
+/// (the null data service), no row, an empty list (167–168), or every row
+/// skipped — and means no posts.
+async fn target(context: &SendContext, job: &SendJob) -> Option<Vec<String>> {
+    let estate_id = job.estate_id();
+    // The pin's `(int)EstateID` cast (146): an id above `i32::MAX` wraps
+    // negative, the store's `WHERE EstateID = ?` finds no row, and the walk
+    // ends at the zero count. Ferroan reads no row either rather than querying
+    // the wrapped value against its unsigned column.
+    if i32::try_from(estate_id).is_err() {
+        return None;
+    }
+    let mut regions = estate_regions(context, estate_id).await?;
+    let mut done: HashSet<String> = HashSet::new();
+    // The local leg (152–165): one process is one scene, one region id. The
+    // removal takes the first occurrence, as `List.Remove` does; a duplicate
+    // id behind it stays and is skipped by the dedup below, the way the pin's
+    // `done` skips the "older regs with same url lost in dbs" rows (the
+    // comment at 161). A region that is not in the list seeds nothing, as the
+    // pin's `if (regions.Contains(...))` gates the `done.Add` (157–163).
+    if let Some(position) = regions.iter().position(|id| *id == context.region_id) {
+        regions.remove(position);
+        done.insert(context.own_dedup_url.clone());
+    }
+    if regions.is_empty() {
+        return None;
+    }
+    // The walk (177–188). The pin's `gridService == null` return (172–174) has
+    // no Ferroan case: [`GridClient`] is always built from the config's grid
+    // server uri. The scope is the base scene's (`baseScene.RegionInfo.ScopeID`,
+    // 170–171), which the connector seeded from the config — the base scene is
+    // this region's own scene.
+    let mut targets = Vec::new();
+    for region_id in regions {
+        let server = match context
+            .grid
+            .region_server_by_uuid(context.scope_id, region_id)
+            .await
+        {
+            Ok(Some(server)) => server,
+            // The connector's null (179–180): a miss, an empty reply or a cell
+            // the `GridRegion` constructor throws on skips the row, and adds
+            // nothing to `done`.
+            Ok(None) => continue,
+            // A transport failure: the pin's `GetRegionByUUID` catches every
+            // exception and answers null (`GridServicesConnector.cs`
+            // 232–248), so the row is skipped the same way.
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: the estate connector could not read a region row: {error}"
+                );
+                continue;
+            }
+        };
+        // The url the dedup set holds (182–186): the plain
+        // `ExternalHostName + ":" + HttpPort` concatenation, no IPv6 brackets.
+        let url = server.dedup_url();
+        if done.contains(&url) {
+            continue;
+        }
+        done.insert(url.clone());
+        // `region.ServerURI + "estate"` (203–205). The `ServerURI` always ends
+        // in `/` — the getter builds with one and the setter guarantees one —
+        // except the empty-cell row, whose `"/"` makes this a relative URL the
+        // request refuses: the pin's `MakeRequest` throws on it and `Call`'s
+        // catch answers false (216–219), the discarded verdict alike.
+        targets.push(format!("{}estate", server.server_uri));
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    Some(targets)
+}
+
+/// The estate's region list (`Scene.GetEstateRegions`, `Scene.cs`
+/// 6310–6317): the store's read, bounded by `estate.list-rows` and
+/// refused-not-truncated inside [`load_estate_by_id`]. No pool is the pin's
+/// null data service — the empty list — and no row is an empty estate. A store
+/// failure warns and drops the job: the pin's `GetEstateRegions` throws and
+/// the walk ends, `SendUpdateCovenant`'s `FireAndForget` catch logging the
+/// warning (99–103) where Ferroan's queue refusal warning does not apply.
+async fn estate_regions(context: &SendContext, estate_id: u32) -> Option<Vec<Uuid>> {
+    let pool = context.pool.as_ref()?;
+    match load_estate_by_id(pool, estate_id).await {
+        Ok(Some(stored)) => Some(stored.regions),
+        Ok(None) => Some(Vec::new()),
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the estate connector could not read the estate's regions: {error}"
+            );
+            None
+        }
+    }
+}
+
+/// One region's POST (`Call`, 191–222): the form is already built, the reply
+/// bound is `estate.post-reply-bytes`, the deadline is the pin's 30 s. The
+/// verdict is computed and discarded the way 185 discards it; the two failure
+/// shapes log where the pin logs (213–214, 216–219) and answer false.
+async fn post_one(http: reqwest::Client, url: String, fields: Arc<FieldMap>) {
+    let options = FormOptions::checked(POST_TIMEOUT, POST_REPLY_BYTES);
+    match post_form_with_client_text(&http, &url, &fields, options).await {
+        Ok(reply) => {
+            if reply.is_empty() {
+                // 213–214: the empty answer is a debug line, not an error.
+                tracing::debug!("ferroan-region: the estate connector received an empty reply");
+            } else {
+                let _ = call_verdict(&reply);
+            }
+        }
+        Err(HttpError::Limit { .. }) => {
+            // The pin's 250 MB overflow throws inside the read and lands in
+            // the same catch (216–219); the bound changes the readout and not
+            // the answer (docs/found/Q725.md, divergence 3).
+            ferroan_diag::refuse(
+                ESTATE_POST_REPLY_BYTES,
+                Kind::Hard,
+                POST_REPLY_BYTES as u64,
+                POST_REPLY_BYTES as u64 + 1,
+                "estate-connector",
+            );
+            tracing::debug!(
+                "ferroan-region: the estate connector caught an exception contacting a remote region: the reply passed the estate.post-reply-bytes bound"
+            );
+        }
+        Err(error) => {
+            // 216–219: a transport, status or url failure is a debug line in
+            // the pin, and the answer is the discarded false either way.
+            tracing::debug!(
+                "ferroan-region: the estate connector caught an exception contacting a remote region: {error}"
+            );
+        }
+    }
+}
+
+/// `Call`'s verdict (210–211): `reply.IndexOf("true",
+/// StringComparison.InvariantCultureIgnoreCase) > 0` — strictly greater, so a
+/// reply whose first `true` sits at index 0 answers false. The pin's own
+/// receiver never produces that (the `BoolResult` XML's declaration comes
+/// first), so the quirk is latent; it is reproduced rather than fixed because a
+/// fix would change what a future pin receiver answering a bare `true` gets
+/// (docs/found/Q725.md). The lowercasing stands in for the invariant culture's
+/// ignore-case compare over these four ASCII letters: a match the culture finds
+/// at index 0 starts the reply with `true` case-insensitively, and the lowered
+/// find puts it at 0 too — no Unicode character simple-folds to `t` but `T` and
+/// `t`, and lowering never inserts letters, so the two indexes agree. The
+/// verdict is discarded either way, as 185 discards it.
+fn call_verdict(reply: &str) -> bool {
+    reply
+        .to_lowercase()
+        .find("true")
+        .is_some_and(|index| index > 0)
+}
+
+/// One send's form: the pin's `Dictionary` in its insertion order, which
+/// `ServerUtils.BuildQueryString` (355–414) walks and the wire carries. Every
+/// value is a scalar, so the List arm (365–376) and the JSON arm (377–396)
+/// never run; `METHOD` and `TOKEN` come first in all five (59–134).
+fn job_fields(token: &str, job: &SendJob) -> FieldMap {
+    let mut fields = FieldMap::new();
+    fields.insert("METHOD".to_owned(), Field::Str(method_of(job).to_owned()));
+    fields.insert("TOKEN".to_owned(), Field::Str(token.to_owned()));
+    match job {
+        // 82–86: CovenantID before EstateID.
+        SendJob::UpdateCovenant {
+            estate_id,
+            covenant,
+        } => {
+            fields.insert("CovenantID".to_owned(), Field::Str(covenant.to_string()));
+            fields.insert("EstateID".to_owned(), Field::Str(estate_id.to_string()));
+        }
+        // 112–116.
+        SendJob::UpdateEstate { estate_id } => {
+            fields.insert("EstateID".to_owned(), Field::Str(estate_id.to_string()));
+        }
+        // 133–139: EstateID, FromID, FromName, Message.
+        SendJob::EstateMessage {
+            estate_id,
+            from_id,
+            from_name,
+            message,
+        } => {
+            fields.insert("EstateID".to_owned(), Field::Str(estate_id.to_string()));
+            fields.insert("FromID".to_owned(), Field::Str(from_id.to_string()));
+            fields.insert("FromName".to_owned(), Field::Str(from_name.clone()));
+            fields.insert("Message".to_owned(), Field::Str(message.clone()));
+        }
+        // 59–64: EstateID before PreyID.
+        SendJob::TeleportHomeOneUser { estate_id, prey } => {
+            fields.insert("EstateID".to_owned(), Field::Str(estate_id.to_string()));
+            fields.insert("PreyID".to_owned(), Field::Str(prey.to_string()));
+        }
+        // 71–75.
+        SendJob::TeleportHomeAllUsers { estate_id } => {
+            fields.insert("EstateID".to_owned(), Field::Str(estate_id.to_string()));
+        }
+    }
+    fields
+}
+
+/// A connector with no worker over it: the inbox is held by the caller, so the
+/// queue's contents are observable and a full queue stays full. This module's
+/// own rows use it, and so do the wiring rows in the modules that hand a
+/// connector to a handler, a cap or a worker — those assert the trigger fired
+/// by reading the job off the inbox, which needs no grid, no store and no
+/// listener. The trigger side is the real one; only the worker is absent.
+#[cfg(test)]
+pub(crate) fn connector_with(
+    frame: Arc<TerrainFrame>,
+    region_id: Uuid,
+) -> (Arc<EstateConnector>, mpsc::Receiver<SendJob>) {
+    let (jobs, inbox) = mpsc::channel(POST_QUEUE);
+    let connector = Arc::new(EstateConnector {
+        region_id,
+        frame,
+        known: Mutex::new(HashMap::new()),
+        jobs,
+    });
+    (connector, inbox)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_scene::region_info::EstateInfo;
+
+    /// The form rows the pin's five sends build, in the insertion order each
+    /// method writes (`EstateConnector.cs` 56–142). The key order is the wire's
+    /// order — `BuildQueryString` (355–414) walks the dictionary in insertion
+    /// order — and the values are the pin's: `uint.ToString()` ids, the
+    /// configured token, the packet's two text fields.
+    #[test]
+    fn the_five_forms_carry_the_pin_s_field_order() {
+        let token = "secret";
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000663").unwrap();
+        let prey = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let covenant = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+
+        let cases: [(SendJob, &[&str]); 5] = [
+            (
+                SendJob::UpdateCovenant {
+                    estate_id: 7,
+                    covenant,
+                },
+                &["METHOD", "TOKEN", "CovenantID", "EstateID"],
+            ),
+            (
+                SendJob::UpdateEstate { estate_id: 7 },
+                &["METHOD", "TOKEN", "EstateID"],
+            ),
+            (
+                SendJob::EstateMessage {
+                    estate_id: 7,
+                    from_id: region,
+                    from_name: "Estate Resident".to_owned(),
+                    message: "hello".to_owned(),
+                },
+                &[
+                    "METHOD", "TOKEN", "EstateID", "FromID", "FromName", "Message",
+                ],
+            ),
+            (
+                SendJob::TeleportHomeOneUser { estate_id: 7, prey },
+                &["METHOD", "TOKEN", "EstateID", "PreyID"],
+            ),
+            (
+                SendJob::TeleportHomeAllUsers { estate_id: 7 },
+                &["METHOD", "TOKEN", "EstateID"],
+            ),
+        ];
+        for (job, keys) in cases {
+            let fields = job_fields(token, &job);
+            let got: Vec<&str> = fields.keys().map(String::as_str).collect();
+            assert_eq!(got, keys, "the field order of {}", method_of(&job));
+            assert_eq!(
+                fields.get("METHOD"),
+                Some(&Field::Str(method_of(&job).to_owned()))
+            );
+            assert_eq!(
+                fields.get("TOKEN"),
+                Some(&Field::Str(token.to_owned())),
+                "every form carries the token"
+            );
+            assert_eq!(
+                fields.get("EstateID"),
+                Some(&Field::Str("7".to_owned())),
+                "the estate id is the uint's decimal form"
+            );
+        }
+
+        // The covenant form's two own keys, in the pin's order (82–86).
+        let fields = job_fields(
+            token,
+            &SendJob::UpdateCovenant {
+                estate_id: 7,
+                covenant,
+            },
+        );
+        assert_eq!(
+            fields.get("CovenantID"),
+            Some(&Field::Str(covenant.to_string()))
+        );
+        // The message form's two text fields, carried as the packet gave them
+        // (133–139): the name is not lowercased, the message is not trimmed.
+        let fields = job_fields(
+            token,
+            &SendJob::EstateMessage {
+                estate_id: 7,
+                from_id: region,
+                from_name: "Estate Resident".to_owned(),
+                message: "  hello, estate  ".to_owned(),
+            },
+        );
+        assert_eq!(fields.get("FromID"), Some(&Field::Str(region.to_string())));
+        assert_eq!(
+            fields.get("FromName"),
+            Some(&Field::Str("Estate Resident".to_owned()))
+        );
+        assert_eq!(
+            fields.get("Message"),
+            Some(&Field::Str("  hello, estate  ".to_owned()))
+        );
+        // The prey form's own key (59–64).
+        let fields = job_fields(token, &SendJob::TeleportHomeOneUser { estate_id: 7, prey });
+        assert_eq!(fields.get("PreyID"), Some(&Field::Str(prey.to_string())));
+    }
+
+    /// The built bytes' head: `METHOD` and `TOKEN` first, in that order, over
+    /// plain ASCII the encoder keeps as written (`ServerUtils.cs` 397–410).
+    /// The encoding of the probe set is the fixture's to settle
+    /// (docs/found/Q725.md, the second bullet), not this row's.
+    #[test]
+    fn the_built_form_leads_with_method_then_token() {
+        let fields = job_fields("secret", &SendJob::UpdateEstate { estate_id: 7 });
+        let built = ferroan_http::build_query_string(&fields).unwrap();
+        assert_eq!(built, "METHOD=update_estate&TOKEN=secret&EstateID=7");
+    }
+
+    /// `Call`'s verdict quirk (210–211): strictly greater than zero, so a reply
+    /// whose first `true` sits at index 0 answers false. The pin's own receiver
+    /// never produces that shape; the rows are the pure function's contract,
+    /// and the verdict is discarded at 185 either way.
+    #[test]
+    fn call_verdict_reproduces_the_strictly_greater_quirk() {
+        // The pin receiver's answer shape: the XML declaration comes first, so
+        // the `true` of the `<RESULT>` body sits past index 0.
+        assert!(call_verdict("<?xml version=\"1.0\"?><RESULT>true</RESULT>"));
+        assert!(call_verdict("<RESULT>True</RESULT>"));
+        assert!(call_verdict("xtrue"));
+        // The quirk: a reply starting with `true` answers false.
+        assert!(!call_verdict("true"));
+        assert!(!call_verdict("TRUE"));
+        assert!(!call_verdict("truex"));
+        // No match, and the empty reply (which `post_one` logs before the
+        // verdict ever runs — 213–214 — but the pure function answers false).
+        assert!(!call_verdict(""));
+        assert!(!call_verdict("false"));
+        assert!(!call_verdict("no"));
+    }
+
+    /// A frame holding the model with one live estate id and covenant, the
+    /// shape `estate.rs`'s tests build: the triggers read the covenant and the
+    /// estate id off the live model (176, 183, 213, 222), so every trigger row
+    /// needs one.
+    async fn frame_with_estate(estate_id: u32, covenant: Uuid) -> Arc<TerrainFrame> {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let model = ferroan_scene::region_info::RegionInfoModel {
+            estate: EstateInfo {
+                estate_id,
+                ..Default::default()
+            },
+            settings: ferroan_scene::region_info::RegionInfoSettings {
+                covenant,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// The known dedup (176–179) and the admission-time record: a covenant the
+    /// model already carries as known sends nothing; a changed one enqueues one
+    /// job and records; and a refusal does not record, so the next trigger of
+    /// the same change sends it (divergence 16).
+    #[tokio::test]
+    async fn the_known_covenant_dedups_and_the_record_lands_at_admission() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000663").unwrap();
+        let first = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let second = Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap();
+        let frame = frame_with_estate(7, first).await;
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), region);
+
+        // The seed's shape: the covenant the model carries at load is known.
+        connector.seed().await;
+        connector.on_region_info_change().await.unwrap();
+        assert!(
+            inbox.try_recv().is_err(),
+            "the known covenant sends nothing"
+        );
+
+        // A changed covenant enqueues one job and records it.
+        let model = ferroan_scene::region_info::RegionInfoModel {
+            estate: EstateInfo {
+                estate_id: 7,
+                ..Default::default()
+            },
+            settings: ferroan_scene::region_info::RegionInfoSettings {
+                covenant: second,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        connector.on_region_info_change().await.unwrap();
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(
+            job,
+            SendJob::UpdateCovenant {
+                estate_id: 7,
+                covenant: second
+            }
+        );
+        // The second raise of the same covenant is now a no-op (the record
+        // landed at the admission), as the pin's per-id loop makes raises 2..N
+        // no-ops once `SetLocalCovenant` has noted the write (200–201).
+        connector.on_region_info_change().await.unwrap();
+        assert!(inbox.try_recv().is_err());
+
+        // The receive side's record (260 → 200–201) notes a covenant the route
+        // wrote locally, and the next trigger does not send it back.
+        connector.record_local_covenant(second);
+        connector.on_region_info_change().await.unwrap();
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// A full queue refuses with the structured error and does not record
+    /// (`estate.post-queue`): the send is lost until the next trigger of the
+    /// same change, which is the bound's cost, and the trigger's own write —
+    /// which landed before the connector was called — stays landed.
+    #[tokio::test]
+    async fn a_full_queue_refuses_and_does_not_record() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000663").unwrap();
+        let covenant = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let frame = frame_with_estate(7, covenant).await;
+        let (jobs, _inbox) = mpsc::channel(1);
+        let connector = EstateConnector {
+            region_id: region,
+            frame: Arc::clone(&frame),
+            known: Mutex::new(HashMap::new()),
+            jobs,
+        };
+        // Fill the one slot with a job the test never drains.
+        connector.send_teleport_home_all_users(7).unwrap();
+        let error = connector.on_region_info_change().await.unwrap_err();
+        assert!(matches!(error, EstateConnectorError::QueueFull));
+        // The refusal did not record: the map is still empty, so once space
+        // frees the same change sends.
+        assert!(connector.known_lock().is_empty());
+    }
+
+    /// A gone worker answers the same error without the readout: the connector
+    /// drops its sender only when the last handle goes, so this is the
+    /// shutdown shape, logged and dropped (`frame.rs`'s Closed arm).
+    #[tokio::test]
+    async fn a_gone_worker_drops_the_send() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000663").unwrap();
+        let frame = frame_with_estate(7, Uuid::nil()).await;
+        let (jobs, inbox) = mpsc::channel(POST_QUEUE);
+        let connector = EstateConnector {
+            region_id: region,
+            frame: Arc::clone(&frame),
+            known: Mutex::new(HashMap::new()),
+            jobs,
+        };
+        drop(inbox);
+        let error = connector.send_teleport_home_all_users(7).unwrap_err();
+        assert!(matches!(error, EstateConnectorError::WorkerGone));
+    }
+
+    /// The message trigger carries the live estate id and the packet's two text
+    /// fields (216–237), and the flag-write trigger carries the live estate id
+    /// (206–214) with no local reload leg.
+    #[tokio::test]
+    async fn the_message_and_flag_triggers_carry_the_live_estate() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000663").unwrap();
+        let from = Uuid::parse_str("44444444-4444-4444-4444-444444444444").unwrap();
+        let frame = frame_with_estate(9, Uuid::nil()).await;
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), region);
+
+        connector
+            .on_estate_message(from, "Estate Resident", "hello, estate")
+            .await
+            .unwrap();
+        assert_eq!(
+            inbox.try_recv().unwrap(),
+            SendJob::EstateMessage {
+                estate_id: 9,
+                from_id: from,
+                from_name: "Estate Resident".to_owned(),
+                message: "hello, estate".to_owned(),
+            }
+        );
+
+        connector.on_estate_info_change().await.unwrap();
+        assert_eq!(
+            inbox.try_recv().unwrap(),
+            SendJob::UpdateEstate { estate_id: 9 }
+        );
+    }
+}

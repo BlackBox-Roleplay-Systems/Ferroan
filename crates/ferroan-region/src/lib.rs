@@ -20,6 +20,7 @@ pub mod email;
 pub mod estate;
 pub mod estate_access;
 pub mod estate_change_info;
+pub mod estate_connector;
 pub mod estate_console;
 pub mod estate_messages;
 pub mod experience;
