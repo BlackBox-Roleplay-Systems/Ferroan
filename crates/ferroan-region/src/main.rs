@@ -268,9 +268,14 @@ fn im_region_id_of(
 /// second, so what this installs and what the pre-check refuses are the same
 /// answer off the same cached level. The third is the cached level itself and
 /// not either fold, because 2562 tests the account number alone: on the
-/// shipped section it refuses a grid god the second rule lets through, and
-/// freezes an estate owner whose level is 0 the second rule refuses (Q658a's
-/// review).
+/// shipped section it refuses a freeze for a grid god at level 200, the level
+/// alone putting them outside 2562's `< 200` test where the second fold would
+/// need a mode key that section carries neither of — and freezes an estate
+/// owner at level 0 that both folds refuse, so a gate that read the second
+/// fold instead would freeze that grid god. The direction that needs a
+/// configured section is the estate owner's: `region_owner_is_god` and
+/// `implicit_gods` on make them a god for 2398 at a level 2562 still freezes
+/// (Q658a's review).
 ///
 /// Extracted from `serve` for the reason [`region_info_model_for`] is: a map
 /// that never gets these rules refuses everyone, because `ParcelMap`'s
@@ -17269,7 +17274,8 @@ mod tests {
     /// `implicit_gods` and `region_owner_is_god` on, the estate owner is both
     /// folded rules — what a region that configured god mode looks like — and
     /// so is the grid god, whose level 200 clears the constructor's fill; the
-    /// owner's level stays `None`, which is what 2562 freezes and 2398 refuses.
+    /// owner's level stays `None`, which 2562 freezes them on while both folds
+    /// admit them.
     /// The map's own defaults are read first so the test cannot pass on rules
     /// another test left installed.
     #[test]
@@ -17361,8 +17367,9 @@ mod tests {
         assert_eq!(
             parcels.user_level(owner),
             None,
-            "the estate owner's level stays unfetched: 2398 refuses them and 2562 \
-             freezes them, which is the second direction of Q658a's FIX"
+            "the estate owner's level stays unfetched: both folds admit them \
+             and 2562 freezes them anyway, which is the second direction of \
+             Q658a's FIX"
         );
     }
 

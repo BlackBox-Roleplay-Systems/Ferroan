@@ -33,13 +33,15 @@ half is:
   first term is already false and the `&&` never reaches the second.
 - `targetLevel` and `callerLevel`, the account levels the stand-in account
   service answers. 2562 tests the target's and nothing else, because login fills
-  the `GodController` from it (`ScenePresence.cs` 1208-1218). `IsAdministrator`,
-  which 2603 and 2609 test, folds the config keys over it, and the two answers
-  part company in both directions on the shipped section: an estate owner under
-  `region_owner_is_god` is an administrator and a god at account level 0 and is
-  frozen, and a grid god at level 200 is refused and no god for 2398.
-  `freeze-an-estate-owner-target-is-frozen` and `freeze-a-god-target-is-refused`
-  are the two seats those sentences name.
+  the `GodController` from it (`ScenePresence.cs` 1208-1218), while
+  `IsAdministrator`, which 2603 and 2609 test, folds the config keys over it.
+  The fixture's two god cases put the level apart from those folds, each on its
+  own section: `freeze-an-estate-owner-target-is-frozen` installs
+  `region_owner_is_god` and `implicit_gods` and puts an estate owner at account
+  level 0 in the seat, an administrator and a god for 2398 whom 2562 freezes,
+  and `freeze-a-god-target-is-refused` keeps the shipped section, which carries
+  neither mode key, and puts a level-200 grid god in the seat, an administrator
+  and no god for 2398, whom 2562 refuses on the level alone.
 - `timersBefore` and `timersAfter`, the count in the module's private `Timers`
   dictionary (2551). A one-shot `System.Threading.Timer` exposes no due-time
   getter and reports `Interval` as -1, so the count is the only honest reading

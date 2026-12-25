@@ -104,11 +104,15 @@ impl Scene {
     /// (`ScenePresence.cs` 1208-1218), 0 when the account is missing, and not
     /// a config fold. [`Scene::is_god_mode`] is the other number — the
     /// `m_godlevel >= 200` the region installs from `StaffGate::is_god_mode`
-    /// for the god mark at 2398 — and the two disagree in both directions on
-    /// the shipped `[Permissions]` section: it answers false for a grid god at
-    /// level 200, whom 2562 refuses, and true for an estate owner whose
-    /// account level is 0, whom 2562 freezes. The fixture records the pair,
-    /// `freeze-a-god-target-is-refused` and
+    /// for the god mark at 2398 — and the two part company in both directions
+    /// across the fixture's two cases, each on its own section: the
+    /// estate-owner case installs `region_owner_is_god` and `implicit_gods`,
+    /// which make an agent at account level 0 a god for 2398 while 2562
+    /// freezes them, and the grid-god case keeps the shipped `[Permissions]`
+    /// section, which carries neither mode key, so `is_god_mode` answers false
+    /// for a level-200 grid god there and 2562 refuses them on the level alone
+    /// — a gate that read the fold instead would freeze them. The fixture
+    /// records the pair, `freeze-a-god-target-is-refused` and
     /// `freeze-an-estate-owner-target-is-frozen`.
     ///
     /// The pin's `land` can be null when no parcel covers the target, and

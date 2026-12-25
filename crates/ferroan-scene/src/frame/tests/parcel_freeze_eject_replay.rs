@@ -577,11 +577,15 @@ impl World {
         // and the two levels the account service answers. They are not one
         // closure: 2562 reads the account level alone, 2603 reads
         // `Permissions.IsAdministrator`, and the god mark at 2398 reads
-        // `ScenePresence.IsGod`, and the three disagree on the shipped section
-        // in both directions. The fixture records the pin's own
+        // `ScenePresence.IsGod`, and the level answers differently from that
+        // fold in both directions across the fixture's two god cases — each
+        // carrying its own section, the shipped one with neither mode key on
+        // and the estate-owner one with `region_owner_is_god` and
+        // `implicit_gods`. The fixture records the pin's own
         // `isAdministratorCaller` and `isAdministratorTarget`, which cross-check
         // the first fold on every case, and the estate-owner case records that
-        // the pin froze an agent the god-mark rule admits.
+        // the pin froze an agent the god-mark rule admits on the section that
+        // case installs.
         let settings = &case.input.settings;
         assert!(
             settings.permissionmodules == "DefaultPermissionsModule"
@@ -865,10 +869,12 @@ fn every_freeze_and_eject_case_matches_the_pin() {
 /// rules the world installs rather than rebuilt here. 2562 tests
 /// `GodController.UserLevel` alone, and the fixture carries a case for each
 /// direction the disagreement runs: an estate owner whose account level is 0,
-/// whom the god-mark and the administrator rules both admit and whom the pin
-/// freezes, and a grid god at level 200 on the shipped section, whom the
-/// god-mark rule does not admit and whom the pin refuses. A gate that read
-/// either fold reddens on one of the two here and on the replay above.
+/// whom the god-mark and the administrator rules both admit on the section that
+/// case installs — `region_owner_is_god` and `implicit_gods` — and whom the pin
+/// freezes; and a grid god at level 200 on the shipped section, whose level
+/// alone sits outside 2562's `< 200` test while the god-mark rule answers false
+/// for them, and whom the pin therefore refuses. A gate that read either fold
+/// reddens on one of the two here and on the replay above.
 #[test]
 fn the_level_and_the_two_folds_disagree_in_both_directions() {
     let fixture = fixture();
