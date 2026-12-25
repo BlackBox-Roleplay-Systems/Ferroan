@@ -39,12 +39,14 @@
 //! hover height — `MAX_HOVER_HEIGHT` and `clamp_hover_height`, the `PIDHoverType`
 //! base `HoverKind` names, `HoverHeightAt` as `hover_height_at`, and the
 //! `HoverRequest` the height and base travel in, `None` being the pin's null
-//! delegate and so hover off. The pin's hover state and its on-condition are not
-//! ported into this module; `native/avatar.rs` holds them, its
-//! `set_character_hover` keeping the request and the tau, its `hovering` the
-//! pin's `rec.HoverAt != null`, and its hover velocity the spring that acts on
-//! all three, which is also where `StepCharacter`'s force and hover branches
-//! are. The script calls that produce them arrive with Phase 4.
+//! delegate and so hover off. What holds them is `native/avatar.rs`: its
+//! `set_character_hover` stores the request and the tau, its `hovering` is the
+//! pin's `rec.HoverAt != null` (4122), and its hover velocity is the spring that
+//! acts on all three, which is also where `StepCharacter`'s force and hover
+//! branches are. The actor layer is ported nowhere: the four hover property
+//! setters with their non-finite refusals (522-551), and `PushHover`'s
+//! on-condition `active && height != 0 && tau > 0` (556-562), which is what makes
+//! the pin's delegate null, arrive with Phase 4's script calls.
 
 use crate::vehicle_math::{div_scalar, mul_quat};
 
@@ -642,8 +644,10 @@ impl ConstantForce {
 }
 
 /// The `PIDHoverHeight` setter's clamp (`JoltCharacter.cs` 527): `Math.Clamp` to
-/// ±`MaxHoverHeight`. The guard has already refused a non-finite value, so this
-/// only ever sees a finite one; a value inside the range is unchanged.
+/// ±`MaxHoverHeight`. The pin refuses a non-finite height one line earlier (526,
+/// `NonFiniteGuard.Ok`); that refusal belongs to the actor layer Ferroan has not
+/// ported, so nothing here refuses one and this clamp is the only cut a height
+/// meets. A finite value outside the range is cut to it, a value inside unchanged.
 #[must_use]
 pub fn clamp_hover_height(value: f32) -> f32 {
     clamp_axis(value, -MAX_HOVER_HEIGHT, MAX_HOVER_HEIGHT)
@@ -657,8 +661,10 @@ pub fn clamp_hover_height(value: f32) -> f32 {
 /// the terrain, the higher of terrain and water, the water, or the region's zero.
 ///
 /// `MathF.Max` on both the base and the floor, so a NaN on either side would be
-/// returned; the terrain, the water and the clamped height are all finite, so it
-/// is not.
+/// returned. The terrain and the water are finite; the height's finiteness is the
+/// actor layer's refusal (`JoltCharacter.cs` 526) to establish, and that refusal
+/// is not ported, so a caller that stores a NaN height reaches this and answers
+/// a NaN.
 #[must_use]
 pub fn hover_height_at(
     ground: f32,
