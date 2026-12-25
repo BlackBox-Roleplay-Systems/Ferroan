@@ -276,8 +276,8 @@ fn the_detach_is_silent_for_a_granter_who_is_not_the_owner() {
 
 /// 4027-4028: a worn group whose wearer the region does not hold answers the
 /// pin's silent return. This is the state
-/// [`docs/found/Q478.md`](../../../../../docs/found/Q478.md) bullet 6 said the lane
-/// had not established the rig could reach, and the departure door reaches it:
+/// [`docs/found/Q478.md`](../../../../../docs/found/Q478.md)'s open paragraph
+/// records as reachable, and the departure door reaches it:
 /// `Request::Remove` removes the presence and lifts no attachment,
 /// `kill_everywhere` sending Kill packets and derezzing nothing, so a group left on
 /// by an avatar that has gone is marked attached with no presence holding it. That
