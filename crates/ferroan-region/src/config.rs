@@ -159,11 +159,16 @@ pub struct RegionConfig {
     /// section, its `RefreshTime` and `LocalServiceModule`, its
     /// `MapImageServerURI`, and the `AuthType` credentials `BaseServiceConnector`
     /// reads over `["Network", section]`. The field starts
-    /// [`MapImageService::off`](crate::map_upload::MapImageService::off); a
-    /// section that names a module Ferroan cannot load is off with the pin's
-    /// warning, and an empty or unusable `MapImageServerURI` stops startup as
-    /// the other service URIs do. `serve` spawns its one worker from it before
-    /// the stages start, `stage_register` raises the registration request and
+    /// [`MapImageService::off`](crate::map_upload::MapImageService::off).
+    /// `LocalServiceModule` is the pin's empty-string gate and nothing more
+    /// (91–95): empty or blank is off with the pin's warning, and any other
+    /// name is taken as [`MapUploadClient`](crate::map_upload::MapUploadClient),
+    /// the one map image connector Ferroan ships, so the pin's `LoadPlugin`
+    /// null answer (99–103) is not reproduced —
+    /// [D-Q675-the-map-service-plugin-name-is-the-empty-string-gate](../../../docs/decisions/D-Q675-the-map-service-plugin-name-is-the-empty-string-gate.md).
+    /// An empty or unusable `MapImageServerURI` stops startup as the other
+    /// service URIs do. `serve` spawns its one worker from it before the stages
+    /// start, `stage_register` raises the registration request and
     /// `stage_shutdown` aborts the worker.
     pub map_image: crate::map_upload::MapImageService,
     /// The region's experience connector, as the shipped includes select it:

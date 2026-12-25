@@ -400,13 +400,19 @@ impl MapImageService {
                 "the pin's int millisecond product wraps past 35791 minutes",
             ));
         }
-        // 90-95: the plugin name. Empty is the warning and the return; a name
-        // Ferroan cannot load is the same warning, because it ships one map
-        // image connector and no plugin manager. The pin tests
-        // `service.Length == 0` at 91 and lets a whitespace-only name reach
-        // `LoadPlugin` (98), which answers null and takes the second gate
-        // (99-103); trimming here folds the two into one and reaches the same
-        // answer.
+        // 90-95: the plugin name, and the pin's empty-string gate is the whole
+        // of this key here. The pin tests `service.Length == 0` at 91 and lets
+        // a whitespace-only name reach `LoadPlugin` (98), which answers null
+        // and takes the second gate (99-103); trimming folds those two inputs
+        // onto this one branch and reaches the same answer, the module off.
+        // A name that is neither empty nor blank is *not* checked against
+        // anything: Ferroan has no plugin manager and ships one map image
+        // connector, so every other name is taken as `MapUploadClient` and the
+        // module is on, where the pin would have refused it and logged its own
+        // second warning. That departure is
+        // [D-Q675-the-map-service-plugin-name-is-the-empty-string-gate](../../../docs/decisions/D-Q675-the-map-service-plugin-name-is-the-empty-string-gate.md),
+        // and `a_plugin_name_the_pin_could_not_load_still_enables_the_module`
+        // holds it.
         let service = config
             .get("MapImageService", "LocalServiceModule")
             .unwrap_or("")
@@ -1107,6 +1113,40 @@ mod tests {
         assert!(MapImageService::from_config(&ini("not a uri", "")).is_err());
         assert!(MapImageService::off().endpoint().is_none());
         assert!(!MapImageService::off().enabled());
+    }
+
+    /// The pin's second gate is not reproduced. At the pin a name `LoadPlugin`
+    /// cannot load answers null (98) and the module stays off (99–103); here a
+    /// name that is neither empty nor blank enables the module whatever it
+    /// names, because Ferroan has no plugin manager and ships one connector.
+    /// [D-Q675-the-map-service-plugin-name-is-the-empty-string-gate](../../../docs/decisions/D-Q675-the-map-service-plugin-name-is-the-empty-string-gate.md)
+    /// records the departure. The first two names are the ones the shipped
+    /// includes carry -- `Standalone.ini` 129 and `StandaloneHypergrid.ini` 143
+    /// the in-process service, `Grid.ini` 64 and `GridHypergrid.ini` 90 the
+    /// remote connector -- and the third is one no build at the pin loads. A
+    /// port that added the pin's allowlist would redden the third.
+    #[test]
+    fn a_plugin_name_the_pin_could_not_load_still_enables_the_module() {
+        for name in [
+            "OpenSim.Services.MapImageService.dll:MapImageService",
+            "OpenSim.Services.Connectors.dll:MapImageServicesConnector",
+            "No.Such.Assembly.dll:NoSuchConnector",
+        ] {
+            let config = Config::parse(&format!(
+                "[Modules]\nMapImageService = MapImageServiceModule\n\
+                 [MapImageService]\n\
+                 LocalServiceModule = {name}\n\
+                 MapImageServerURI = http://127.0.0.1:9\n"
+            ))
+            .unwrap();
+            let service = MapImageService::from_config(&config).unwrap();
+            assert!(
+                service.enabled(),
+                "{name} must enable the module: the empty-string gate at 91 \
+                 is the only one this key reaches"
+            );
+            assert_eq!(service.endpoint(), Some("http://127.0.0.1:9/map"));
+        }
     }
 
     /// 106–123: `refreshminutes * 60 * 1000` and the timer only above zero, so
