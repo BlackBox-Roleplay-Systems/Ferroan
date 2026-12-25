@@ -22,12 +22,14 @@
 //! file drives is the one the recorded script posted.
 //!
 //! The scene is a direct one and the worker a test-started one, for a reason no
-//! production route can answer: nothing writes [`Avatar::character`] yet (P3.15c,
-//! Q153c), so a `TerrainFrame`-owned scene carries `None` on every presence and
-//! the pin's 6605 branch would refuse every avatar push. The replay writes the
-//! handle the worker answered — which is the read this row's handler makes — and
-//! the two motion tests at the end take a delivered push from there into a real
-//! heartbeat.
+//! production route can answer: nothing writes [`Avatar::character`]. P3.15c
+//! (Q153c) has landed and does put a walking avatar on a Jolt character under
+//! the region's ini, but it holds that seat in the scene's own character map
+//! keyed by the agent id and not in that field, so a `TerrainFrame`-owned scene
+//! carries `None` on every presence and the pin's 6605 branch would refuse
+//! every avatar push. The replay writes the handle the worker answered — which
+//! is the read this row's handler makes — and the two motion tests at the end
+//! take a delivered push from there into a real heartbeat.
 //!
 //! The pin's `PhySleep()` (`LSLSystemAPI.cs` 6694) is not modelled, so nothing
 //! here reads or writes a sleep state. docs/found/Q468.md carries that finding

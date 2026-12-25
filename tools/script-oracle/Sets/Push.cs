@@ -120,8 +120,9 @@
 // crates/ferroan-scene/src/frame/tests/push_replay.rs holds the same values and
 // replays every case against a real physics worker on a scene the test builds
 // itself — the handler reads the scene's stored pose, and no production path
-// writes an avatar's character handle until Q153c wires the character to the
-// frame — and compares the same force bits, witnessing the refusals by the
+// writes an avatar's character handle: Q153c has landed and holds its character
+// seat in the scene's own map keyed by the agent id, not in that field — and
+// compares the same force bits, witnessing the refusals by the
 // absence of a forwarded force. What no recording can carry lives in
 // docs/found/Q468.md: the PhySleep the body calls after an allowed push
 // (6694) is not modelled, the seated-position branch (6610-6612) is not
