@@ -1619,11 +1619,16 @@ fn parse_region_server(map: &FieldMap) -> Option<RegionServer> {
     // `Dictionary<string, object>` value, so a cell that is not text throws
     // there exactly as it does at the string cells, and the connector's catch
     // answers the row null (GridServicesConnector.cs 232-248) — refused here
-    // rather than read as a number. As in [`endpoint_port`], the text is not
-    // trimmed: the grid writes plain digits.
+    // rather than read as a number. The text is trimmed, as every other numeric
+    // read in this parser is — `taken_i32` for the four sizes, and `access` and
+    // `flags` above: `TryParse` runs under `NumberStyles.Integer`, which carries
+    // leading and trailing white, so `" 9000"` is 9000 in the pin and the zero
+    // the getter's `HttpPort == 0` branch builds with here untrimmed, which
+    // would move both the built `ServerURI` and the `host:port` the dedup set
+    // holds.
     let http_port = match map.get("serverHttpPort") {
         None => 0,
-        Some(Field::Str(text)) => text.parse::<u32>().unwrap_or(0),
+        Some(Field::Str(text)) => trim_pin_whitespace(text).parse::<u32>().unwrap_or(0),
         _ => return None,
     };
     // The setter (162-178) then the getter (150-161): an absent cell leaves
@@ -2348,6 +2353,32 @@ mod tests {
                 "the serverHttpPort cell {cell:?} did not parse to zero"
             );
         }
+        // `TryParse` reads under `NumberStyles.Integer`, which carries leading
+        // and trailing white, so a padded cell is the number the pin reads and
+        // not the zero a malformed cell answers. The trim set is the
+        // deserializer's five ASCII spaces, so a tab trims as a space does.
+        for cell in [" 9000", "9000 ", "\t9000"] {
+            let map = map_with(
+                &[
+                    ("serverIP", str_field("region.example")),
+                    ("serverHttpPort", str_field(cell)),
+                ],
+                &[],
+            );
+            let row = parse_region_server(&map).expect("the serverHttpPort cell parsed to a row");
+            assert_eq!(row.http_port, 9000, "the serverHttpPort cell {cell:?}");
+            // What the trim decides: the built `ServerURI` the connector posts
+            // to, and the `host:port` the dedup set holds, which is what stops a
+            // second row for the same region from posting twice.
+            assert_eq!(row.server_uri, "http://region.example:9000/");
+            assert_eq!(row.dedup_url(), "region.example:9000");
+        }
+        // A cell that is nothing but white is malformed after the trim, as the
+        // pin's `TryParse` answers it: the zero, and the zero-port URI.
+        let padded = parse_region_server(&map_with(&[("serverHttpPort", str_field("   "))], &[]))
+            .expect("a readable row");
+        assert_eq!(padded.http_port, 0);
+        assert_eq!(padded.server_uri, "http://127.0.0.1/");
         // A port above 65535 is still the uint TryParse reads: the getter
         // builds with it and the request fails, as the pin's does.
         assert_eq!(
