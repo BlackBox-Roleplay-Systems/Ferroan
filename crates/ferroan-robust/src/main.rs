@@ -345,7 +345,20 @@ fn run() -> Result<(), String> {
                     missing.join(", ")
                 ));
             }
-            if !startup.friends_service.trim().is_empty() && friends.is_none() {
+            // The seam reads the friends store from the section and not from
+            // the route, so this gate asks whether the grid carries the
+            // section and not whether a connector is mounted on it. An ini
+            // whose list does not name the friends connector mounts no route
+            // and still opens the section, which is the rule every other
+            // connector follows, and the login branch opens the store itself
+            // where it stashes it for the router block. Reading the mount here
+            // instead would refuse a grid that carries the section, and would
+            // say so in words that name a section the ini has.
+            if !startup.friends_service.trim().is_empty()
+                && !config
+                    .section_names()
+                    .any(|name| name == "FriendsService")
+            {
                 return Err(
                     "the login section names a friends service and the grid carries no [FriendsService] section"
                         .to_string(),
