@@ -2495,7 +2495,10 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        let cb = keys.iter().position(|key| *key == "cb_uri").expect("cb_uri");
+        let cb = keys
+            .iter()
+            .position(|key| *key == "cb_uri")
+            .expect("cb_uri");
         let att = keys
             .iter()
             .position(|key| *key == "attach_objects")
@@ -2564,14 +2567,8 @@ mod tests {
     /// The header lines the fixture carries before and between the cases,
     /// which name sources and harness decisions rather than any case's
     /// answer.
-    const PACK_HEADER_KEYS: [&str; 6] = [
-        "pin",
-        "openmetaverse",
-        "env",
-        "source",
-        "sender",
-        "harness",
-    ];
+    const PACK_HEADER_KEYS: [&str; 6] =
+        ["pin", "openmetaverse", "env", "source", "sender", "harness"];
 
     /// The keys this replay compares: the wire half of the recording — the
     /// attachment leg's slot, its count, the entry maps' key lists after the
@@ -2707,15 +2704,13 @@ mod tests {
             let at = from + found;
             if tokens
                 .get(at + 1)
-                .map_or(false, |value| vocab.contains(&value.as_str()))
+                .is_some_and(|value| vocab.contains(&value.as_str()))
             {
                 return at;
             }
             from = at + 1;
         }
-        panic!(
-            "the fixture's entry carries no {name} marker in {vocab:?}: {tokens:?}"
-        );
+        panic!("the fixture's entry carries no {name} marker in {vocab:?}: {tokens:?}");
     }
 
     /// The marker's value.
@@ -2802,7 +2797,12 @@ mod tests {
 
         let mut packed_by_case: Vec<(&str, Value)> = Vec::new();
         for (id, lines) in &cases {
-            let get = |key: &str| lines.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            let get = |key: &str| {
+                lines
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.as_str())
+            };
             let region = sample_region();
             let mut data = agent_blank();
             match id.as_str() {
@@ -2918,10 +2918,8 @@ mod tests {
                         "the array sits in the pin's slot: attach_objects {att}, sit_offset {sit}"
                     );
                     // pack and wire: the entry maps, key list and markers.
-                    for (
-                        position,
-                        ((tokens, wire_tokens), entry_value),
-                    ) in rows.iter().zip(&wire_rows).zip(entries).enumerate()
+                    for (position, ((tokens, wire_tokens), entry_value)) in
+                        rows.iter().zip(&wire_rows).zip(entries).enumerate()
                     {
                         let expected = position.to_string();
                         assert_eq!(
@@ -2965,7 +2963,11 @@ mod tests {
                     // through indexers that answer the defaults, so the
                     // omitted keys come back as the fixture's absent markers.
                     let back = agent_from(&packed);
-                    assert_eq!(back.attach_objects.len(), rows.len(), "one entry per worn group");
+                    assert_eq!(
+                        back.attach_objects.len(),
+                        rows.len(),
+                        "one entry per worn group"
+                    );
                     for (position, tokens) in rows.iter().enumerate() {
                         let parsed = &back.attach_objects[position];
                         assert_eq!(
@@ -2975,7 +2977,8 @@ mod tests {
                         );
                         assert_eq!(
                             parsed.state.is_empty(),
-                            pack_marker(tokens, "state", &["other", "empty", "script-data"]) == "empty",
+                            pack_marker(tokens, "state", &["other", "empty", "script-data"])
+                                == "empty",
                             "the state parses back, omitted as empty"
                         );
                         assert_eq!(parsed.sog, data.attach_objects[position].sog);
@@ -3019,11 +3022,10 @@ mod tests {
                 .cloned()
                 .collect()
         };
-        let ferroan_delta: Vec<String> =
-            keys_of(packed_of("sender-two-worn"))
-                .difference(&keys_of(packed_of("sender-empty")))
-                .cloned()
-                .collect();
+        let ferroan_delta: Vec<String> = keys_of(packed_of("sender-two-worn"))
+            .difference(&keys_of(packed_of("sender-empty")))
+            .cloned()
+            .collect();
         assert_eq!(
             ferroan_delta, fixture_delta,
             "the attachment leg is the whole wire delta, as the fixture's two lists show"

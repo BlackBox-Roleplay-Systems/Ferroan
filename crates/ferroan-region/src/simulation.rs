@@ -5744,11 +5744,8 @@ mod tests {
         let region = Uuid::from_u128(571);
         let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
         let (sender, mut receiver) = mpsc::channel(2);
-        let mut state = SimulationState::new(
-            &test_config("http://127.0.0.1:9", region),
-            caps,
-            sender,
-        );
+        let mut state =
+            SimulationState::new(&test_config("http://127.0.0.1:9", region), caps, sender);
         state.admission_open.store(true, Ordering::Release);
         state.root_limit = 1;
         let peer = "127.0.0.1:1234".parse().unwrap();
@@ -5784,7 +5781,10 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(refused, "True", "the payload rides on, the way a bare one does");
+        assert_eq!(
+            refused, "True",
+            "the payload rides on, the way a bare one does"
+        );
         assert!(
             accepted.return_slot.pose().attachments.is_empty(),
             "the refused array lands nothing"

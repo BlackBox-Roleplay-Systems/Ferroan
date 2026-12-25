@@ -33,10 +33,16 @@ use super::*;
 use crate::terse::ViewerFeed;
 
 /// The attach offset the fixture wears and the sender must write into the
-/// clone root's `GroupPosition` (331–333). Distinct from any world placement
-/// so the write is witnessed and not merely asserted of a group that never
-/// moved.
+/// clone root's `GroupPosition` (331–333). Distinct from any world placement,
+/// as the fixture's own is; the write is witnessed where the two fields part
+/// ways — `the_sender_carries_the_written_offset_not_the_stale_field` below.
 const OFFSET: [f32; 3] = [1.5, -0.5, 2.25];
+
+/// A position the pin's `UpdateGroupPosition` attachment branch
+/// (`SceneObjectGroup.cs` 5861–5863) writes into `AttachedPos` alone,
+/// parting the two fields the way that branch does — unlike `OFFSET`, which
+/// the attach door (1147–1148) writes into both.
+const RELOCATED: [f32; 3] = [7.25, -3.5, 1.0];
 
 /// Chest, the point the fixture wears. `LastValid` admits it and the private
 /// HUD range (31–38) does not, so the receiver's attach leaves no kill
@@ -238,16 +244,17 @@ fn root_part(scene: &Scene, local_id: u32) -> Arc<crate::ObjectPart> {
 
 /// The `Complete` arm driven the way the region's scene-call bridge drives
 /// it: the pose answers, then the attachments land.
-fn complete_hop(scene: &mut Scene, agent: Uuid, position: [f32; 3], attachments: Vec<CrossAttachment>) {
+fn complete_hop(
+    scene: &mut Scene,
+    agent: Uuid,
+    position: [f32; 3],
+    attachments: Vec<CrossAttachment>,
+) {
     let mut hop = standing_return(position);
     hop.attachments = attachments;
     let (reply, landed) = pending();
     assert!(answer(
-        Request::Complete {
-            agent,
-            hop,
-            reply,
-        },
+        Request::Complete { agent, hop, reply },
         scene,
         None,
         &[],
@@ -301,15 +308,67 @@ fn the_sender_writes_the_attach_offset_into_the_clone_root() {
     // (`SceneObjectSerializer.cs`) writes no `FromItemID` at all, and the
     // receiver's `ExtraFromXmlString` (902's twin) is the leg that puts it
     // back.
-    assert_eq!(group.from_item_id, Uuid::nil(), "the sog alone carries none");
+    assert_eq!(
+        group.from_item_id,
+        Uuid::nil(),
+        "the sog alone carries none"
+    );
     group.extra_from_xml_string(&entry.extra);
     assert_eq!(
-        group.from_item_id, worn_item(),
+        group.from_item_id,
+        worn_item(),
         "the extra puts the item id back, {}",
         entry.extra
     );
     assert!(!entry.modified, "an unedited wear reports clean");
-    assert!(entry.state.is_empty(), "P4.22: Ferroan holds no script state");
+    assert!(
+        entry.state.is_empty(),
+        "P4.22: Ferroan holds no script state"
+    );
+}
+
+/// The divergence the 333 write exists to answer — the state no sender rig
+/// above reaches, because every healthy wear writes the attach door's two
+/// fields (1147–1148) from one offset. The pin's `UpdateGroupPosition`
+/// attachment branch (`SceneObjectGroup.cs` 5861–5863) sets `AttachedPos`
+/// and leaves `GroupPosition` underneath, and Ferroan's twin
+/// (`update_attachment_position`, Q571b) does the same; the client handlers
+/// that drive it at the pin are P2.13c/d/e, so the door is test-driven here
+/// exactly as Q571b drives it. A crossing-back is the shape that exposes it:
+/// the dress lands through the `Complete` arm with the two fields equal, the
+/// position write parts them, and the sender's clone (331–333 — "Attachment
+/// module assumes that GroupPosition holds the offsets...!") must carry the
+/// written offset out, not the field underneath. Without the write the
+/// clone's position key answers the landing's placement, and no fixture
+/// case catches it: the recording's harness writes the fixture offset
+/// into both fields of every group that crosses (its own header says so),
+/// so the sender-side position the replay compares answers the same value
+/// with or without the write.
+#[test]
+fn the_sender_carries_the_written_offset_not_the_stale_field() {
+    let (mut scene, _save_rx) = receiver_scene();
+    let entry = entry_of(&cross_group(WORN, wearer(), CHEST));
+    complete_hop(&mut scene, wearer(), [64.0, 64.0, 25.0], vec![entry]);
+    let root = root_of_uuid(&scene, Uuid::from_u128(WORN));
+    scene.update_attachment_position(root, RELOCATED);
+    let part = root_part(&scene, root);
+    assert_eq!(part.attached_pos, RELOCATED, "the 5863 write lands");
+    assert_ne!(
+        part.group_position, part.attached_pos,
+        "the two fields part ways, as they do at the pin"
+    );
+    let attachments = scene.crossing_attachments(wearer());
+    assert_eq!(attachments.len(), 1, "the moved dress is one element");
+    let group = crate::from_xml2(&attachments[0].sog).expect("the sog decodes");
+    assert_eq!(group.parts[0].uuid, Uuid::from_u128(WORN));
+    assert_eq!(
+        group.parts[0].group_position, RELOCATED,
+        "331–333: the clone's position takes the written offset, not the field underneath"
+    );
+    assert_eq!(
+        group.parts[0].attached_pos, RELOCATED,
+        "the offset rides too"
+    );
 }
 
 /// `modified` is the store's own changed mark, read at the snapshot
@@ -320,7 +379,9 @@ fn the_sender_reports_the_stores_changed_mark() {
     let (scene, root) = worn_scene();
     assert!(!scene.crossing_attachments(wearer())[0].modified);
     assert!(
-        scene.objects.set_text(root, Some("Renamed".to_owned()), None),
+        scene
+            .objects
+            .set_text(root, Some("Renamed".to_owned()), None),
         "the write the mark follows"
     );
     assert!(
@@ -368,7 +429,11 @@ fn the_receiver_lands_the_worn_group_through_the_complete_arm() {
     assert_eq!(scene.attachments_count(wearer()), 1, "the group is worn");
     let root = root_of_uuid(&scene, Uuid::from_u128(WORN));
     assert!(scene.objects.is_attachment(root), "the group-side mark");
-    assert_eq!(scene.objects.attachment_point(root), CHEST, "the point byte");
+    assert_eq!(
+        scene.objects.attachment_point(root),
+        CHEST,
+        "the point byte"
+    );
     let part = root_part(&scene, root);
     assert_eq!(part.attached_pos, OFFSET, "the offset survives the ride");
     assert_eq!(
@@ -452,7 +517,10 @@ fn an_element_of_another_owner_never_lands() {
         "another avatar's group never lands"
     );
     assert!(
-        scene.objects.root_of_uuid(Uuid::from_u128(WORN + 8)).is_none(),
+        scene
+            .objects
+            .root_of_uuid(Uuid::from_u128(WORN + 8))
+            .is_none(),
         "a zero owner never lands"
     );
     assert_eq!(
@@ -460,7 +528,11 @@ fn an_element_of_another_owner_never_lands() {
         1,
         "the wearer's own element lands beside the two refusals"
     );
-    assert!(scene.objects.is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN + 16))));
+    assert!(
+        scene
+            .objects
+            .is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN + 16)))
+    );
 }
 
 /// One bad element is refused alone: an undecodable `sog` skips its element
@@ -476,14 +548,13 @@ fn an_undecodable_sog_is_refused_alone() {
         modified: false,
         state: String::new(),
     };
-    complete_hop(
-        &mut scene,
-        wearer(),
-        [64.0, 64.0, 25.0],
-        vec![bad, good],
-    );
+    complete_hop(&mut scene, wearer(), [64.0, 64.0, 25.0], vec![bad, good]);
     assert_eq!(scene.attachments_count(wearer()), 1, "the good one lands");
-    assert!(scene.objects.is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN))));
+    assert!(
+        scene
+            .objects
+            .is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN)))
+    );
 }
 
 /// `SceneGraph.AddSceneObject`'s duplicate gate (452–465): a second element
@@ -494,10 +565,17 @@ fn an_undecodable_sog_is_refused_alone() {
 fn a_duplicate_uuid_is_refused_alone() {
     let (mut scene, _save) = receiver_scene();
     let entry = entry_of(&cross_group(WORN, wearer(), CHEST));
-    complete_hop(&mut scene, wearer(), [64.0, 64.0, 25.0], vec![entry.clone(), entry]);
+    complete_hop(
+        &mut scene,
+        wearer(),
+        [64.0, 64.0, 25.0],
+        vec![entry.clone(), entry],
+    );
     assert_eq!(scene.attachments_count(wearer()), 1, "the first lands");
     assert!(
-        scene.objects.is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN))),
+        scene
+            .objects
+            .is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN))),
         "worn once"
     );
 }
@@ -559,7 +637,12 @@ fn a_plain_arrival_lands_clamped_and_unworn() {
     plain.parts[0].group_position = [-5.0, 128.0, 40.0];
     plain.parts[0].velocity = [1.0, 2.0, 3.0];
     plain.parts.truncate(1);
-    complete_hop(&mut scene, wearer(), [64.0, 64.0, 25.0], vec![entry_of(&plain)]);
+    complete_hop(
+        &mut scene,
+        wearer(),
+        [64.0, 64.0, 25.0],
+        vec![entry_of(&plain)],
+    );
     let root = root_of_uuid(&scene, Uuid::from_u128(WORN + 24));
     let part = root_part(&scene, root);
     assert_eq!(
@@ -567,8 +650,14 @@ fn a_plain_arrival_lands_clamped_and_unworn() {
         [1.0, 128.0, 40.0],
         "the clamp's lower bound, as the arrival tests record it"
     );
-    assert_eq!(part.velocity, [0.0; 3], "a bound that moved it zeroes the velocities");
-    assert_eq!(part.parent_id, 0, "only the attachment's root takes a parent");
+    assert_eq!(
+        part.velocity, [0.0; 3],
+        "a bound that moved it zeroes the velocities"
+    );
+    assert_eq!(
+        part.parent_id, 0,
+        "only the attachment's root takes a parent"
+    );
     assert_eq!(
         part.flags & crate::prim_flags::TEMPORARY_ON_REZ,
         0,
@@ -627,8 +716,16 @@ fn a_peers_script_state_is_dropped_and_the_entry_still_lands() {
             ..entry_of(&cross_group(WORN, wearer(), CHEST))
         }],
     );
-    assert_eq!(scene.attachments_count(wearer()), 1, "the state is not a gate");
-    assert!(scene.objects.is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN))));
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        1,
+        "the state is not a gate"
+    );
+    assert!(
+        scene
+            .objects
+            .is_attachment(root_of_uuid(&scene, Uuid::from_u128(WORN)))
+    );
 }
 
 // --- the fixture comparison (Q571i) -------------------------------------------
@@ -646,14 +743,7 @@ const CROSS_CASES: [&str; 7] = [
 
 /// The header lines the fixture carries before and between the cases, which
 /// name sources and harness decisions rather than any case's answer.
-const CROSS_HEADER_KEYS: [&str; 6] = [
-    "pin",
-    "openmetaverse",
-    "env",
-    "source",
-    "sender",
-    "harness",
-];
+const CROSS_HEADER_KEYS: [&str; 6] = ["pin", "openmetaverse", "env", "source", "sender", "harness"];
 
 /// The keys this replay compares. Every one of them must be carried by the
 /// fixture, so a key the oracle drops reddens here rather than turning the
@@ -844,7 +934,12 @@ fn the_crossing_outcomes_match_the_crossing_oracle() {
     }
 
     for (id, lines) in &cases {
-        let get = |key: &str| lines.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let get = |key: &str| {
+            lines
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
         // The family's records in order, each asserting its own index so a
         // row the oracle reorders reddens here.
         let family = |key: &str| -> Vec<Vec<String>> {
@@ -933,8 +1028,7 @@ fn the_crossing_outcomes_match_the_crossing_oracle() {
                 );
             }
             // object: the per-clone census, entry by entry.
-            for ((uuid, owner_role, position, from_set), entry) in
-                expected.iter().zip(&attachments)
+            for ((uuid, owner_role, position, from_set), entry) in expected.iter().zip(&attachments)
             {
                 let mut group = crate::from_xml2(&entry.sog).expect("the sog decodes");
                 assert_eq!(group.parts[0].uuid, *uuid, "the clone keeps its uuid");
@@ -950,7 +1044,11 @@ fn the_crossing_outcomes_match_the_crossing_oracle() {
                 // The item id rides the extra, not the sog (902's own leg on
                 // the sending side), and presence is what the fixture
                 // witnesses.
-                assert_eq!(group.from_item_id, Uuid::nil(), "the sog alone carries none");
+                assert_eq!(
+                    group.from_item_id,
+                    Uuid::nil(),
+                    "the sog alone carries none"
+                );
                 group.extra_from_xml_string(&entry.extra);
                 assert_eq!(
                     !group.from_item_id.is_nil(),
@@ -1125,8 +1223,7 @@ fn the_crossing_outcomes_match_the_crossing_oracle() {
         );
         for tokens in &family("incoming") {
             let at: usize = tokens.first().expect("an index").parse().expect("an index");
-            let uuid =
-                Uuid::parse_str(tokens.get(1).expect("a uuid")).expect("the fixture's uuid");
+            let uuid = Uuid::parse_str(tokens.get(1).expect("a uuid")).expect("the fixture's uuid");
             assert_eq!(
                 admitted.get(at),
                 Some(&uuid),
@@ -1146,8 +1243,7 @@ fn the_crossing_outcomes_match_the_crossing_oracle() {
 
         // landed: each element's uuid, owner role and presence.
         for tokens in &family("landed") {
-            let uuid =
-                Uuid::parse_str(cross_field(tokens, "uuid")).expect("the fixture's uuid");
+            let uuid = Uuid::parse_str(cross_field(tokens, "uuid")).expect("the fixture's uuid");
             let role = cross_field(tokens, "owner");
             let present = cross_field(tokens, "present") == "True";
             let exists = scene.objects.root_of_uuid(uuid).is_some();
@@ -1217,7 +1313,11 @@ fn the_crossing_outcomes_match_the_crossing_oracle() {
                 "{uuid}: the item marker"
             );
             if cross_field(tokens, "from-item-matches-unpacked") == "True" {
-                let expected_item = if batch[index].2 { worn_item() } else { Uuid::nil() };
+                let expected_item = if batch[index].2 {
+                    worn_item()
+                } else {
+                    Uuid::nil()
+                };
                 assert_eq!(
                     from_item, expected_item,
                     "{uuid}: the landed group carries the one the batch's extra restored"
