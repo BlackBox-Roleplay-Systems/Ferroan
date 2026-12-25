@@ -1001,22 +1001,22 @@ async fn run_case(
     }
 
     // The channel witness.
-    if case.get("channel").is_some() {
-        if let Some(frame) = &frame {
-            let snapshot = frame
-                .admin_heightmap_snapshot()
-                .expect("the snapshot answers")
-                .wait()
-                .await
-                .expect("the snapshot settles");
-            let map = snapshot.expect("the kitted frame holds a channel");
-            let actual = channel_json(&map);
-            let expected = expected_channel.unwrap_or_else(|| case["channel"].clone());
-            if actual != expected {
-                problems.push(format!(
-                    "case {index} ({label}) channel:\nrecorded {expected:#?}\nactual   {actual:#?}"
-                ));
-            }
+    if case.get("channel").is_some()
+        && let Some(frame) = &frame
+    {
+        let snapshot = frame
+            .admin_heightmap_snapshot()
+            .expect("the snapshot answers")
+            .wait()
+            .await
+            .expect("the snapshot settles");
+        let map = snapshot.expect("the kitted frame holds a channel");
+        let actual = channel_json(&map);
+        let expected = expected_channel.unwrap_or_else(|| case["channel"].clone());
+        if actual != expected {
+            problems.push(format!(
+                "case {index} ({label}) channel:\nrecorded {expected:#?}\nactual   {actual:#?}"
+            ));
         }
         // The bare host recorded the island channel of a scene without a
         // terrain module; Ferroan's frame-less region answers not-found and
@@ -1024,21 +1024,21 @@ async fn run_case(
     }
 
     // The groups witness.
-    if case.get("groups").is_some() {
-        if let Some(frame) = &frame {
-            let document = frame
-                .admin_save_xml(SceneXmlFormat::Xml2)
-                .expect("the group save answers")
-                .wait()
-                .await
-                .expect("the group save settles");
-            let actual = derive_groups(&document, seeded);
-            let recorded = case["groups"].as_array().expect("the recorded groups");
-            if actual != *recorded {
-                problems.push(format!(
-                    "case {index} ({label}) groups:\nrecorded {recorded:#?}\nactual   {actual:#?}"
-                ));
-            }
+    if case.get("groups").is_some()
+        && let Some(frame) = &frame
+    {
+        let document = frame
+            .admin_save_xml(SceneXmlFormat::Xml2)
+            .expect("the group save answers")
+            .wait()
+            .await
+            .expect("the group save settles");
+        let actual = derive_groups(&document, seeded);
+        let recorded = case["groups"].as_array().expect("the recorded groups");
+        if actual != *recorded {
+            problems.push(format!(
+                "case {index} ({label}) groups:\nrecorded {recorded:#?}\nactual   {actual:#?}"
+            ));
         }
         // The bare host's scene kept the seeded groups for the pin;
         // Ferroan's frame-less region has none to derive.
@@ -1353,7 +1353,7 @@ async fn the_pin_loads_the_v2_document_ferroan_wrote() {
                 json!({"name": "Q734BPart1", "parts": 2, "root": "00000000-0000-0000-0000-000000000020"}),
             ]),
             "the groups the pin derived are not the seeded two: {}",
-            reading["groups"].to_string()
+            reading["groups"]
         );
     })
     .await;
@@ -1401,7 +1401,7 @@ async fn the_pin_regenerates_ids_loading_the_v1_document_ferroan_wrote() {
                 group["parts"].as_u64(),
                 Some(2),
                 "the group {} lost a part",
-                group["name"].to_string()
+                group["name"]
             );
             let root = group["root"].as_str().expect("the exact roots");
             assert!(

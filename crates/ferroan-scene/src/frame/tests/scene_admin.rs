@@ -121,7 +121,7 @@ fn a_merge_writes_the_incoming_cells_over_the_live_map() {
     let mut layers = Vec::new();
     let mut cells = vec![1.5f32; 16 * 16];
     // The layout is `y * width + x` (height.rs 501), so cell (1, 1) is index 17.
-    cells[1 * 16 + 1] = 3.25;
+    cells[17] = 3.25;
     let incoming = Heightmap::from_cells(16, 16, cells);
     super::super::scene_admin_heightmap::apply_install(
         &mut map,
