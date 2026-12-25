@@ -49,9 +49,12 @@
 //! starts the process on a list that names only the account connector, with
 //! `[UserAccountService]` naming the inventory and avatar plugins: the pin
 //! loads those plugins from the section's own keys whatever the list names
-//! (`UserAccountService.cs` 76-82), so the stores open, the account route
-//! answers, and the two unlisted connectors' paths stay the pin's
-//! unknown-path answer. `the_appearance_read_opens_its_stores_when_the_list_leaves_the_connectors_out`
+//! (`UserAccountService.cs` 76-82), so the two stores open, and the witness for
+//! that is the process reaching a listen at all: an ini that names a plugin key
+//! with no handle for it refuses the startup before any bind. The account
+//! route's answer, and the two unlisted connectors' paths staying the pin's
+//! unknown-path answer, are route placement.
+//! `the_appearance_read_opens_its_stores_when_the_list_leaves_the_connectors_out`
 //! does the same for the appearance read, whose modules come from the sections
 //! (`AppearanceService.cs` 70-76 and 91-99).
 
@@ -810,20 +813,37 @@ fn start_and_wait(dir: &TempDir, ini: &str, port: u16) -> Running {
     running
 }
 
-/// The account handler's fixed reply to a body without a `METHOD`
-/// (`FAILURE` in `account/http.rs`), which the route gives only with the
-/// account service behind it.
+/// The account handler's fixed reply to a body without a `METHOD`, which the
+/// route gives only with the account service behind it. The bytes are the pin's
+/// own literal, `ResultFailureBytes` in `UserAccountServerPostHandler.cs` 397,
+/// which `FailureResult()` returns and the no-`METHOD` arm answers with; this
+/// build ports them at `FAILURE` in `account/http.rs`. Nothing captures the
+/// document to compare them against: the account oracle runs the pinned service
+/// in process and binds no port, and the one method that writes through the two
+/// plugins, `createuser`, answers the account document with a wall-clock
+/// `Created` field.
 const ACCOUNT_FAILURE: &[u8] =
     b"<?xml version =\"1.0\"?><ServerResponse><result>Failure</result></ServerResponse>";
 
 /// The row's other half for the account plugins: a list that names only the
 /// account connector still opens the two stores `[UserAccountService]` names
 /// as plugins, because the pin loads those plugins from the section's own keys
-/// whatever the list names (`UserAccountService.cs` 76-82). The account route
-/// answers — which it can only do with both plugin handles, and a handle the
-/// ini names needs the store this process opened for it — and the two
-/// connectors the list leaves out mount no route: their paths are the pin's
-/// unknown-path answer.
+/// whatever the list names (`UserAccountService.cs` 76-82).
+///
+/// What witnesses the two opens is the process reaching a listen, and not the
+/// reply below. `[UserAccountService]` names both plugin keys and an ini that
+/// names a key with no handle for it refuses the startup, so a gate that asked
+/// the list where the pin asks the section exited with "[UserAccountService]
+/// InventoryService is set and this process was handed no handle for it" and
+/// `start_and_wait` failed on the child's exit before any port bound. The
+/// account answer and the two unknown-path answers are route placement and no
+/// more: a body without a `METHOD` reaches the dispatcher's fall-through and
+/// answers the fixed document without touching either plugin, and no account
+/// method's reply is built from those two stores. The provisioning they do is
+/// witnessed against the pin's recording at the service level by
+/// `crates/ferroan-services/tests/useraccount_service.rs`, which replays the
+/// twelve cases `tools/useraccount-oracle` records of the pin's own service over
+/// the pin's own two.
 #[test]
 fn the_account_plugins_open_the_stores_when_the_list_leaves_the_connectors_out() {
     let dir = TempDir::new("account-plugins");
