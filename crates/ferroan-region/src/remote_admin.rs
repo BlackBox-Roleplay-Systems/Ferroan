@@ -1521,6 +1521,17 @@ impl RemoteAdmin {
     /// and not `Scene.GetRootAgentCount`'s — that counter's walk includes root
     /// NPCs, which this one drops.
     ///
+    /// Of the pin's two legs a test witnesses the first only. The seated round
+    /// in this file's `p575c_rules` module counts a frame holding one root and
+    /// one child and asserts one, so dropping `!row.child` reddens it; before
+    /// that round asserted the count and not only the delay, a filter that
+    /// dropped the child would have counted two, kept the minute and passed
+    /// every assertion in it. Nothing seats an NPC on a test frame — the frame's
+    /// NPC path is the inbound create P5.41 drives behind the NPC module's own
+    /// gate — so `matches!(row.kind, PresenceType::User)` has no test that can
+    /// fail. [docs/found/Q692.md](../../../docs/found/Q692.md) records the gap
+    /// rather than a coverage this module does not have.
+    ///
     /// A listener with no region attached, and a frame that refuses the
     /// question, both count nobody. The pin's own answer for no presences is
     /// 134–141's "No avatars in region {0}, restarting now...", so counting
@@ -6624,8 +6635,19 @@ mod p575c_rules {
         forget();
 
         // A seated root and a seated child: the root counts and the child does
-        // not, so the count is one and the minute stands.
-        let seated = listener().with_region(region(Some(seated().await)));
+        // not, so the count is one and the minute stands. The count is asserted
+        // here and not through the delay alone, because the body only asks
+        // whether the count is zero: a filter that dropped `!row.child` would
+        // count two, keep the minute and pass every assertion below it.
+        let seated_frame = seated().await;
+        let counted = listener()
+            .restart_avatars(Some(&region(Some(Arc::clone(&seated_frame)))))
+            .await;
+        assert_eq!(
+            counted, 1,
+            "the seated frame counted {counted}, which is not the root alone"
+        );
+        let seated = listener().with_region(region(Some(seated_frame)));
         let reply = call(&seated, &request(ADMIN_RESTART, PASSWORD, &minute)).await;
         assert!(
             reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
@@ -6658,18 +6680,25 @@ mod p575c_rules {
     /// 568 and 294: the waits each body starts with, and the message the pin
     /// announces with the shutdown's.
     ///
+    /// The expectations are the pin's own numbers written out and not the
+    /// module's constants, because a comparison against the constant the code
+    /// reads is true whatever the constant says: change 568's `2000` to `5000`
+    /// and a test comparing against [`SHUTDOWN_WAIT_MS`] moves both sides and
+    /// stays green. Written out, the test is the only thing in the tree that
+    /// reddens when a default drifts off its cited line.
+    ///
     /// The two defaults are read off the functions and not off a clock, because
     /// a body-level read of the slot competes with the worker's own deadline.
     #[tokio::test]
     async fn the_wait_each_body_starts_with_is_the_pins_default() {
         assert_eq!(
             shutdown_wait(&members(&[])).expect("568's default"),
-            (SHUTDOWN_WAIT_MS, SHUTDOWN_NOW.to_owned()),
+            (2_000, "Region is going down now.".to_owned()),
             "the shutdown's default wait or message is not 568's and 583's"
         );
         assert_eq!(
             restart_wait(&members(&[])).expect("294's default"),
-            RestartWait::Seconds(i64::from(RESTART_WAIT_SECONDS)),
+            RestartWait::Seconds(30),
             "the restart's default wait is not 294's thirty seconds"
         );
 
@@ -6685,7 +6714,7 @@ mod p575c_rules {
         let (kind, left) = pending().expect("the default shutdown wait stands");
         assert_eq!(kind, Lifecycle::ShutDown, "{reply}");
         assert!(
-            left <= Duration::from_millis(SHUTDOWN_WAIT_MS as u64),
+            left <= Duration::from_millis(2_000),
             "the body scheduled {left:?} rather than 568's two seconds"
         );
         forget();
@@ -6698,7 +6727,7 @@ mod p575c_rules {
         let (kind, left) = pending().expect("the default restart wait stands");
         assert_eq!(kind, Lifecycle::Restart, "{reply}");
         assert!(
-            left <= Duration::from_secs(RESTART_WAIT_SECONDS as u64),
+            left <= Duration::from_secs(30),
             "the body scheduled {left:?} rather than 294's thirty seconds"
         );
 
