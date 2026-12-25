@@ -592,9 +592,20 @@ pub(crate) mod support {
     /// that panicked before its [`stopped`] leaves an orphan holding a receiver:
     /// a wait for non-zero would hand back a handle whose task had not been
     /// polled yet, and the round would then schedule into a slot two workers
-    /// were about to read. Bounded and not a fixed wait, and on `yield_now`
-    /// because the task is already queued and a current-thread runtime polls it
-    /// the moment the test yields.
+    /// were about to read.
+    ///
+    /// The bound is a wall clock and not a yield count, because a count bounds
+    /// the spins and nothing bounds the wake. `yield_now` re-queues the waiter
+    /// onto the thread already running it, so on a `multi_thread` runtime the
+    /// loop can reach its count in microseconds while the worker sits in the
+    /// global queue waiting for an idle thread to wake and steal it. Measured
+    /// and not reasoned: on the yield count the barrier round
+    /// `several_requests_at_once_take_one_slot_and_refuse_the_rest` went red
+    /// seven times in ten under the overflow profile, every one of those runs
+    /// finishing in 0.00 s, which is the spin exhausting itself and not the
+    /// worker being slow. Sleeping between the readings parks the waiter, so
+    /// the wake lands, and the same thousand readings then bound ten seconds as
+    /// [`fired`] does beside them.
     pub(crate) async fn worker() -> tokio::task::JoinHandle<()> {
         let standing = scheduled().receiver_count();
         let handle = tokio::spawn(run());
@@ -602,7 +613,7 @@ pub(crate) mod support {
             if scheduled().receiver_count() > standing {
                 return handle;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the worker never took a receiver on the pending-action slot");
     }
