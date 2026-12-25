@@ -1261,10 +1261,10 @@ mod tests {
     /// `as i32` answering `i32::MAX`, `i32::MIN` and 0 for a NaN exactly where
     /// the pin's `(int)` cast does (docs/found/Q570.md, measured on the pinned
     /// runtime), so the clamps that follow hold the box inside the map and the
-    /// mask allocation at or below the region's own cell count. Running them is
-    /// what makes that allocation bound a measurement rather than a reading of
-    /// the clamps: the whole test is driven under `prlimit --as`, which a box
-    /// left at `i32::MAX - i32::MIN + 1` could not survive.
+    /// mask allocation at or below the region's own cell count. What this test
+    /// asserts is the painted result and those clamps, not the size of the mask:
+    /// an unclamped box would saturate each corner at an end of the int range,
+    /// so one axis alone spans 2^32 cells and the two multiply to 2^64 bytes.
     #[test]
     fn a_flood_selection_at_the_extremes_of_the_float_range_is_clamped_not_allocated() {
         let flood = FloodWorld {
