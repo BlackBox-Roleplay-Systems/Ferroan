@@ -21,13 +21,13 @@ Robust form bodies, `<ServerResponse>` XML and LLSD over HTTP, on axum and reqwe
 
 `src/serve.rs` is the listener a Ferroan HTTP server serves through, and it carries the two families of bound the pin puts on an accepted connection and `axum::serve` does not.
 
-The four silence budgets are the pin's, at the figures `HttpClientContext.cs` 42-46 declares and nothing in the tree overrides from configuration. A connection walks four phases, and each phase's budget is a *silence* budget measured from the last byte read or written, which is the pin's own rule (`ContextTimeoutManager.cs` 256-318):
+The four silence budgets are the pin's, at the figures `HttpClientContext.cs` 42-46 declares and nothing in the tree overrides from configuration. A connection walks four phases, and each phase's budget is a *silence* budget measured from the marks the pin stamps `LastActivityTimeMS` on — the accept, the end of a request line, the end of a header block, and every byte written — and not from every byte read (`HttpClientContext.cs` 161-197, 452-453, `ContextTimeoutManager.cs` 322). A connection walks the first three in order and then returns: once a response has gone out, its next request line puts it back under `TimeoutMaxIdle`, because `OnRequestLine` clears the keep-alive monitor (195-197) and `FirstRequestLineReceived` and `FullRequestReceived` stay set until `Cleanup` (247-248).
 
 | phase | entered when | limit id | pin |
 | --- | --- | --- | --- |
 | nothing read | the socket was accepted | `http.header-timeout` | `TimeoutFirstLine`, 10 s |
 | request line ended | a complete request line | `http.request-timeout` | `TimeoutRequestReceived`, 30 s |
-| header block ended | its blank line | `http.max-idle` | `TimeoutMaxIdle`, 180 s |
+| header block ended | its blank line, or a served connection's next request line | `http.max-idle` | `TimeoutMaxIdle`, 180 s |
 | response written | the first byte went out | `http.idle-timeout` | the 60 s `m_keepAlive` default `HttpResponse.Send` writes over `TimeoutKeepAlive` with |
 
 A connection that runs past its budget is closed with no status line, which is what the pin does: `ProcessContextTimeouts` ends it through `Disconnect`, and `Disconnect` flushes only on `SocketError.Success` (`HttpClientContext.cs` 309-340). The pin measures from one process-wide thread that scans at most once a second; this measures from the connection's own last activity on the connection's own task, so the close lands at the budget rather than at the next scan and no watcher is spent per connection. A handler that runs past its budget loses its connection the same way, because hyper makes the connection's next read while the handler is still running, so its response is never written; a client that has gone is not waited for, and running a state-changing request to its end anyway is the point this item's split leaves open. One divergence is recorded in the module: the pin's whole-request budget covers a body as well as its headers, so a client that sends headers and then stalls its body is under `http.request-timeout` there and under `http.max-idle` here.
