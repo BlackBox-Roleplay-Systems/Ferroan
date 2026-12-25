@@ -77,14 +77,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
-    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
-    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_ITEM_DELETE_JOBS, REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
-    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
-    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES,
+    REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
+    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
+    REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
+    REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM,
+    hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -423,8 +424,18 @@ mod scene_permissions;
 // appearance attachment model and the two ground-detach forms live here, and
 // this file carries the declaration, the `Inbound::ObjectDrop` post's apply
 // arm and the two viewer packets' sends. The inventory form, its two helpers
-// and the deferred tail are the row's second part.
+// and the deferred tail are Q571h's, and they live in `scene_attachment_save`
+// below.
 mod scene_detach;
+// Q571h's (P2.13f1) own module, not a Q795 move and the row's own ask: the
+// three ways a worn attachment leaves an avatar — `DeRezAttachments` 546,
+// `DeleteAttachmentsFromScene` 576 and `DetachSingleAttachmentToInv` 916 —
+// with `UpdateDetachedObject` 1242 the one helper the first and the third
+// reach, and the two client-event handlers that reach the inventory form,
+// live here. This file carries the declaration, the save channel's sender
+// field, the two public doors beside `object_drop`, the two `Inbound` apply
+// arms and the two call sites in `moved_away` and the `Request::Remove` arm.
+mod scene_attachment_save;
 // Q484a's own module, not a Q795 move and not a Q495 extension: the three
 // names the frame can answer — `llKey2Name`, `llGetUsername` and
 // `llGetDisplayName` — read the frame's own name facts, so their bodies live
@@ -2238,6 +2249,17 @@ fn item_delete_channel() -> (
     // `ferroan_diag::REGION_ITEM_DELETE_JOBS`
     // (docs/limits/region.item-delete-jobs.md).
     tokio::sync::mpsc::channel(crate::item_delete::ITEM_DELETE_JOBS)
+}
+
+fn attachment_save_channel() -> (
+    tokio::sync::mpsc::Sender<crate::attachment_save::AttachmentSave>,
+    tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>,
+) {
+    // The guard for the one save worker, sized by
+    // [`crate::attachment_save::ATTACHMENT_SAVE_JOBS`], whose full-queue drop
+    // reports `ferroan_diag::REGION_ATTACHMENT_SAVE_JOBS`
+    // (docs/limits/region.attachment-save-jobs.md).
+    tokio::sync::mpsc::channel(crate::attachment_save::ATTACHMENT_SAVE_JOBS)
 }
 
 fn terrain_channel() -> (
@@ -4452,6 +4474,12 @@ pub struct TerrainFrame {
     /// [`crate::item_delete::ITEM_DELETE_JOBS`]. Handed out once by
     /// [`Self::item_delete_inbox`].
     item_delete_rx: Mutex<Option<tokio::sync::mpsc::Receiver<ItemDelete>>>,
+    /// Inventory saves of worn attachments the frame has accepted and the
+    /// region's save worker has not taken (Q571h), bounded by
+    /// [`crate::attachment_save::ATTACHMENT_SAVE_JOBS`]. Handed out once by
+    /// [`Self::attachment_save_inbox`].
+    attachment_save_rx:
+        Mutex<Option<tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>>>,
     /// Heightmaps the frame's terrain tick and bakes have handed off and
     /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
@@ -6843,6 +6871,26 @@ impl TerrainFrame {
     /// module and returns nothing.
     pub fn object_drop(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDrop { agent, local_id })
+    }
+
+    /// `ObjectDetach` (113, Q571h): the local id the viewer detached, with the
+    /// circuit's own agent as the wearer. One inbound slot, no answer, as
+    /// `Client_OnObjectDetach` (`AttachmentsModule.cs` 1505–1516) invokes the
+    /// module and returns nothing.
+    pub fn object_detach(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDetach { agent, local_id })
+    }
+
+    /// `DetachAttachmentIntoInv` (397, Q571h): the item the viewer asked to
+    /// detach into the inventory, with the circuit's own agent as the wearer.
+    /// One inbound slot, no answer, as `Client_OnDetachAttachmentIntoInv`
+    /// (`AttachmentsModule.cs` 1518–1534) invokes the module and returns
+    /// nothing. The agent is the packet's own `ObjectData.AgentID`, which
+    /// `HandleDetachAttachmentIntoInv` (`LLClientView.cs` 9402–9413) has already
+    /// compared against the client's, so the circuit reads it off the sender
+    /// rather than off the block.
+    pub fn detach_attachment_into_inv(&self, agent: Uuid, item: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::DetachAttachmentIntoInv { agent, item })
     }
 
     /// `ParcelSelectObjects` (Q705). One inbound slot, no answer. The owner
@@ -10617,9 +10665,16 @@ fn answer(
                 .get(&agent)
                 .is_some_and(|avatar| !avatar.body.is_child());
             // `FlushAppearanceSaveOnClose` (`OnRemovePresence`, raised at
-            // `Scene.cs` 3866 while the presence is still in the graph): a
+            // `Scene.cs` 4078 while the presence is still in the graph): a
             // pending row write is made now, before the viewer and look go.
             scene.flush_appearance_save(agent);
+            // `RemoveClient` 4081–4083 at Pin10 `7dbaf74dd6` derez every worn
+            // attachment of an agent that is not a child, before the kill loop
+            // at 4085–4091 (Q571h). `root` above is that same test: the pin
+            // reads `isChildAgent` off the presence it is about to remove.
+            if root {
+                scene.derez_attachments(agent);
+            }
             if let Some(viewer) = scene.viewers.remove(&agent) {
                 scene.board.remove(viewer.local_id);
                 // `RemoveClient` kills a root on every client.
@@ -18684,11 +18739,16 @@ impl Scene {
         self.presences.get(&viewer).and_then(|avatar| avatar.parcel) != Some(parcel_id)
     }
 
-    /// `SendKillTo`: attachment root local ids, then the avatar. No worn
-    /// attachment is on the avatar, so the list is the avatar's local id.
-    /// The subject may be an NPC, which has no viewer entry, so its local id
-    /// is resolved from the seat the way `full_of` does — the pin kills an
-    /// NPC subject for a viewer it hides from all the same
+    /// `SendKillTo`: attachment root local ids, then the avatar. This sends the
+    /// avatar's local id alone. Where the subject still wears attachments the
+    /// pin's 7632–7641 names every worn root as well, and that half is missing
+    /// here — on the near hop and at the frame's other hide sends alike, so it
+    /// is pre-existing rather than something a removal introduces, and
+    /// `docs/found/Q571h.md` records it for the manager. The far hop's return
+    /// kill carries the same gap and says so at its own call site. The subject
+    /// may be an NPC, which has no viewer entry, so its local id is resolved
+    /// from the seat the way `full_of` does — the pin kills an NPC subject for a
+    /// viewer it hides from all the same
     /// (`ScenePresence.cs` 4490–4498, 4513–4515, 7632–7640).
     fn kill_hidden(&self, subject: Uuid, viewer: Uuid) {
         let local_id = self
@@ -33595,8 +33655,8 @@ impl Scene {
 
     /// `ScenePresence.ClearAttachments` (6002) and its group-side half: lift
     /// every mark and entry this presence wore. The `EndAttachmentPhysics` tail
-    /// is P2.13c/d. (Q571a)
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// is P2.13c/d. (Q571a) Q571h gives it the two callers the pin has at
+    /// `AttachmentsModule.cs` 572 and 591, so the no-caller gate is gone.
     fn clear_attachments(&self, agent: Uuid) {
         let Some(avatar) = self.presences.get(&agent) else {
             return;
@@ -33615,8 +33675,9 @@ impl Scene {
     }
 
     /// `ScenePresence.GetAttachments()` (5882) for the presence `agent`: a copy
-    /// in insertion order. Empty when the presence is absent.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// in insertion order. Empty when the presence is absent. Q571h gives it
+    /// the three callers the pin has at `AttachmentsModule.cs` 551, 585 and
+    /// 1525, so the no-caller gate is gone.
     fn attachments_of(&self, agent: Uuid) -> Vec<PresenceAttachment> {
         self.presences
             .get(&agent)
@@ -34474,11 +34535,13 @@ impl Scene {
             .is_some_and(|viewer| viewer.link.circuit_open.load(Ordering::Acquire))
     }
 
-    /// `HasMovedAway`, then `MakeChildAgent`. Out of view range, the avatar
-    /// is killed on every other viewer and every other root on it. Then it is
-    /// killed on every root viewer that has no child in the destination; out
-    /// of view range that is a second kill. A near hop first kills every
-    /// other root on the leaver's hidden parcel (`HasMovedAway(true)`).
+    /// `HasMovedAway`, then `MakeChildAgent`. Out of view range, the avatar is
+    /// killed on every other viewer, with the root local id of every
+    /// attachment it wears ahead of its own as `SendKillTo` (7632–7641) lists
+    /// them, and every other root is killed on it. Then it is killed on every
+    /// root viewer that has no child in the destination; out of view range
+    /// that is a second kill. A near hop first kills every other root on the
+    /// leaver's hidden parcel (`HasMovedAway(true)`).
     /// The parcel id is cleared only once that leaver is already a child:
     /// the near hop sets the flag before this call and does not post
     /// `MakeChildAgent`, and clearing while the avatar is still a root
@@ -34495,20 +34558,43 @@ impl Scene {
         };
         let order = self.viewer_order();
         if away.near {
+            // `ScenePresence.HasMovedAway` 7590 at Pin10 `7dbaf74dd6` raises
+            // `DeleteAttachmentsFromScene` first, before the parcel-hide return
+            // at 7592–7593 and the kill loop at 7595–7605 (Q571h).
+            self.delete_attachments_from_scene(agent);
             self.kill_same_parcel_on_leaver(agent);
         } else {
             if let Some(viewer) = self.viewers.get_mut(&agent) {
                 viewer.initial.made_child();
             }
+            // 7621's `SendKillTo(p)`: the roots the leaver wears, in list
+            // order, then the leaver's own, in one kill. 7626's delete is
+            // silent, so this list is the only kill those prims get. The roots
+            // are read here rather than at 7626, whose
+            // `DeleteAttachmentsFromScene` clears the presence list they come
+            // from. 7623's return kill is not given each other root's
+            // attachments: those prims stay in the scene and this call does not
+            // remove them, which is the gap [`Self::kill_hidden`] records.
+            let worn_roots = self
+                .attachments_of(agent)
+                .iter()
+                .map(|attachment| attachment.root_local_id)
+                .collect::<Vec<u32>>();
             for (other, other_id) in &order {
                 if *other == agent {
                     continue;
                 }
-                self.send(other, AvatarPacket::Kill(vec![local_id]));
+                let mut ids = worn_roots.clone();
+                ids.push(local_id);
+                self.send(other, AvatarPacket::Kill(ids));
                 if self.is_root(other) {
                     self.send(&agent, AvatarPacket::Kill(vec![*other_id]));
                 }
             }
+            // The far arm raises it last, past the kill loops at 7616–7624
+            // (7626, Q571h). The `known_by` loop below the two arms has no
+            // counterpart in the pin and stays outside both.
+            self.delete_attachments_from_scene(agent);
         }
         for (other, _) in &order {
             if *other == agent || !self.is_root(other) || away.known_by.contains(other) {
@@ -34718,6 +34804,7 @@ mod tests {
     mod agent_rot_replay;
     mod animation_replay;
     mod attach;
+    mod attachment_save;
     mod attachments;
     mod ban_enforcement;
     mod ban_enforcement_replay;
@@ -35030,6 +35117,7 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             delete_tx: None,
+            attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
             remote_load_tx,
@@ -59056,6 +59144,7 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             delete_tx: None,
+            attachment_save_tx: None,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
             remote_load_tx,
