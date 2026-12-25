@@ -6282,7 +6282,7 @@ mod p575c_rules {
     }
 
     /// 226–231: the address list first and the password second, both refused
-    /// before `body` runs, so neither body reaches the schedule at 1276 or 1437.
+    /// before `body` runs, so neither body reaches the schedule at 1292 or 1469.
     ///
     /// The control comes first and not last. A `None` read with no worker
     /// standing, or with a listener that could not schedule at all, answers the
