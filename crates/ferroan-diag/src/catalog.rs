@@ -34,6 +34,24 @@ pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
+pub const MAPIMAGE_POST_BODY: &str = "mapimage.post-body";
+pub const MAPIMAGE_DATA_BYTES: &str = "mapimage.data-bytes";
+pub const MAPIMAGE_IMAGE_SIZE: &str = "mapimage.image-size";
+pub const MAPIMAGE_COORDS: &str = "mapimage.coords";
+pub const MAPIMAGE_GET_FILE_NAME: &str = "mapimage.get-file-name";
+pub const MAPIMAGE_TILE_FILE_BYTES: &str = "mapimage.tile-file-bytes";
+pub const MAPIMAGE_ZOOM_QUEUE: &str = "mapimage.zoom-queue";
+pub const MAPIMAGE_GET_WAIT: &str = "mapimage.get-wait";
+/// The header walk's marker-iteration cap (`MAX_MARKER_SEGMENTS`, Q30). The
+/// pin leaves the 256x256 test to Skia's `DecodeBounds` and bounds nothing,
+/// while the port re-reads the markers itself, so a malformed file's walk
+/// stops here instead of running on; the answer is the pin's — the water or
+/// missing-tile fallback — and the readout is what tells that fallback apart
+/// from a file that simply is not a maptile. The route names the service and
+/// not one handler, because both the served GET and the zoom worker's
+/// read-back reach the walk. The observed value is the cap plus one: the walk
+/// stops at the cap, so the file's true marker count is unknown past it.
+pub const MAPIMAGE_MARKER_SEGMENTS: &str = "mapimage.marker-segments";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -535,6 +553,12 @@ pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 /// reason: the grids that call this one are other grids, and the body arrives
 /// from outside the trust boundary `ControlPlaneAccess` draws.
 pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
+/// The notices one `GETNOTICES` reply answers before Ferroan keeps its newest
+/// and reports the rest (Q824). [`GROUPS_REPLY_ROWS`] bounds the same 4,096 and
+/// refuses past it; this id is separate because what the notice list does past
+/// its cap is not a refusal but a readout beside a list of the newest notices,
+/// and one id carries one kind and one action.
+pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
@@ -1267,6 +1291,35 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// The estate write queue's depth (Q723): how many whole `StoredEstate` rows
+/// the frame thread may have admitted into the region's estate writer and not
+/// yet had stored. The pin has no queue and no bound - `StoreEstateSettings`
+/// runs synchronously on whichever thread calls it, from three of its call
+/// sites: the two flag handlers (`EstateManagementModule.cs` 2268, 2300) and
+/// the access delta worker's flush (871). So the number is Ferroan's own, and
+/// it exists because the frame loop cannot make a database round trip (D39).
+/// Eight, against the sixteen `region.info-writes` gives the `RegionSettings`
+/// row and the four `region.settings-saves` gives a script's save: an estate
+/// write is a viewer or manager action on one row, and the flush stores once
+/// after all four of its branches - manager, allow, group and ban - have run,
+/// so a full queue means the frame thread is not answering, and the write is
+/// refused with a readout rather than queued behind a viewer's packet. The
+/// refused write leaves the live model carrying the change and the store
+/// without it, which is the divergence this id exists to make visible;
+/// nothing retries it.
+pub const ESTATE_WRITE_QUEUE: &str = "estate.write-queue";
+/// The one wait a region stop gives the estate writer (Q723): the bound on
+/// `stage_shutdown`'s drain of the estate write queue before it aborts the
+/// task. Five seconds, the same figure `region.stop-bound` gives the runtime
+/// stop's waits and for the same reason - `Scene.Close()` (`Scene.cs`
+/// 1559-1636 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) bounds
+/// nothing - but a different path and a different wait, so a different id:
+/// that entry's own sentence is that the process shutdown passes no bound, and
+/// this one is the estate writer's share of the shutdown, which the queue
+/// makes waitable. A crossing drops the remaining rows with a readout and
+/// aborts the task, because a stop that waited forever on a store that will
+/// not answer is a region that will not stop.
+pub const ESTATE_STOP_BOUND: &str = "estate.stop-bound";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
