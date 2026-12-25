@@ -83,6 +83,16 @@
 //! `http.connections-per-peer` is what bounds how many of those one address can
 //! hold at once.
 //!
+//! The fourth phase differs in when it starts. The pin does not run its
+//! keep-alive check at all until a response has finished going out —
+//! `TriggerKeepalive` is cleared when the request completes and set again in
+//! `EndSendResponse` (`HttpClientContext.cs` 450, 570) — so during a transfer
+//! the pin is under `TimeoutMaxIdle`, refreshed per chunk by `TrySendResponse`
+//! (518). Ferroan moves to `http.idle-timeout` at the first byte out and
+//! refreshes it on every byte after, so a transfer that is making progress is
+//! never cut here either, and a transfer that stalls is cut at 60 s rather than
+//! at 180 s. `AsyncWrite` gives no end-of-response signal to arm from.
+//!
 //! The pin's `TimeoutMaxIdle` is the budget a handler runs under, and at the pin
 //! the handler runs inline on the connection's own receive task
 //! (`BaseHttpServer.cs` 559, 591), so a handler that outlives it loses the
@@ -588,9 +598,13 @@ impl AsyncWrite for TimedIo {
         match written {
             Poll::Ready(Ok(count)) => {
                 if count > 0 {
-                    // The first byte out is the response, which is when the pin
-                    // arms its keep-alive budget (`EndSendResponse` sets
-                    // `TriggerKeepalive`, `HttpClientContext.cs` 550).
+                    // The first byte out is the response, and every byte after
+                    // it refreshes the clock, so a transfer that is making
+                    // progress is never cut. The pin arms at the other end of
+                    // the transfer instead (`EndSendResponse` sets
+                    // `TriggerKeepalive`, `HttpClientContext.cs` 570) and is
+                    // under `TimeoutMaxIdle` meanwhile, so a transfer that
+                    // stalls is cut here at this budget and there at that one.
                     this.phase = Phase::KeepAlive;
                     this.touch();
                 }
