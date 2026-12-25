@@ -227,7 +227,7 @@ pub trait LoginStores: Send + Sync {
     /// `Util.getEndPoint(m_externalHostName, m_internalEndPoint.Port)`
     /// (`Util.cs` 1835–1883), which resolves the name through the runtime's
     /// resolver, prefers an IPv4 answer and remembers it for 300 seconds
-    /// (`ExpiringCacheOS.cs` 168–176, 296–323). `None` is the pin's null — a
+    /// (`ExpiringCacheOS.cs` 179–199, 296–323). `None` is the pin's null — a
     /// blank name, `IPAddress.Any`, `IPAddress.IPv6Any`, a name the resolver
     /// does not answer, a wait that ran out, or a port the `IPEndPoint`
     /// constructor refuses.
@@ -237,7 +237,7 @@ pub trait LoginStores: Send + Sync {
     /// service: `destination.ExternalEndPoint` is a property of the row
     /// `FindDestination` answered. It never throws into the admission's catch
     /// at 691–696 either — the pin's `getEndPoint` catches its resolver's
-    /// exception at 1855–1860 and answers null, and this answers null on every
+    /// exception at 1855–1862 and answers null, and this answers null on every
     /// path the pin's null covers.
     fn region_endpoint(
         &self,
@@ -3364,7 +3364,7 @@ mod tests {
     }
 
     /// A name the resolver does not answer is the pin's null (Util.cs
-    /// 1857–1866), which the reply reads as "write no region field"
+    /// 1854–1865), which the reply reads as "write no region field"
     /// (LLLoginResponse.cs 397–413): the region fields stay at their defaults
     /// and the login still answers success.
     #[tokio::test]

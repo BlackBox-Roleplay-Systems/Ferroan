@@ -24,8 +24,9 @@
 //!   and `Util.cs` (450–453): the reply's sections — the defaults, inventory,
 //!   library, home, region, seed and DST — which [`response`] assembles
 //!   (P1.13e, Q36e).
-//! - `Source/OpenSim.Framework/Util.cs` (1743, 1826–1833, 1835–1883) with
-//!   `Source/OpenSim.Framework/ExpiringCacheOS.cs` (168–176, 296–323) and
+//! - `Source/OpenSim.Framework/Util.cs` (1743, 1820–1833, 1835–1883) with
+//!   `Source/OpenSim.Framework/ExpiringCacheOS.cs` (168–171, 179–199,
+//!   296–323) and
 //!   `Source/OpenSim.Services.Interfaces/IGridService.cs` (473–476):
 //!   `Util.getEndPoint`, the `ExternalEndPoint` getter that calls it and the
 //!   expiring cache it remembers a resolved name in, which [`endpoint`] holds

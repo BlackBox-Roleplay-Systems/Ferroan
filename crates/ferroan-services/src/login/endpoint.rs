@@ -9,13 +9,15 @@
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`:
 //!
 //! - `Source/OpenSim.Framework/Util.cs` (1835–1883): `getEndPoint(string,
-//!   int)`, and (1826–1833) the `IPEndPoint` overload whose constructor's
+//!   int)`, and (1820–1833) the `IPEndPoint` overload whose constructor's
 //!   throw is the null answer. `dnscache` (1743) is the
-//!   `ExpiringCacheOS<string, IPAddress>` the name is remembered in.
-//! - `Source/OpenSim.Framework/ExpiringCacheOS.cs` (168–176, 296–323):
-//!   `AddOrUpdate(key, value, expireSeconds)` writes an absolute expiry and
-//!   `TryGetValue(key, expireMS, out value)` rewrites that expiry on every
-//!   hit, so a name that keeps being read keeps its entry.
+//!   `ExpiringCacheOS<string, IPAddress>` the name is remembered in, and
+//!   `GetTimeStampMS()` (3685–3688) the monotonic clock its expiries count
+//!   with.
+//! - `Source/OpenSim.Framework/ExpiringCacheOS.cs` (168–171, 179–199,
+//!   296–323): `AddOrUpdate(key, value, expireSeconds)` writes an absolute
+//!   expiry and `TryGetValue(key, expireMS, out value)` rewrites that expiry
+//!   on every hit, so a name that keeps being read keeps its entry.
 //! - `Source/OpenSim.Services.Interfaces/IGridService.cs` (473–476): the
 //!   `ExternalEndPoint` getter, which is the whole of this module's reason to
 //!   exist — `Util.getEndPoint(m_externalHostName,
@@ -27,17 +29,17 @@
 //! constructor refuses, and — Ferroan's own bound, recorded at
 //! `docs/limits/login.endpoint-dns.md` — a lookup that runs past the wait.
 //! The read never throws into the admission's catch at `LLLoginService.cs`
-//! 691–696: the pin's `getEndPoint` catches its lookup's exception at 1855–1860
-//! and answers null, and so does this.
+//! 691–696: the pin's `getEndPoint` catches its lookup's exception at
+//! 1855–1862 and answers null, and so does this.
 //!
-//! A miss is not remembered. 1857–1866 return before the `AddOrUpdate`, so a
-//! name that does not resolve is asked of the resolver again on every read,
+//! A miss is not remembered. 1861 and 1865 return before the `AddOrUpdate`, so
+//! a name that does not resolve is asked of the resolver again on every read,
 //! which is what the pin does and what [`EndpointResolver`] does.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Kind, LOGIN_ENDPOINT_CACHE_ENTRIES, LOGIN_ENDPOINT_DNS, LOGIN_ENDPOINT_HOST_BYTES, drop_bound,
@@ -52,8 +54,10 @@ use super::service::LoginFuture;
 pub const DNS_WAIT: Duration = Duration::from_secs(2);
 
 /// One entry's lifetime in milliseconds, counted with `login.endpoint-
-/// cache-entries`. The pin's three `AddOrUpdate(hostname, ia, 300)` calls
-/// (Util.cs 1840, 1857 and 1880).
+/// cache-entries`. The pin's two `AddOrUpdate(hostname, ia, 300)` calls
+/// (Util.cs 1849 and 1880), over a `dnscache` built with `new(30000)` (1743):
+/// both the write and the read take the larger of the two numbers, so the
+/// window is exactly 300 seconds and not 30.
 pub const CACHE_MS: u64 = 300_000;
 
 /// Entries this process keeps, the other half of `login.endpoint-cache-
@@ -75,12 +79,17 @@ pub trait EndpointClock: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
+/// The instant this process's readings count from, the pin's `m_startTS`
+/// (ExpiringCacheOS.cs 52): `Util.GetTimeStampMS()` is
+/// `Stopwatch.GetTimestamp() * TimeStampClockPeriodMS` (Util.cs 3685–3688), a
+/// monotonic counter, and the cache counts from its own construction. A wall
+/// clock would let a step forward expire every entry at once and a step back
+/// hold them past their window.
+static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+
 impl EndpointClock for SystemClock {
     fn mono_millis(&self) -> u64 {
-        let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-            return 0;
-        };
-        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(EPOCH.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -102,8 +111,8 @@ impl HostLookup for SystemLookup {
             // The port is the row's and not the resolver's, so the question is
             // asked with a zero one and the answers are read as addresses.
             let Ok(answers) = tokio::net::lookup_host((owned.as_str(), 0u16)).await else {
-                // 1855–1860: the pin's catch turns the resolver's exception
-                // into null, and an empty list is null too (1862–1865).
+                // 1855–1862: the pin's catch turns the resolver's exception
+                // into null, and an empty list is null too (1864–1865).
                 return Vec::new();
             };
             answers.map(|answer| answer.ip()).collect()
@@ -185,7 +194,7 @@ where
         if let Some(address) = self.cached(host) {
             return endpoint_address(address, port);
         }
-        // 1843–1852: a literal address is never asked of the resolver, and the
+        // 1843–1851: a literal address is never asked of the resolver, and the
         // any-addresses answer null. The parse is Rust's `IpAddr` parse and
         // D206 keeps it stricter than the runtime's `IPAddress.TryParse`.
         if let Ok(address) = host.parse::<IpAddr>() {
@@ -195,7 +204,7 @@ where
             self.remember(host, address);
             return endpoint_address(address, port);
         }
-        // 1855–1866: the lookup, under Ferroan's wait. A name that does not
+        // 1854–1865: the lookup, under Ferroan's wait. A name that does not
         // resolve is not remembered, and neither is one the wait ran out on.
         let answers = match tokio::time::timeout(DNS_WAIT, self.lookup.lookup(host)).await {
             Ok(answers) => answers,
@@ -210,7 +219,7 @@ where
             tracing::warn!("the login's endpoint lookup answered no address for {host}");
             return None;
         }
-        // 1868–1878: the first address of the list, and the first IPv4 when
+        // 1868–1877: the first address of the list, and the first IPv4 when
         // the list carries one. The list is not empty at this point, so the
         // `?` is the emptiness test above read once more and not a second
         // bound on the answers.
@@ -233,7 +242,7 @@ where
         Some(entry.address)
     }
 
-    /// `dnscache.AddOrUpdate(host, ia, 300)` (Util.cs 1849, 1877), past the
+    /// `dnscache.AddOrUpdate(host, ia, 300)` (Util.cs 1849, 1880), past the
     /// entry cap dropping the soonest entry and reporting the drop.
     fn remember(&self, host: &str, address: IpAddr) {
         let now = self.clock.mono_millis();
@@ -269,7 +278,7 @@ where
     }
 }
 
-/// `Util.getEndPoint(IPAddress, int)` (Util.cs 1826–1833): the
+/// `Util.getEndPoint(IPAddress, int)` (Util.cs 1820–1833): the
 /// `IPEndPoint` constructor's throw is the null answer, and a port outside
 /// `u16` is the throw a row's internal endpoint port can produce.
 fn endpoint_address(address: IpAddr, port: Option<i32>) -> Option<SocketAddr> {
@@ -420,7 +429,7 @@ mod tests {
         assert!(table.asked().is_empty());
     }
 
-    /// 1843–1852: a literal address answers beside the row's port without a
+    /// 1843–1851: a literal address answers beside the row's port without a
     /// lookup, and the any-addresses answer null.
     #[tokio::test]
     async fn a_literal_address_answers_without_a_lookup() {
@@ -440,7 +449,7 @@ mod tests {
         assert!(table.asked().is_empty());
     }
 
-    /// 1826–1833: a port the `IPEndPoint` constructor refuses, and a row with
+    /// 1820–1833: a port the `IPEndPoint` constructor refuses, and a row with
     /// no internal endpoint port, answer null.
     #[tokio::test]
     async fn a_refused_port_answers_null() {
@@ -455,7 +464,7 @@ mod tests {
         );
     }
 
-    /// 1840–1841 and 1868–1878: a name the resolver answers is the address the
+    /// 1840–1841 and 1868–1877: a name the resolver answers is the address the
     /// login carries, and the second read inside the window comes from the
     /// cache and asks nothing.
     #[tokio::test]
@@ -471,7 +480,7 @@ mod tests {
         assert_eq!(table.asked(), vec!["sim.example.org".to_string()]);
     }
 
-    /// 1868–1878: the first IPv4 of the list wins over an earlier IPv6 one,
+    /// 1868–1877: the first IPv4 of the list wins over an earlier IPv6 one,
     /// and the first address wins when the list carries no IPv4.
     #[tokio::test]
     async fn the_first_ipv4_answer_wins() {
@@ -491,7 +500,7 @@ mod tests {
         );
     }
 
-    /// 1857–1866: a name the resolver does not answer is null and is not
+    /// 1854–1865: a name the resolver does not answer is null and is not
     /// remembered, so the next read asks again — the pin asks again too.
     #[tokio::test]
     async fn a_name_that_does_not_resolve_is_not_remembered() {

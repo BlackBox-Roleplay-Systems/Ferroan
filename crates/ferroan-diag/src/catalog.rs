@@ -1758,7 +1758,7 @@ pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 pub const LOGIN_ENDPOINT_DNS: &str = "login.endpoint-dns";
 
 /// Entries the login's endpoint cache keeps, and the 300 seconds one of them
-/// lasts — `Util.getEndPoint`'s `dnscache` (`Util.cs` 1743, 1840, 1857 and
+/// lasts — `Util.getEndPoint`'s `dnscache` (`Util.cs` 1743, 1840, 1849 and
 /// 1880 at Pin10), an `ExpiringCacheOS` the pin gives no cap. A new name past
 /// the cap drops the soonest entry and reports the drop. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_ENDPOINT_CACHE_ENTRIES: &str = "login.endpoint-cache-entries";
