@@ -64,6 +64,16 @@
 //! this one is a *script* call, and a script in a loop can fill a queue no
 //! human would. The pin bounds neither — `Save()` is a synchronous event
 //! invoke with no queue at all — so both bounds are Ferroan's own.
+//!
+//! Two paths ride it (Q219b): the script-driven sun save above, and an OAR
+//! load's telehub fix-up, which assigns `RegionSettings.TelehubObject` and
+//! calls `Save()` in the same breath (`ArchiveReadRequest.cs` 764-777 at
+//! Pin10) and whose frame driver admits the write from the load's queue rather
+//! than opening a second one. One queue keeps one worker owning the row's
+//! read-modify-write, which is the reason this queue exists; a second queue for
+//! the same row and the same operation would put two bounds and two refusal
+//! paths in front of one write, and an OAR load produces at most one such save
+//! per scene, so it does not crowd the four out.
 
 use std::sync::Arc;
 
@@ -95,19 +105,19 @@ pub type SharedEnvironment = Arc<tokio::sync::Mutex<EnvironmentModule>>;
 /// can make again on its next call.
 pub const SETTINGS_SAVE_JOBS: usize = 4;
 
-/// One script-driven `RegionSettings.Save()` the frame admitted (Q803).
+/// Which column of `RegionSettings` one admitted save writes (Q219b).
 ///
-/// The job carries the one sun member of the pin's in-memory object that has
-/// state — `UseEstateSun` (`RegionSettings.cs` 363-368) — and not the whole
-/// model, because the model's other fields belong to the viewer-driven writes
-/// and their own jobs carry them. The region's leg opens the row, assigns this
-/// and stores it, the same read-modify-write
-/// `ferroan_region::region_info_write::save_settings_row` runs for the five
-/// viewer-driven paths; [`crate::settings::prepared`] then writes the three
-/// inert sun properties' constants whatever the row kept, as the pin's
-/// `StoreRegionSettings` does with the same three properties.
+/// The pin's `Save()` persists the whole in-memory object, and every one of
+/// these paths assigns one column of it and then saves:
+/// `osSetRegionSunSettings` assigns `UseEstateSun` at `LSLSystemAPI.cs` 13546
+/// and saves at 13549, and an OAR load's telehub fix-up assigns `TelehubObject`
+/// at `ArchiveReadRequest.cs` 774 and saves at 775. So the job carries the
+/// column the caller named and not the model, and the enum is the two columns
+/// this crate has paths for — a third path that assigns a third column adds a
+/// third variant here and one arm in the region's leg, and the queue, the
+/// worker and the read-modify-write stay as they are.
 #[derive(Debug)]
-pub struct SettingsSaveJob {
+pub enum SettingsSave {
     /// `RegionSettings.UseEstateSun` (`RegionSettings.cs` 363-368), the value
     /// the caller put on the door — not a read of the scene's model. The pin's
     /// division is the other way round and belongs to a row this one does not
@@ -119,7 +129,37 @@ pub struct SettingsSaveJob {
     /// stale with no path that notices;
     /// [docs/found/Q803.md](../../../docs/found/Q803.md) records the
     /// measurement.
-    pub use_estate_sun: bool,
+    Sun(bool),
+    /// `RegionSettings.TelehubObject`, the id of the object the load placed as
+    /// the region's telehub (`ArchiveReadRequest.cs` 764-777 at Pin10). The
+    /// OAR load's fix-up assigns it and saves in the same breath (774-775), and
+    /// Q219b's frame driver admits it from the queue's `SaveSettings` event.
+    ///
+    /// This is the one column the frame has no model of: `ferroan-scene`'s
+    /// [`RegionSettings`](crate::settings) holds `telehub_object` and nothing
+    /// reads it back, so the write goes to the row and stops there. The pin's
+    /// save persists the whole object, `m_telehubObject` included, and its
+    /// in-memory value then serves every later read;
+    /// [docs/found/Q219b.md](../../../docs/found/Q219b.md)
+    /// records the gap and the row that would close it.
+    Telehub(uuid::Uuid),
+}
+
+/// One admitted `RegionSettings.Save()` the frame sent to the region's write
+/// worker: Q803's script-driven sun save, and Q219b's OAR telehub save.
+///
+/// The job carries the one column of the pin's in-memory object the caller
+/// named ([`SettingsSave`]) and not the whole model, because the model's other
+/// fields belong to the viewer-driven writes and their own jobs carry them. The
+/// region's leg opens the row, assigns the column and stores it, the same
+/// read-modify-write `ferroan_region::region_info_write::save_settings_row`
+/// runs for the five viewer-driven paths; [`crate::settings::prepared`] then
+/// writes the three inert sun properties' constants whatever the row kept, as
+/// the pin's `StoreRegionSettings` does with the same three properties.
+#[derive(Debug)]
+pub struct SettingsSaveJob {
+    /// The column this save writes and the value for it ([`SettingsSave`]).
+    pub what: SettingsSave,
     /// The caller's answer: `Ok(())` once the row is stored, `Err` with the
     /// store's own words when the read or the write failed, and a save the
     /// store skipped — no store configured, or no row for this region — is

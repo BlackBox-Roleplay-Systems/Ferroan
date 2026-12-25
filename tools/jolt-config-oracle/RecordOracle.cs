@@ -468,6 +468,14 @@ static partial class RecordOracle
         // `sled` scenario on the P3.2d slope, the section's two sled keys and
         // the run's whole effective parameter set.
         manifest.Append("sled").Append('\n');
+        // Q205 (P3.85): the four crash recordings — the pin's crash-wall,
+        // crash-box, crash-headon and crash-drop scenarios at the stock InWorldz
+        // mode, each carrying the collision reduction the row's 1.05 rule is made
+        // on and both bodies' state per heartbeat.
+        manifest.Append("crash-wall").Append('\n');
+        manifest.Append("crash-box").Append('\n');
+        manifest.Append("crash-headon").Append('\n');
+        manifest.Append("crash-drop").Append('\n');
         // Q197 (P3.77): the sailboat recordings - the InWorldz sailboat's preset
         // with a wind module injected into the scene, and the same run with
         // none: the two arms the row's "with an injected wind sample and without
@@ -803,6 +811,22 @@ static partial class RecordOracle
         string sled = SledText();
         RejectMachinePaths(sled, reference);
         File.WriteAllText(Path.Combine(directory, "sled.txt"), sled);
+        // Q205 (P3.85): the four crash channels, the recording the row's crash
+        // threshold closes on. The pin's harness has all four scenarios; no
+        // channel here recorded one until now, so the collision reduction
+        // (SummariseCollision) and both bodies' state per heartbeat are new words.
+        string crashWall = CrashWallText();
+        RejectMachinePaths(crashWall, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-wall.txt"), crashWall);
+        string crashBox = CrashBoxText();
+        RejectMachinePaths(crashBox, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-box.txt"), crashBox);
+        string crashHeadon = CrashHeadonText();
+        RejectMachinePaths(crashHeadon, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-headon.txt"), crashHeadon);
+        string crashDrop = CrashDropText();
+        RejectMachinePaths(crashDrop, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-drop.txt"), crashDrop);
         // Q197 (P3.77): the sailboat channel, the InWorldz type whose preset is
         // the only one in the legacy set carrying a wind efficiency, in two arms
         // that differ in the region's wind module and in nothing else. The

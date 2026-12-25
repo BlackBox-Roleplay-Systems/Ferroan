@@ -108,5 +108,9 @@ mouselook-hold-out
 mouselook-bank
 motorcycle
 sled
+crash-wall
+crash-box
+crash-headon
+crash-drop
 sailboat
 sailboat-calm
