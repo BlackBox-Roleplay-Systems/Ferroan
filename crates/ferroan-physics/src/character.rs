@@ -36,9 +36,15 @@
 //! `JoltCharacter.cs` 466-497 and 510-581 (Q174) are the forces and hover an
 //! attachment hands to the wearer: `AddForce` the impulse, `SetConstantForce`
 //! the `llSetForce` acceleration turned by the orientation when local, and the
-//! hover state, its clamp, its on-condition and `HoverHeightAt`. The script
-//! calls that produce them arrive with Phase 4; the backend that acts on them,
-//! `StepCharacter`'s force and hover branches, is in `native/avatar.rs`.
+//! hover height — `MAX_HOVER_HEIGHT` and `clamp_hover_height`, the `PIDHoverType`
+//! base `HoverKind` names, `HoverHeightAt` as `hover_height_at`, and the
+//! `HoverRequest` the height and base travel in, `None` being the pin's null
+//! delegate and so hover off. The pin's hover state and its on-condition are not
+//! ported into this module; `native/avatar.rs` holds them, its
+//! `set_character_hover` keeping the request and the tau, its `hovering` the
+//! pin's `rec.HoverAt != null`, and its hover velocity the spring that acts on
+//! all three, which is also where `StepCharacter`'s force and hover branches
+//! are. The script calls that produce them arrive with Phase 4.
 
 use crate::vehicle_math::{div_scalar, mul_quat};
 
