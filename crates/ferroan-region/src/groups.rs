@@ -35,11 +35,27 @@
 // The local connector's Init, Initialise and Close, and the store base
 // constructor's config reads and throws, were read again at
 // 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Q747).
+// The nine calls Q748 adds — CreateGroup, UpdateGroup, GetGroupRecord,
+// FindGroups, AddGroupRole, UpdateGroupRole, RemoveGroupRole, GetGroupRoles
+// and GetGroupRoleMembers — and the record conversions they read and build
+// were read again at 7dbaf74dd6d4c520d31875b7e37a31fade29323a in
+// {IGroupsServicesConnector,GroupsModule,GroupsExtendedData}.cs,
+// Remote/{GroupsServiceRemoteConnector,GroupsServiceRemoteConnectorModule,
+// GroupsServiceRobustConnector,RemoteConnectorCacheWrapper}.cs,
+// Local/GroupsServiceLocalConnectorModule.cs, Service/GroupsService.cs,
+// Source/OpenSim.Framework/GroupData.cs,
+// Source/OpenSim.Data.SQLite/SQLiteGroupsData.cs and
+// Source/OpenSim.Server.Base/ServerUtils.cs.
 // Those files match c401bceecd outside the Jolt module.
+// The reply condition `SynchronousRestFormsRequester` answers for a 200 whose
+// `ContentLength` is absent or zero, which the create call reads, was read at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a in
+// Source/OpenSim.Framework/WebUtil.cs; nothing there is copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Group memberships for the region's parcel overlay.
+//! Group memberships for the region's parcel overlay, and the group service's
+//! region-side calls.
 //!
 //! The Remote connector reads Robust. The Local connector is the pin's own
 //! local module's shape: `GroupsServiceLocalConnectorModule` constructs a
@@ -50,14 +66,31 @@
 //! `GetAgentActiveMembership` plus `MembershipOf` itself; this module maps
 //! each to the region's shape. `active_membership` is the read
 //! `GroupsModule.SendDataUpdate` makes for packet 387.
+//!
+//! The nine calls `IGroupsServicesConnector` (35-47) names beyond those reads
+//! join here in Q748, one set of rules behind both connectors: the Remote arm
+//! posts the form `GroupsServiceRemoteConnector` posts and reads the reply
+//! `GroupsDataUtils` builds, and the Local arm delegates to the one
+//! `GroupsService` the pin's local module runs. Where the pin's own two
+//! connectors disagree — an empty search, an update of a group with no row —
+//! the disagreement is each one's answer, and `docs/found/Q748.md` records it
+//! with the run that shows it. The cache wrapper that sits between the remote
+//! connector and its module is P5.31b (Q770) and is not ported, so the Remote
+//! arm is the delegate the wrapper calls.
 use crate::{
     config::{RegionConfigError, boolean, boolean_or, check_uri, value},
     grid::GridError,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ferroan_config::Config;
-use ferroan_http::{Field, FieldMap, FormOptions, post_form_with_client};
-use ferroan_services::groups::{GroupsError, GroupsService, open_local_service};
+use ferroan_http::{Field, FieldMap, FormOptions, parse_xml_response, post_form_with_client_text};
+use ferroan_services::{
+    groups::{
+        FindHit, GroupRecord, GroupsError, GroupsService, RoleMemberRecord, RoleRecord,
+        group_record as group_record_form, omv_uuid_ctor, open_local_service,
+    },
+    parse_bool, parse_i32, parse_u64,
+};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -311,6 +344,408 @@ impl GroupsClient {
             Some(Source::Local(local)) => local_active_membership(&local.service, agent).await,
         }
     }
+
+    /// `IGroupsServicesConnector.CreateGroup` (35-36): the new group's id, or
+    /// the zero id and the reason it was not created. `GroupsModule.CreateGroup`
+    /// (1005-1019) sends both to the viewer, and both connectors carry a
+    /// reason — the local module passes the service's own through
+    /// (`GroupsServiceLocalConnectorModule.cs` 143-150), and the remote one
+    /// reads the `REASON` of a `NULL` result
+    /// (`GroupsServiceRemoteConnector.cs` 103-107), which
+    /// `HandleAddOrUpdateGroup` writes with `NullResult` whenever it answers
+    /// one (283-288, 931-935). A 200 whose body is empty is not that case:
+    /// the connector answers its null before the parse
+    /// (`GroupsServiceRemoteConnector.cs` 720-721, `WebUtil.cs` 1280-1286),
+    /// `CreateGroup`'s null branch leaves the reason empty (100-101), the
+    /// wrapper answers `UUID.Zero` (`RemoteConnectorCacheWrapper.cs` 156-157)
+    /// and the module sends the zero id with the empty reason
+    /// (`GroupsModule.cs` 1019) — which is what a call with an empty body
+    /// answers here. A *parsed* reply with no `RESULT` at all is the pin's
+    /// unguarded index at 103, and answers [`GridError::InvalidReply`] as the
+    /// throw there would.
+    ///
+    /// The group is created with its three roles and its founder as
+    /// `GroupsService.CreateGroup` (169-215) creates them; TB331 records the
+    /// founder's Officers membership that the pin's dead second call never
+    /// stores. No connector registered answers the zero id and no reason, as
+    /// the reads above answer the empty shape: every `GroupsModule` handler
+    /// checks `m_Enabled` first, so a caller reads
+    /// [`registered`](Self::registered) before it calls this.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_group(
+        &self,
+        requesting: Uuid,
+        name: &str,
+        charter: &str,
+        show_in_list: bool,
+        insignia_id: Uuid,
+        membership_fee: i32,
+        open_enrollment: bool,
+        allow_publish: bool,
+        mature_publish: bool,
+        founder_id: Uuid,
+    ) -> Result<(Uuid, String), GridError> {
+        match &self.source {
+            None => Ok((Uuid::nil(), String::new())),
+            Some(Source::Remote(remote)) => {
+                remote_create_group(
+                    remote,
+                    requesting,
+                    name,
+                    charter,
+                    show_in_list,
+                    insignia_id,
+                    membership_fee,
+                    open_enrollment,
+                    allow_publish,
+                    mature_publish,
+                    founder_id,
+                )
+                .await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_create_group(
+                    &local.service,
+                    requesting,
+                    name,
+                    charter,
+                    show_in_list,
+                    insignia_id,
+                    membership_fee,
+                    open_enrollment,
+                    allow_publish,
+                    mature_publish,
+                    founder_id,
+                )
+                .await
+            }
+        }
+    }
+
+    /// `IGroupsServicesConnector.UpdateGroup` (37-38): whether the service
+    /// answered the update. The interface carries an `out string reason`, and
+    /// neither connector ever assigns it — the local module sets it empty and
+    /// answers true whatever the service did
+    /// (`GroupsServiceLocalConnectorModule.cs` 152-158), and the remote module
+    /// sets it empty around the wrapper's bool
+    /// (`GroupsServiceRemoteConnectorModule.cs` 168-180) — so this returns the
+    /// bool alone, as `GroupsModule.UpdateGroupInfo` (949-959) reads it.
+    ///
+    /// The two connectors disagree on a group with no row: the local module's
+    /// true is unconditional, and the remote one answers null because
+    /// `HandleAddOrUpdateGroup` re-reads the record and writes
+    /// `NullResult("Internal Error")` when the row is gone (279-288). Both
+    /// answers are the pin's; `docs/found/Q748.md` records the run.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_group(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+        charter: &str,
+        show_in_list: bool,
+        insignia_id: Uuid,
+        membership_fee: i32,
+        open_enrollment: bool,
+        allow_publish: bool,
+        mature_publish: bool,
+    ) -> Result<bool, GridError> {
+        match &self.source {
+            None => Ok(false),
+            Some(Source::Remote(remote)) => {
+                remote_update_group(
+                    remote,
+                    requesting,
+                    group,
+                    charter,
+                    show_in_list,
+                    insignia_id,
+                    membership_fee,
+                    open_enrollment,
+                    allow_publish,
+                    mature_publish,
+                )
+                .await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_update_group(
+                    &local.service,
+                    requesting,
+                    group,
+                    charter,
+                    show_in_list,
+                    insignia_id,
+                    membership_fee,
+                    open_enrollment,
+                    allow_publish,
+                    mature_publish,
+                )
+                .await
+            }
+        }
+    }
+
+    /// `IGroupsServicesConnector.GetGroupRecord` (39): the group's record, or
+    /// `None` when no row answers. The id wins over the name on both
+    /// connectors — the local module tests it first
+    /// (`GroupsServiceLocalConnectorModule.cs` 160-168), and the remote one
+    /// sends it first and Robust reads it first
+    /// (`GroupsServiceRobustConnector.cs` 307-316) — and a zero id with no
+    /// name answers `None` without a request on the remote side (138-139).
+    ///
+    /// The two differ on an empty name with a zero id: the local module tests
+    /// `GroupName != null`, so it asks the store for a group named `""`, and
+    /// the remote connector tests `IsNullOrEmpty` and sends nothing. Neither
+    /// can find a row — the store's name lookup is an equality on the name
+    /// column, and no group is stored unnamed — and the difference is one
+    /// statement, recorded in `docs/found/Q748.md`.
+    ///
+    /// `requesting` rides in the form and no connector reads it: the service's
+    /// two `GetGroupRecord` overloads (250-262) never look at it.
+    pub async fn group_record(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+        name: Option<&str>,
+    ) -> Result<Option<GroupRecord>, GridError> {
+        match &self.source {
+            None => Ok(None),
+            Some(Source::Remote(remote)) => {
+                remote_group_record(remote, requesting, group, name).await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_group_record(&local.service, group, name).await,
+        }
+    }
+
+    /// `IGroupsServicesConnector.FindGroups` (40): the listed groups whose
+    /// name carries the query, with their member counts. The search itself is
+    /// the store's — `ShowInList = 1` always, and `lower(Name) LIKE
+    /// lower('%query%') ESCAPE '\'` when the query is not empty
+    /// (`SQLiteGroupsData.cs` 74-82) — and the service then drops the group
+    /// proxies and the groups with no member (`GroupsService.cs` 264-300).
+    ///
+    /// An empty query is where the two connectors part: the remote one answers
+    /// no hits without sending a request (`GroupsServiceRemoteConnector.cs`
+    /// 160-161), and the local one delegates it and gets every shown group
+    /// with a member, because the store's empty pattern is `ShowInList = 1`
+    /// alone. `GroupsModule.FindGroups` (1458-1460) passes the viewer's text
+    /// through either way.
+    pub async fn find_groups(
+        &self,
+        requesting: Uuid,
+        query: &str,
+    ) -> Result<Vec<FindHit>, GridError> {
+        match &self.source {
+            None => Ok(Vec::new()),
+            Some(Source::Remote(remote)) => remote_find_groups(remote, requesting, query).await,
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_find_groups(&local.service, query).await,
+        }
+    }
+
+    /// `IGroupsServicesConnector.AddGroupRole` (43): whether the role was
+    /// created. A requester without `CreateRole` is refused by
+    /// `GroupsService.AddGroupRole` (385-398), which sets the reason
+    /// "Insufficient permission to create role"; the reason is not carried
+    /// here, because the remote connector cannot answer one — TB410 records
+    /// that `HandlePutRole` (481-513) writes `RESULT` and never `REASON`, so
+    /// the pin's own `ret["REASON"]` at 324 throws on every refusal — and the
+    /// two connectors would then not give the same answer.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_group_role(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+        role: Uuid,
+        name: &str,
+        description: &str,
+        title: &str,
+        powers: u64,
+    ) -> Result<bool, GridError> {
+        match &self.source {
+            None => Ok(false),
+            Some(Source::Remote(remote)) => {
+                remote_add_group_role(
+                    remote,
+                    requesting,
+                    group,
+                    role,
+                    name,
+                    description,
+                    title,
+                    powers,
+                )
+                .await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_add_group_role(
+                    &local.service,
+                    requesting,
+                    group,
+                    role,
+                    name,
+                    description,
+                    title,
+                    powers,
+                )
+                .await
+            }
+        }
+    }
+
+    /// `IGroupsServicesConnector.UpdateGroupRole` (44): whether the role's
+    /// name, description, title and powers were written. Its interface has no
+    /// reason, and `GroupsService.UpdateGroupRole` (400-432) keeps what the
+    /// requester may not change; the remote connector reads no `REASON` here
+    /// either (`GroupsServiceRemoteConnector.cs` 331-354), so a refusal is
+    /// false on both sides.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_group_role(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+        role: Uuid,
+        name: &str,
+        description: &str,
+        title: &str,
+        powers: u64,
+    ) -> Result<bool, GridError> {
+        match &self.source {
+            None => Ok(false),
+            Some(Source::Remote(remote)) => {
+                remote_update_group_role(
+                    remote,
+                    requesting,
+                    group,
+                    role,
+                    name,
+                    description,
+                    title,
+                    powers,
+                )
+                .await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_update_group_role(
+                    &local.service,
+                    requesting,
+                    group,
+                    role,
+                    name,
+                    description,
+                    title,
+                    powers,
+                )
+                .await
+            }
+        }
+    }
+
+    /// `IGroupsServicesConnector.RemoveGroupRole` (45): the delete, which
+    /// answers nothing. Everyone and the group's own owners role cannot be
+    /// deleted and a requester without `DeleteRole` is refused, both silently
+    /// (`GroupsService.cs` 434-464), and the remote connector's reply is
+    /// ignored entirely (`GroupsServiceRemoteConnector.cs` 356-363) because
+    /// `HandleRemoveRole` answers `"true"` whatever happened (515-531). A
+    /// transport failure is an error on the remote side and cannot happen on
+    /// the local one.
+    pub async fn remove_group_role(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+        role: Uuid,
+    ) -> Result<(), GridError> {
+        match &self.source {
+            None => Ok(()),
+            Some(Source::Remote(remote)) => {
+                remote_remove_group_role(remote, requesting, group, role).await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_remove_group_role(&local.service, requesting, group, role).await
+            }
+        }
+    }
+
+    /// `IGroupsServicesConnector.GetGroupRoles` (46): the group's roles with
+    /// their powers and member counts. A group with no roles answers an empty
+    /// list on both sides — the remote connector reads `NullResult("No
+    /// members")` as none (`GroupsServiceRemoteConnector.cs` 411-415,
+    /// `GroupsServiceRobustConnector.cs` 592-595), and the local module
+    /// delegates to a service that answers an empty list
+    /// (`GroupsServiceLocalConnectorModule.cs` 202-205).
+    pub async fn group_roles(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+    ) -> Result<Vec<RoleRecord>, GridError> {
+        match &self.source {
+            None => Ok(Vec::new()),
+            Some(Source::Remote(remote)) => remote_group_roles(remote, requesting, group).await,
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => local_group_roles(&local.service, group).await,
+        }
+    }
+
+    /// `IGroupsServicesConnector.GetGroupRoleMembers` (47): the (role, member)
+    /// pairs of the group. An outsider reads only the members of a visible
+    /// role, and a group with no roles answers no rows at all
+    /// (`GroupsService.cs` 472-482); the local module maps those rows through
+    /// the foreign importer and answers an empty list when the service gives
+    /// none (`GroupsServiceLocalConnectorModule.cs` 207-218), which for a
+    /// grid with no hypergrid members is the list unchanged.
+    pub async fn group_role_members(
+        &self,
+        requesting: Uuid,
+        group: Uuid,
+    ) -> Result<Vec<RoleMemberRecord>, GridError> {
+        match &self.source {
+            None => Ok(Vec::new()),
+            Some(Source::Remote(remote)) => {
+                remote_group_role_members(remote, requesting, group).await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_group_role_members(&local.service, requesting, group).await
+            }
+        }
+    }
+}
+
+/// One `MakeRequest` (`GroupsServiceRemoteConnector.cs` 709-727): the form
+/// built by its caller, `METHOD` already in it because the connector appends
+/// it last (711), posted to `{uri}/groups` on the client `from_config` built
+/// with the key and basic-auth headers, and the reply parsed. The thirty-second
+/// timeout and the one-megabyte reply bound are the reads above already use,
+/// and the checked status policy is what `MakeRequest`'s
+/// `SynchronousRestFormsRequester` gets: a non-2xx status is a failed call, as
+/// its `EnsureSuccessStatusCode` throws there (`WebUtil.cs` 1278) and
+/// `MakeRequest`'s own catch rethrows (1288-1291). The reply body is never
+/// logged.
+async fn post(remote: &Remote, fields: &FieldMap) -> Result<FieldMap, GridError> {
+    let reply = post_reply(remote, fields).await?;
+    Ok(parse_xml_response(&reply)?)
+}
+
+/// The reply text of one `MakeRequest`, before the parse. The connector keeps
+/// the text until after its length check
+/// (`GroupsServiceRemoteConnector.cs` 720-721): a zero-length body — what
+/// `SynchronousRestFormsRequester` answers when `ContentLength` is absent or
+/// zero (`WebUtil.cs` 1280-1286, 1312) — is the connector's null, reached
+/// before `ParseXmlResponse` runs. Only `remote_create_group` reads that
+/// split; the other calls take [`post`], which parses the text.
+async fn post_reply(remote: &Remote, fields: &FieldMap) -> Result<String, GridError> {
+    Ok(post_form_with_client_text(
+        &remote.http,
+        &remote.endpoint,
+        fields,
+        FormOptions::checked(Duration::from_secs(30), 1024 * 1024),
+    )
+    .await?)
 }
 
 async fn remote_memberships(
@@ -326,13 +761,7 @@ async fn remote_memberships(
         ),
         ("METHOD".into(), Field::Str("GETMEMBERSHIP".into())),
     ]);
-    let response = post_form_with_client(
-        &remote.http,
-        &remote.endpoint,
-        &fields,
-        FormOptions::checked(Duration::from_secs(30), 1024 * 1024),
-    )
-    .await?;
+    let response = post(remote, &fields).await?;
     memberships(&response)
 }
 
@@ -350,13 +779,7 @@ async fn remote_active_membership(
         ("RequestingAgentID".into(), Field::Str(agent_id)),
         ("METHOD".into(), Field::Str("GETMEMBERSHIP".into())),
     ]);
-    let response = post_form_with_client(
-        &remote.http,
-        &remote.endpoint,
-        &fields,
-        FormOptions::checked(Duration::from_secs(30), 1024 * 1024),
-    )
-    .await?;
+    let response = post(remote, &fields).await?;
     active_membership(&response)
 }
 
@@ -373,14 +796,7 @@ async fn remote_group_exists(remote: &Remote, group: Uuid) -> bool {
         ),
         ("METHOD".into(), Field::Str("GETGROUP".into())),
     ]);
-    let Ok(response) = post_form_with_client(
-        &remote.http,
-        &remote.endpoint,
-        &fields,
-        FormOptions::checked(Duration::from_secs(30), 1024 * 1024),
-    )
-    .await
-    else {
+    let Ok(response) = post(remote, &fields).await else {
         return false;
     };
     matches!(response.get("RESULT"), Some(Field::Map(_)))
@@ -392,6 +808,747 @@ async fn remote_group_exists(remote: &Remote, group: Uuid) -> bool {
 /// record, as the remote path takes a failed call.
 async fn local_group_exists(service: &GroupsService, group: Uuid) -> bool {
     matches!(service.group_by_id(group).await, Ok(Some(_)))
+}
+
+/// `GroupsServiceRemoteConnector.CreateGroup` (79-111). The body is the pin's:
+/// the fifteen record keys of `GroupsDataUtils.GroupRecord` over the nine
+/// fields the connector assigns (85-93) and the defaults the record classes
+/// carry (`GroupData.cs` 35-46, `GroupsExtendedData.cs` 40-46), then
+/// `RequestingAgentID` and `OP=ADD` (96-97), and `METHOD=PUTGROUP` last.
+#[allow(clippy::too_many_arguments)]
+async fn remote_create_group(
+    remote: &Remote,
+    requesting: Uuid,
+    name: &str,
+    charter: &str,
+    show_in_list: bool,
+    insignia_id: Uuid,
+    membership_fee: i32,
+    open_enrollment: bool,
+    allow_publish: bool,
+    mature_publish: bool,
+    founder_id: Uuid,
+) -> Result<(Uuid, String), GridError> {
+    let record = GroupRecord {
+        allow_publish,
+        charter: charter.to_owned(),
+        founder_id,
+        // The connector assigns no `FounderUUI`, so `Sanitize` renders the
+        // null as the empty text (117).
+        founder_uui: String::new(),
+        // The new group has no id yet: the record class defaults `GroupID` to
+        // the zero id, and `HandleAddOrUpdateGroup` answers the created one
+        // from the service (268-269, 279-286).
+        group_id: Uuid::nil(),
+        group_name: name.to_owned(),
+        group_picture: insignia_id,
+        mature_publish,
+        membership_fee,
+        open_enrollment,
+        owner_role_id: Uuid::nil(),
+        service_location: String::new(),
+        show_in_list,
+        member_count: 0,
+        role_count: 0,
+    };
+    let fields = put_group_fields(&record, &requesting, "ADD");
+    // A zero-length body is the connector's null (720-721), reached before
+    // `ParseXmlResponse`: `CreateGroup`'s null branch (100-101) leaves the
+    // reason empty, the wrapper answers `UUID.Zero`
+    // (`RemoteConnectorCacheWrapper.cs` 156-157) and `GroupsModule.CreateGroup`
+    // sends that zero id with the empty reason (1004-1019). A parsed reply is
+    // a different case: it goes on to the match below, and a dictionary with
+    // no `RESULT` refuses there as the unguarded index would.
+    let reply = post_reply(remote, &fields).await?;
+    if reply.is_empty() {
+        return Ok((Uuid::nil(), String::new()));
+    }
+    let response = parse_xml_response(&reply)?;
+    match response.get("RESULT") {
+        Some(Field::Map(row)) => Ok((parse_group_record(row)?.group_id, String::new())),
+        Some(Field::Str(text)) if text == "NULL" => Ok((
+            Uuid::nil(),
+            reply_reason(&response).ok_or(GridError::InvalidReply)?,
+        )),
+        // An absent `RESULT` is the unguarded index at 103 throwing, and any
+        // other shape is the cast at 109.
+        _ => Err(GridError::InvalidReply),
+    }
+}
+
+/// `GroupsServiceRemoteConnector.UpdateGroup` (113-134): the same form with
+/// `OP=UPDATE`, the group's id set and no name, founder or owner role — the
+/// connector assigns those seven settings and nothing else (115-123).
+#[allow(clippy::too_many_arguments)]
+async fn remote_update_group(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+    charter: &str,
+    show_in_list: bool,
+    insignia_id: Uuid,
+    membership_fee: i32,
+    open_enrollment: bool,
+    allow_publish: bool,
+    mature_publish: bool,
+) -> Result<bool, GridError> {
+    let record = GroupRecord {
+        allow_publish,
+        charter: charter.to_owned(),
+        founder_id: Uuid::nil(),
+        founder_uui: String::new(),
+        group_id: group,
+        group_name: String::new(),
+        group_picture: insignia_id,
+        mature_publish,
+        membership_fee,
+        open_enrollment,
+        owner_role_id: Uuid::nil(),
+        service_location: String::new(),
+        show_in_list,
+        member_count: 0,
+        role_count: 0,
+    };
+    let fields = put_group_fields(&record, &requesting, "UPDATE");
+    let response = post(remote, &fields).await?;
+    match result_rows(&response)? {
+        // 130 answers null when the key is absent or `NULL`, and the wrapper
+        // turns a null record into false
+        // (`RemoteConnectorCacheWrapper.cs` 167-179).
+        None => Ok(false),
+        Some(row) => {
+            // The parse runs for its throw alone: the record 133 answers with
+            // is the wrapper's cache value and reaches no reader.
+            parse_group_record(row)?;
+            Ok(true)
+        }
+    }
+}
+
+/// `sendData["RequestingAgentID"]` and `sendData["OP"]` (96-97, 126-127),
+/// after the fifteen record keys and before `MakeRequest`'s `METHOD` (711).
+fn put_group_fields(record: &GroupRecord, requesting: &Uuid, op: &'static str) -> FieldMap {
+    let mut fields = group_record_form(record);
+    fields.insert(
+        "RequestingAgentID".to_owned(),
+        Field::Str(requesting.to_string()),
+    );
+    fields.insert("OP".to_owned(), Field::Str(op.to_owned()));
+    fields.insert("METHOD".to_owned(), Field::Str("PUTGROUP".to_owned()));
+    fields
+}
+
+/// `GroupsServiceRemoteConnector.GetGroupRecord` (136-155). A zero id with no
+/// name sends nothing (138-139); otherwise the id goes first when it is not
+/// zero and the sanitized name when it is not empty (142-145), and Robust
+/// reads the id first (`GroupsServiceRobustConnector.cs` 307-316).
+async fn remote_group_record(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+    name: Option<&str>,
+) -> Result<Option<GroupRecord>, GridError> {
+    if group.is_nil() && name.is_none_or(|text| text.is_empty()) {
+        return Ok(None);
+    }
+    let mut fields = FieldMap::new();
+    if !group.is_nil() {
+        fields.insert("GroupID".to_owned(), Field::Str(group.to_string()));
+    }
+    if let Some(text) = name.filter(|text| !text.is_empty()) {
+        // `Sanitize` is the identity on a string (103-106).
+        fields.insert("Name".to_owned(), Field::Str(text.to_string()));
+    }
+    fields.insert(
+        "RequestingAgentID".to_owned(),
+        Field::Str(requesting.to_string()),
+    );
+    fields.insert("METHOD".to_owned(), Field::Str("GETGROUP".to_owned()));
+    let response = post(remote, &fields).await?;
+    match result_rows(&response)? {
+        None => Ok(None),
+        Some(row) => Ok(Some(parse_group_record(row)?)),
+    }
+}
+
+/// `GroupsServiceRemoteConnector.FindGroups` (157-185). An empty query
+/// answers no hits and sends no request (160-161), so the store's
+/// `ShowInList = 1` listing never happens on this side; that is the one place
+/// the two connectors of the pin answer differently for the same call.
+async fn remote_find_groups(
+    remote: &Remote,
+    requesting: Uuid,
+    query: &str,
+) -> Result<Vec<FindHit>, GridError> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fields = FieldMap::from_iter([
+        ("Query".to_owned(), Field::Str(query.to_owned())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("FINDGROUPS".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    match result_rows(&response)? {
+        None => Ok(Vec::new()),
+        Some(rows) => parse_find_hits(rows),
+    }
+}
+
+/// `GroupsServiceRemoteConnector.AddGroupRole` (301-329) and
+/// `UpdateGroupRole` (331-354): the eight keys before `METHOD`, the two ids,
+/// the three sanitized texts, the powers as a `ulong`, the requester and the
+/// operation.
+#[allow(clippy::too_many_arguments)]
+fn role_fields(
+    requesting: &Uuid,
+    group: &Uuid,
+    role: &Uuid,
+    name: &str,
+    description: &str,
+    title: &str,
+    powers: u64,
+    op: &'static str,
+) -> FieldMap {
+    let mut fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        ("RoleID".to_owned(), Field::Str(role.to_string())),
+        ("Name".to_owned(), Field::Str(name.to_owned())),
+        ("Description".to_owned(), Field::Str(description.to_owned())),
+        ("Title".to_owned(), Field::Str(title.to_owned())),
+        ("Powers".to_owned(), Field::Str(powers.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("OP".to_owned(), Field::Str(op.to_owned())),
+    ]);
+    fields.insert("METHOD".to_owned(), Field::Str("PUTROLE".to_owned()));
+    fields
+}
+
+/// Whether a PUTROLE reply answers the role was written (316-328, 344-353):
+/// no `RESULT` key is false, and a `RESULT` whose text is not `true` in any
+/// case is the refusal branch. That branch reads `ret["REASON"]` on the add
+/// (324), which `HandlePutRole` never writes (506), so the pin throws there
+/// on every refusal; TB410 records it, and this answers the false the branch
+/// returns instead of faulting, so that a refusal by power is the same answer
+/// on both connectors.
+fn role_result(response: &FieldMap) -> bool {
+    matches!(
+        response.get("RESULT"),
+        Some(Field::Str(text)) if text.eq_ignore_ascii_case("true")
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn remote_add_group_role(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+    role: Uuid,
+    name: &str,
+    description: &str,
+    title: &str,
+    powers: u64,
+) -> Result<bool, GridError> {
+    let fields = role_fields(
+        &requesting,
+        &group,
+        &role,
+        name,
+        description,
+        title,
+        powers,
+        "ADD",
+    );
+    let response = post(remote, &fields).await?;
+    Ok(role_result(&response))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn remote_update_group_role(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+    role: Uuid,
+    name: &str,
+    description: &str,
+    title: &str,
+    powers: u64,
+) -> Result<bool, GridError> {
+    let fields = role_fields(
+        &requesting,
+        &group,
+        &role,
+        name,
+        description,
+        title,
+        powers,
+        "UPDATE",
+    );
+    let response = post(remote, &fields).await?;
+    Ok(role_result(&response))
+}
+
+/// `GroupsServiceRemoteConnector.RemoveGroupRole` (356-363): the reply is not
+/// read at all, and `HandleRemoveRole` answers `"true"` whatever the service
+/// did (515-531), so there is nothing to parse — only the call itself, which
+/// a transport failure refuses as everywhere else here.
+async fn remote_remove_group_role(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+    role: Uuid,
+) -> Result<(), GridError> {
+    let fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        ("RoleID".to_owned(), Field::Str(role.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("REMOVEROLE".to_owned())),
+    ]);
+    post(remote, &fields).await?;
+    Ok(())
+}
+
+/// `GroupsServiceRemoteConnector.GetGroupRoles` (399-424) and
+/// `GetGroupRoleMembers` (426-455): the two-key form, and a reply that
+/// answers no `RESULT` or the text `NULL` as an empty list.
+async fn remote_group_roles(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+) -> Result<Vec<RoleRecord>, GridError> {
+    let fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("GETGROUPROLES".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    match result_rows(&response)? {
+        None => Ok(Vec::new()),
+        Some(rows) => parse_roles(rows),
+    }
+}
+
+async fn remote_group_role_members(
+    remote: &Remote,
+    requesting: Uuid,
+    group: Uuid,
+) -> Result<Vec<RoleMemberRecord>, GridError> {
+    let fields = FieldMap::from_iter([
+        ("GroupID".to_owned(), Field::Str(group.to_string())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("GETROLEMEMBERS".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    match result_rows(&response)? {
+        None => Ok(Vec::new()),
+        Some(rows) => parse_role_members(rows),
+    }
+}
+
+/// The `RESULT` of a reply, as the readers of a record and of a list test it
+/// (130, 151, 172-176, 411-415, 438-442): an absent key or the text `NULL` is
+/// the pin's no-answer, and any other shape is the cast at 109, 133, 154, 178,
+/// 417 or 444 throwing. `CreateGroup` does not use this — its index at 103 is
+/// unguarded, so an absent key refuses there.
+fn result_rows(response: &FieldMap) -> Result<Option<&FieldMap>, GridError> {
+    let Some(result) = response.get("RESULT") else {
+        return Ok(None);
+    };
+    match result {
+        Field::Map(rows) => Ok(Some(rows)),
+        Field::Str(text) if text == "NULL" => Ok(None),
+        _ => Err(GridError::InvalidReply),
+    }
+}
+
+/// `ret["REASON"].ToString()` (105), the unguarded index every `NullResult`
+/// satisfies (283-288, 931-935). An absent one is the throw at 105.
+fn reply_reason(response: &FieldMap) -> Option<String> {
+    match response.get("REASON") {
+        Some(Field::Str(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// `GroupsServiceLocalConnectorModule.CreateGroup` (143-150): the service's
+/// own answer, the new group's id and the reason, passed through as the
+/// module passes them.
+#[allow(clippy::too_many_arguments)]
+async fn local_create_group(
+    service: &GroupsService,
+    requesting: Uuid,
+    name: &str,
+    charter: &str,
+    show_in_list: bool,
+    insignia_id: Uuid,
+    membership_fee: i32,
+    open_enrollment: bool,
+    allow_publish: bool,
+    mature_publish: bool,
+    founder_id: Uuid,
+) -> Result<(Uuid, String), GridError> {
+    service
+        .create_group(
+            &requesting.to_string(),
+            name,
+            charter,
+            show_in_list,
+            insignia_id,
+            membership_fee,
+            open_enrollment,
+            allow_publish,
+            mature_publish,
+            founder_id,
+        )
+        .await
+        .map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.UpdateGroup` (152-158): the module calls
+/// the void service and answers true whatever it did, with an empty reason.
+/// The remote connector answers false for a group with no row, and that
+/// disagreement is the pin's.
+#[allow(clippy::too_many_arguments)]
+async fn local_update_group(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+    charter: &str,
+    show_in_list: bool,
+    insignia_id: Uuid,
+    membership_fee: i32,
+    open_enrollment: bool,
+    allow_publish: bool,
+    mature_publish: bool,
+) -> Result<bool, GridError> {
+    service
+        .update_group(
+            &requesting.to_string(),
+            group,
+            charter,
+            show_in_list,
+            insignia_id,
+            membership_fee,
+            open_enrollment,
+            allow_publish,
+            mature_publish,
+        )
+        .await
+        .map_err(store_error)?;
+    Ok(true)
+}
+
+/// `GroupsServiceLocalConnectorModule.GetGroupRecord` (160-168): the id first,
+/// then a name that is not null — an empty one included, which is the
+/// difference from the remote connector's `IsNullOrEmpty` test (138, 144).
+/// The service's two overloads never read the requester
+/// (`GroupsService.cs` 250-262), so it does not ride along.
+async fn local_group_record(
+    service: &GroupsService,
+    group: Uuid,
+    name: Option<&str>,
+) -> Result<Option<GroupRecord>, GridError> {
+    if !group.is_nil() {
+        return service.group_by_id(group).await.map_err(store_error);
+    }
+    match name {
+        Some(text) => service.group_by_name(text).await.map_err(store_error),
+        None => Ok(None),
+    }
+}
+
+/// `GroupsServiceLocalConnectorModule.FindGroups` (170-173): the query is
+/// delegated whatever it is, an empty one included, and the store's empty
+/// pattern lists every shown group (`SQLiteGroupsData.cs` 76-77). The
+/// requester never reaches the service either (`GroupsService.cs` 264-300).
+async fn local_find_groups(
+    service: &GroupsService,
+    query: &str,
+) -> Result<Vec<FindHit>, GridError> {
+    service.find_groups(query).await.map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.AddGroupRole` (187-190): the service's
+/// bool, which is false for a requester without `CreateRole`
+/// (`GroupsService.cs` 385-398).
+#[allow(clippy::too_many_arguments)]
+async fn local_add_group_role(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+    role: Uuid,
+    name: &str,
+    description: &str,
+    title: &str,
+    powers: u64,
+) -> Result<bool, GridError> {
+    service
+        .add_group_role(
+            &requesting.to_string(),
+            group,
+            role,
+            name,
+            description,
+            title,
+            powers,
+        )
+        .await
+        .map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.UpdateGroupRole` (192-195): the
+/// service's bool, which keeps what the requester may not change
+/// (`GroupsService.cs` 400-432).
+#[allow(clippy::too_many_arguments)]
+async fn local_update_group_role(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+    role: Uuid,
+    name: &str,
+    description: &str,
+    title: &str,
+    powers: u64,
+) -> Result<bool, GridError> {
+    service
+        .update_group_role(
+            &requesting.to_string(),
+            group,
+            role,
+            name,
+            description,
+            title,
+            powers,
+        )
+        .await
+        .map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.RemoveGroupRole` (197-200): the void
+/// service, which refuses Everyone, the group's own owners role and a
+/// requester without `DeleteRole` silently (`GroupsService.cs` 434-464).
+async fn local_remove_group_role(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+    role: Uuid,
+) -> Result<(), GridError> {
+    service
+        .remove_group_role(&requesting.to_string(), group, role)
+        .await
+        .map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.GetGroupRoles` (202-205): the service's
+/// list, which is empty for a group with no roles.
+async fn local_group_roles(
+    service: &GroupsService,
+    group: Uuid,
+) -> Result<Vec<RoleRecord>, GridError> {
+    service.group_roles(group).await.map_err(store_error)
+}
+
+/// `GroupsServiceLocalConnectorModule.GetGroupRoleMembers` (207-218): the
+/// module maps the service's rows through the foreign importer and answers an
+/// empty list when the service gives none. On a grid with no hypergrid members
+/// the import is the pair unchanged, and an empty list is empty, so the
+/// service's list is the answer.
+async fn local_group_role_members(
+    service: &GroupsService,
+    requesting: Uuid,
+    group: Uuid,
+) -> Result<Vec<RoleMemberRecord>, GridError> {
+    service
+        .group_role_members(&requesting.to_string(), group)
+        .await
+        .map_err(store_error)
+}
+
+/// `GroupsDataUtils.GroupRecord(Dictionary)` (133-193): the fifteen keys, each
+/// present and parseable or the C# default — the three enrollment and publish
+/// flags start true and `ShownInList` false, from `GroupRecord`'s field
+/// initializers (`GroupData.cs` 37-38, 43, 45). The four ids are
+/// `UUID.Parse`, which the pin's own assembly answers with the constructor's
+/// acceptance (`omv_uuid_ctor`, and `docs/found/Q33e.md` carries the probe);
+/// the flags are `bool.Parse` and the three numbers `Int32.Parse`. Each of
+/// those throws on a text it refuses, so a refusal here is
+/// [`GridError::InvalidReply`] and never a default.
+fn parse_group_record(row: &FieldMap) -> Result<GroupRecord, GridError> {
+    Ok(GroupRecord {
+        allow_publish: guarded_bool(row, "AllowPublish", true)?,
+        charter: guarded_or(row, "Charter", "")?,
+        founder_id: guarded_id(row, "FounderID", Uuid::nil())?,
+        founder_uui: guarded_or(row, "FounderUUI", "")?,
+        group_id: guarded_id(row, "GroupID", Uuid::nil())?,
+        group_name: guarded_or(row, "GroupName", "")?,
+        group_picture: guarded_id(row, "InsigniaID", Uuid::nil())?,
+        mature_publish: guarded_bool(row, "MaturePublish", true)?,
+        membership_fee: guarded_i32(row, "MembershipFee", 0)?,
+        open_enrollment: guarded_bool(row, "OpenEnrollment", true)?,
+        owner_role_id: guarded_id(row, "OwnerRoleID", Uuid::nil())?,
+        service_location: guarded_or(row, "ServiceLocation", "")?,
+        show_in_list: guarded_bool(row, "ShownInList", false)?,
+        member_count: guarded_i32(row, "MemberCount", 0)?,
+        role_count: guarded_i32(row, "RoleCount", 0)?,
+    })
+}
+
+/// `GroupsDataUtils.DirGroupsReplyData(Dictionary)` (524-534): the four keys at
+/// unguarded indexes, so a hit with no `GroupID`, `Name`, `NMembers` or
+/// `SearchOrder` is the pin's `KeyNotFoundException` and refuses the reply.
+/// `NMembers` is an `Int32.TryParse`, which answers zero on a text it refuses,
+/// and `SearchOrder` is read and dropped: `FindHit` carries the three fields
+/// the record keeps, and the pin never assigns `searchOrder` (264-300).
+fn parse_find_hits(rows: &FieldMap) -> Result<Vec<FindHit>, GridError> {
+    let mut hits = Vec::with_capacity(rows.len());
+    for row in rows.values() {
+        // 178's cast of a value that is not a dictionary.
+        let Field::Map(row) = row else {
+            return Err(GridError::InvalidReply);
+        };
+        // `SearchOrder` is read and dropped: 531's index is unguarded, so a hit
+        // with no such key is the pin's throw, and `FindHit` carries the three
+        // fields the record keeps.
+        required_text(row, "SearchOrder")?;
+        hits.push(FindHit {
+            group_id: required_id(row, "GroupID")?,
+            group_name: required_text(row, "Name")?,
+            members: try_parse_i32(row, "NMembers")?,
+        });
+    }
+    Ok(hits)
+}
+
+/// `GroupsDataUtils.GroupRolesData(Dictionary)` (371-403): the six keys, each
+/// guarded, with `Members` an `Int32.Parse`, `Powers` a `UInt64.Parse` and
+/// `RoleID` a `UUID.Parse`, so a text those refuse throws and leaves the list
+/// unread. The record's field order is the struct's, not the dictionary's.
+fn parse_roles(rows: &FieldMap) -> Result<Vec<RoleRecord>, GridError> {
+    let mut roles = Vec::with_capacity(rows.len());
+    for row in rows.values() {
+        // 417's cast of a value that is not a dictionary.
+        let Field::Map(row) = row else {
+            return Err(GridError::InvalidReply);
+        };
+        roles.push(RoleRecord {
+            description: guarded_or(row, "Description", "")?,
+            members: guarded_i32(row, "Members", 0)?,
+            name: guarded_or(row, "Name", "")?,
+            powers: guarded_u64(row, "Powers", 0)?,
+            role_id: guarded_id(row, "RoleID", Uuid::nil())?,
+            title: guarded_or(row, "Title", "")?,
+        });
+    }
+    Ok(roles)
+}
+
+/// `GroupsDataUtils.GroupRoleMembersData(Dictionary)` (414-425): the two keys,
+/// each guarded, `RoleID` through the `UUID(string)` constructor and
+/// `MemberID` a plain text. A missing `MemberID` leaves the pin's field null;
+/// `RoleMemberRecord` carries a `String`, so it reads as the empty text, and
+/// no reader of a role-member pair tests it for null.
+fn parse_role_members(rows: &FieldMap) -> Result<Vec<RoleMemberRecord>, GridError> {
+    let mut members = Vec::with_capacity(rows.len());
+    for row in rows.values() {
+        // 444's cast of a value that is not a dictionary.
+        let Field::Map(row) = row else {
+            return Err(GridError::InvalidReply);
+        };
+        members.push(RoleMemberRecord {
+            role_id: guarded_id(row, "RoleID", Uuid::nil())?,
+            member_id: guarded_or(row, "MemberID", "")?,
+        });
+    }
+    Ok(members)
+}
+
+/// `dict.ContainsKey(key) && dict[key] != null` (139 and after, 378 and after,
+/// 418 and after): the key's text, or `None` for an absent or null one. Any
+/// other shape refuses — the pin's `.ToString()` of a list answers its type
+/// name, which no parse accepts, and `http.rs`'s `present` and `form_text`
+/// carry the same rule on the request side.
+fn guarded_text(row: &FieldMap, key: &str) -> Result<Option<String>, GridError> {
+    match row.get(key) {
+        None | Some(Field::Null) => Ok(None),
+        Some(Field::Str(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(GridError::InvalidReply),
+    }
+}
+
+/// The guarded text, or the empty text the C# assigns when the key is absent
+/// or null (145, 153, 161, 181, 381, 389, 397).
+fn guarded_or(row: &FieldMap, key: &str, default: &str) -> Result<String, GridError> {
+    Ok(guarded_text(row, key)?.unwrap_or_else(|| default.to_owned()))
+}
+
+/// `bool.Parse(dict[key].ToString())` (140, 167, 173, 184): the rule
+/// [`ferroan_services::parse_bool`] carries, probed on the pinned runtime.
+fn guarded_bool(row: &FieldMap, key: &str, default: bool) -> Result<bool, GridError> {
+    match guarded_text(row, key)? {
+        Some(text) => parse_bool(&text).ok_or(GridError::InvalidReply),
+        None => Ok(default),
+    }
+}
+
+/// `Int32.Parse(dict[key].ToString())` (170, 187, 190, 384), the rule
+/// [`ferroan_services::parse_i32`] carries.
+fn guarded_i32(row: &FieldMap, key: &str, default: i32) -> Result<i32, GridError> {
+    match guarded_text(row, key)? {
+        Some(text) => parse_i32(&text).ok_or(GridError::InvalidReply),
+        None => Ok(default),
+    }
+}
+
+/// `UInt64.Parse(dict[key].ToString())` (392), the rule
+/// [`ferroan_services::parse_u64`] carries — the same one the Robust reads a
+/// PUTROLE request's `Powers` with (`http.rs` 1157).
+fn guarded_u64(row: &FieldMap, key: &str, default: u64) -> Result<u64, GridError> {
+    match guarded_text(row, key)? {
+        Some(text) => parse_u64(&text).ok_or(GridError::InvalidReply),
+        None => Ok(default),
+    }
+}
+
+/// `UUID.Parse(dict[key].ToString())` (148, 156, 164, 176, 400).
+fn guarded_id(row: &FieldMap, key: &str, default: Uuid) -> Result<Uuid, GridError> {
+    match guarded_text(row, key)? {
+        Some(text) => omv_uuid_ctor(&text).map_err(|_| GridError::InvalidReply),
+        None => Ok(default),
+    }
+}
+
+/// `dict[key].ToString()` at an unguarded index (528-529): an absent key is
+/// the pin's `KeyNotFoundException`, which leaves the whole reply unread, so
+/// this refuses rather than defaulting.
+fn required_text(row: &FieldMap, key: &str) -> Result<String, GridError> {
+    guarded_text(row, key)?.ok_or(GridError::InvalidReply)
+}
+
+/// `new UUID(dict[key].ToString())` (528), at an unguarded index.
+fn required_id(row: &FieldMap, key: &str) -> Result<Uuid, GridError> {
+    omv_uuid_ctor(&required_text(row, key)?).map_err(|_| GridError::InvalidReply)
+}
+
+/// `Int32.TryParse(dict[key].ToString(), out …)` (530): the index is
+/// unguarded, and a text the parse refuses answers zero.
+fn try_parse_i32(row: &FieldMap, key: &str) -> Result<i32, GridError> {
+    let text = required_text(row, key)?;
+    Ok(parse_i32(&text).unwrap_or(0))
 }
 
 /// `[Groups]` overrides `[DatabaseService]` for a key that is present, including
@@ -637,6 +1794,7 @@ fn active_membership(response: &FieldMap) -> Result<Option<ActiveMembership>, Gr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     const MEMBER: &str = include_str!("../../../fixtures/group-memberships/member.xml");
     const OWNER: &str = include_str!("../../../fixtures/group-memberships/owner.xml");
@@ -2428,4 +3586,1266 @@ mod tests {
     /// The decimal-alphabet round count, which is what reaches the overflow
     /// boundary the seeded sweep almost never does.
     const DIGIT_FUZZ_ROUNDS: usize = 512;
+
+    // Q748: the nine region-side calls.
+    //
+    // Every remote reply below is the pinned Robust's own, read out of
+    // `fixtures/groups/service.json` at Pin10 — the recording
+    // `cargo xtask groups service-verify` re-runs against the C# and
+    // `crates/ferroan-services/tests/groups_service.rs` replays through the
+    // ported connector. The expected request bodies are the pin's insertion
+    // order (`GroupsServiceRemoteConnector.cs` 79-455, with `MakeRequest`'s
+    // `METHOD` last at 711) as `ServerUtils.BuildQueryString`
+    // (`ServerUtils.cs` 396-410) renders it: no `=` for an empty value, and a
+    // space encoded as `+`. The local reads are the committed seed
+    // `fixtures/group-memberships/seed.sql` over a copy of
+    // `fixtures/db/sqlite/os_groups_Store.db`, read through the mappings the
+    // pin cites. The two seeds are not the same data — the service fixture's
+    // is `fixtures/groups/seed.json`, six groups against the seed's two — so
+    // the Local-versus-Remote comparison of one store is the live
+    // owner-lookups phase, where the pinned Robust and the local service open
+    // the same file.
+
+    /// The recorded exchanges of `fixtures/groups/service.json`, parsed once
+    /// per process, with the pin asserted the way the membership recording
+    /// above asserts its own.
+    fn service_fixture() -> &'static serde_json::Value {
+        static FIXTURE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let text = std::fs::read_to_string(fixture("groups/service.json")).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert!(
+                value["pin"].as_str().unwrap().starts_with("7dbaf74dd6"),
+                "the groups service recording is not the pin's"
+            );
+            value
+        })
+    }
+
+    /// One recorded reply, decoded from its hex. The step's target, status and
+    /// content type are asserted with it: every step is a 200
+    /// `application/xml` on `/groups`, and a reply read out of a step that is
+    /// not would prove nothing about `POST /groups`.
+    fn recorded(label: &str) -> String {
+        let steps = service_fixture()["steps"].as_array().unwrap();
+        let step = steps
+            .iter()
+            .find(|step| step["label"].as_str() == Some(label))
+            .unwrap_or_else(|| panic!("service.json has no step {label:?}"));
+        assert_eq!(step["target"].as_str().unwrap(), "/groups");
+        assert_eq!(step["status"].as_u64().unwrap(), 200);
+        assert_eq!(step["contentType"].as_str().unwrap(), "application/xml");
+        let hex = step["reply"].as_str().unwrap();
+        assert!(hex.len() % 2 == 0, "the reply hex is not byte pairs");
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|pair| u8::from_str_radix(&hex[pair..pair + 2], 16).unwrap())
+            .collect();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// One of the recorded replies' ids. The fixture's ids carry OpenMetaverse's
+    /// `4000-8000` variant of the zero prefix, which `Uuid::from_u128` does not
+    /// give, and the one id that is plain is the zero UUID — the README's note
+    /// that a `4000-8000` spelling of zero is not zero, which is why the
+    /// Everyone role is stored plain.
+    fn pin_id(number: u128) -> Uuid {
+        Uuid::parse_str(&format!("00000000-0000-4000-8000-{number:012x}")).unwrap()
+    }
+
+    /// A stub Robust on an ephemeral loopback port, as the two remote tests
+    /// above build one: `answer` receives the body the connector posted and
+    /// answers the reply, and every body is kept so a test reads the form
+    /// back. The reply carries no content type, which the port's form post
+    /// does not read.
+    async fn stub_robust(
+        answer: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (
+        GroupsClient,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, http::StatusCode, routing::post};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "Groups",
+            "GroupsServerURI",
+            &format!("http://{}/", socket.local_addr().unwrap()),
+        );
+        let posts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&posts);
+        let answer = Arc::new(answer);
+        let app = Router::new().route(
+            "/groups",
+            post(move |body: String| {
+                let (kept, answer) = (Arc::clone(&kept), Arc::clone(&answer));
+                async move {
+                    kept.lock().unwrap().push(body.clone());
+                    (StatusCode::OK, answer(&body))
+                }
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (GroupsClient::from_config(&config).unwrap(), posts, task)
+    }
+
+    /// A local client over a copy of the committed store seeded by
+    /// `fixtures/group-memberships/seed.sql`, with the database path beside it
+    /// so a test can seed the rows the recorded seed does not carry. The
+    /// scratch directory rides along and the caller closes the client before
+    /// dropping it.
+    async fn seeded_local() -> (Scratch, std::path::PathBuf, GroupsClient) {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
+        apply_sql(
+            &db,
+            include_str!("../../../fixtures/group-memberships/seed.sql"),
+        )
+        .await;
+        let client = GroupsClient::open(&local_ini(&connection(&db), &connection(&user)))
+            .await
+            .unwrap();
+        (scratch, db, client)
+    }
+
+    /// `GroupID` first, then `RequestingAgentID`, then `METHOD`
+    /// (`GroupsServiceRemoteConnector.cs` 142-149), and the fifteen keys of
+    /// the record the pin answers. The expectation is transcribed from the
+    /// `getgroup by id` step of `fixtures/groups/service.json`.
+    #[tokio::test]
+    async fn the_record_reply_reads_the_fifteen_keys() {
+        let east = pin_id(10);
+        let requesting = pin_id(2);
+        let reply = recorded("getgroup by id");
+        let (client, posts, task) = stub_robust(move |_| reply.clone()).await;
+        let record = client
+            .group_record(requesting, east, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            record,
+            GroupRecord {
+                allow_publish: false,
+                charter: "The East charter".to_owned(),
+                founder_id: pin_id(2),
+                founder_uui: String::new(),
+                group_id: east,
+                group_name: "East".to_owned(),
+                group_picture: pin_id(0xb2),
+                mature_publish: false,
+                membership_fee: 500,
+                open_enrollment: true,
+                owner_role_id: pin_id(0x20),
+                service_location: String::new(),
+                show_in_list: true,
+                member_count: 5,
+                role_count: 5,
+            }
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0],
+            format!("GroupID={east}&RequestingAgentID={requesting}&METHOD=GETGROUP")
+        );
+        task.abort();
+    }
+
+    /// A group with no row answers `None`, and a zero id with no name sends no
+    /// request at all (138-139): an empty name is not a name on this side
+    /// either (144). The reply is the `getgroup missing` step.
+    #[tokio::test]
+    async fn the_record_of_a_missing_group_is_none() {
+        let missing = Uuid::from_u128(99);
+        let reply = recorded("getgroup missing");
+        let (client, posts, task) = stub_robust(move |_| reply.clone()).await;
+        assert!(
+            client
+                .group_record(Uuid::nil(), missing, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .group_record(Uuid::nil(), Uuid::nil(), Some(""))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1, "the zero id with no name posted nothing");
+        assert_eq!(
+            posts[0],
+            format!(
+                "GroupID={missing}&RequestingAgentID={}&METHOD=GETGROUP",
+                Uuid::nil()
+            )
+        );
+        task.abort();
+    }
+
+    /// The record's four ids are `UUID.Parse` (148, 156, 164, 176), which the
+    /// pin's own assembly answers with the constructor's acceptance: a text
+    /// carrying a valid id and a tail reads as that id. The reply is the
+    /// `getgroup by id` step with East's id given a tail, the substitution the
+    /// recording makes on six of its own steps (`fixtures/groups/README.md`:
+    /// each tailed step "answers byte for byte the record the clean id
+    /// answers").
+    #[tokio::test]
+    async fn the_record_reads_an_id_with_a_tail_as_the_pin_does() {
+        let east = pin_id(10);
+        let plain = recorded("getgroup by id");
+        let tailed = plain.replace(&east.to_string(), &format!("{east}x"));
+        assert_ne!(tailed, plain, "the tail did not land in the reply");
+        let (client, _posts, task) = stub_robust(move |_| tailed.clone()).await;
+        let record = client
+            .group_record(Uuid::nil(), Uuid::from_u128(7), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.group_id, east);
+        assert_eq!(record.owner_role_id, pin_id(0x20));
+        assert_eq!(record.group_name, "East");
+        task.abort();
+    }
+
+    /// The two list replies. `roles` carries six keys per role and
+    /// `role members member` carries two, both transcribed from
+    /// `fixtures/groups/service.json`; the forms are the two-key one at 403-405
+    /// and 430-432, with `METHOD` last.
+    #[tokio::test]
+    async fn the_roles_and_role_members_replies_read_the_pins_keys() {
+        let east = pin_id(10);
+        let member = pin_id(1);
+        let roles = recorded("roles");
+        let members = recorded("role members member");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("METHOD=GETGROUPROLES") {
+                roles.clone()
+            } else {
+                members.clone()
+            }
+        })
+        .await;
+        let (everyone, land, owners, public, bans) = (
+            Uuid::nil(),
+            pin_id(0x10),
+            pin_id(0x20),
+            pin_id(0x30),
+            pin_id(0x40),
+        );
+        assert_eq!(
+            client.group_roles(Uuid::nil(), east).await.unwrap(),
+            vec![
+                RoleRecord {
+                    description: "all members".to_owned(),
+                    members: 5,
+                    name: "Everyone".to_owned(),
+                    powers: 8,
+                    role_id: everyone,
+                    title: "Member".to_owned(),
+                },
+                RoleRecord {
+                    description: String::new(),
+                    members: 2,
+                    name: "Land".to_owned(),
+                    powers: 33554432,
+                    role_id: land,
+                    title: "Officer".to_owned(),
+                },
+                RoleRecord {
+                    description: String::new(),
+                    members: 1,
+                    name: "Owners".to_owned(),
+                    powers: 0,
+                    role_id: owners,
+                    title: "Owner".to_owned(),
+                },
+                RoleRecord {
+                    description: String::new(),
+                    members: 1,
+                    name: "Public".to_owned(),
+                    powers: 140_737_488_355_328,
+                    role_id: public,
+                    title: "Public".to_owned(),
+                },
+                RoleRecord {
+                    description: String::new(),
+                    members: 1,
+                    name: "Bans".to_owned(),
+                    powers: 2_251_799_813_685_248,
+                    role_id: bans,
+                    title: "Ban manager".to_owned(),
+                },
+            ]
+        );
+        let holder = |n: u128| pin_id(n).to_string();
+        assert_eq!(
+            client.group_role_members(member, east).await.unwrap(),
+            vec![
+                RoleMemberRecord {
+                    role_id: everyone,
+                    member_id: holder(1)
+                },
+                RoleMemberRecord {
+                    role_id: everyone,
+                    member_id: holder(2)
+                },
+                RoleMemberRecord {
+                    role_id: everyone,
+                    member_id: holder(3)
+                },
+                RoleMemberRecord {
+                    role_id: everyone,
+                    member_id: holder(4)
+                },
+                RoleMemberRecord {
+                    role_id: everyone,
+                    member_id: holder(7)
+                },
+                RoleMemberRecord {
+                    role_id: land,
+                    member_id: holder(1)
+                },
+                RoleMemberRecord {
+                    role_id: land,
+                    member_id: holder(3)
+                },
+                RoleMemberRecord {
+                    role_id: owners,
+                    member_id: holder(2)
+                },
+                RoleMemberRecord {
+                    role_id: public,
+                    member_id: holder(1)
+                },
+                RoleMemberRecord {
+                    role_id: bans,
+                    member_id: holder(7)
+                },
+            ]
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[0],
+            format!(
+                "GroupID={east}&RequestingAgentID={}&METHOD=GETGROUPROLES",
+                Uuid::nil()
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!("GroupID={east}&RequestingAgentID={member}&METHOD=GETROLEMEMBERS")
+        );
+        task.abort();
+    }
+
+    /// The search: one hit reads four keys at unguarded indexes (528-531), and
+    /// no hits answers the empty list without reading the `REASON` beside it.
+    /// An empty query sends no request at all (160-161), which is the first of
+    /// the two places the pin's own connectors answer differently.
+    #[tokio::test]
+    async fn the_search_reply_reads_the_four_keys_and_an_empty_query_sends_nothing() {
+        let east = pin_id(10);
+        let by_name = recorded("find groups by name");
+        let no_hits = recorded("find groups no hits");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("Query=NoSuchGroup") {
+                no_hits.clone()
+            } else {
+                by_name.clone()
+            }
+        })
+        .await;
+        assert_eq!(
+            client.find_groups(Uuid::nil(), "East").await.unwrap(),
+            vec![FindHit {
+                group_id: east,
+                group_name: "East".to_owned(),
+                members: 5,
+            }]
+        );
+        assert!(
+            client
+                .find_groups(Uuid::nil(), "NoSuchGroup")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            client
+                .find_groups(Uuid::nil(), "")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2, "the empty query posted nothing");
+        assert_eq!(
+            posts[0],
+            format!(
+                "Query=East&RequestingAgentID={}&METHOD=FINDGROUPS",
+                Uuid::nil()
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "Query=NoSuchGroup&RequestingAgentID={}&METHOD=FINDGROUPS",
+                Uuid::nil()
+            )
+        );
+        task.abort();
+    }
+
+    /// A refusal by power, on both connectors. The recorded PUTROLE reply
+    /// carries `False` and no `REASON`, which is TB410: the pin's own connector
+    /// reads `ret["REASON"]` at 324 and throws there, and this answers the
+    /// false the refusal branch returns instead. The local connector answers
+    /// the same false, so the two agree on the refusal.
+    #[tokio::test]
+    async fn a_role_refusal_answers_false_on_both_connectors() {
+        let east = Uuid::from_u128(10);
+        let role = Uuid::from_u128(0x50);
+        let outsider = Uuid::from_u128(7);
+        let refused = recorded("putrole add no perms");
+        let removed = recorded("removerole no perms still true");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("METHOD=REMOVEROLE") {
+                removed.clone()
+            } else {
+                refused.clone()
+            }
+        })
+        .await;
+        assert!(
+            !client
+                .add_group_role(outsider, east, role, "No perms", "d", "t", 8)
+                .await
+                .unwrap()
+        );
+        // The delete answers nothing whatever the service did (356-363), and
+        // `HandleRemoveRole` writes `"true"` even for a refused one (526).
+        client
+            .remove_group_role(outsider, east, role)
+            .await
+            .unwrap();
+        // The guard is dropped inside the block: the local half below awaits,
+        // and a `MutexGuard` held across an await is this crate's own lint.
+        {
+            let posts = posts.lock().unwrap();
+            assert_eq!(posts.len(), 2);
+            assert_eq!(
+                posts[0],
+                format!(
+                    "GroupID={east}&RoleID={role}&Name=No+perms&Description=d&Title=t&Powers=8&RequestingAgentID={outsider}&OP=ADD&METHOD=PUTROLE"
+                )
+            );
+            assert_eq!(
+                posts[1],
+                format!(
+                    "GroupID={east}&RoleID={role}&RequestingAgentID={outsider}&METHOD=REMOVEROLE"
+                )
+            );
+        }
+        task.abort();
+
+        // The local side, over the seed: agent seven holds no role in East, so
+        // `GroupsService.AddGroupRole` (385-398) refuses it for want of
+        // `CreateRole`, and the module passes that false through (187-190).
+        let (_scratch, _db, local) = seeded_local().await;
+        assert!(
+            !local
+                .add_group_role(outsider, east, role, "No perms", "d", "t", 8)
+                .await
+                .unwrap()
+        );
+        local.close().await;
+    }
+
+    /// The update arm of PUTROLE on its own. `AddGroupRole` (301-329) and
+    /// `UpdateGroupRole` (331-354) post the same eight keys and differ only in
+    /// the `OP` at 341, and the refusal test above asserts the add's body, so
+    /// no other test reads the update's: one arm's assertion cannot see the
+    /// other's literal. The two rounds are the recorded success and the
+    /// recorded refusal, dispatched on the role id and never on `OP`, so the
+    /// operation the connector posts cannot choose the reply it is answered
+    /// with. The success carries `True` as the service spells it, the text
+    /// `role_result` compares case-insensitively where the pin lowercases at
+    /// 350, and the refusal is the `False` the missing role answers (350-351).
+    #[tokio::test]
+    async fn the_update_role_posts_the_update_operation_and_reads_both_replies() {
+        let east = pin_id(10);
+        let owners = pin_id(0x20);
+        let missing = pin_id(0xd9);
+        let founder = pin_id(2);
+        let wrote = recorded("putrole update owners role");
+        let refused = recorded("putrole update missing role");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("RoleID={owners}")) {
+                wrote.clone()
+            } else {
+                refused.clone()
+            }
+        })
+        .await;
+        assert!(
+            client
+                .update_group_role(founder, east, owners, "NotOwners", "x", "x", 999)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .update_group_role(founder, east, missing, "x", "x", "x", 0)
+                .await
+                .unwrap()
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[0],
+            format!(
+                "GroupID={east}&RoleID={owners}&Name=NotOwners&Description=x&Title=x&Powers=999&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTROLE"
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "GroupID={east}&RoleID={missing}&Name=x&Description=x&Title=x&Powers=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTROLE"
+            )
+        );
+        task.abort();
+    }
+
+    /// PUTGROUP on both sides. The create's refusal carries the reason
+    /// `HandleAddOrUpdateGroup`'s `NullResult` wrote (288, 931-935) and its
+    /// success answers the created id; a group with no row answers false
+    /// because the handler re-reads the record and writes
+    /// `NullResult("Internal Error")` (279-288); the update's success answers
+    /// true. The create step's own reply is not replayable — its three random
+    /// ids are normalized to the placeholders `<group>` and `<owner-role>`
+    /// (`fixtures/groups/README.md`) — so the success round is answered with
+    /// the update step's recorded record, the same fifteen-key form the
+    /// connector parses at 109, and must return that record's `GroupID` with
+    /// an empty reason.
+    #[tokio::test]
+    async fn the_create_and_update_replies_answer_the_id_and_the_bool() {
+        let east = pin_id(10);
+        let missing = Uuid::from_u128(99);
+        let founder = pin_id(2);
+        let insignia = pin_id(0xb2);
+        let duplicate = recorded("putgroup add duplicate name");
+        let updated = recorded("putgroup update identity and enrollment");
+        let gone = recorded("putgroup update missing group");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("OP=ADD") {
+                if body.contains("GroupName=Created+Group") {
+                    updated.clone()
+                } else {
+                    duplicate.clone()
+                }
+            } else if body.contains(&format!("GroupID={missing}&")) {
+                gone.clone()
+            } else {
+                updated.clone()
+            }
+        })
+        .await;
+        assert_eq!(
+            client
+                .create_group(
+                    founder,
+                    "New Group",
+                    "The new charter",
+                    true,
+                    insignia,
+                    250,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await
+                .unwrap(),
+            (
+                Uuid::nil(),
+                "A group with that name already exists".to_owned()
+            )
+        );
+        // The create's success round. The create step's own reply is not
+        // replayable, so this `OP=ADD` body is answered with the update step's
+        // recorded record, and the connector returns that record's `GroupID`
+        // — East's — with an empty reason.
+        assert_eq!(
+            client
+                .create_group(
+                    founder,
+                    "Created Group",
+                    "The new charter",
+                    true,
+                    insignia,
+                    250,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await
+                .unwrap(),
+            (east, String::new())
+        );
+        assert!(
+            !client
+                .update_group(
+                    founder,
+                    missing,
+                    "x",
+                    false,
+                    Uuid::nil(),
+                    0,
+                    true,
+                    true,
+                    true,
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .update_group(
+                    founder,
+                    east,
+                    "East charter v2",
+                    false,
+                    pin_id(0xb3),
+                    750,
+                    false,
+                    true,
+                    true,
+                )
+                .await
+                .unwrap()
+        );
+        let nil = Uuid::nil();
+        // A nil id is the zero text, which is not empty, so it takes an `=`;
+        // only the two strings the connector leaves null render bare.
+        let zero = nil.to_string();
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 4);
+        assert_eq!(
+            posts[0],
+            format!(
+                "AllowPublish=False&Charter=The+new+charter&FounderID={founder}&FounderUUI&GroupID={zero}&GroupName=New+Group&InsigniaID={insignia}&MaturePublish=False&MembershipFee=250&OpenEnrollment=True&OwnerRoleID={zero}&ServiceLocation&ShownInList=True&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=ADD&METHOD=PUTGROUP"
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "AllowPublish=False&Charter=The+new+charter&FounderID={founder}&FounderUUI&GroupID={zero}&GroupName=Created+Group&InsigniaID={insignia}&MaturePublish=False&MembershipFee=250&OpenEnrollment=True&OwnerRoleID={zero}&ServiceLocation&ShownInList=True&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=ADD&METHOD=PUTGROUP"
+            )
+        );
+        assert_eq!(
+            posts[2],
+            format!(
+                "AllowPublish=True&Charter=x&FounderID={nil}&FounderUUI&GroupID={missing}&GroupName&InsigniaID={nil}&MaturePublish=True&MembershipFee=0&OpenEnrollment=True&OwnerRoleID={nil}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP"
+            )
+        );
+        assert_eq!(
+            posts[3],
+            format!(
+                "AllowPublish=True&Charter=East+charter+v2&FounderID={nil}&FounderUUI&GroupID={east}&GroupName&InsigniaID={}&MaturePublish=True&MembershipFee=750&OpenEnrollment=False&OwnerRoleID={nil}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP",
+                pin_id(0xb3)
+            )
+        );
+        task.abort();
+    }
+
+    /// A 200 whose body is empty is the connector's null, reached before
+    /// `ParseXmlResponse`: `SynchronousRestFormsRequester` leaves the reply
+    /// empty when `ContentLength` is absent or zero (`WebUtil.cs` 1280-1286,
+    /// 1312) and `MakeRequest` answers that null
+    /// (`GroupsServiceRemoteConnector.cs` 720-721). `CreateGroup`'s null
+    /// branch leaves the reason empty (100-101), the wrapper answers
+    /// `UUID.Zero` (`RemoteConnectorCacheWrapper.cs` 156-157) and
+    /// `GroupsModule.CreateGroup` sends the zero id with the empty reason
+    /// (`GroupsModule.cs` 1004-1019). The form is still posted: an empty body
+    /// is a reply condition, not a call the connector never made.
+    #[tokio::test]
+    async fn the_create_of_an_empty_body_answers_the_zero_id() {
+        let founder = pin_id(2);
+        let insignia = pin_id(0xb2);
+        let (client, posts, task) = stub_robust(|_| String::new()).await;
+        assert_eq!(
+            client
+                .create_group(
+                    founder,
+                    "Empty Body Group",
+                    "The new charter",
+                    true,
+                    insignia,
+                    250,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await
+                .unwrap(),
+            (Uuid::nil(), String::new())
+        );
+        let nil = Uuid::nil();
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0],
+            format!(
+                "AllowPublish=False&Charter=The+new+charter&FounderID={founder}&FounderUUI&GroupID={nil}&GroupName=Empty+Body+Group&InsigniaID={insignia}&MaturePublish=False&MembershipFee=250&OpenEnrollment=True&OwnerRoleID={nil}&ServiceLocation&ShownInList=True&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=ADD&METHOD=PUTGROUP"
+            )
+        );
+        task.abort();
+    }
+
+    /// A parsed reply with no `RESULT` refuses, and the refusal is not the
+    /// zero id: `ParseXmlResponse` answers an empty dictionary for a document
+    /// that carries no `ServerResponse` and for unreadable XML it catches
+    /// (`ServerUtils.cs` 509-526), and `CreateGroup`'s unguarded index at 103
+    /// throws on both. The bare reply is the shape the pin's own handler wrote
+    /// on the two recorded steps that carry no `RESULT` — `setactive role no
+    /// key` and `setactive op unknown` both answer `<ServerResponse />`, which
+    /// parses to a map with no `RESULT` — and the garbage body is the second
+    /// case, no `ServerResponse` at all. Treating every absent `RESULT` as the
+    /// zero id would hide the throw, so both answer [`GridError::InvalidReply`]
+    /// and neither is the empty body above.
+    #[tokio::test]
+    async fn a_create_reply_with_no_result_refuses() {
+        let founder = pin_id(2);
+        let insignia = pin_id(0xb2);
+        let bare = recorded("setactive op unknown");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("GroupName=Garbage+Group") {
+                "not xml at all".to_owned()
+            } else {
+                bare.clone()
+            }
+        })
+        .await;
+        for name in ["Bare Reply Group", "Garbage Group"] {
+            let result = client
+                .create_group(
+                    founder,
+                    name,
+                    "The new charter",
+                    true,
+                    insignia,
+                    250,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await;
+            assert!(matches!(result, Err(GridError::InvalidReply)), "{name}");
+        }
+        assert_eq!(posts.lock().unwrap().len(), 2);
+        task.abort();
+    }
+
+    /// The local calls over the committed seed: the record by id and by name,
+    /// the roles and their holders, and the search's visibility and location
+    /// rules. The expectations are the seed's own rows read through the
+    /// mappings the pin cites — `_GroupDataToRecord` (1164-1186),
+    /// `FindGroups` (264-300) over `RetrieveGroups`
+    /// (`SQLiteGroupsData.cs` 74-82) and `_GetGroupRoleMembers` (1099-1136).
+    #[tokio::test]
+    async fn the_local_calls_read_the_seeded_store() {
+        let (scratch, db, client) = seeded_local().await;
+        let east = Uuid::from_u128(10);
+        let west = Uuid::from_u128(11);
+        let founder = Uuid::from_u128(2);
+        let member = Uuid::from_u128(1);
+        let outsider = Uuid::from_u128(7);
+
+        // The record by id and by name is the same row either way (160-168),
+        // and a zero id with no name answers none without asking.
+        let by_id = client
+            .group_record(Uuid::nil(), east, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let by_name = client
+            .group_record(Uuid::nil(), Uuid::nil(), Some("East"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(by_id, by_name);
+        assert_eq!(by_id.group_name, "East");
+        assert_eq!(by_id.founder_id, founder);
+        assert_eq!(by_id.owner_role_id, Uuid::from_u128(0x20));
+        assert_eq!(by_id.member_count, 2, "the seed holds two memberships");
+        assert_eq!(by_id.role_count, 3);
+        // The seeded rows name no flag cells, so the schema's defaults answer
+        // false and an empty `Location`, which is what keeps them out of the
+        // search until a test lists them.
+        assert!(!by_id.show_in_list);
+        assert!(!by_id.allow_publish);
+        assert!(by_id.service_location.is_empty());
+        assert!(by_id.founder_uui.is_empty());
+        assert!(
+            client
+                .group_record(Uuid::nil(), Uuid::nil(), Some("NoSuchGroup"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .group_record(Uuid::nil(), Uuid::nil(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .group_record(Uuid::nil(), west, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .group_name
+                .eq("West")
+        );
+
+        // The three seeded roles, with the powers and holders the seed carries.
+        let roles = client.group_roles(Uuid::nil(), east).await.unwrap();
+        let mut names: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Everyone", "Land", "Owners"]);
+        for role in &roles {
+            assert_eq!(
+                role.members, 1,
+                "{} holds one member in the seed",
+                role.name
+            );
+            assert!(role.description.is_empty());
+            match role.name.as_str() {
+                "Everyone" => assert_eq!(role.powers, 8),
+                "Land" => assert_eq!(role.powers, 33_554_432),
+                "Owners" => assert_eq!(role.powers, 0),
+                other => panic!("unexpected role {other}"),
+            }
+        }
+
+        // A member reads every holder; an outsider reads only the members of a
+        // visible role, and none of the seed's three carries `MemberVisible`,
+        // so it reads none (472-482, 554-567).
+        let mut pairs: Vec<(Uuid, String)> = client
+            .group_role_members(member, east)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|pair| (pair.role_id, pair.member_id))
+            .collect();
+        pairs.sort_unstable();
+        assert_eq!(pairs.len(), 3);
+        assert!(pairs.contains(&(Uuid::nil(), member.to_string())));
+        assert!(pairs.contains(&(Uuid::from_u128(0x20), founder.to_string())));
+        assert!(
+            client
+                .group_role_members(outsider, east)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // The search. `ShowInList = 1` is in every statement the store builds,
+        // so the seed's two unlisted groups are never found, and an empty query
+        // lists every shown group with a member rather than sending nothing.
+        assert!(
+            client
+                .find_groups(Uuid::nil(), "East")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        apply_sql(&db, "UPDATE os_groups_groups SET ShowInList=1").await;
+        // A proxy, a memberless group and a group whose name carries the two
+        // LIKE metacharacters, as the fixture's seed carries them
+        // (`fixtures/groups/README.md`).
+        apply_sql(
+            &db,
+            "INSERT INTO os_groups_groups(GroupID,Name,Location,ShowInList,FounderID,InsigniaID,OwnerRoleID) VALUES
+               ('00000000-0000-0000-0000-00000000000c','Proxy Group','grid.example',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000'),
+               ('00000000-0000-0000-0000-00000000000d','Bare Group','',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000'),
+               ('00000000-0000-0000-0000-00000000000e','Sale 100% _off','',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000');
+             INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)
+             VALUES ('00000000-0000-0000-0000-00000000000e','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000000');",
+        )
+        .await;
+        let mut found: Vec<(String, i32)> = client
+            .find_groups(Uuid::nil(), "")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|hit| (hit.group_name, hit.members))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("East".to_owned(), 2),
+                ("Sale 100% _off".to_owned(), 1),
+                ("West".to_owned(), 1),
+            ],
+            "the proxy and the memberless group are dropped, and the empty \
+             query lists every shown group"
+        );
+        // The metacharacters are escaped, so a query carrying one matches the
+        // text and not the pattern, and the match is case-insensitive.
+        assert_eq!(
+            client.find_groups(Uuid::nil(), "100%").await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            client.find_groups(Uuid::nil(), "_off").await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            client.find_groups(Uuid::nil(), "east").await.unwrap()[0].group_name,
+            "East"
+        );
+        assert!(
+            client
+                .find_groups(Uuid::nil(), "Proxy")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            client
+                .find_groups(Uuid::nil(), "Bare")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
+    /// The writes over the seeded store: the create and its three roles, the
+    /// update, and the three role calls with their refusals by power. The
+    /// expectations are `CreateGroup` (169-215) with the powers constants the
+    /// service carries, `UpdateGroup` (217-248) and `AddGroupRole` /
+    /// `UpdateGroupRole` / `RemoveGroupRole` (385-464). TB331 is why the
+    /// founder holds Everyone and Owners and not Officers: the pin's second
+    /// membership call is dead.
+    #[tokio::test]
+    async fn the_local_create_update_and_role_calls_follow_the_pin() {
+        use ferroan_services::groups::{DEFAULT_EVERYONE_POWERS, OFFICERS_POWERS, OWNER_POWERS};
+        let (scratch, _db, client) = seeded_local().await;
+        let founder = Uuid::from_u128(2);
+        let outsider = Uuid::from_u128(7);
+        let new_role = Uuid::from_u128(0x50);
+
+        let (created, reason) = client
+            .create_group(
+                founder,
+                "New Group",
+                "The new charter",
+                true,
+                Uuid::nil(),
+                250,
+                true,
+                false,
+                false,
+                founder,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reason, "");
+        assert!(!created.is_nil());
+        // A name that already exists answers the zero id and the reason the
+        // service writes (811-817), which is the text the pin's own
+        // `NullResult` carries back over the wire.
+        assert_eq!(
+            client
+                .create_group(
+                    founder,
+                    "New Group",
+                    "again",
+                    true,
+                    Uuid::nil(),
+                    0,
+                    true,
+                    false,
+                    false,
+                    founder,
+                )
+                .await
+                .unwrap(),
+            (
+                Uuid::nil(),
+                "A group with that name already exists".to_owned()
+            )
+        );
+
+        // The three roles, and the founder holds two of them.
+        let roles = client.group_roles(Uuid::nil(), created).await.unwrap();
+        let mut names: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Everyone", "Officers", "Owners"]);
+        for role in &roles {
+            let powers = match role.name.as_str() {
+                "Everyone" => DEFAULT_EVERYONE_POWERS,
+                "Officers" => OFFICERS_POWERS,
+                "Owners" => OWNER_POWERS,
+                other => panic!("unexpected role {other}"),
+            };
+            assert_eq!(role.powers, powers, "{}'s powers", role.name);
+            // The titles `CreateGroup` builds (866, 879 and 892).
+            let title = match role.name.as_str() {
+                "Everyone" => "Member of New Group",
+                "Officers" => "Officer of New Group",
+                _ => "Owner of New Group",
+            };
+            assert_eq!(role.title, title, "{}'s title", role.name);
+            assert_eq!(
+                role.description,
+                match role.name.as_str() {
+                    "Everyone" => "Everyone in the group is in the everyone role.",
+                    "Officers" =>
+                        "The officers of the group, with more powers than regular members.",
+                    _ => "Owners of the group",
+                },
+                "{}'s description",
+                role.name
+            );
+        }
+        let mut held: Vec<Uuid> = client
+            .group_role_members(founder, created)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|pair| pair.role_id)
+            .collect();
+        held.sort_unstable();
+        let owners = roles
+            .iter()
+            .find(|role| role.name == "Owners")
+            .unwrap()
+            .role_id;
+        let everyone = Uuid::nil();
+        assert_eq!(
+            held,
+            vec![everyone, owners],
+            "TB331: the dead second membership call leaves the founder out of Officers"
+        );
+
+        // The update, by the group's owner, changes the settings it may.
+        assert!(
+            client
+                .update_group(
+                    founder,
+                    created,
+                    "Updated charter",
+                    false,
+                    Uuid::from_u128(0xb3),
+                    100,
+                    false,
+                    true,
+                    true,
+                )
+                .await
+                .unwrap()
+        );
+        let after = client
+            .group_record(Uuid::nil(), created, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.charter, "Updated charter");
+        assert_eq!(after.membership_fee, 100);
+        assert!(!after.show_in_list);
+        assert!(!after.open_enrollment);
+        assert_eq!(after.group_picture, Uuid::from_u128(0xb3));
+        // A group with no row: the local module answers true whatever the
+        // service did (152-158), and the remote connector answers false.
+        assert!(
+            client
+                .update_group(
+                    founder,
+                    Uuid::from_u128(99),
+                    "x",
+                    false,
+                    Uuid::nil(),
+                    0,
+                    true,
+                    true,
+                    true,
+                )
+                .await
+                .unwrap()
+        );
+
+        // A role by the owner's hand, then a refusal by an outsider's.
+        assert!(
+            client
+                .add_group_role(founder, created, new_role, "Helpers", "d", "Helper", 8)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .add_group_role(
+                    outsider,
+                    created,
+                    Uuid::from_u128(0x51),
+                    "Sneaky",
+                    "d",
+                    "t",
+                    8
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .update_group_role(
+                    founder,
+                    created,
+                    new_role,
+                    "Helpers renamed",
+                    "d2",
+                    "Helper",
+                    16
+                )
+                .await
+                .unwrap()
+        );
+        let helpers = client
+            .group_roles(Uuid::nil(), created)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|role| role.role_id == new_role)
+            .unwrap();
+        assert_eq!(helpers.name, "Helpers renamed");
+        assert_eq!(helpers.powers, 16);
+        assert_eq!(helpers.members, 0, "nobody holds the new role");
+        client
+            .remove_group_role(founder, created, new_role)
+            .await
+            .unwrap();
+        assert!(
+            client
+                .group_roles(Uuid::nil(), created)
+                .await
+                .unwrap()
+                .iter()
+                .all(|role| role.role_id != new_role)
+        );
+        // Everyone and the group's own owners role cannot be deleted, and a
+        // requester without `DeleteRole` is refused; both are silent
+        // (434-464), and so is a delete of a role that is not there.
+        client
+            .remove_group_role(founder, created, Uuid::nil())
+            .await
+            .unwrap();
+        client
+            .remove_group_role(outsider, created, owners)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .group_roles(Uuid::nil(), created)
+                .await
+                .unwrap()
+                .len(),
+            3,
+            "the two refusals deleted nothing"
+        );
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
+    /// A reply the pin's own parses throw on is refused, not defaulted. The
+    /// rows are the fixture's with one key each spoiled, and the spoiling is
+    /// inside the C# parse's own domain: `Int32.Parse` (170), `bool.Parse`
+    /// (184), `UUID.Parse` (156), `UInt64.Parse` (392) and the unguarded
+    /// `dict["SearchOrder"]` (531).
+    #[test]
+    fn a_spoiled_reply_is_refused_not_defaulted() {
+        let rows = |xml: &str| match ferroan_http::parse_xml_response(xml).unwrap().get("RESULT") {
+            Some(Field::Map(rows)) => rows.clone(),
+            other => panic!("the reply carries no record: {other:?}"),
+        };
+        let plain = recorded("getgroup by id");
+        assert!(parse_group_record(&rows(&plain)).is_ok());
+        for (name, spoiled) in [
+            (
+                "a fee that is not a fee",
+                plain.replace(
+                    "<MembershipFee>500</MembershipFee>",
+                    "<MembershipFee>abc</MembershipFee>",
+                ),
+            ),
+            (
+                "a flag that is not a flag",
+                plain.replace(
+                    "<ShownInList>True</ShownInList>",
+                    "<ShownInList>1</ShownInList>",
+                ),
+            ),
+            (
+                "an id that is not an id",
+                plain.replace(
+                    &format!("<GroupID>{}</GroupID>", pin_id(10)),
+                    "<GroupID>broken</GroupID>",
+                ),
+            ),
+        ] {
+            let spoiled = rows(&spoiled);
+            assert!(
+                parse_group_record(&spoiled).is_err(),
+                "{name} was read as a default"
+            );
+        }
+        let roles = recorded("roles");
+        assert!(parse_roles(&rows(&roles)).is_ok());
+        let spoiled = roles.replace(
+            "<Powers>8</Powers>",
+            "<Powers>18446744073709551616</Powers>",
+        );
+        assert!(
+            parse_roles(&rows(&spoiled)).is_err(),
+            "a mask past u64 was read as a default"
+        );
+        let hits = recorded("find groups by name");
+        assert!(parse_find_hits(&rows(&hits)).is_ok());
+        let spoiled = hits.replace("<SearchOrder>0</SearchOrder>", "");
+        assert!(
+            parse_find_hits(&rows(&spoiled)).is_err(),
+            "a hit with no SearchOrder was read as a default"
+        );
+        // `NMembers` is a `TryParse` (530), so a text it refuses is zero and
+        // not a refusal — the one key of the four whose failure is not a throw.
+        let spoiled = hits.replace("<NMembers>5</NMembers>", "<NMembers>abc</NMembers>");
+        assert_eq!(parse_find_hits(&rows(&spoiled)).unwrap()[0].members, 0);
+        // A `RESULT` that is neither a record nor the text `NULL` is the cast
+        // at 109, 133, 154, 178, 417 or 444 throwing.
+        let other = ferroan_http::parse_xml_response(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>OK</RESULT></ServerResponse>",
+        )
+        .unwrap();
+        assert!(matches!(result_rows(&other), Err(GridError::InvalidReply)));
+        let absent = FieldMap::new();
+        assert!(matches!(result_rows(&absent), Ok(None)));
+    }
 }
