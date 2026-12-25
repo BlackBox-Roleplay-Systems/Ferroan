@@ -423,6 +423,29 @@ fn pose_of(part: &ObjectPart, root: &ObjectPart) -> crate::obb::TracePart {
     )
 }
 
+/// One part as [`ferroan_modules::Prim`]: the pose [`pose_of`] answers, plus
+/// the shape fields `MapImageModule.DrawObjectVolume` reads beside it and the
+/// parsed default face's colour. See [`StoredScene::map_prims`].
+fn map_prim(part: &ObjectPart, root: &ObjectPart) -> ferroan_modules::Prim {
+    let pose = pose_of(part, root);
+    let texture = crate::prim_appearance::parsed_entry(&part.shape.texture)
+        .default_view()
+        .map(|face| {
+            let rgba = face.rgba;
+            [rgba.r, rgba.g, rgba.b, rgba.a]
+        });
+    ferroan_modules::Prim {
+        local_id: part.local_id,
+        position: pose.position,
+        rotation: pose.rotation,
+        // `world_pose` carries `Shape.Scale` through unchanged, which is the
+        // field 390 reads into the draw (311 is the one-metre test).
+        scale: pose.scale,
+        pcode: part.shape.pcode,
+        texture_rgba: texture,
+    }
+}
+
 fn clamp_scale(scale: &mut [f32; 3], min: f32, max: f32) {
     for axis in scale {
         if *axis < min {
@@ -9166,6 +9189,88 @@ impl StoredScene {
                 }
                 let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
                 out.push(pose_of(part_ref, root_part));
+            }
+        }
+        out
+    }
+
+    /// Every part the scene holds, as the map tile's prim pass reads them
+    /// (Q675, P5.59): [`ferroan_modules::Prim`] per part, in the scene's own
+    /// order.
+    ///
+    /// The walk is [`Self::trace_parts`]'s — a hidden part and a shadowed
+    /// runtime member stay out, a moved stored part poses through its overlay
+    /// and a runtime linkset member poses against its live root — because the
+    /// pin's walk enumerates `whichScene.GetEntities()` (`MapImageModule.cs`
+    /// 288, inside `DrawObjectVolume` 282–631), skips anything that is not a
+    /// `SceneObjectGroup` (300) and then loops the group's parts (305); a part
+    /// this scene holds is one of those groups' parts. The method has no
+    /// deleted, attachment or phantom test of its own — unlike the pin's
+    /// `GetSceneObjectGroups` walks, which skip a deleted, attachment or
+    /// phantom group — and this adds none, so an attached part is drawn on
+    /// both sides or on neither. The pin's `part.Shape == null` skip (322) has
+    /// nothing to skip either: every [`crate::objects::ObjectPart`] carries a
+    /// shape.
+    ///
+    /// The six fields are the ones `DrawObjectVolume` reads per part:
+    /// `LocalId` (557–558, the two z-sort lists), `GetWorldPosition` (365) and
+    /// `GetWorldRotation` (397), through [`pose_of`] and `obb::world_pose`,
+    /// `Shape.Scale` (the one-metre test at 311 and the read into the draw at
+    /// 390), `Shape.PCode` (325, and the only read of it: the tree, new-tree
+    /// and grass skip) and `Shape.Textures.DefaultTexture.RGBA` (330, 332 and
+    /// 335). The texture is the parsed default face of the part's stored entry,
+    /// read the way [`Self::part_texture`] reads it, so a short buffer is
+    /// [`crate::prim_appearance::parsed_entry`]'s documented zero texture and
+    /// not a null default face: every stored part carries a colour, and the
+    /// `None` the pass honours as the pin's null texture skip at 332–333 is an
+    /// input a stored `Vec<u8>` — never null — cannot express.
+    ///
+    /// The list is bounded by the scene itself — the stored groups and the
+    /// runtime parts are what a region load and a rez between two refreshes
+    /// leave — and [`crate::prim_pass`] refuses one past
+    /// `maptile.prim-count` rather than this method capping it: a cap here
+    /// would drop parts from the tile silently, where the pass's refusal is
+    /// the reported one.
+    pub(crate) fn map_prims(&self) -> Vec<ferroan_modules::Prim> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let mut out = Vec::with_capacity(self.parts.len());
+        let (posed, shadowed) = {
+            let runtime = self.runtime();
+            out.reserve(runtime.parts.len());
+            for (id, prim) in &runtime.parts {
+                // A runtime linkset member poses against its live root (Q71).
+                let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+                let root = if root_id == *id {
+                    &prim.part
+                } else {
+                    runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+                };
+                out.push(map_prim(&prim.part, root));
+            }
+            let posed = runtime
+                .posed
+                .iter()
+                .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
+                .collect::<HashMap<_, _>>();
+            let shadowed = runtime.parts.keys().copied().collect::<HashSet<_>>();
+            (posed, shadowed)
+        };
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
+            for part in &group.parts {
+                if hidden.contains(&part.local_id) || shadowed.contains(&part.local_id) {
+                    // A shadowed part posed through the runtime set above.
+                    continue;
+                }
+                let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
+                out.push(map_prim(part_ref, root_part));
             }
         }
         out

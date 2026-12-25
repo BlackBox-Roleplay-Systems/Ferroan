@@ -7829,10 +7829,12 @@ pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), five integers, four floats, two
-/// vectors, two rotations and two lists, in call order within each kind. A
-/// list argument is the flat preorder the engine's own type numbers mark;
-/// the pointers it carries are the shim's for the duration of the call.
+/// between them, a key crossing as its text), five integers, four floats,
+/// three vectors, two rotations and two lists, in call order within each kind.
+/// The third vector slot is Q511a's, for the three vectors
+/// `osLocalTeleportAgent` declares. A list argument is the flat preorder the
+/// engine's own type numbers mark; the pointers it carries are the shim's for
+/// the duration of the call.
 #[repr(C)]
 pub(crate) struct FerroanSceneArgs {
     pub text_ptr: [*const u8; 4],
@@ -7842,7 +7844,7 @@ pub(crate) struct FerroanSceneArgs {
     pub int_count: c_int,
     pub floats: [f32; 4],
     pub float_count: c_int,
-    pub vectors: [[f32; 3]; 2],
+    pub vectors: [[f32; 3]; 3],
     pub vector_count: c_int,
     pub rotations: [[f32; 4]; 2],
     pub rotation_count: c_int,
@@ -7853,6 +7855,32 @@ pub(crate) struct FerroanSceneArgs {
     pub list_tops: [usize; 2],
     pub list_count: c_int,
 }
+
+// The shim fills this block and `scene_arm` decodes it through this
+// definition, so the two mirrors' layouts are one contract held in two
+// languages: a field that moves on one side only would leave the other
+// reading a neighbour's bytes and the script a wrong argument, not a
+// failed build. `executor.cpp` asserts the same size and the same fifteen
+// offsets below its struct; these are the numbers this crate computes, and
+// a widening that reaches one mirror and not the other fails that side's
+// build, which is what stops the two disagreeing. Q511a moved the seven
+// fields from `vector_count` on and grew the block from 232 to 248 bytes.
+const _: () = assert!(std::mem::size_of::<FerroanSceneArgs>() == 248);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_ptr) == 0);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_len) == 32);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_count) == 64);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, ints) == 68);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, int_count) == 88);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, floats) == 92);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, float_count) == 108);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, vectors) == 112);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, vector_count) == 148);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, rotations) == 152);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, rotation_count) == 184);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, lists) == 192);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_slots) == 208);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_tops) == 224);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_count) == 240);
 
 /// One element of a scene list, mirroring `FerroanSceneElement` in
 /// `executor.cpp`. `kind` is the engine's own `LSLIType` number
@@ -14008,7 +14036,7 @@ seen = 1
             int_count: 0,
             floats: [0.0; 4],
             float_count: 0,
-            vectors: [[0.0; 3]; 2],
+            vectors: [[0.0; 3]; 3],
             vector_count: 0,
             rotations: [[0.0; 4]; 2],
             rotation_count: 0,
@@ -14101,6 +14129,182 @@ seen = 1
         args.list_count = 1;
         let error = decode_scene_args(&args).expect_err("the kind is impossible");
         assert!(error.contains("kind the engine does not have"), "{error}");
+    }
+
+    /// Q511a's evidence: the block's three vector slots read back out of the
+    /// decode the bridge is handed, with text, integers and a rotation beside
+    /// them in the same call. The call runs through [`scene_arm`], the body
+    /// every generated scene arm calls with its marker's counts tuple, so
+    /// this is the runtime path a three-vector marker's arm takes; the
+    /// marker grammar's half — three `v` accepted, a fourth refused at the
+    /// scan, the tuple carrying three — is
+    /// `tests/bindings_generated.rs`'s `the_scene_vector_cap_refuses_a_fourth`.
+    /// No shipped binding declares three vectors yet: `osLocalTeleportAgent`
+    /// is Q511b and Q511c's, and its trampoline is what would fill the third
+    /// slot, so this is the executor-level entry the widened half of the
+    /// marshalling can have until then, as
+    /// `a_list_argument_decodes_the_way_the_shim_fills_it` is for the list
+    /// slots, and the gap is recorded in docs/found/Q511a.md.
+    ///
+    /// The three vectors are distinct component by component, so a slot that
+    /// lands in its neighbour, a count that stops at the two the block held
+    /// before Q511a, or an order the decode reverses each reddens an
+    /// assertion here. The mutations that prove it are measured:
+    /// `decode_scene_args` reading `.get(..vector_count.min(2))` reddens the
+    /// three-vector assertion holding two vectors, dropping
+    /// `args.vector_count != counts.3` from [`scene_arm`]'s count check
+    /// reddens the refusal half with `Ok(Void)` where the internal status
+    /// stands, and of the comparison's four one-sided forms `<` answers the
+    /// pre-Q511a tuple's call Ok, `>` answers the short block's Ok, and `>=`
+    /// and `<=` alike redden the positive call at the top. What no mutation in
+    /// this file can reach is `scene_vector`'s slot guard in the shim: no
+    /// trampoline fills slot 2 yet, so the guard's three is witnessed by the
+    /// two mirrors' layout asserts and by nothing at run time until the
+    /// binding lands (docs/found/Q511a.md).
+    #[test]
+    fn three_vectors_cross_the_argument_block_intact_and_in_order() {
+        /// The bridge that records every call the decode handed it.
+        struct RecordingBridge {
+            calls: Arc<std::sync::Mutex<Vec<SceneCall>>>,
+        }
+
+        impl SceneBridge for RecordingBridge {
+            fn call(&self, call: SceneCall) -> SceneAnswer {
+                self.calls
+                    .lock()
+                    .expect("the test's mutex is not poisoned")
+                    .push(call);
+                SceneAnswer::Value(SceneValue::Void)
+            }
+        }
+
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RecordingBridge {
+            calls: Arc::clone(&calls),
+        });
+        let text = b"agent".to_vec();
+        let mut args = args_block();
+        args.text_ptr[0] = text.as_ptr();
+        args.text_len[0] = text.len();
+        args.text_count = 1;
+        args.ints[0] = 7;
+        args.ints[1] = -3;
+        args.int_count = 2;
+        args.vectors[0] = [1.0, 2.0, 3.0];
+        args.vectors[1] = [4.0, 5.0, 6.0];
+        args.vectors[2] = [7.0, 8.0, 9.0];
+        args.vector_count = 3;
+        args.rotations[0] = [0.0, 0.5, 0.0, 0.866];
+        args.rotation_count = 1;
+        let mut err = [0 as c_char; 512];
+        // The counts tuple a marker reading `siivvvr` generates: a text, two
+        // integers, no float, three vectors, a rotation and no list — the six
+        // positions `scene_arm` checks the block in.
+        let answer = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 3, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert!(
+            answer.is_ok(),
+            "the arm refused the three-vector block: {answer:?}"
+        );
+        {
+            let calls = calls.lock().expect("the test's mutex is not poisoned");
+            assert_eq!(calls.len(), 1, "the arm made no call");
+            let call = &calls[0];
+            assert_eq!(call.args.texts, vec![text.clone()]);
+            assert_eq!(call.args.ints, vec![7, -3]);
+            assert!(
+                call.args.floats.is_empty(),
+                "the call carried a float the marker does not name"
+            );
+            assert_eq!(
+                call.args.vectors,
+                vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]],
+                "the three vectors did not cross intact and in order"
+            );
+            assert_eq!(call.args.rotations, vec![[0.0, 0.5, 0.0, 0.866]]);
+            assert!(call.args.lists.is_empty());
+        }
+
+        // The arity check keeps its behaviour over the widened position, and
+        // both of its directions are run, because a check written one-sided
+        // answers only one of them. The first is the block short of the
+        // marker: a three-vector tuple against a block that filled two slots.
+        args.vector_count = 2;
+        let short_block = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 3, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(
+            short_block,
+            Err(SCENE_INTERNAL),
+            "the block short of the marker's vectors was not refused as a count mismatch"
+        );
+        // SAFETY: `write_err` NUL-terminated the refusal's text within the
+        // buffer's capacity, this test thread owns the buffer, and nothing
+        // else reaches it for the whole read.
+        let refusal = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(refusal, "scene call argument count");
+
+        // The second is the shape every marker shipped before Q511a reads — a
+        // two-vector tuple — against the block this widening filled to three.
+        // The two refusal calls are what tie the comparison to `!=` rather
+        // than to a direction: measured, `<` answers this call Ok and reddens
+        // its assertion, `>` answers the one above Ok and reddens its, and
+        // `>=` and `<=` alike redden the positive call at the top of the test.
+        args.vector_count = 3;
+        let old_marker = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 2, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(
+            old_marker,
+            Err(SCENE_INTERNAL),
+            "a pre-Q511a two-vector tuple did not refuse the widened block"
+        );
+        // SAFETY: as above — the second refusal wrote this buffer's text
+        // within its capacity, and this thread holds it for the whole read.
+        let refusal = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(refusal, "scene call argument count");
+        let calls = calls.lock().expect("the test's mutex is not poisoned");
+        assert_eq!(
+            calls.len(),
+            1,
+            "the refused call reached the bridge after all"
+        );
     }
 
     /// The no-host refusal (D181): a script the region did not start on a

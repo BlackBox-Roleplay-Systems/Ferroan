@@ -597,7 +597,7 @@ async fn give_folder_service(
     // queue and only the frame thread holds the seats, so the pin's single read
     // at 167 becomes one query here. A stopped frame answers as an absent
     // recipient: the give itself is done (the folder is stored), the walk's
-    // packets are dropped, and the off-region send is P5.35. The walk carries
+    // packets are dropped, and the frame sends it off-region (Q666). The walk carries
     // its own ceilings, and one that cannot complete stops the job the way the
     // pin's throw would — the folder is stored, the alerts the give raised are
     // carried out, and no packet or message is posted.
