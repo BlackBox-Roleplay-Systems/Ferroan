@@ -220,9 +220,11 @@ mod tests {
     /// asks `CanIssueEstateCommand(c.m_agentId, false)` at `LLClientView.cs`
     /// 11274 and the `return` at 11288 runs whether or not the gate passed, so a
     /// refused agent gets no conversion, no event, no packet, no alert and no
-    /// error. Every word the handler knows is sent here as well as one its
-    /// `default` takes, so the witness is not one command's good luck: six
-    /// requests from a stranger and the queue holds nothing after any of them.
+    /// error. Every word the handler knows is sent here, as well as one its
+    /// `default` takes for a word it does not know and the empty one a packet
+    /// whose first block carries no word arrives with, so the witness is not one
+    /// command's good luck: seven requests from a stranger and the queue holds
+    /// nothing after any of them.
     ///
     /// The test cannot witness the whole of the order the pin keeps, and says so
     /// rather than claiming more. The gate at 11274 does precede the word read
@@ -260,7 +262,14 @@ mod tests {
             !gate.can_issue_estate_command(Uuid::nil()),
             "IsAdministrator and IsEstateManager each reject nil first"
         );
-        for word in WORDS {
+        // The six words the handler names, the one its `default` takes for a word
+        // it does not know, and the empty one: a packet whose first block carries
+        // no word still answers `Some` from the recognizer
+        // (`crates/ferroan-client/src/estate_owner_message.rs` 1384-1385), so the
+        // region leg can be handed `""`, and the pin's `switch` sends it to the
+        // same `default:` at 1610-1611. The gate at 11274 is asked before any of
+        // the seven is read, which is the half this test carries.
+        for word in WORDS.into_iter().chain([""]) {
             let (jobs, mut inbox) = mpsc::channel(WRITE_QUEUE);
             let hold = jobs.clone();
             let answer = estate_telehub(jobs, &gate, STRANGER, message(word, 7));
