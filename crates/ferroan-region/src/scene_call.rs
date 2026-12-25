@@ -118,6 +118,20 @@ pub(super) fn scene_call_with_address(
                 agent,
                 ferroan_scene::LocalTeleport {
                     position: request.position,
+                    // The client path carries no velocity of its own, and zeroes
+                    // what the presence had. The pin lands a viewer's within-region
+                    // request in `EntityTransferModule.TeleportAgentWithinRegion`
+                    // (`EntityTransferModule.cs` 703-776, from
+                    // `HandleTeleportLocationRequest`, `LLClientView.cs` 10776),
+                    // which sets `sp.Velocity = Vector3.Zero` at 764 and then calls
+                    // `sp.Teleport(position)` at 765 - `TeleportWithMomentum(pos,
+                    // Vector3.Zero)` (`ScenePresence.cs` 1838-1841), whose momentum
+                    // write at 1889 is therefore zero. So this passes zero, as the
+                    // move it stands in for does. The velocity this request now
+                    // carries belongs to the script door, `ScenePresence.LocalTeleport`
+                    // (1909), which `osLocalTeleportAgent` reaches and Ferroan has not
+                    // bound; see `docs/found/Q511b.md`.
+                    velocity: [0.0; 3],
                     look_at: request.look_at,
                     half_height: request.half_height,
                     default_landing: request.default_landing,
