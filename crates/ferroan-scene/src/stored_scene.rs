@@ -6949,7 +6949,15 @@ impl StoredScene {
         // the root included, and `Parts` is the insertion order with the root
         // first (2900), which the store's link order already is.
         plan.apply(&mut parts);
-        let root_local = ids[0];
+        // Bounded the way the two other callers in this file that take a root
+        // from `group_local_ids` bound it — `set_item_grant` and
+        // `clear_script_perms`, both `?.first()?`. That method's `Some` carries
+        // no length with it, and the `split_first` on the line below already
+        // answers `None` for the same shape, so the index was the one
+        // unguarded read on the path a packet's id list reaches. Taking the
+        // root from the list `parts` came from also keeps this mark and the
+        // part `from_parts` treats as the root in agreement.
+        let &root_local = ids.first()?;
         let (root_only, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_only, children);
         let attachment = self.attachment(root_local);
