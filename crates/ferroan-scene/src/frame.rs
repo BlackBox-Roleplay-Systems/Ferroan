@@ -3947,6 +3947,24 @@ pub(crate) enum Request {
         reply: oneshot::Sender<u32>,
     },
     Stop,
+    /// Tests only: stop the region's script thread in place, so its command
+    /// channel disconnects and every later post answers
+    /// [`ferroan_scripting::ScheduleError::Closed`] (Q466). The state it
+    /// reproduces is the one the region reaches when its script worker exits —
+    /// on `Command::Stop`, on the command channel ending, or on a panic
+    /// unwinding through a drive — while the scene keeps its handle and its
+    /// target walk, which is the state the walk's undelivered-post bound reads.
+    /// The stop reaches the thread through an `Arc` and needs that `Arc` to be
+    /// the scene's alone, so the run drops the handle it took from
+    /// [`TerrainFrame::script_thread_handle`] first and this retires the
+    /// reporter's timer, the other strong count (`FrameScriptClock`'s own
+    /// comment on that field names it). The
+    /// answer says whether it could stop the thread, so a run that cannot fails
+    /// there instead of reading a live thread's queue as a gone one's.
+    #[cfg(test)]
+    StopScriptThread {
+        reply: oneshot::Sender<bool>,
+    },
     /// The stored `_ap_` rows one presence's appearance carries, read back
     /// after [`Request::Arrive`] drained them (Q571e). The answer is the
     /// region's witness that the post it made between the attach and the
@@ -3965,24 +3983,6 @@ pub(crate) enum Request {
     StoredAttachments {
         agent: Uuid,
         rows: Vec<crate::attachments::StoredAttachment>,
-    },
-    /// Tests only: stop the region's script thread in place, so its command
-    /// channel disconnects and every later post answers
-    /// [`ferroan_scripting::ScheduleError::Closed`] (Q466). The state it
-    /// reproduces is the one the region reaches when its script worker exits —
-    /// on `Command::Stop`, on the command channel ending, or on a panic
-    /// unwinding through a drive — while the scene keeps its handle and its
-    /// target walk, which is the state the walk's undelivered-post bound reads.
-    /// The stop reaches the thread through an `Arc` and needs that `Arc` to be
-    /// the scene's alone, so the run drops the handle it took from
-    /// [`TerrainFrame::script_thread_handle`] first and this retires the
-    /// reporter's timer, the other strong count (`FrameScriptClock`'s own
-    /// comment on that field names it). The
-    /// answer says whether it could stop the thread, so a run that cannot fails
-    /// there instead of reading a live thread's queue as a gone one's.
-    #[cfg(test)]
-    StopScriptThread {
-        reply: oneshot::Sender<bool>,
     },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
@@ -11547,6 +11547,31 @@ fn answer(
             let _ = reply.send(scene.stats_region_flags);
         }
         Request::Stop => return false,
+        #[cfg(test)]
+        Request::StopScriptThread { reply } => {
+            // Q466's undelivered-post seam. The scene keeps its thread handle
+            // after the worker exits and this is that state: the stop retires
+            // the worker and joins it, so the next post finds the channel gone
+            // and answers `Closed`. Two strong counts have to go first and the
+            // answer carries whether they did, so a run that cannot stop the
+            // thread reddens here instead of reading a live thread's queue as a
+            // gone one's. The run's own handle from
+            // [`TerrainFrame::script_thread_handle`] is the first and the test
+            // drops it; the second is the reporter's timer, which holds its own
+            // handle on the script thread (`FrameScriptClock`'s own comment on
+            // that field says so), and it is retired here because its
+            // interval is not what the run is about. The stop runs after it, so
+            // a report in flight finishes on a live thread and the join cannot
+            // wait on a worker that is already gone.
+            drop(scene.script_clock.reporter.take());
+            let stopped = scene
+                .script_clock
+                .thread
+                .as_mut()
+                .and_then(|thread| Arc::get_mut(thread))
+                .is_some_and(|thread| thread.stop().is_ok());
+            let _ = reply.send(stopped);
+        }
         Request::StoredAttachmentRows { agent, reply } => {
             // The presence's own model, projected to the rows the region
             // posted: a record a service row produced carries a nil asset
@@ -11578,31 +11603,6 @@ fn answer(
             // One posted for an agent that never arrives leaves with its
             // departure, which takes the viewer and the presence beside it.
             scene.pending_attachments.insert(agent, rows);
-        }
-        #[cfg(test)]
-        Request::StopScriptThread { reply } => {
-            // Q466's undelivered-post seam. The scene keeps its thread handle
-            // after the worker exits and this is that state: the stop retires
-            // the worker and joins it, so the next post finds the channel gone
-            // and answers `Closed`. Two strong counts have to go first and the
-            // answer carries whether they did, so a run that cannot stop the
-            // thread reddens here instead of reading a live thread's queue as a
-            // gone one's. The run's own handle from
-            // [`TerrainFrame::script_thread_handle`] is the first and the test
-            // drops it; the second is the reporter's timer, which holds its own
-            // handle on the script thread (`FrameScriptClock`'s own comment on
-            // that field says so), and it is retired here because its
-            // interval is not what the run is about. The stop runs after it, so
-            // a report in flight finishes on a live thread and the join cannot
-            // wait on a worker that is already gone.
-            drop(scene.script_clock.reporter.take());
-            let stopped = scene
-                .script_clock
-                .thread
-                .as_mut()
-                .and_then(|thread| Arc::get_mut(thread))
-                .is_some_and(|thread| thread.stop().is_ok());
-            let _ = reply.send(stopped);
         }
         Request::SwapEstate { estate, reply } => {
             // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
