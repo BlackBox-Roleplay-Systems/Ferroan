@@ -1132,6 +1132,22 @@ pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
 /// kind marks the refused add, as `estate.max-bans` marks a refused ban; the
 /// allow-remove branch has no cap and raises nothing.
 pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
+/// The estate allowed-groups list's cap (Q620): `Constants.EstateAccessLimits.AllowedGroups`
+/// 63 at the pin - a literal in the enum, not `MaxEstateAccessIds`, and the same
+/// number `LLClientView.SendEstateList` batches at - the count the worker's
+/// group-add branch tests before it adds (`EstateManagementModule.cs` 1017-1024)
+/// and `EstateSettings.AddEstateGroup` re-tests inside the branch the cap test
+/// let through (`EstateSettings.cs` 343-350). Ferroan refuses the add at the cap
+/// exactly where the pin does - the entry is not stored and the viewer gets the
+/// pin's `Estate Allowed groups list is full` alert - and reports the hit under
+/// this id, the observed value being the count the list would have reached. The
+/// hard kind marks the refused add, as `estate.max-access` marks a refused allow
+/// entry; the group-remove branch has no cap and raises nothing. What the refusal
+/// does not take away is the group reply: 1043 and 1063 write `sendGroups`
+/// unconditionally, so an add or remove that is not refused answers with the
+/// code-2 list even with the no-reply bit (1024) set, where the allow and ban
+/// branches gate the same write on it.
+pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";

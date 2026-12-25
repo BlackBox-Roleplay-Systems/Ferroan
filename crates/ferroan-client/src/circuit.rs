@@ -5986,6 +5986,22 @@ impl Drop for CircuitInner {
         {
             reader.abort();
         }
+        // Q819: the installed map's workers end with the circuit, the way the
+        // pin's map thread ends with the scene — `WorldMapModule.RemoveRegion`
+        // (`WorldMapModule.cs` 187-197) calls `RemoveHandlers` (250-252), which
+        // calls `StopThreads` (362-367), and `MapBlocksProcess` returns when
+        // `m_threadsRunning` is clear (993-1004). Dropping the map does not end
+        // them: both workers hold the shared state the stop sender lives in, so
+        // without this every restart leaves them and their grid clients running
+        // for the life of the process.
+        if let Some(world) = self
+            .world_map
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+        {
+            world.stop();
+        }
     }
 }
 
