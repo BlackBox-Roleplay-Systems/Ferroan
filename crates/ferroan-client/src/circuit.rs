@@ -9406,6 +9406,107 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    /// The seven-second rewind, which the test above cannot see. It repeats the
+    /// answered group inside 600 ms, and both windows drop that: the rewound one
+    /// leaves three seconds from the reply, and the un-rewound one from the
+    /// request leaves ten, so 600 ms is inside either and nothing would fail if
+    /// [`State::rewind_group_profile_quiet`] were deleted. The two windows part
+    /// company later, so this re-asks the answered group at six seconds: past
+    /// the three the rewind leaves and inside the ten the request stamped. Only
+    /// the rewind answers it.
+    ///
+    /// The stamp is written when the circuit reads the request
+    /// (`LLClientView.cs` 11892-11893) and the hold covers one id (11889); the
+    /// rewind runs after a reply actually went out (11937-11938), which is why a
+    /// group with no row keeps the full ten from its request and is the case the
+    /// next test holds.
+    #[tokio::test]
+    async fn an_answered_group_profile_is_quiet_from_its_reply_not_its_request() {
+        use ferroan_protocol::msgs::{GroupProfileReply, GroupProfileRequest};
+        let east = Uuid::from_u128(0x0c);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupProfile(group) if group == east => {
+                    Ok(SceneReply::GroupProfile(super::SceneGroupProfile {
+                        group_id: group,
+                        name: "East".to_string(),
+                        charter: "A charter".to_string(),
+                        show_in_list: true,
+                        member_title: "Member".to_string(),
+                        powers_mask: 33554440,
+                        insignia_id: Uuid::from_u128(0xbb),
+                        founder_id: Uuid::from_u128(0xcc),
+                        membership_fee: 0,
+                        open_enrollment: false,
+                        money: 0,
+                        membership_count: 12,
+                        roles_count: 3,
+                        allow_publish: true,
+                        mature_publish: false,
+                        owner_role: Uuid::from_u128(0xdd),
+                    }))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        // Longer than the sibling's twenty: this test spends six seconds of them
+        // on the rewind's own arithmetic, and a loaded host stretches the
+        // handshake and the two drains around it.
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(40)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupProfileRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.group_data.group_id = east;
+        // The clock the circuit's own stamp starts from: taken before the packet
+        // goes out, so it reads a few milliseconds early and the six seconds
+        // below carry that much extra margin rather than less.
+        let asked = Instant::now();
+        send(&sock, addr, 2, &request, true).await;
+        let first = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert_eq!(first.len(), 1, "the first request is answered");
+        // Six seconds from the request, whichever way the first drain went: the
+        // rewind leaves three from the reply, so this is past it, and the quiet
+        // window runs ten from the stamp, so this is inside it.
+        let left = Duration::from_secs(6).saturating_sub(asked.elapsed());
+        if !left.is_zero() {
+            tokio::time::sleep(left).await;
+        }
+        send(&sock, addr, 3, &request, true).await;
+        let again = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert_eq!(
+            again.len(),
+            1,
+            "six seconds on the answered group is answered again, which only \
+             the rewind's three seconds from the reply allows; the un-rewound \
+             ten from the request would drop it"
+        );
+        assert_eq!(again[0].group_data.name, b"East\0");
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 4, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
     /// A group the region holds no row for answers [`SceneReply::Missing`],
     /// which is the pin's "don't send broken data" return at 11903-11904
     /// reached from the region: no 352 goes out, and the connection lives.
