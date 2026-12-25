@@ -1381,9 +1381,7 @@ pub fn telehub(message: &msgs::EstateOwnerMessage) -> Option<TelehubMessage> {
         return None;
     }
     let params = message.param_list.as_slice();
-    let Some(command_block) = params.first() else {
-        return None;
-    };
+    let command_block = params.first()?;
     let command = bytes_to_string(&command_block.parameter);
     // `info ui` reads no second block (11278); every other command reads it
     // inside the `catch` (11280–11284), so a missing block is a zero and not
