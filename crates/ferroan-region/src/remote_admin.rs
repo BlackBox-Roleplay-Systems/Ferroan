@@ -2104,13 +2104,16 @@ impl RemoteAdmin {
         // `file:` scheme loads the file it names, and every other name stands
         // as the path it is. Both fetches are [`crate::admin_fetch`]'s,
         // bounded where the pin bounds its headers only; the divergences are
-        // recorded in `docs/found/Q734.md`.
+        // recorded in `docs/found/Q734.md`. A fetch failure answers the plain
+        // throw, not [`accepted_throw`]: this method never writes `accepted`,
+        // which the two heightmap bodies set before their work (507 and 541),
+        // and the wrapper's catch writes both members false on any throw.
         let document = match format {
             SceneXmlFormat::Original => {
                 if filename.starts_with("http:") {
                     admin_fetch::fetch(&filename)
                         .await
-                        .map_err(|error| accepted_throw(error.to_string()))?
+                        .map_err(|error| Throw::new(error.to_string()))?
                 } else if std::path::Path::new(&filename).is_file() {
                     read_xml_file(&filename)?
                 } else {
@@ -2124,7 +2127,7 @@ impl RemoteAdmin {
                 if admin_fetch::is_http_url(&filename) {
                     admin_fetch::fetch(&filename)
                         .await
-                        .map_err(|error| accepted_throw(error.to_string()))?
+                        .map_err(|error| Throw::new(error.to_string()))?
                 } else {
                     read_xml_file(&xml2_source(&filename))?
                 }
@@ -5935,6 +5938,44 @@ mod p577a_rules {
             );
             assert!(has_boolean(&reply, "loaded", false), "{reply}");
             assert!(has_boolean(&reply, "switched", false), "{reply}");
+        }
+    }
+
+    /// The fetch's own failure: a URL whose port is closed answers the fetch
+    /// refusal in either version, and the reply is the catch's (1872–1877):
+    /// both members false and the error text, with no `accepted` — this
+    /// method never writes the member, which only the two heightmap bodies
+    /// set before their work (507 and 541). No recorded case drives an XML
+    /// URL fetch failure (case 32 is the gate's own throw, and the
+    /// recording's fetch failures are heightmap cases), so the unit test is
+    /// the whole witness.
+    #[tokio::test]
+    async fn an_unreachable_url_in_either_version_answers_the_catch_and_no_accepted() {
+        let url = "http://127.0.0.1:1/scene.xml";
+        for version in ["1", "2"] {
+            let reply = call(
+                &seated(),
+                &admin_request(
+                    ADMIN_LOAD_XML,
+                    &format!(
+                        "{}{}{}",
+                        string_member("region_id", REGION_ID),
+                        string_member("filename", url),
+                        string_member("xml_version", version)
+                    ),
+                ),
+            )
+            .await;
+            assert!(
+                reply.contains("<name>error</name>"),
+                "version {version}: the fetch's own refusal is the error: {reply}"
+            );
+            assert!(has_boolean(&reply, "loaded", false), "{reply}");
+            assert!(has_boolean(&reply, "switched", false), "{reply}");
+            assert!(
+                !reply.contains("<name>accepted</name>"),
+                "version {version}: only the two heightmap bodies set `accepted`: {reply}"
+            );
         }
     }
 
