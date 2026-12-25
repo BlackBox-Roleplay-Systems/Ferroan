@@ -1931,9 +1931,11 @@ impl RemoteAdmin {
     /// (548) and the completion line (555). The save carries no lock and no
     /// catch of its own: the module's catch takes `IOException` only
     /// (420–423), logs it and falls through to the failure line (425–426), so
-    /// a caught write failure still answers `success` true — and the two
-    /// SystemExceptions the catch does not take propagate with `accepted`
-    /// already set, which is what [`accepted_throw`] carries.
+    /// a caught write failure still answers `success` true — the missing
+    /// parent's `DirectoryNotFoundException` included, which extends
+    /// `IOException` — and the one exception the catch does not take,
+    /// `UnauthorizedAccessException` (a `SystemException`), propagates with
+    /// `accepted` already set, which is what [`accepted_throw`] carries.
     async fn save_heightmap(
         &self,
         members: &[(String, Value)],
@@ -1979,9 +1981,11 @@ impl RemoteAdmin {
                 return Err(accepted_throw(SCENE_NOT_RUNNING));
             }
         };
-        // 546: the write. The writers answer the two SystemExceptions the
-        // pin's catch does not take (420) as their .NET texts, which travel
-        // verbatim; the caught `IOException` is the `Io` arm's message.
+        // 546: the write. The writer answers the one exception the pin's
+        // catch does not take (420) — `UnauthorizedAccessException`, a
+        // `SystemException` — as its .NET text, which travels verbatim; every
+        // caught `IOException`, the missing parent's `DirectoryNotFoundException`
+        // included, is the `Io` arm's message.
         match terrain_formats::save_to_file(&file, &map) {
             Ok(terrain_formats::FileSave::Saved) => {
                 // 415: the success line, after the write.
@@ -2007,8 +2011,8 @@ impl RemoteAdmin {
                 save_failure_line(&region.name, &file);
             }
             Err(error) => {
-                // The pin's throw texts the catch does not take: the writers
-                // answer them verbatim, `IoText` included (`error.rs`'s own
+                // The pin's throw text the catch does not take: the writer
+                // answers it verbatim, `IoText` included (`error.rs`'s own
                 // doc names this site).
                 return Err(accepted_throw(error.to_string()));
             }
@@ -2166,9 +2170,10 @@ impl RemoteAdmin {
             }
             Ok(Err(SceneXmlLoadRefusal::Parse(text))) => {
                 // The parser's text stands as the reply's error; the pin's
-                // `XmlException` texts vary by reader, and the commit-5
-                // oracle owes the comparison (`docs/found/Q734.md` records
-                // it).
+                // `XmlException` texts vary by reader, and cases 37 and 38
+                // record the pin's prose beside Ferroan's parser's own as a
+                // standing divergence pinned by label (`docs/found/Q734.md`
+                // names both sides).
                 Err(Throw::new(text))
             }
             Err(error) => {
@@ -3548,9 +3553,10 @@ fn read_xml_file(filename: &str) -> Result<Vec<u8>, Throw> {
 /// no file answers `FileNotFoundException`'s "Could not find file '{0}'.", a
 /// permission the open refuses answers `UnauthorizedAccessException`'s
 /// "Access to the path '{0}' is denied.", and every other errno the caught
-/// `IOException`'s bare strerror text. The not-found text is read off .NET's
-/// own message and not measured at the pin; the commit-5 oracle owes the
-/// comparison and `docs/found/Q734.md` records it.
+/// `IOException`'s bare strerror text. The not-found text is the pin's own,
+/// measured at the pin: case 30 of
+/// `fixtures/remote-admin/xml-heightmap.json` records it and the replay
+/// requires it byte for byte; the permission text is read off .NET's message.
 fn xml_read_failure(error: &std::io::Error, filename: &str) -> String {
     match error.kind() {
         std::io::ErrorKind::NotFound => format!("Could not find file '{filename}'."),
@@ -3563,9 +3569,12 @@ fn xml_read_failure(error: &std::io::Error, filename: &str) -> String {
 
 /// The XML write failure's text: the serialiser's `FileStream(fileName,
 /// FileMode.Create)` open (`SceneXmlLoader.cs` 82–101 and 166–185) answers
-/// the same two SystemExceptions the heightmap save's catch shape (420) does
-/// not take, with the same .NET texts, and every other errno the bare
-/// strerror text.
+/// the `UnauthorizedAccessException` of "Access to the path '{filename}' is
+/// denied." and the `DirectoryNotFoundException` of "Could not find a part
+/// of the path '{filename}'.", and every other errno the bare strerror text.
+/// Unlike the heightmap save's module catch (420), which takes only
+/// `IOException`, the method's bare catch (1924–1929) takes both and the
+/// dispatcher reports the message verbatim as the `error` member.
 fn xml_write_failure(error: &std::io::Error, filename: &str) -> String {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::IsADirectory => {
@@ -5719,7 +5728,7 @@ mod p576a1_rules {
 /// texts, the whole-document charge and its diagnostics counter, the loader
 /// refusals the bodies wrap, and the frame doors' answers as they reach the
 /// reply. The evidence channel — C# loads the files Ferroan wrote, and the
-/// other way round — is the commit-5 oracle, not these tests, and so is
+/// other way round — is the oracle's recording, not these tests, and so is
 /// every save face that needs a seated map: no public frame constructor
 /// carries one (`frame/scene_open.rs` 21–29), so the save's `Saved`,
 /// `Unsupported` and `Io` arms are witnessed by the frame's own tests
@@ -5930,9 +5939,8 @@ mod p577a_rules {
     }
 
     /// v2's ungated reader (235–240) over a missing file: `XmlTextReader`
-    /// answers .NET's `FileNotFoundException` text. The text is read off
-    /// .NET's own message and not measured at the pin; the commit-5 oracle
-    /// owes the comparison (`docs/found/Q734.md` records it).
+    /// answers .NET's `FileNotFoundException` text, which case 30 of the
+    /// recording measures at the pin and the replay requires byte for byte.
     #[tokio::test]
     async fn the_v2_load_of_a_missing_file_answers_the_not_found_text() {
         let dir = TempDir::new("ferroan-q734-v2-missing");
@@ -5964,7 +5972,7 @@ mod p577a_rules {
 
     /// The v2 reader opens the name with `XmlTextReader` (237), whose string
     /// constructor resolves it as a URI, so a `file:` scheme loads the file
-    /// it names: the recording's case 35 measures the pin doing exactly that,
+    /// it names: the recording's case 34 measures the pin doing exactly that,
     /// and the acceptance stands. v1's gate does not resolve the scheme —
     /// `File.Exists` reads the name as the literal path it is — so the same
     /// URL under v1 answers the gate's throw, which the v1 gate test above
