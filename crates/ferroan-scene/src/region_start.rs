@@ -279,6 +279,24 @@ pub enum RegionScriptOutcome {
         /// and the scheduler's own loop drives it on.
         finished: bool,
     },
+    /// The item's saved script came back (Q802, P4.27c): the script thread
+    /// rebuilt the instance from the payload the stop's save wrote — the
+    /// registers as they were, a handler in flight resuming where it stopped,
+    /// a pending state change still pending, a script asleep inside a handler
+    /// parked on the sleep heap until its wake passes
+    /// (`StateManager.LoadState`'s own restore, `StateManager.cs` 518-530).
+    /// The instance stays held on the script thread by the item id, keeping
+    /// the part as its scene-call owner and the service bodies a fresh start
+    /// seats, as the pin's restored script keeps its host for its life.
+    /// Nothing ran at the restore itself: `sleep` is the seconds the engine
+    /// holds a script the payload left asleep, and `finished` says the
+    /// payload's script had run to its end. A restore the engine refuses is
+    /// [`Self::Refused`], and an item only YEngine can compile is started
+    /// fresh, which answers as a fresh start does.
+    Restored {
+        sleep: f32,
+        finished: bool,
+    },
     /// The parcel does not allow the script here. The script is paused,
     /// never stopped or reset, with those events queued: `queued_state_entry`,
     /// when the state has `changed()` and the start brings an arrival change,
@@ -319,6 +337,18 @@ pub enum RegionScriptOutcome {
 }
 
 impl RegionScriptOutcome {
+    /// Map one region-restore record (Q802). A restored session ran nothing at
+    /// the restore — the payload carries the executor state and the scheduler
+    /// drives the session from where it left it — so only the two facts the
+    /// engine's restore reports carry: the sleep a script the payload left
+    /// asleep is held for, and whether that script had run to its end.
+    pub(crate) fn from_restore(start: RegionStart) -> Self {
+        RegionScriptOutcome::Restored {
+            sleep: start.sleep,
+            finished: start.finished,
+        }
+    }
+
     /// Map one region-start record. A record run with the parcel's answer
     /// false is the paused form: the events were queued, nothing ran.
     fn from_start(start: RegionStart, parcel_allows: bool) -> Self {

@@ -567,6 +567,15 @@ pub(super) fn run(
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
     }
+    // Q802's stop save, before the reaping below: the request channel is
+    // dropped first, so the requests a script's parked scene call queued lose
+    // their receiver and the call answers its failure — the command loop
+    // frees for the save even with a script still inside a call. The hook
+    // then waits `SAVE_BOUND` for the save and writes the store the region
+    // installed (`frame/script_save.rs` names the window; a frame that holds
+    // no thread or no store saves nothing).
+    drop(rx);
+    script_save::save_at_stop(&scene.script_clock);
     // Q571d's reaping, on both exits: a row write still pending when the
     // region stops is dropped and reported, never kept. The pin's own
     // equivalent is `Close` (AvatarFactoryModule.cs 159–161), which is empty

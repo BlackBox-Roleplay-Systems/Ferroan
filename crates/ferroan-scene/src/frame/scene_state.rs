@@ -1247,6 +1247,13 @@ pub(super) struct FrameScriptClock {
     pub(super) stats: Arc<Mutex<StatsShared>>,
     /// `RegionInfo.RegionLocX` and `RegionLocY`, installed by the region.
     pub(super) location: [u32; 2],
+    /// The region's saved-script store (Q802), installed by the region
+    /// before the first start: the run loop's exit hook writes the stop's
+    /// save here, and the next start's walk reads the entries back through
+    /// the frame. `None` when the region runs no store — the frame's own
+    /// tests and any start that holds scripts without a restart — and the
+    /// exit hook then saves nowhere.
+    pub(super) store: Option<Arc<ScriptStore>>,
 }
 
 impl FrameScriptClock {
@@ -1259,6 +1266,7 @@ impl FrameScriptClock {
                 Instant::now(),
             ))),
             location: [0, 0],
+            store: None,
         }
     }
 }

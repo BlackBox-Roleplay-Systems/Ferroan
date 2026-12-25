@@ -121,6 +121,7 @@ use ferroan_scripting::{
     RemoteDataPost,
     RezError,
     RezRouting,
+    SavedScript,
     SceneAnswer,
     SceneBridge,
     SceneCall,
@@ -253,6 +254,7 @@ use crate::region_start::{
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::script_rez;
+use crate::script_store::ScriptStore;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -594,6 +596,14 @@ mod character;
 // request and its arm and the two literals below are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_targets;
+// Q802's (P4.27c) own module, not a Q795 move: the stop's bounded save and the
+// restart's restore ride the frame, and this file is busy with the split, so
+// the exit hook, the four `TerrainFrame` doors and the restore arm's body live
+// in their own child. This file carries the `mod` line, the four `Request`
+// variants and their dispatch arms, and the two imports those variants' own
+// fields and replies name: `SavedScript` for the take variant's reply and
+// `ScriptStore` for the install variant's field.
+mod script_save;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3462,6 +3472,18 @@ pub(crate) enum Request {
     PresenceRows {
         reply: oneshot::Sender<Vec<PresenceRow>>,
     },
+    /// The restart's walk prunes the saved-script store (Q802, P4.27c): every
+    /// entry whose item is not in `keep` is dropped, and the answer is how
+    /// many went. The region calls this after the walk — and on the
+    /// scripts-disabled early return — with the item ids of every LSL item the
+    /// stored groups hold, so an entry for an item the region no longer holds
+    /// does not outlive the restart that passed over it, as the pin's removal
+    /// deletes the row at the unload and a removed item's state never loads
+    /// again.
+    PruneSavedScripts {
+        keep: HashSet<Uuid>,
+        reply: oneshot::Sender<usize>,
+    },
     /// One body inserted before the next simulate. The answer is the view
     /// after that step.
     QueueBody {
@@ -3556,6 +3578,26 @@ pub(crate) enum Request {
     /// [`Self::GiveAlert`] does.
     ResponseForward {
         job: inventory_transfer::ResponseJob,
+    },
+    /// One loaded prim's LSL item restored from the stop's save (Q802,
+    /// P4.27c): the restart's walk hands the item, the source it fetched and
+    /// the payload the store holds for it, and the frame rebuilds the session
+    /// on the script thread where the payload left it. `sink` and `layout`
+    /// answer exactly as [`Request::StartRegionScript`]'s do, and
+    /// `parcel_allows` rides the fresh-start fallthrough only — an item the
+    /// restart resolves to YEngine is not restored but started as a fresh
+    /// start would start it. The reply is the outcome:
+    /// [`RegionScriptOutcome::Restored`] when the session came back, and the
+    /// item's ordinary outcomes when it did not — a stopped or gone item, an
+    /// empty source, or the engine's refusal.
+    RestoreRegionScript {
+        item: RegionScriptItem,
+        source: Vec<u8>,
+        state: Vec<u8>,
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+        reply: oneshot::Sender<RegionScriptOutcome>,
     },
     /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
     /// gate, the pause flag, and either the re-sent move toward
@@ -3835,6 +3877,17 @@ pub(crate) enum Request {
         token: String,
         reply: oneshot::Sender<bool>,
     },
+    /// Install the region's saved-script store (Q802, P4.27c): the stop's save
+    /// writes the held sessions' payloads here at the run loop's exit, and the
+    /// restart's walk reads them back through [`Request::TakeSavedScript`] and
+    /// [`Request::RestoreRegionScript`]. The region installs it after the
+    /// terrain loads and before its scripts start, as
+    /// [`Request::SimulatorGeo`] does; a frame that installs none saves
+    /// nowhere and its walk takes nothing.
+    SetScriptStore {
+        store: Arc<ScriptStore>,
+        reply: oneshot::Sender<()>,
+    },
     /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621), installed
     /// from the loaded row before logins.
     SetTerrainSettings {
@@ -3987,6 +4040,15 @@ pub(crate) enum Request {
         y: i32,
         value: f32,
         reply: oneshot::Sender<()>,
+    },
+    /// The restart's walk takes one item's saved entry (Q802, P4.27c): the
+    /// payload the stop's save wrote for `item`, or `None` when the store
+    /// holds none — no save ran, the save crossed its bound and wrote nothing
+    /// new, or an earlier walk consumed the entry. Taking removes the entry,
+    /// so an item never restores twice.
+    TakeSavedScript {
+        item: Uuid,
+        reply: oneshot::Sender<Option<SavedScript>>,
     },
     /// Tests only: hold the region's target walk off, or raise it once by hand
     /// (Q466). `hold` writes the flag [`Scene::check_targets`] reads at the top
@@ -10944,6 +11006,17 @@ fn answer(
         Request::PresenceRows { reply } => {
             let _ = reply.send(scene.presence_rows());
         }
+        Request::PruneSavedScripts { keep, reply } => {
+            // Q802: the restart's walk prunes the store with the item ids the
+            // stored groups hold; a frame that installed no store answers the
+            // walk nothing to prune.
+            let dropped = scene
+                .script_clock
+                .store
+                .as_ref()
+                .map_or(0, |store| store.prune(&keep));
+            let _ = reply.send(dropped);
+        }
         Request::QueueBody { placed, reply } => {
             if held_len(scene) >= REQUEST_QUEUE {
                 refuse_held(scene);
@@ -11074,6 +11147,29 @@ fn answer(
         }
         Request::ResponseForward { job } => {
             scene.deliver_response_forward(&job);
+        }
+        Request::RestoreRegionScript {
+            item,
+            source,
+            state,
+            parcel_allows,
+            sink,
+            layout,
+            reply,
+        } => {
+            // Q802: the restart's restore. The body lives in `script_save`
+            // under this file's busy-file rule; the re-read, the YEngine
+            // parity and the thread's synchronous restore are all there.
+            script_save::restore_at_restart(
+                scene,
+                item,
+                &source,
+                &state,
+                parcel_allows,
+                sink,
+                layout,
+                reply,
+            );
         }
         Request::ResumeBotMovement { bot, owner, reply } => {
             // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
@@ -11369,6 +11465,13 @@ fn answer(
             scene.physics_enabled = console_physics(scene.physics_enabled, &token);
             let _ = reply.send(scene.physics_enabled);
         }
+        Request::SetScriptStore { store, reply } => {
+            // Q802: the region installs the store after the terrain loads and
+            // before its scripts start, as the simulator geometry's install
+            // does; the run loop's exit hook reads it back from here.
+            scene.script_clock.store = Some(store);
+            let _ = reply.send(());
+        }
         Request::SetTerrainSettings { settings, reply } => {
             scene.terrain = settings;
             let _ = reply.send(());
@@ -11598,6 +11701,17 @@ fn answer(
             // match. A direct call holds the map by reference and has nothing
             // to write.
             let _ = reply.send(());
+        }
+        Request::TakeSavedScript { item, reply } => {
+            // Q802: the restart's walk takes one item's saved entry; taking
+            // removes it, so an item never restores twice. A frame that
+            // installed no store answers `None` for every item.
+            let saved = scene
+                .script_clock
+                .store
+                .as_ref()
+                .and_then(|store| store.take(item));
+            let _ = reply.send(saved);
         }
         #[cfg(test)]
         Request::TargetWalk { hold, run, reply } => {

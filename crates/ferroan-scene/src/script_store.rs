@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The region's saved-script store: the payloads the stop's save wrote, kept
+//! for the restart's walk to restore from (Q802, P4.27c).
+//!
+//! The frame's exit hook writes the store when the run loop ends: it asks the
+//! script thread for every held session's payload with [`SAVE_BOUND`] as the
+//! bound (`script.save-bound`), and the answers land here, one entry per item
+//! the save carried. The region's next start reads them back through
+//! [`ScriptStore::take`] from its walk of the stored scripts: an entry whose
+//! item still starts and whose asset still matches is the session the script
+//! resumes inside, and every other entry is dropped and the script starts
+//! fresh — the pin's row rules (`StateManager.LoadState` keys the item id and
+//! discards the row under another asset, `StateManager.cs` 518-530) read the
+//! same way.
+//!
+//! The store is the process's own, not the pin's database. The pin's rows
+//! live in `ScriptEngines/Phlox/state/script_state.db`, which outlives the
+//! process and is written continuously by the state manager's flush thread;
+//! Ferroan's entries are written only when a save answers, live only in the
+//! memory of the process that wrote them, and are consumed by the restart
+//! that reads them. A region restart inside one process — the shape Q819 gave
+//! the region — carries the scripts' state across the stop; a whole process's
+//! exit carries nothing, and the next process's first start begins every
+//! script fresh. A save that crosses its bound carries nothing at all: the
+//! command loop answers the whole save at once, so an expired wait leaves the
+//! store exactly as the last answering save left it.
+//!
+//! The store needs no bound of its own: an entry exists only when a save
+//! carried it, at most one per held script (`script.region-held`, 64), each
+//! payload at most `STATE_BYTES` (8 MiB, `script.state-bytes`), and the
+//! restart's walk prunes the entries whose items it no longer starts, so the
+//! count cannot grow past the sessions the thread holds.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
+use ferroan_scripting::SavedScript;
+use uuid::Uuid;
+
+/// One region's saved scripts, keyed by the item id the session was held by.
+#[derive(Default)]
+pub struct ScriptStore {
+    saved: Mutex<HashMap<Uuid, SavedScript>>,
+}
+
+impl ScriptStore {
+    /// An empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Take the stop's save's answers: one entry per payload, each replacing
+    /// its item's earlier entry. The last answering save stands, so a restart
+    /// that follows a save that crossed its bound restores the entries the
+    /// answering save wrote.
+    pub fn save(&self, entries: Vec<SavedScript>) {
+        let mut guard = match self.saved.lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        for entry in entries {
+            guard.insert(entry.item, entry);
+        }
+    }
+
+    /// The restart's walk takes one item's entry: the payload leaves the
+    /// store with the walk, restored or dropped, so an item the walk passes
+    /// over never restores twice.
+    pub fn take(&self, item: Uuid) -> Option<SavedScript> {
+        let mut guard = match self.saved.lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        guard.remove(&item)
+    }
+
+    /// Drop every entry whose item is not in `keep`, and answer how many went.
+    /// The walk calls this with the item ids the start begins — fresh or
+    /// restored — so an item the region no longer holds, holds stopped or
+    /// failed to fetch does not keep its payload past the restart that passed
+    /// over it.
+    pub fn prune(&self, keep: &HashSet<Uuid>) -> usize {
+        let mut guard = match self.saved.lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        let before = guard.len();
+        guard.retain(|item, _| keep.contains(item));
+        before - guard.len()
+    }
+
+    /// The entries the store holds, for the tests and the walk's own count.
+    pub fn len(&self) -> usize {
+        let guard = match self.saved.lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        guard.len()
+    }
+
+    /// Whether the store holds no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(item: u128, asset: u128) -> SavedScript {
+        SavedScript {
+            item: Uuid::from_u128(item),
+            asset: Uuid::from_u128(asset),
+            state: vec![item as u8; 4],
+        }
+    }
+
+    #[test]
+    fn a_new_store_holds_nothing() {
+        let store = ScriptStore::new();
+        assert_eq!(store.len(), 0);
+        assert!(store.is_empty());
+        assert_eq!(store.take(Uuid::from_u128(1)), None);
+    }
+
+    #[test]
+    fn a_save_lands_one_entry_per_item_and_a_take_removes_it() {
+        let store = ScriptStore::new();
+        store.save(vec![entry(1, 10), entry(2, 20)]);
+        assert_eq!(store.len(), 2);
+        // A later save replaces the item's earlier entry, so the last
+        // answering save stands.
+        store.save(vec![entry(1, 11)]);
+        assert_eq!(store.len(), 2);
+        let taken = store.take(Uuid::from_u128(1)).expect("the entry stands");
+        assert_eq!(taken.asset, Uuid::from_u128(11));
+        // Taking removes the entry: an item never restores twice.
+        assert_eq!(store.take(Uuid::from_u128(1)), None);
+        assert_eq!(store.len(), 1);
+        assert!(!store.is_empty());
+    }
+
+    #[test]
+    fn a_prune_drops_every_entry_outside_the_keep_set_and_answers_how_many() {
+        let store = ScriptStore::new();
+        store.save(vec![entry(1, 10), entry(2, 20), entry(3, 30)]);
+        let keep: HashSet<Uuid> = [Uuid::from_u128(2)].into_iter().collect();
+        assert_eq!(store.prune(&keep), 2);
+        assert_eq!(store.len(), 1);
+        assert_eq!(
+            store.take(Uuid::from_u128(2)).map(|entry| entry.item),
+            Some(Uuid::from_u128(2))
+        );
+        // An empty keep set drops everything.
+        store.save(vec![entry(4, 40)]);
+        assert_eq!(store.prune(&HashSet::new()), 1);
+        assert!(store.is_empty());
+    }
+}
