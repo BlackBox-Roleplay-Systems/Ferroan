@@ -88,8 +88,8 @@ use ferroan_diag::{
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
-    ENGINE_NAME, ENGINE_TYPE, HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply,
-    Refusal, StepView, console_physics, statistics_fps_factor,
+    CharacterAnswer, ENGINE_NAME, ENGINE_TYPE, HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE,
+    RayReply, Refusal, StepView, console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::*;
@@ -343,6 +343,19 @@ mod scene_environment_door;
 // reached from the child by full path and the three clock helpers it reads are
 // `ferroan_scripting`'s, imported there.
 mod scene_sun_moon_day;
+// Q219b: the frame half of the OAR object load — the admission, the bounded
+// queue the region's reader feeds and one frame drains, and the placement each
+// event becomes. Its own file per this file's busy-file rule, and beside Q803's
+// because the load's telehub save rides that queue. `frame.rs` carries the
+// `mod` line, the re-export below, the `oar_objects` and `oar_jobs_rx` /
+// `oar_events_tx` / `oar_state` fields, the `OarObjectsStart` variant and its
+// arm, and the one `tick` call site, and adds no import: the module reaches
+// this file's through `use super::*`.
+mod oar_objects;
+pub use oar_objects::{
+    OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
+    OarObjectState, OarObjectsRefusal,
+};
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -507,6 +520,13 @@ mod scene_camera_constants;
 // busy; the declarations and the dispatch arms below are the only edits it
 // carries, as the Q795c split asks and Q490's and Q495's rows did.
 mod scene_agent_information;
+// Q153c's avatar pose owner: the one decision of who writes an avatar's
+// position, the character seat, and the reconcile, feed and answer legs. New
+// code of this row lands there and not in this file, which is busy; the
+// declaration, the two call sites in `take_physics_heartbeat` and
+// `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
+// the Q483 shape above asks.
+mod character;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3072,6 +3092,16 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// An OAR object load handed to the region's reader (Q219b). The frame
+    /// thread decides whether the load may start — one at a time, and not at a
+    /// region that has stopped — and the walk runs off it, so the frame never
+    /// reads an archive and never writes a row. `reply` is the caller's answer
+    /// to the admission: `Ok(())` once the job is on the reader's queue, and
+    /// `Err` with the refusal otherwise.
+    OarObjectsStart {
+        job: crate::oar::OarObjectsJob,
+        reply: oneshot::Sender<Result<(), OarObjectsRefusal>>,
+    },
     /// One typed object chat line (Q364): the caller blocks on `reply`, and
     /// the frame thread resolves the part, applies the API cut and returns the
     /// computed chat. A missing part is `None`, the pin's `HostSimChat`
@@ -4437,6 +4467,27 @@ pub struct TerrainFrame {
     /// frame thread; the handle keeps only the receiver, to hand the worker
     /// once through [`Self::settings_save_inbox`], as Q450d's script rez does.
     settings_save_rx: Mutex<Option<crate::environment_door::SettingsSaveInbox>>,
+    /// OAR object load jobs [`Scene`] has admitted and the region's reader has
+    /// not taken yet, bounded by
+    /// [`OAR_OBJECT_JOBS`](oar_objects::OAR_OBJECT_JOBS) — one, which is what
+    /// `oar.objects-concurrent` bounds (Q219b). The sender lives on [`Scene`],
+    /// because the admission runs on the frame thread; the handle keeps only the
+    /// receiver, to hand the reader once through [`Self::oar_object_inbox`], as
+    /// Q803's settings save and Q450d's script rez do.
+    oar_jobs_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::oar::OarObjectsJob>>>,
+    /// The event queue's writer, taken by [`Self::oar_object_inbox`] so the
+    /// reader that takes the inbox is the queue's only writer and the frame's
+    /// drain can answer `Disconnected` when that reader ends without its tail
+    /// (Q219b). An option taken once, as `oar_jobs_rx` above is: a sender the
+    /// handle kept for its own life would stay alive for the region's whole
+    /// life, so `Disconnected` could never fire, and a reader that died would
+    /// leave `busy` set with every later admission answering `Running` under
+    /// `oar.objects-concurrent` against the `oar.objects-stopped` the reader had
+    /// already written.
+    oar_events_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::oar::OarObjectMessage>>>,
+    /// What the last admitted OAR object load left, shared with [`Scene`] so a
+    /// read of it needs neither the frame thread nor a request (Q219b).
+    oar_state: Arc<Mutex<oar_objects::OarObjectState>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -4516,6 +4567,17 @@ pub struct TerrainFrame {
     /// show because the log is not a script-visible answer.
     #[cfg(test)]
     cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+    /// [`Scene::pose_owner`]: the owner Q153c's one decision picked for this
+    /// frame when it opened. `open_scene` resolves it once from the door's
+    /// `region_ini` and its config and hands the one value to the scene and to
+    /// this copy, so a test that opens a frame through [`Self::with_region_ini`]
+    /// or [`Self::with_object_settings`] reads the door's answer and not a
+    /// second opinion about it. The scene moves to the frame thread and D39
+    /// keeps it there, which is why the handle holds a copy at all. The frame
+    /// never writes it and the production code never reads it from this side, as
+    /// [`Self::wall_override`] is.
+    #[cfg(test)]
+    pose_owner: character::PoseOwner,
 }
 
 impl TerrainFrame {
@@ -10146,6 +10208,12 @@ fn answer(
             let answer = scene.npc_stand(agent);
             let _ = reply.send(answer);
         }
+        Request::OarObjectsStart { job, reply } => {
+            // The admission, on the frame thread: the job goes to the region's
+            // reader's queue and the answer goes back with it, so the frame
+            // never waits on the walk and never reads an archive (Q219b).
+            scene.oar_objects_admit(job, reply);
+        }
         Request::ObjectChat {
             source,
             kind,
@@ -10637,8 +10705,13 @@ fn answer(
         } => {
             // The admit, on the frame thread: the job goes to the region's
             // write worker and the answer goes back with it, so the frame never
-            // waits on the row (Q803).
-            scene.admit_settings_save(use_estate_sun, done);
+            // waits on the row (Q803). The column is the one the script named;
+            // an OAR load's telehub save is admitted from the frame's own tick,
+            // not from a request (Q219b).
+            scene.admit_settings_save(
+                crate::environment_door::SettingsSave::Sun(use_estate_sun),
+                done,
+            );
         }
         #[cfg(test)]
         Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
@@ -11866,12 +11939,25 @@ fn refuse_held(scene: &Scene) {
     );
 }
 
-/// Post one heartbeat with the rays and bodies the frame is holding.
+/// Post one heartbeat with the rays and bodies the frame is holding, and with
+/// the character work the pose owner decided (Q153c).
 ///
-/// Success forwards each reply and, in tests, clears the stand-in counter.
-/// A post that does not reach the worker puts the list back. A worker that
-/// already took the list answers whatever it sent and closes the rest.
-fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, Refusal> {
+/// Success forwards each reply, lets go of the character seats the removes
+/// named, and in tests clears the stand-in counter. A post that does not reach
+/// the worker puts the list back and keeps those seats, so the next frame asks
+/// for the removes again. A worker that already took the list answers whatever
+/// it sent and closes the rest.
+///
+/// A region the stand-in owns posts through [`Physics::frame_tick_held`], the
+/// door it posts through today, because its character work is empty. A region
+/// the characters own carries the same work on the same post and answers the
+/// creates' handles and the drain with the pose, which is one wait and not four;
+/// the `character` module's own note carries the pin's order.
+fn take_physics_heartbeat(
+    physics: &Physics,
+    scene: &mut Scene,
+    map: Option<&Heightmap>,
+) -> Result<Pose, Refusal> {
     let rays = std::mem::take(&mut scene.held_rays);
     let bodies = std::mem::take(&mut scene.held_bodies);
     let mut held = Vec::with_capacity(rays.len().saturating_add(bodies.len()));
@@ -11887,8 +11973,22 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
         held.push(HeldWork::Body { placed, reply: tx });
         body_wait.push(HeldSlot { inbox: rx, reply });
     }
-    match physics.frame_tick_held(f64::from(FRAME_TIME), held) {
-        Ok(pose) => {
+    let work = character::heartbeat_work(physics, scene, map);
+    let posted = if character::work_is_idle(&work) {
+        physics
+            .frame_tick_held(f64::from(FRAME_TIME), held)
+            .map(|pose| (pose, CharacterAnswer::default()))
+    } else {
+        physics.frame_tick_held_characters(f64::from(FRAME_TIME), held, work)
+    };
+    match posted {
+        Ok((pose, answer)) => {
+            character::apply(scene, &answer, clock_ms(Instant::now()));
+            // The worker took the job, so the seats its removes named are the
+            // worker's no longer and the frame lets them go. A refused post
+            // takes the other arm and keeps them, which is what makes the next
+            // frame ask again.
+            character::acknowledge(scene);
             #[cfg(test)]
             {
                 if !ray_wait.is_empty() || !body_wait.is_empty() {
@@ -11901,6 +12001,9 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
             Ok(pose)
         }
         Err((refusal, returned)) => {
+            // Nothing was answered, so every seat still unplaced is a create the
+            // worker never saw and the reconcile would not ask for again.
+            character::forget_unplaced(scene);
             if returned.is_empty() {
                 finish_held(ray_wait);
                 finish_held(body_wait);
@@ -31843,7 +31946,7 @@ impl Scene {
 
         // `HandleIncomingSceneObject` 3091–3092: the entry position replaces
         // the group's own when it is not zero. The clamp is
-        // `AddRestoredSceneObject`'s (SceneGraph.cs 302–347): a bound that
+        // `AddRestoredSceneObject`'s (SceneGraph.cs 300–347): a bound that
         // moved the position zeroes the root's velocities, and the pin's loop
         // writes the placed position to every part. A child's `GroupPosition`
         // getter answers the root's anyway (SceneObjectPart.cs 893–896), so
@@ -31867,8 +31970,8 @@ impl Scene {
             parts[0].acceleration = [0.0; 3];
         }
 
-        // `SceneGraph.AddSceneObject` 452–465: a zero uuid and an uuid the
-        // scene graph already holds are both refused, "the caller must not go
+        // `SceneGraph.AddSceneObject` 451–456 and 458–463: a zero uuid and an uuid
+        // the scene graph already holds are both refused, "the caller must not go
         // on as if this one had been added". Ferroan's lookup is stricter
         // than the pin's `Entities` map, which keys groups by their root uuid
         // and avatars by theirs: `root_of_uuid` also answers for an uuid an
@@ -31911,9 +32014,9 @@ impl Scene {
             return IncomingCreateOutcome::Refused;
         }
 
-        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 470–487)
+        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 474–487)
         // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
-        // `AddToPhysics` → `ClampScale` (SceneObjectGroup.cs 5040–5042)
+        // `AddToPhysics` → `ClampScale` (SceneObjectPart.cs 5039–5042)
         // clamps the parts that receive an actor; `clamp_new_part` is that
         // pair.
         for part in parts.iter_mut() {
@@ -31921,7 +32024,7 @@ impl Scene {
         }
 
         // `Scene.AddSceneObject` forced every `LocalId` to 0 (3260–3262) and
-        // `AttachToScene` (SceneObjectGroup.cs 2377–2408) allocates fresh
+        // `AttachToScene` (SceneObjectGroup.cs 2378–2413) allocates fresh
         // ones: the root first — its `ParentID` takes 0 for a
         // non-attachment shape — then the children in `PartsInLinkOrder`'s
         // stable order, each child's `ParentID` the new root's.
@@ -31944,7 +32047,7 @@ impl Scene {
 
         // The commit installs the group over the runtime layer (Q71). The
         // root takes the dirty mark `ForceInventoryPersistence` and
-        // `HasGroupChanged` leave (SceneGraph.cs 353–356), so the next backup
+        // `HasGroupChanged` leave (SceneGraph.cs 355–359), so the next backup
         // persists the group where it stands.
         let meta = (job.group.from_item_id, job.group.rez_parameter.clone());
         self.commit_new_group(&parts, &schedules, meta);
@@ -34538,14 +34641,29 @@ fn note_parcel_crossings(scene: &mut Scene) {
     }
 }
 
-fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) {
+/// The stand-in's leg of the tick: one [`Body::step_physics`] for every
+/// presence that holds no character seat.
+///
+/// `seats` is the pose owner's other half (Q153c). A presence that holds one had
+/// its position, its velocity and its ground contact written from the worker's
+/// drain in the heartbeat this frame's post answered, so the stand-in must not
+/// write it again; a presence that holds none is the character leg's to ignore.
+/// That is the whole of the exclusivity: the two writers never meet on one
+/// presence, because the seat is what says which one owns it. A seat the worker
+/// refused is still a seat, and its avatar holds its last pose, as the pin's
+/// `PhysicsActor.Null` avatar does (`JoltScene.cs` 1166-1168).
+fn step_avatars(
+    presences: &mut HashMap<Uuid, Avatar>,
+    map: Option<&Heightmap>,
+    seats: &HashMap<Uuid, character::CharacterSeat>,
+) {
     // The same monotonic clock the circuit stamps each AgentUpdate with.
     let now = clock_ms(Instant::now());
-    let (extent_x, extent_y) = match map {
-        Some(map) => (map.width() as f32, map.height() as f32),
-        None => (walk::DEFAULT_EXTENT, walk::DEFAULT_EXTENT),
-    };
-    for avatar in presences.values_mut() {
+    let (extent_x, extent_y) = character::region_extent(map);
+    for (agent, avatar) in presences.iter_mut() {
+        if seats.contains_key(agent) {
+            continue;
+        }
         let terrain = walk::terrain_height(map, avatar.pose.position, extent_x, extent_y);
         avatar.body.step_physics(
             &mut avatar.pose,
@@ -34577,6 +34695,7 @@ mod tests {
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
+    mod character;
     mod collision_sound_behaviors;
     mod collision_sound_replay;
     mod colour_replay;
@@ -34637,6 +34756,11 @@ mod tests {
     mod notecard_sync_oracle_replay;
     mod notecard_sync_replay;
     mod npc_movement_replay;
+    // Q219b's frame test, named for the fixture it replays and not for the
+    // production module beside it: a child module called `oar_objects` would
+    // shadow `frame::oar_objects` inside this one, and the two hand-built
+    // scenes below name its driver and its wires by that path.
+    mod oar_objects_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod object_owners_replay;
@@ -34734,6 +34858,10 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        // Q219b: the load's two queues, built and left unowned. These tests drive
+        // a scene and not a load, so nothing admits a job and nothing drains;
+        // the scene still holds both ends, as a real one does.
+        let oar_wires = oar_objects::oar_objects_wires();
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
             None,
@@ -34857,6 +34985,11 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            oar_objects: oar_objects::OarObjectDriver::new(
+                oar_wires.jobs_tx,
+                oar_wires.events_rx,
+                Arc::clone(&oar_wires.state),
+            ),
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
@@ -34930,6 +35063,12 @@ mod tests {
             sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
             return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
+            // Q153c: a rig's scene owns no characters. D38's stand-in is the
+            // default and a test door does not throw the switch; a test that
+            // wants the character leg sets `pose_owner` on the scene it holds.
+            pose_owner: crate::frame::character::PoseOwner::StandIn,
+            characters: HashMap::new(),
+            character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
         }
     }
 
@@ -44641,7 +44780,7 @@ mod tests {
     /// `viewers` entry, so it has no UDP session and no caps. The grid presence
     /// and grid-user reports are unreachable for it structurally: both report
     /// call sites sit inside a circuit's login loop
-    /// (`crates/ferroan-region/src/main.rs` 2076, 2124) and a presence with no
+    /// (`crates/ferroan-region/src/main.rs` 2080, 2128) and a presence with no
     /// viewer has no circuit to reach them, which is what the two detectors
     /// also do by hand — `PresenceDetector.OnMakeRootAgent` and
     /// `ActivityDetector`'s each return on `sp.IsNPC` before reporting
@@ -58745,6 +58884,9 @@ mod tests {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (settings_save_tx, _settings_save_hold) =
             crate::environment_door::settings_save_channel();
+        // Q219b: the load's two queues, built and left unowned, as the other
+        // hand-built scene above does. Nothing here admits a job.
+        let oar_wires = oar_objects::oar_objects_wires();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -58867,6 +59009,11 @@ mod tests {
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
             settings_save_tx,
+            oar_objects: oar_objects::OarObjectDriver::new(
+                oar_wires.jobs_tx,
+                oar_wires.events_rx,
+                Arc::clone(&oar_wires.state),
+            ),
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
@@ -58940,6 +59087,12 @@ mod tests {
             sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
             return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
+            // Q153c: a rig's scene owns no characters. D38's stand-in is the
+            // default and a test door does not throw the switch; a test that
+            // wants the character leg sets `pose_owner` on the scene it holds.
+            pose_owner: crate::frame::character::PoseOwner::StandIn,
+            characters: HashMap::new(),
+            character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
         }
     }
 
@@ -68056,7 +68209,7 @@ mod tests {
         );
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None);
+            step_avatars(&mut scene.presences, None, &scene.characters);
         }
         let avatar = scene.presences.get(&child).unwrap();
         assert_eq!(avatar.pose.position, start);
@@ -68183,7 +68336,7 @@ mod tests {
         let (_child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None);
+            step_avatars(&mut scene.presences, None, &scene.characters);
         }
         assert!(
             packet_kinds(&staying_feed)
