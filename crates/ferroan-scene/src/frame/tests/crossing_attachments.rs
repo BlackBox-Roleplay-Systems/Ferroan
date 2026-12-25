@@ -502,6 +502,51 @@ fn a_duplicate_uuid_is_refused_alone() {
     );
 }
 
+/// The stale row beside the runtime twin — the shape the `root_of_uuid`
+/// fall-through exists for (Q571i). The hop's own delete-first (357) takes
+/// the old dress out, and the admitted uuid's row outlives the group:
+/// `admit` is the stored map's only insert, where the pin's map sheds the
+/// uuid at the delete (`SceneGraph.cs` 593's `m_scenePartsByID.Remove`). A
+/// batch carrying that uuid twice then meets the duplicate gate (452–465)
+/// twice: the first element lands and takes a runtime twin, and the second
+/// must be refused through the twin. A `root_of_uuid` that answered the
+/// stale row's `None` without falling through would let the second element
+/// enter the scene beside the first; the attach door's own uuid check
+/// (683–691) would refuse its worn half, so the witness is the scene's
+/// census — one two-prim group landed, not two.
+#[test]
+fn a_stale_row_does_not_let_the_second_element_land() {
+    let (mut scene, root) = worn_scene();
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(wearer(), 0)));
+    let (save_tx, save_rx) = appearance_channel();
+    scene.save_tx = Some(save_tx);
+    assert!(
+        install_attach_module(&mut scene, attach_config(true, true)),
+        "the module is active past the gate"
+    );
+    let entry = entry_of(&cross_group(WORN, wearer(), CHEST));
+    complete_hop(
+        &mut scene,
+        wearer(),
+        [64.0, 64.0, 25.0],
+        vec![entry.clone(), entry],
+    );
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        1,
+        "the dress is not doubled"
+    );
+    assert_eq!(
+        scene.objects.runtime_ids().len(),
+        2,
+        "the refused element never entered the scene: one two-prim group, not two"
+    );
+    let again = root_of_uuid(&scene, Uuid::from_u128(WORN));
+    assert_ne!(again, root, "the new group took the uuid");
+    assert!(scene.objects.is_attachment(again));
+    let _ = save_rx;
+}
+
 /// The other shape of an arriving group: one that is not attachment-shaped
 /// takes `AddRestoredSceneObject`'s clamp (SceneGraph.cs 303–347) — the
 /// placed position written to every part, the velocities zeroed when a bound

@@ -63,12 +63,14 @@ answering the wearer's position, not the field underneath it
 (`SceneObjectPart.cs` 873–925), so the comparison reads it for shape and
 compares nothing against it.
 
-The tests are `src/frame/tests/crossing_attachments.rs`: eleven unit cases —
+The tests are `src/frame/tests/crossing_attachments.rs`: thirteen unit cases —
 the sender's attach offset into the clone root, the changed mark and the bare
 presence's empty departure answer; the landing through the `Complete` arm; the
 crossing back that replaces the dress and never doubles it; the other owner's
-element, the undecodable `sog`, the duplicate uuid, the plain arrival, the
-failed attach and the peer's script state — and the replay
+element, the undecodable `sog`, the duplicate uuid, the stale row beside the
+runtime twin, the plain arrival, the failed attach, the peer's script state
+and the Ferroan-to-Ferroan hop that leaves the worn dress on the far side —
+and the replay
 `the_crossing_outcomes_match_the_crossing_oracle`, which runs the fixture's
 seven cases in order through the frame's doors, comparing the ten keys the
 recording carries for this side and naming the thirteen it cannot in
