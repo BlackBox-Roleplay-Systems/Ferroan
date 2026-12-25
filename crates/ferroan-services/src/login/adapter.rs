@@ -1993,5 +1993,47 @@ mod tests {
             assert_eq!(row.last_region, region.to_string());
             assert!(row.logout > 0);
         }
+
+        /// The seam's own endpoint resolution, over the harness's real stores.
+        /// `IGridRegion.ExternalEndPoint` (IGridService.cs 473–476) puts the row's
+        /// host name and the row's internal endpoint port through
+        /// `Util.getEndPoint` (Util.cs 1835–1883), and this is the one test that
+        /// drives the production [`ServiceStores::region_endpoint`]: the two
+        /// other implementations of the method are test doubles, so a body
+        /// answering a constant null, or reading the row's `http_port` where the
+        /// pin reads `internal_end_point_port`, would leave every other test in
+        /// the crate green while a host-name login silently answered no region
+        /// field. The hosts are literal addresses, so the resolver answers them
+        /// at its literal arm and never asks a resolver of this machine; the
+        /// name's own arm is `endpoint.rs`'s to test.
+        #[tokio::test]
+        async fn the_region_endpoint_method_resolves_the_rows_host_and_its_port() {
+            let harness = MethodHarness::new().await;
+            let row = region_row(&grid_region(Some("192.0.2.20"), Some(9001)));
+            assert_eq!(
+                harness.stores.region_endpoint(&row).await,
+                Some("192.0.2.20:9001".parse().unwrap()),
+                "the row's host name beside the row's internal endpoint port"
+            );
+
+            // The port is the internal endpoint's and not the HTTP one the row
+            // carries beside it: `grid_region` leaves `http_port` at 0, so a
+            // body reading that field answers `:0` and reddens here.
+            let other = region_row(&grid_region(Some("192.0.2.21"), Some(19001)));
+            assert_eq!(other.http_port, 0, "the field this answer is not from");
+            assert_eq!(
+                harness.stores.region_endpoint(&other).await,
+                Some("192.0.2.21:19001".parse().unwrap())
+            );
+
+            // The two nulls the resolver answers without a lookup: the absent
+            // name (Util.cs 1837–1838), and the port the getter reads before
+            // `getEndPoint` runs, which a row whose map carries no `serverPort`
+            // leaves null (`docs/found/Q36g1.md`).
+            let nameless = region_row(&grid_region(None, Some(9001)));
+            assert_eq!(harness.stores.region_endpoint(&nameless).await, None);
+            let portless = region_row(&grid_region(Some("192.0.2.20"), None));
+            assert_eq!(harness.stores.region_endpoint(&portless).await, None);
+        }
     }
 }
