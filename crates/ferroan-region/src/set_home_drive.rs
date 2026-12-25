@@ -149,10 +149,11 @@ async fn run(mut inbox: SetHomeInbox, services: Services) {
 /// One admitted request: the four reads 2657, 2664, 2666-2667 and 2675, the
 /// chain, the write at 2684 and the alert the outcome owes.
 async fn answer(job: &SetHomeJob, services: &Services) {
-    // 2657, gathered before the chain. A parcel no group owns carries the zero
-    // id the pin's `GroupID` does, and no membership row answers it, so the
-    // read is skipped and the powers are zero — what the pin's dictionary
-    // lookup answers for a key it does not hold (8478-8481).
+    // 2657, gathered before the chain. The frame freezes the parcel's group id
+    // whenever it is not the pin's zero id, so `None` is a parcel no group owns
+    // and no membership row answers it: the read is skipped and the powers are
+    // zero — what the pin's dictionary lookup answers for a key it does not
+    // hold (8478-8481).
     let powers = group_powers(&services.groups, job.agent, job.land.group).await;
     // 1326, and the read 1024 would make. The pin's second read is free: 1331's
     // `AddUser` caches the row under `account.PrincipalID` with
@@ -508,6 +509,15 @@ mod tests {
     const REGION: Uuid = Uuid::from_u128(0x658b_0004);
     /// The region's scope id, which the locality read posts as `ScopeID`.
     const SCOPE: Uuid = Uuid::from_u128(0x658b_0005);
+    /// The group the parcel is tagged to without being deeded to: the shape the
+    /// fixture's `allow-group-power` case builds, where `GroupID` is set and
+    /// `IsGroupOwned` stays false (`LandData.cs` 350 and 365 are separate
+    /// fields and 2657 reads only the former).
+    const GROUP: Uuid = Uuid::from_u128(0x658b_0006);
+    /// 268435456, the pin's `AllowSetHome` bit (2671, `1 << 28`), which the
+    /// chain's group arm tests as a subset and which the membership row below
+    /// carries.
+    const ALLOW_SET_HOME: u64 = 268_435_456;
     /// The job's own vectors, distinct from one another so a swapped pair cannot
     /// read as either.
     const POSITION: [f32; 3] = [128.0, 128.0, 22.0];
@@ -539,10 +549,13 @@ mod tests {
         "<ServerResponse><result>Failure</result></ServerResponse>",
     );
 
-    /// One loopback responder for both services, recording every request's path
-    /// and body in arrival order. The two answers cannot be one body: the
-    /// locality read wants a `result` cell that is a map and the write wants one
-    /// that is the string `Success`, so the fallback dispatches on the path.
+    /// One loopback responder for the three services, recording every request's
+    /// path and body in arrival order. The three answers cannot be one body:
+    /// the group read wants a membership list, the locality read a `result` cell
+    /// that is a map, and the write one that is the string `Success`, so the
+    /// fallback dispatches on the path. The groups answer is a `String` because
+    /// the membership row carries the group's uuid, which is built rather than
+    /// static; the other two stay `&'static str` and are cloned into the reply.
     ///
     /// Bind before serve, as `grid.rs`'s form test does: the listener reserves
     /// the port and creates the backlog before `axum::serve` is spawned, so an
@@ -551,6 +564,7 @@ mod tests {
     async fn stub(
         account: (u16, &'static str),
         write: (u16, &'static str),
+        groups: (u16, String),
     ) -> (
         String,
         Arc<Mutex<Vec<(String, String)>>>,
@@ -561,9 +575,11 @@ mod tests {
         let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
             seen.lock().unwrap().push((uri.path().to_owned(), body));
             let answer = if uri.path() == "/accounts" {
-                account
+                (account.0, account.1.to_owned())
+            } else if uri.path() == "/groups" {
+                (groups.0, groups.1.clone())
             } else {
-                write
+                (write.0, write.1.to_owned())
             };
             async move {
                 (
@@ -576,6 +592,34 @@ mod tests {
         let base = format!("http://{}", socket.local_addr().unwrap());
         let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
         (base, requests, serving)
+    }
+
+    /// The membership answer the existing composition tests never read: their
+    /// jobs carry no group, so `group_powers` skips the read and `/groups` is
+    /// never posted. An empty list is what the no-connector client answers, so a
+    /// stray read here would refuse rather than admit — the honest failure.
+    fn no_memberships() -> (u16, String) {
+        (
+            200,
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"/></ServerResponse>"
+                .to_owned(),
+        )
+    }
+
+    /// The membership row the fixture's `allow-group-power` case answers: the
+    /// agent holds `group` with `powers`, over the LLSD XML list shape
+    /// `remote_memberships` parses and `memberships` reads — `member.xml`'s
+    /// `<m-0>` row, narrowed to the two keys the reader takes.
+    fn memberships_with(group: Uuid, powers: u64) -> (u16, String) {
+        (
+            200,
+            format!(
+                "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">\
+                 <m-0 type=\"List\"><GroupID>{group}</GroupID><GroupName>Tagged</GroupName>\
+                 <GroupTitle>Member</GroupTitle><GroupPowers>{powers}</GroupPowers></m-0>\
+                 </RESULT></ServerResponse>"
+            ),
+        )
     }
 
     /// The stock region [`spawn`] reads its services from: both service URIs on
@@ -591,6 +635,33 @@ mod tests {
              [PresenceService]\nPresenceServerURI={base}\n\
              [GridUserService]\nGridUserServerURI={base}\n\
              [UserAccountService]\nUserAccountServerURI={base}\n\
+             [Map]\nGenerateMaptiles=false\n"
+        ))
+        .expect("the stub's server config parses");
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Fixture Region]\nRegionUUID={REGION}\nScopeID={SCOPE}\n\
+             Location=1000,1000\nInternalAddress=127.0.0.2\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.2\n"
+        ))
+        .expect("the fixture region config parses");
+        RegionConfig::from_configs(&server, &regions).expect("the region config builds")
+    }
+
+    /// [`config`] with the `[Groups]` section the worker's membership read
+    /// needs: the remote connector at the stub, so `GroupsClient::from_config`
+    /// builds a `Source::Remote` (`groups.rs` 129, 206-210) and `memberships`
+    /// posts to `/groups`. The stock tests keep the no-source client, because
+    /// their jobs carry no group and the read is skipped.
+    fn config_with_groups(base: &str) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.2\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI={base}\n\
+             [PresenceService]\nPresenceServerURI={base}\n\
+             [GridUserService]\nGridUserServerURI={base}\n\
+             [UserAccountService]\nUserAccountServerURI={base}\n\
+             [Groups]\nEnabled=true\nModule=Groups Module V2\n\
+             ServicesConnectorModule=Groups Remote Service Connector\n\
+             GroupsServerURI={base}\n\
              [Map]\nGenerateMaptiles=false\n"
         ))
         .expect("the stub's server config parses");
@@ -725,6 +796,23 @@ mod tests {
         }
     }
 
+    /// The region's one cover parcel tagged to `group` but not deeded to it:
+    /// `group_owned` stays false while `group` is non-nil, the shape the
+    /// fixture's `allow-group-power` case builds and the store loads
+    /// `OwnerUUID` and `GroupUUID` separately (`parcels.rs` 1892 and 1898). The
+    /// owner is `OTHER`, so the asker is not the land owner and the chain can
+    /// only admit through the group arm.
+    fn tagged_cover(group: Uuid) -> ferroan_scene::parcels::ParcelMap {
+        let map = ferroan_scene::parcels::test_parcel_cover(OTHER, 0);
+        let mut parcel = map.parcels()[0].clone();
+        parcel.group = group;
+        let mut tagged = map
+            .replaced(parcel.local_id, parcel)
+            .expect("the seeded parcel");
+        tagged.update_geometry(None);
+        tagged
+    }
+
     /// Every request's path, in arrival order.
     fn paths(requests: &Arc<Mutex<Vec<(String, String)>>>) -> Vec<String> {
         requests
@@ -742,7 +830,8 @@ mod tests {
     /// who asked and no other.
     #[tokio::test]
     async fn the_admitted_request_writes_the_jobs_home_and_answers_the_asker() {
-        let (base, requests, serving) = stub(ACCOUNT_ANSWERED, WRITE_ACCEPTED).await;
+        let (base, requests, serving) =
+            stub(ACCOUNT_ANSWERED, WRITE_ACCEPTED, no_memberships()).await;
         let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
         let asker = seated(&frame, ASKER).await;
         let bystander = seated(&frame, BYSTANDER).await;
@@ -805,7 +894,8 @@ mod tests {
     /// allow branch.
     #[tokio::test]
     async fn a_stranger_on_someone_elses_parcel_is_refused_and_nothing_is_written() {
-        let (base, requests, serving) = stub(ACCOUNT_ANSWERED, WRITE_ACCEPTED).await;
+        let (base, requests, serving) =
+            stub(ACCOUNT_ANSWERED, WRITE_ACCEPTED, no_memberships()).await;
         let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
         let asker = seated(&frame, ASKER).await;
         let bystander = seated(&frame, BYSTANDER).await;
@@ -837,7 +927,8 @@ mod tests {
     /// second request this one must not carry.
     #[tokio::test]
     async fn a_failed_account_read_answers_the_stranger_refusal_and_reads_no_identifier() {
-        let (base, requests, serving) = stub((500, "<ServerResponse/>"), WRITE_ACCEPTED).await;
+        let (base, requests, serving) =
+            stub((500, "<ServerResponse/>"), WRITE_ACCEPTED, no_memberships()).await;
         let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
         let asker = seated(&frame, ASKER).await;
         let config = config(&base);
@@ -860,7 +951,8 @@ mod tests {
     /// `GridUserClient::set_home` reports a refused result the same way.
     #[tokio::test]
     async fn a_write_the_service_refuses_answers_the_failure_alert() {
-        let (base, requests, serving) = stub(ACCOUNT_ANSWERED, WRITE_REFUSED).await;
+        let (base, requests, serving) =
+            stub(ACCOUNT_ANSWERED, WRITE_REFUSED, no_memberships()).await;
         let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame starts"));
         let asker = seated(&frame, ASKER).await;
         let config = config(&base);
@@ -874,6 +966,96 @@ mod tests {
             paths(&requests),
             vec!["/accounts".to_owned(), "/griduser".to_owned()],
             "the refusal is the answer to a write that went out, not to one that was skipped"
+        );
+    }
+
+    /// 2671's allow through a group the parcel is tagged to but not deeded to,
+    /// end to end through the frame's own queue. The pin gathers powers with
+    /// `GetGroupPowers(land.LandData.GroupID)` (2657) and never consults
+    /// `IsGroupOwned`, and the fixture's `allow-group-power` case tags a parcel
+    /// to a group with `IsGroupOwned` left false and the actor a member holding
+    /// 268435456, answering `Home position set.` So the frame freezes that
+    /// group whatever the deed flag says, this worker reads the membership, the
+    /// chain admits through the power, and the write at 2684 goes out. The
+    /// parcel is `OTHER`'s and the asker is not, so the admit can only have come
+    /// through the group arm — [`a_stranger_on_someone_elses_parcel_is_refused_and_nothing_is_written`]
+    /// is the same shape refused for want of the bit. This is also the test that
+    /// reddens on the frame's old `group_owned.then_some` gate: a tagged parcel
+    /// would freeze `None`, the read would be skipped, and the powers zero would
+    /// refuse it.
+    #[tokio::test]
+    async fn a_group_tagged_parcel_admits_the_member_holding_the_power() {
+        let (base, requests, serving) = stub(
+            ACCOUNT_ANSWERED,
+            WRITE_ACCEPTED,
+            memberships_with(GROUP, ALLOW_SET_HOME),
+        )
+        .await;
+        let config = config_with_groups(&base);
+        // A frame carrying the region's one parcel, tagged to `GROUP` and not
+        // deeded to it, so the request's position finds it and the job freezes
+        // its group.
+        let frame = Arc::new(
+            TerrainFrame::start_region(None, Some(tagged_cover(GROUP)))
+                .expect("the frame starts with the tagged parcel"),
+        );
+        let asker = seated(&frame, ASKER).await;
+        // Clear whatever the attach queued, so the poll below reads only the
+        // alert the worker owes.
+        asker.take_avatar_packets(usize::MAX);
+        let inbox = frame
+            .set_home_inbox()
+            .expect("the region takes the queue once");
+        let handle = spawn(
+            inbox,
+            Arc::clone(&frame),
+            &config,
+            StaffGate::from_config(&config),
+        );
+
+        frame
+            .set_home(ASKER, POSITION, LOOK_AT)
+            .expect("the frame takes the request");
+
+        // The worker answers off the frame's own queue, and the frame holds the
+        // channel's sender for its lifetime, so there is no sender to drop and no
+        // join to await: the alert is polled to a deadline the way `region_stop`'s
+        // waits do, on `tokio::time::sleep` so the runtime runs the worker and the
+        // stub between polls — a blocking sleep would stall the very task being
+        // waited on. The feed is not this test's alone: attaching to a region
+        // carrying a parcel map queues the viewer the agent-tracking packet the
+        // frame sends, so the poll takes the first `AgentAlert` and leaves the
+        // rest, rather than the `alerts` reader that panics on anything but an
+        // alert.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut alert = None;
+        while alert.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker never answered the tagged parcel; the viewer was left waiting"
+            );
+            for packet in asker.take_avatar_packets(usize::MAX) {
+                if let AvatarPacket::AgentAlert(text) = packet {
+                    alert = Some(text);
+                    break;
+                }
+            }
+            if alert.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        serving.abort();
+        handle.abort();
+
+        assert_eq!(alert.as_deref(), Some(HOME_POSITION_SET));
+        assert_eq!(
+            paths(&requests),
+            vec![
+                "/groups".to_owned(),
+                "/accounts".to_owned(),
+                "/griduser".to_owned()
+            ],
+            "the group read at 2657 before the locality read at 2664 and the write at 2684"
         );
     }
 }

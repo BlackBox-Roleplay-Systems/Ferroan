@@ -46,6 +46,10 @@ const LOST: u128 = 0x6584;
 /// builders start on the nil uuid, so a test installs one and the job's region
 /// is read against it rather than against the field it was copied from.
 const REGION: u128 = 0x6585;
+/// A group the region's parcel is tagged to without being deeded to: the
+/// shape the fixture's `allow-group-power` case builds, where `GroupID` is
+/// set and `IsGroupOwned` stays false.
+const TAGGED: u128 = 0x6586;
 /// Inside the 256 m cover, so `at_metres` answers the one parcel.
 const AT: [f32; 3] = [128.0, 128.0, 22.0];
 /// Beyond the cover, so `at_metres` answers nothing and 2649's second null.
@@ -95,6 +99,21 @@ fn carry_the_parcels(scene: &mut Scene) {
         0,
     )));
     scene.im_region_id = Uuid::from_u128(REGION);
+}
+
+/// The region's one parcel swapped for a copy tagged to `group` but not
+/// deeded to it: `group_owned` stays false while `group` is non-nil, the shape
+/// the store loads `OwnerUUID` and `GroupUUID` separately (`parcels.rs` 1892
+/// and 1898) and the fixture's `allow-group-power` case builds.
+fn carry_the_tagged_parcel(scene: &mut Scene, group: Uuid) {
+    let map = crate::parcels::test_parcel_cover(Uuid::from_u128(OWNER), 0);
+    let mut parcel = map.parcels()[0].clone();
+    parcel.group = group;
+    let mut tagged = map
+        .replaced(parcel.local_id, parcel)
+        .expect("the seeded parcel");
+    tagged.update_geometry(None);
+    scene.parcels = Some(Arc::new(tagged));
 }
 
 /// Open the agent's viewer and clear whatever the attach queued, so the alerts
@@ -255,6 +274,30 @@ fn an_admitted_request_queues_the_facts_the_frame_froze() {
         0,
         "the inbox freed the slot the job took"
     );
+}
+
+/// 2657 reads `land.LandData.GroupID` whether or not the parcel is deeded —
+/// `GroupID` (`LandData.cs` 350) and `IsGroupOwned` (365) are separate fields —
+/// and the fixture's `allow-group-power` case tags a parcel to a group with
+/// `IsGroupOwned` left at its default false and the pin answers `Home position
+/// set.` for a member holding 268435456. So the frame freezes a tagged
+/// parcel's group whatever the deed flag says, and the worker's membership read
+/// then has a group to ask about. The admitted test above reads the other
+/// half: a nil group id — a parcel no group owns — still freezes `None`.
+#[test]
+fn a_group_tagged_parcel_freezes_its_group_whatever_the_deed_flag() {
+    let (mut scene, feed) = set_home_scene();
+    carry_the_tagged_parcel(&mut scene, Uuid::from_u128(TAGGED));
+
+    request(&mut scene, AT);
+
+    let job = one_job(&mut scene, &feed);
+    assert_eq!(
+        job.land.group,
+        Some(Uuid::from_u128(TAGGED)),
+        "2657 reads GroupID, not IsGroupOwned: a tagged parcel freezes its group"
+    );
+    assert_eq!(job.land.owner, Uuid::from_u128(OWNER), "2669's owner");
 }
 
 /// `LLClientView.HandleSetStartLocationRequest` (9570-9594) runs before the

@@ -114,7 +114,12 @@ impl Scene {
             agent,
             land: SetHomeLand {
                 owner: parcel.owner,
-                group: parcel.group_owned.then_some(parcel.group),
+                // 2657 reads `land.LandData.GroupID` whether or not the parcel
+                // is deeded — `GroupID` (`LandData.cs` 350) and `IsGroupOwned`
+                // (365) are separate fields — so a parcel tagged to a group the
+                // deed never reached still carries its group id, and the pin's
+                // `UUID.Zero` for a parcel no group owns freezes as `None`.
+                group: (!parcel.group.is_nil()).then_some(parcel.group),
                 // `LandObject.RegionUUID` (`LandObject.cs` 136-139) answers the
                 // region's own id, which the scene holds as the value
                 // `GridInstantMessage` reads (96-99).

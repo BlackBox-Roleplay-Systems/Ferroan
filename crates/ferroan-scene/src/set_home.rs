@@ -33,8 +33,11 @@ use uuid::Uuid;
 pub struct SetHomeLand {
     /// `land.LandData.OwnerID` (2669).
     pub owner: Uuid,
-    /// `land.LandData.GroupID` (2657): `None` for a parcel no group owns, the
-    /// `UUID.Zero` the pin's `GroupID` carries for one.
+    /// `land.LandData.GroupID` (2657): `None` when the parcel's group id is
+    /// the `UUID.Zero` the pin's `GroupID` carries for a parcel no group owns,
+    /// `Some` otherwise — whether or not the parcel is deeded, because 2657
+    /// reads `GroupID` and never `IsGroupOwned` (`LandData.cs` 350 and 365 are
+    /// separate fields).
     pub group: Option<Uuid>,
     /// `land.RegionUUID` (2684), which `LandObject.cs` 136-139 answers from
     /// the region's own id.
