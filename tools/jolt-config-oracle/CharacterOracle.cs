@@ -39,6 +39,7 @@ static class CharacterOracle
         run.KeepCases();
         run.ForceCases();
         run.HoverCases();
+        run.ForceCarryCases();
         return new Texts(run.Calls.ToString(), run.Result.ToString());
     }
 
@@ -620,6 +621,82 @@ static class CharacterOracle
             FieldInfo field = prim.GetField("MaxHoverHeight", BindingFlags.Static | BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("MaxHoverHeight was not found");
             return (float)field.GetRawConstantValue();
+        }
+
+        // Q174 (P3.26): the constant-force carry laws the record channels never
+        // reach with a fade. avatar-force-across falls and avatar-force-weight
+        // hangs, so on_walkable and on_ground are false on every recorded step and
+        // force_tau stays 0; no channel flies or stands under a force, and none asks
+        // a force near the speed cap. AdvanceForceCarry (4463-4469) and CapLength
+        // (4474-4478) are pinned here against the pin's own methods, and ForceSpeedCap's
+        // (4472) fallback against the const it falls back to, JoltMaxLinearSpeed
+        // (IPhysicsBackend.cs 1113). Both methods are private static and pure -
+        // System.Numerics arithmetic and the float MathF.Exp - and the third is a
+        // literal, so reflecting them initialises no native engine: the backend
+        // assembly is already loaded for this oracle (RecordingBackend implements its
+        // IPhysicsBackend) and none of the three touches Jolt. ForceSpeedCap itself is
+        // a private instance property over the backend's settings and FinishForceCarry
+        // (4482-4504) takes the record, so neither can be reflected without a native
+        // backend: the configured cap's branch and the settled-zero cut stay
+        // unwitnessed here. These are recorded as result-only lines, which the
+        // actor-seam replay ignores and native/avatar.rs's own test reads.
+        internal void ForceCarryCases()
+        {
+            // These two `source` lines go here, beside the rows they name, rather
+            // than in the header block in the constructor: the header's rows are
+            // cited by number from the tool README and from the task row, and an
+            // insertion there would move every one of them.
+            Result.Append("source JoltPhysicsBackend.cs 4463-4469 4474-4478\n");
+            Result.Append("source IPhysicsBackend.cs 1113\n");
+
+            MethodInfo advance = Require(
+                typeof(JoltPhysicsBackend), "AdvanceForceCarry",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo cap = Require(
+                typeof(JoltPhysicsBackend), "CapLength",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            float maxLinear = (float)typeof(PhysicsBackendSettings)
+                .GetField("JoltMaxLinearSpeed", BindingFlags.Static | BindingFlags.Public)!
+                .GetRawConstantValue();
+
+            Result.Append("max_linear ").Append(Hex(maxLinear)).Append('\n');
+
+            // v is the carry so far, a the acceleration, tau the fade and h the step.
+            // A non-zero tau is the fading arm: the carry settles toward a * tau by
+            // MathF.Exp(-h / tau). The 1 s and 0.25 s cases are the two fades the port
+            // carries, flying and on walkable ground, so a port with either constant
+            // wrong is told apart from one that fades at all; the last case, tau 0, is
+            // the no-fade branch (v + a h) for contrast, and a port without that
+            // branch answers no carry at all, `-h / 0` being infinite and its
+            // exponential zero.
+            ForceCarry(advance, new Vector3(0f, 0f, 0f), new Vector3(2f, -3.5f, 0.25f), 0.5f, 0.5f);
+            ForceCarry(advance, new Vector3(1.5f, -2f, 0.5f), new Vector3(0.25f, 0.25f, 9.80665f), 1f, 0.25f);
+            ForceCarry(advance, new Vector3(-4f, 4f, 0f), new Vector3(1f, 0f, 0f), 0.25f, 0.125f);
+            ForceCarry(advance, new Vector3(2f, 2f, 2f), new Vector3(1f, 1f, 1f), 0f, 0.25f);
+
+            // CapLength's cut: one vector over the cap and scaled to it, one under
+            // and left alone, and one at the cap. The last witnesses that a vector
+            // at the cap comes back alone rather than cut; it cannot witness the
+            // comparison being `>` and not `>=`, since at the cap the share is
+            // exactly 1 and multiplying by 1 leaves every bit alone.
+            CapLen(cap, new Vector3(3f, 4f, 0f), 1f);
+            CapLen(cap, new Vector3(1f, 1f, 0f), 10f);
+            CapLen(cap, new Vector3(0f, 0f, 500f), maxLinear);
+        }
+
+        void ForceCarry(MethodInfo advance, Vector3 v, Vector3 a, float tau, float h)
+        {
+            Vector3 outv = (Vector3)Invoke(advance, null, new object[] { v, a, tau, h });
+            Result.Append("force_carry ").Append(Vec(v)).Append(' ')
+                .Append(Vec(a)).Append(' ').Append(Hex(tau)).Append(' ')
+                .Append(Hex(h)).Append(' ').Append(Vec(outv)).Append('\n');
+        }
+
+        void CapLen(MethodInfo cap, Vector3 v, float capValue)
+        {
+            Vector3 outv = (Vector3)Invoke(cap, null, new object[] { v, capValue });
+            Result.Append("cap_len ").Append(Vec(v)).Append(' ')
+                .Append(Hex(capValue)).Append(' ').Append(Vec(outv)).Append('\n');
         }
 
         void Subscribe(string method, int ms)

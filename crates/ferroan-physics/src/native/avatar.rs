@@ -5523,6 +5523,187 @@ mod tests {
         }
     }
 
+    /// One `AdvanceForceCarry` case: the carry so far, the acceleration, the
+    /// fade and the step, and the vector the pin's own method returned.
+    struct ForceCarryCase {
+        v: [f32; 3],
+        a: [f32; 3],
+        tau: f32,
+        h: f32,
+        out: [f32; 3],
+    }
+
+    /// One `CapLength` case: the vector, the cap and what the pin returned.
+    struct CapCase {
+        v: [f32; 3],
+        cap: f32,
+        out: [f32; 3],
+    }
+
+    /// The character fixture's force-carry family, and the constant `ForceSpeedCap`
+    /// falls back to. The rest of that file is the actor seam's, which
+    /// `character_oracle.rs` reads and pairs against `calls.txt`; these rows are
+    /// result-only, so nothing pairs them. A row of this family carrying the
+    /// wrong field count is a failure rather than a skip, as in `parse_pushes`.
+    fn parse_force_carry(text: &str) -> (f32, Vec<ForceCarryCase>, Vec<CapCase>) {
+        let mut max_linear = f32::NAN;
+        let mut saw_max_linear = false;
+        let mut carries: Vec<ForceCarryCase> = Vec::new();
+        let mut caps: Vec<CapCase> = Vec::new();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            match key {
+                "max_linear" => {
+                    assert!(!saw_max_linear, "two max_linear lines");
+                    max_linear = hex_one(&rest, "max_linear");
+                    saw_max_linear = true;
+                }
+                "force_carry" => {
+                    assert_eq!(rest.len(), 11, "force_carry: {line}");
+                    carries.push(ForceCarryCase {
+                        v: hex_vec(&rest[..3], "force_carry v"),
+                        a: hex_vec(&rest[3..6], "force_carry a"),
+                        tau: hex_one(&rest[6..7], "force_carry tau"),
+                        h: hex_one(&rest[7..8], "force_carry h"),
+                        out: hex_vec(&rest[8..], "force_carry out"),
+                    });
+                }
+                "cap_len" => {
+                    assert_eq!(rest.len(), 7, "cap_len: {line}");
+                    caps.push(CapCase {
+                        v: hex_vec(&rest[..3], "cap_len v"),
+                        cap: hex_one(&rest[3..4], "cap_len cap"),
+                        out: hex_vec(&rest[4..], "cap_len out"),
+                    });
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_max_linear, "the fixture's max_linear line");
+        (max_linear, carries, caps)
+    }
+
+    /// Q174's second finding: a constant force's fading arm, the cap's cut and
+    /// the cap's fallback constant had no recording and no unit test. Neither
+    /// record channel reaches a fade — `avatar-force-across` falls and
+    /// `avatar-force-weight` hangs, so `on_walkable` and `on_ground` are false on
+    /// every recorded step and `force_tau` stays 0 — and the pin's harness holds
+    /// no scenario that flies or stands under a force, so no channel can be added
+    /// to it. These rows close the gap against the pin's own methods, reflected
+    /// off `JoltPhysicsBackend` by the file oracle: `AdvanceForceCarry`
+    /// (4463-4469) and `CapLength` (4474-4478), both private static and pure, and
+    /// `PhysicsBackendSettings.JoltMaxLinearSpeed` (`IPhysicsBackend.cs` 1113),
+    /// the constant `ForceSpeedCap` (4472) falls back to. Every case compares
+    /// bits. Four ways these lines can be wrong redden them, each measured: an
+    /// inverted `-h / tau`, a dropped no-fade branch, a `Vector3.Length` without
+    /// its square root, and a fallback constant one different. Two do not, and
+    /// neither is a defect these rows could have caught. A double exponential
+    /// answers the same bits on all four fades, so they do not tell the float
+    /// `f32::exp` from the double one — the last-ulp latitude
+    /// `relax_arrival_carry_is_the_pins_law` documents, which there needs a
+    /// `1e-5` tolerance and here does not. And a cap of `>=` rather than `>` is
+    /// unobservable at the cap itself, the share being exactly 1 and `v * 1f`
+    /// leaving every bit alone, so the row at the cap witnesses that such a
+    /// vector comes back alone rather than cut, and nothing finer. What no
+    /// reflection reaches — `ForceSpeedCap`'s configured-cap branch, being a
+    /// private instance property over the backend's settings, and
+    /// `FinishForceCarry`'s settled-zero cut (4501), which takes the record —
+    /// stays unwitnessed, and the entry file says so.
+    #[test]
+    fn the_force_carry_laws_are_the_pins() {
+        let text = include_str!("../../../../fixtures/jolt-file/character/result.txt");
+        for provenance in [
+            "format 1",
+            "source JoltPhysicsBackend.cs 4463-4469 4474-4478",
+            "source IPhysicsBackend.cs 1113",
+            "native not_started",
+        ] {
+            assert!(
+                text.lines().any(|line| line == provenance),
+                "the fixture's {provenance} line"
+            );
+        }
+        let (max_linear, carries, caps) = parse_force_carry(text);
+        assert_eq!(
+            max_linear.to_bits(),
+            MAX_LINEAR_SPEED.to_bits(),
+            "the cap `ForceSpeedCap` falls back to"
+        );
+
+        // Both arms of the carry, and both fades the port carries among the
+        // fading ones: a recording holding one arm only, or fading at a tau
+        // neither constant names, would leave the other untested and still pass.
+        let fading: Vec<&ForceCarryCase> = carries.iter().filter(|case| case.tau > 0.0).collect();
+        let plain: Vec<&ForceCarryCase> = carries.iter().filter(|case| case.tau <= 0.0).collect();
+        assert!(!fading.is_empty(), "the fading arm");
+        assert!(!plain.is_empty(), "the no-fade arm");
+        for tau in [PUSH_FADE_ON_GROUND_SECONDS, PUSH_FADE_FLYING_SECONDS] {
+            assert!(
+                fading.iter().any(|case| case.tau == tau),
+                "a fade of {tau}, one of the two the port carries"
+            );
+        }
+        for case in &carries {
+            let got = advance_force_carry(case.v, case.a, case.tau, case.h);
+            let where_ = format!("tau {:08X}, h {:08X}", case.tau.to_bits(), case.h.to_bits());
+            assert_eq!(
+                got.map(f32::to_bits),
+                case.out.map(f32::to_bits),
+                "the carried velocity, {where_}"
+            );
+            if case.tau > 0.0 {
+                // A fading case must not answer what the no-fade arm answers, or
+                // these rows witness no exponential at all.
+                let unfaded = [
+                    case.v[0] + case.a[0] * case.h,
+                    case.v[1] + case.a[1] * case.h,
+                    case.v[2] + case.a[2] * case.h,
+                ];
+                assert_ne!(
+                    got.map(f32::to_bits),
+                    unfaded.map(f32::to_bits),
+                    "the fade moved the carry, {where_}"
+                );
+            }
+        }
+
+        // The cut's three sides, read off what the pin returned rather than off
+        // the port's own length: one vector over the cap and scaled to it, one
+        // under and left alone, and one at the cap, left alone as well. The two
+        // alone rows are what tell a cut from no cut; whether the comparison is
+        // `>` or `>=` is not observable here, as the doc comment measures.
+        let scaled: Vec<&CapCase> = caps
+            .iter()
+            .filter(|case| case.out.map(f32::to_bits) != case.v.map(f32::to_bits))
+            .collect();
+        let alone: Vec<&CapCase> = caps
+            .iter()
+            .filter(|case| case.out.map(f32::to_bits) == case.v.map(f32::to_bits))
+            .collect();
+        assert!(!scaled.is_empty(), "a vector over the cap, scaled to it");
+        assert!(alone.len() > 1, "one left alone under the cap");
+        let at_cap = alone
+            .iter()
+            .filter(|case| case.cap.to_bits() == max_linear.to_bits())
+            .count();
+        assert_eq!(at_cap, 1, "the one row driven at the engine's own cap");
+        for case in &caps {
+            let got = cap_length(case.v, case.cap);
+            let where_ = format!(
+                "v {:08X}, cap {:08X}",
+                case.v[0].to_bits(),
+                case.cap.to_bits()
+            );
+            assert_eq!(
+                got.map(f32::to_bits),
+                case.out.map(f32::to_bits),
+                "the capped vector, {where_}"
+            );
+        }
+    }
+
     /// A record with nothing but its carry set, for [`relax_arrival_carry`],
     /// which reads and writes `Carry` alone (4009-4019). The entry's three
     /// pointers stay null, as in `apply_pushes_matches_the_recording`'s record,
