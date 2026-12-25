@@ -972,7 +972,7 @@ impl GroupsClient {
     /// `docs/found/Q751.md`.
     pub async fn group_members(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         group: Uuid,
     ) -> Result<Vec<MemberRecord>, GridError> {
         match &self.source {
@@ -1011,7 +1011,7 @@ impl GroupsClient {
     /// pair.
     pub async fn add_agent_to_group(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
         role: Uuid,
@@ -1046,7 +1046,7 @@ impl GroupsClient {
     /// the pin.
     pub async fn remove_agent_from_group(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
     ) -> Result<(), GridError> {
@@ -1076,7 +1076,7 @@ impl GroupsClient {
     /// (Q760) sends to the viewer.
     pub async fn add_agent_to_group_invite(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         invite: Uuid,
         group: Uuid,
         role: Uuid,
@@ -1113,7 +1113,7 @@ impl GroupsClient {
     /// and the `Invite` power itself.
     pub async fn agent_to_group_invite(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         invite: Uuid,
     ) -> Result<Option<InviteInfo>, GridError> {
         match &self.source {
@@ -1134,7 +1134,7 @@ impl GroupsClient {
     /// withdraw leaves the row standing, which the read above answers.
     pub async fn remove_agent_to_group_invite(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         invite: Uuid,
     ) -> Result<(), GridError> {
         match &self.source {
@@ -1162,7 +1162,7 @@ impl GroupsClient {
     /// group's answers false there and nothing here.
     pub async fn add_agent_to_group_role(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
         role: Uuid,
@@ -1190,7 +1190,7 @@ impl GroupsClient {
     /// or Everyone (678-694).
     pub async fn remove_agent_from_group_role(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
         role: Uuid,
@@ -1218,7 +1218,7 @@ impl GroupsClient {
     /// holding none answers an empty list on both arms.
     pub async fn agent_group_roles(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
     ) -> Result<Vec<RoleRecord>, GridError> {
@@ -1247,7 +1247,7 @@ impl GroupsClient {
     /// either arm, which is the pin's, and the read-back is what shows it.
     pub async fn set_agent_active_group(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
     ) -> Result<(), GridError> {
@@ -1275,7 +1275,7 @@ impl GroupsClient {
     /// (`GroupsService.cs` 990-995).
     pub async fn set_agent_active_group_role(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
         role: Uuid,
@@ -1314,7 +1314,7 @@ impl GroupsClient {
     /// invisible here and the read-back is what shows it.
     pub async fn update_membership(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
         accept_notices: bool,
@@ -1363,7 +1363,7 @@ impl GroupsClient {
     /// [`active_membership`](Self::active_membership) does.
     pub async fn group_membership(
         &self,
-        requesting: &str,
+        requesting: Uuid,
         agent: &str,
         group: Uuid,
     ) -> Result<Option<MembershipRecord>, GridError> {
@@ -2008,14 +2008,14 @@ async fn remote_group_notices(
 /// throwing on a shape that is not a dictionary.
 async fn remote_group_members(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     group: Uuid,
 ) -> Result<Vec<MemberRecord>, GridError> {
     let fields = FieldMap::from_iter([
         ("GroupID".to_owned(), Field::Str(group.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         (
             "METHOD".to_owned(),
@@ -2043,7 +2043,7 @@ async fn remote_group_members(
 /// keeps a malformed map refusing on both arms rather than on one.
 async fn remote_add_agent_to_group(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     role: Uuid,
@@ -2055,7 +2055,7 @@ async fn remote_add_agent_to_group(
         ("RoleID".to_owned(), Field::Str(role.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         ("AccessToken".to_owned(), Field::Str(token.to_owned())),
         (
@@ -2090,7 +2090,7 @@ async fn remote_add_agent_to_group(
 /// cannot refuse here where it cannot refuse at the pin either.
 async fn remote_remove_agent_from_group(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
 ) -> Result<(), GridError> {
@@ -2099,7 +2099,7 @@ async fn remote_remove_agent_from_group(
         ("GroupID".to_owned(), Field::Str(group.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         (
             "METHOD".to_owned(),
@@ -2119,7 +2119,7 @@ async fn remote_remove_agent_from_group(
 /// `"False"` and both are false here.
 async fn remote_add_agent_to_group_invite(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     invite: Uuid,
     group: Uuid,
     role: Uuid,
@@ -2132,7 +2132,7 @@ async fn remote_add_agent_to_group_invite(
         ("AgentID".to_owned(), Field::Str(agent.to_owned())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         ("OP".to_owned(), Field::Str("ADD".to_owned())),
         ("METHOD".to_owned(), Field::Str("INVITE".to_owned())),
@@ -2152,14 +2152,14 @@ async fn remote_add_agent_to_group_invite(
 /// [`parse_invite_info`].
 async fn remote_agent_to_group_invite(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     invite: Uuid,
 ) -> Result<Option<InviteInfo>, GridError> {
     let fields = FieldMap::from_iter([
         ("InviteID".to_owned(), Field::Str(invite.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         ("OP".to_owned(), Field::Str("GET".to_owned())),
         ("METHOD".to_owned(), Field::Str("INVITE".to_owned())),
@@ -2179,14 +2179,14 @@ async fn remote_agent_to_group_invite(
 /// [`remote_agent_to_group_invite`].
 async fn remote_remove_agent_to_group_invite(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     invite: Uuid,
 ) -> Result<(), GridError> {
     let fields = FieldMap::from_iter([
         ("InviteID".to_owned(), Field::Str(invite.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         ("OP".to_owned(), Field::Str("DELETE".to_owned())),
         ("METHOD".to_owned(), Field::Str("INVITE".to_owned())),
@@ -2206,7 +2206,7 @@ async fn remote_remove_agent_to_group_invite(
 /// refusal it cannot express.
 async fn remote_agent_role(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     role: Uuid,
@@ -2218,7 +2218,7 @@ async fn remote_agent_role(
         ("RoleID".to_owned(), Field::Str(role.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         (
             "OP".to_owned(),
@@ -2237,7 +2237,7 @@ async fn remote_agent_role(
 /// [`parse_roles`] guards.
 async fn remote_agent_group_roles(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
 ) -> Result<Vec<RoleRecord>, GridError> {
@@ -2246,7 +2246,7 @@ async fn remote_agent_group_roles(
         ("GroupID".to_owned(), Field::Str(group.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         ("METHOD".to_owned(), Field::Str("GETAGENTROLES".to_owned())),
     ]);
@@ -2266,7 +2266,7 @@ async fn remote_agent_group_roles(
 /// a refused choice shows only in the read-back.
 async fn remote_set_agent_active_group(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
 ) -> Result<(), GridError> {
@@ -2275,7 +2275,7 @@ async fn remote_set_agent_active_group(
         ("GroupID".to_owned(), Field::Str(group.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         ("OP".to_owned(), Field::Str("GROUP".to_owned())),
         ("METHOD".to_owned(), Field::Str("SETACTIVE".to_owned())),
@@ -2290,7 +2290,7 @@ async fn remote_set_agent_active_group(
 /// `MakeRequest`'s result.
 async fn remote_set_agent_active_group_role(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     role: Uuid,
@@ -2301,7 +2301,7 @@ async fn remote_set_agent_active_group_role(
         ("RoleID".to_owned(), Field::Str(role.to_string())),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         ("OP".to_owned(), Field::Str("ROLE".to_owned())),
         ("METHOD".to_owned(), Field::Str("SETACTIVE".to_owned())),
@@ -2316,7 +2316,7 @@ async fn remote_set_agent_active_group_role(
 /// `METHOD=UPDATEMEMBERSHIP` last. No reply is read.
 async fn remote_update_membership(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     accept_notices: bool,
@@ -2329,7 +2329,7 @@ async fn remote_update_membership(
         ("ListInProfile".to_owned(), Field::Bool(list_in_profile)),
         (
             "RequestingAgentID".to_owned(),
-            Field::Str(requesting.to_owned()),
+            Field::Str(requesting.to_string()),
         ),
         (
             "METHOD".to_owned(),
@@ -2351,7 +2351,7 @@ async fn remote_update_membership(
 /// cast over the eighteen guarded keys [`parse_membership`] reads.
 async fn remote_group_membership(
     remote: &Remote,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
 ) -> Result<Option<MembershipRecord>, GridError> {
@@ -2363,7 +2363,7 @@ async fn remote_group_membership(
     }
     fields.insert(
         "RequestingAgentID".to_owned(),
-        Field::Str(requesting.to_owned()),
+        Field::Str(requesting.to_string()),
     );
     fields.insert("METHOD".to_owned(), Field::Str("GETMEMBERSHIP".to_owned()));
     let response = post(remote, &fields).await?;
@@ -2707,11 +2707,11 @@ async fn local_group_notices(
 /// does not register a user; `docs/found/Q751.md` records the narrowing.
 async fn local_group_members(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     group: Uuid,
 ) -> Result<Vec<MemberRecord>, GridError> {
     service
-        .group_members(requesting, group)
+        .group_members(&requesting.to_string(), group)
         .await
         .map_err(store_error)
 }
@@ -2720,14 +2720,14 @@ async fn local_group_members(
 /// own pair, passed through as the module passes it, `out reason` and all.
 async fn local_add_agent_to_group(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     role: Uuid,
     token: &str,
 ) -> Result<(bool, String), GridError> {
     service
-        .add_agent_to_group(requesting, agent, group, role, token)
+        .add_agent_to_group(&requesting.to_string(), agent, group, role, token)
         .await
         .map_err(store_error)
 }
@@ -2737,30 +2737,31 @@ async fn local_add_agent_to_group(
 /// stored one answer the same nothing.
 async fn local_remove_agent_from_group(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
 ) -> Result<(), GridError> {
     service
-        .remove_agent_from_group(requesting, agent, group)
+        .remove_agent_from_group(&requesting.to_string(), agent, group)
         .await
         .map_err(store_error)?;
     Ok(())
 }
 
 /// `GroupsServiceLocalConnectorModule.AddAgentToGroupInvite` (230-233): the
-/// service's own bool, which is false for each of the four refusals
-/// (`GroupsService.cs` 558-579).
+/// service's own bool, which is false for each of the three refusals and true
+/// for the stored row that replaces a pending invite (`GroupsService.cs`
+/// 557-588).
 async fn local_add_agent_to_group_invite(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     invite: Uuid,
     group: Uuid,
     role: Uuid,
     agent: &str,
 ) -> Result<bool, GridError> {
     service
-        .add_agent_to_group_invite(requesting, invite, group, role, agent)
+        .add_agent_to_group_invite(&requesting.to_string(), invite, group, role, agent)
         .await
         .map_err(store_error)
 }
@@ -2783,11 +2784,11 @@ async fn local_agent_to_group_invite(
 /// both refuse leaves the row standing and answers the same nothing.
 async fn local_remove_agent_to_group_invite(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     invite: Uuid,
 ) -> Result<(), GridError> {
     service
-        .remove_agent_to_group_invite(requesting, invite)
+        .remove_agent_to_group_invite(&requesting.to_string(), invite)
         .await
         .map_err(store_error)
 }
@@ -2796,13 +2797,13 @@ async fn local_remove_agent_to_group_invite(
 /// service's bool dropped, as the module drops it.
 async fn local_add_agent_to_group_role(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     role: Uuid,
 ) -> Result<(), GridError> {
     service
-        .add_agent_to_group_role(requesting, agent, group, role)
+        .add_agent_to_group_role(&requesting.to_string(), agent, group, role)
         .await
         .map_err(store_error)?;
     Ok(())
@@ -2812,13 +2813,13 @@ async fn local_add_agent_to_group_role(
 /// service's bool dropped, as the module drops it.
 async fn local_remove_agent_from_group_role(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     role: Uuid,
 ) -> Result<(), GridError> {
     service
-        .remove_agent_from_group_role(requesting, agent, group, role)
+        .remove_agent_from_group_role(&requesting.to_string(), agent, group, role)
         .await
         .map_err(store_error)?;
     Ok(())
@@ -2842,12 +2843,12 @@ async fn local_agent_group_roles(
 /// stored choice answer the same nothing.
 async fn local_set_agent_active_group(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
 ) -> Result<(), GridError> {
     service
-        .set_agent_active_group(requesting, agent, group)
+        .set_agent_active_group(&requesting.to_string(), agent, group)
         .await
         .map_err(store_error)?;
     Ok(())
@@ -2858,13 +2859,13 @@ async fn local_set_agent_active_group(
 /// preconditions it answers by leaving the stored `SelectedRoleID` alone.
 async fn local_set_agent_active_group_role(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     role: Uuid,
 ) -> Result<(), GridError> {
     service
-        .set_agent_active_group_role(requesting, agent, group, role)
+        .set_agent_active_group_role(&requesting.to_string(), agent, group, role)
         .await
         .map_err(store_error)
 }
@@ -2874,14 +2875,20 @@ async fn local_set_agent_active_group_role(
 /// cells alone (`GroupsService.cs` 868-877).
 async fn local_update_membership(
     service: &GroupsService,
-    requesting: &str,
+    requesting: Uuid,
     agent: &str,
     group: Uuid,
     accept_notices: bool,
     list_in_profile: bool,
 ) -> Result<(), GridError> {
     service
-        .update_membership(requesting, agent, group, accept_notices, list_in_profile)
+        .update_membership(
+            &requesting.to_string(),
+            agent,
+            group,
+            accept_notices,
+            list_in_profile,
+        )
         .await
         .map_err(store_error)
 }
@@ -4453,10 +4460,10 @@ mod tests {
     /// Before the open the local source is pending, and a call that reaches it
     /// answers loudly: `registered()` false as the pin's `AddRegion` registers
     /// only an initialised connector (`GroupsServiceLocalConnectorModule.cs`
-    /// 100-108, `m_Enabled` 84-85), the membership reads and the notice and ban
-    /// calls refuse, and `group_exists` is false. A silent empty answer would
-    /// paint every group cell as non-member and pass a ban or a notice off as
-    /// stored.
+    /// 100-108, `m_Enabled` 84-85), the membership reads, the notice and ban
+    /// calls and Q751's thirteen refuse, and `group_exists` is false. A silent
+    /// empty answer would paint every group cell as non-member and pass a ban,
+    /// a notice, a membership or an invite off as stored.
     #[tokio::test]
     async fn a_read_before_the_open_answers_loudly() {
         let scratch = Scratch::new();
@@ -4516,6 +4523,76 @@ mod tests {
         );
         assert_unopened("group_notice", client.group_notice(agent, notice).await);
         assert_unopened("group_notices", client.group_notices(agent, east).await);
+        // Q751's thirteen reach the same pending source, and the five that
+        // answer a value on success — the member list, the add, the invite
+        // stored and read, the roles held and the one membership — refuse
+        // rather than answering the empty shape each of them answers with no
+        // connector at all.
+        let role = Uuid::from_u128(14);
+        let invite = Uuid::from_u128(13);
+        let me = agent.to_string();
+        let other = Uuid::from_u128(2).to_string();
+        assert_unopened("group_members", client.group_members(agent, east).await);
+        assert_unopened(
+            "add_agent_to_group",
+            client
+                .add_agent_to_group(agent, &other, east, role, "token")
+                .await,
+        );
+        assert_unopened(
+            "remove_agent_from_group",
+            client.remove_agent_from_group(agent, &other, east).await,
+        );
+        assert_unopened(
+            "add_agent_to_group_invite",
+            client
+                .add_agent_to_group_invite(agent, invite, east, role, &other)
+                .await,
+        );
+        assert_unopened(
+            "agent_to_group_invite",
+            client.agent_to_group_invite(agent, invite).await,
+        );
+        assert_unopened(
+            "remove_agent_to_group_invite",
+            client.remove_agent_to_group_invite(agent, invite).await,
+        );
+        assert_unopened(
+            "add_agent_to_group_role",
+            client
+                .add_agent_to_group_role(agent, &other, east, role)
+                .await,
+        );
+        assert_unopened(
+            "remove_agent_from_group_role",
+            client
+                .remove_agent_from_group_role(agent, &other, east, role)
+                .await,
+        );
+        assert_unopened(
+            "agent_group_roles",
+            client.agent_group_roles(agent, &other, east).await,
+        );
+        assert_unopened(
+            "set_agent_active_group",
+            client.set_agent_active_group(agent, &me, east).await,
+        );
+        assert_unopened(
+            "set_agent_active_group_role",
+            client
+                .set_agent_active_group_role(agent, &me, east, role)
+                .await,
+        );
+        assert_unopened(
+            "update_membership",
+            client
+                .update_membership(agent, &me, east, true, false)
+                .await,
+        );
+        assert_unopened(
+            "group_membership",
+            client.group_membership(agent, &other, east).await,
+        );
         client.close().await;
         scratch.dir.assert_removed();
     }
@@ -7191,6 +7268,358 @@ mod tests {
         count
     }
 
+    /// Q751's three list reads on the remote arm, each against the recorded
+    /// reply of the step named in its comment: the member list from
+    /// `members member requester`, the roles an avatar holds from `agent roles`
+    /// and one member's view of one group from `membership one`. The
+    /// expectations are transcribed from `fixtures/groups/service.json`, whose
+    /// ids and texts are the seed's, and not from a Ferroan round trip. The
+    /// bodies are the connector's own field order with `METHOD` last
+    /// (`GroupsServiceRemoteConnector.cs` 273-299, 499-525 and 224-243), which
+    /// is not the order the oracle posts: its cases are the handler's inputs and
+    /// are hand-written with `METHOD` first.
+    ///
+    /// The visibility rule at `GroupsService.cs` 326-330 is the service's and
+    /// `members outsider` records its answer — the same five rows with every
+    /// title blank — so this asserts only that the region reads the nine fields
+    /// a reply carries. The third row's negative contribution and the fifth's
+    /// powers mask above `u32` are the two a narrowing read would lose.
+    #[tokio::test]
+    async fn the_member_list_and_the_two_role_reads_post_their_keys() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let member = pin_id(1);
+        let members = recorded("members member requester");
+        let roles = recorded("agent roles");
+        let membership = recorded("membership one");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("GETGROUPMEMBERS") {
+                members.clone()
+            } else if body.contains("GETAGENTROLES") {
+                roles.clone()
+            } else {
+                membership.clone()
+            }
+        })
+        .await;
+
+        let listed = client.group_members(member, east).await.unwrap();
+        assert_eq!(listed.len(), 5);
+        assert_eq!(
+            listed[0],
+            MemberRecord {
+                accept_notices: true,
+                access_token: String::new(),
+                agent_id: member.to_string(),
+                agent_powers: 140737521909768,
+                contribution: 5,
+                is_owner: false,
+                list_in_profile: true,
+                online_status: "Online".to_owned(),
+                title: "Member".to_owned(),
+            }
+        );
+        assert_eq!(
+            listed[1],
+            MemberRecord {
+                accept_notices: true,
+                access_token: String::new(),
+                agent_id: owner.to_string(),
+                agent_powers: u64::MAX,
+                contribution: 0,
+                is_owner: true,
+                list_in_profile: false,
+                online_status: "unknown".to_owned(),
+                title: "Owner".to_owned(),
+            }
+        );
+        assert_eq!(listed[2].contribution, -3);
+        assert_eq!(listed[2].online_status, "11/14/2023");
+        assert_eq!(listed[2].title, "Officer");
+        assert_eq!(listed[4].agent_powers, 2251799813685256);
+        assert_eq!(listed[4].title, "Ban manager");
+
+        let held = client
+            .agent_group_roles(member, &member.to_string(), east)
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 3);
+        assert_eq!(
+            held[0],
+            RoleRecord {
+                description: String::new(),
+                members: 0,
+                name: "Everyone".to_owned(),
+                powers: 8,
+                role_id: Uuid::nil(),
+                title: "Member".to_owned(),
+            }
+        );
+        assert_eq!(held[1].name, "Land");
+        assert_eq!(held[2].name, "Public");
+        assert_eq!(held[2].powers, 140737488355328);
+        assert_eq!(held[2].role_id, pin_id(0x30));
+
+        let one = client
+            .group_membership(member, &member.to_string(), east)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            one,
+            MembershipRecord {
+                accept_notices: true,
+                access_token: String::new(),
+                active: true,
+                active_role: Uuid::nil(),
+                allow_publish: false,
+                charter: "The East charter".to_owned(),
+                contribution: 5,
+                founder_id: owner,
+                group_id: east,
+                group_name: "East".to_owned(),
+                group_picture: pin_id(0xb2),
+                group_powers: 140737521909768,
+                group_title: "Member".to_owned(),
+                list_in_profile: true,
+                mature_publish: false,
+                membership_fee: 500,
+                open_enrollment: true,
+                show_in_list: true,
+            }
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 3);
+        assert_eq!(
+            posts[0],
+            format!("GroupID={east}&RequestingAgentID={member}&METHOD=GETGROUPMEMBERS")
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "AgentID={member}&GroupID={east}&RequestingAgentID={member}&METHOD=GETAGENTROLES"
+            )
+        );
+        assert_eq!(
+            posts[2],
+            format!(
+                "AgentID={member}&GroupID={east}&RequestingAgentID={member}&METHOD=GETMEMBERSHIP"
+            )
+        );
+        task.abort();
+    }
+
+    /// The one key `GetMembership` inserts conditionally: `GroupID` is posted
+    /// only when it is not the zero id
+    /// (`GroupsServiceRemoteConnector.cs` 228-229), so a nil group posts no
+    /// `GroupID` key at all rather than an empty one last, and
+    /// `HandleGetMembership` then answers the active membership (407-414) — the
+    /// read `active_membership` makes with `ALL` absent. The two replies below
+    /// are recorded: `membership none` for an id no row carries, whose
+    /// `NullResult` names the miss, and `membership bad group`, which is the
+    /// dispatcher's `catch` (188) answering `new UUID("nope")` throwing at 399
+    /// as `REASON=Unknown method`. The region posts a `Uuid` and so cannot post
+    /// that text, but it reads that reply the way the pin's connector reads it —
+    /// `ret["RESULT"].ToString() == "NULL"` at 239-240 — as no membership and
+    /// not as an error.
+    #[tokio::test]
+    async fn a_nil_group_posts_no_group_id_and_an_unknown_method_is_no_membership() {
+        let member = pin_id(1);
+        let east = pin_id(10);
+        let requester = pin_id(0xff_ffff);
+        let none = recorded("membership none");
+        let unknown = recorded("membership bad group");
+        // The two posts differ by the one conditional key, so the body alone
+        // tells them apart and the closure needs no state of its own.
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("GroupID=") {
+                unknown.clone()
+            } else {
+                none.clone()
+            }
+        })
+        .await;
+
+        let member_text = member.to_string();
+        assert!(
+            client
+                .group_membership(requester, &member_text, Uuid::nil())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .group_membership(requester, &member_text, east)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[0],
+            format!("AgentID={member}&RequestingAgentID={requester}&METHOD=GETMEMBERSHIP")
+        );
+        assert!(
+            !posts[0].contains("GroupID"),
+            "a nil group posts no GroupID key: {}",
+            posts[0]
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "AgentID={member}&GroupID={east}&RequestingAgentID={requester}&METHOD=GETMEMBERSHIP"
+            )
+        );
+        task.abort();
+    }
+
+    /// `AddAgentToGroup` on the remote arm, whose four reply shapes are not the
+    /// three `result_rows` merges. The first three are recorded: the membership
+    /// map of `addagent owner adds newbie with role and token`, which the pin
+    /// parses at 211 and the cache wrapper turns into the contract's true
+    /// (`RemoteConnectorCacheWrapper.cs` 241-243); the `NULL` and `REASON` of
+    /// `addagent banned`, the service's own text at `GroupsService.cs` 505,
+    /// read by the unguarded index at 207; and the `<ServerResponse />` of
+    /// `setactive role no key`, which carries no `RESULT` key and so answers the
+    /// second null at 202-203 with no reason. The fourth is synthetic: a
+    /// `RESULT` that is neither a map nor `NULL` is the cast at 211, which the
+    /// pin throws, and no recorded step carries one because every refusal the
+    /// handler answers goes through `NullResult` (931-935) and writes both keys.
+    /// The region refuses it rather than answering false.
+    #[tokio::test]
+    async fn the_add_reads_the_four_reply_shapes_and_posts_the_five_keys() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let role = pin_id(0x10);
+        let token = pin_id(0xbb);
+        // The four calls differ by the agent alone, so the body tells the stub
+        // which of the four replies to answer and the stub keeps no state. The
+        // first two are the recorded steps' own ids.
+        let newbie = pin_id(0xc1);
+        let banned_agent = pin_id(5);
+        let hollow = pin_id(0xc8);
+        let stranger = pin_id(0xcb);
+        let stored = recorded("addagent owner adds newbie with role and token");
+        let refused = recorded("addagent banned");
+        let empty = "<?xml version=\"1.0\"?><ServerResponse />".to_owned();
+        let not_a_membership =
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>true</RESULT></ServerResponse>"
+                .to_owned();
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&newbie.to_string()) {
+                stored.clone()
+            } else if body.contains(&banned_agent.to_string()) {
+                refused.clone()
+            } else if body.contains(&hollow.to_string()) {
+                empty.clone()
+            } else {
+                not_a_membership.clone()
+            }
+        })
+        .await;
+
+        // 211: the map the pin parses into a `GroupMembershipData`, which the
+        // cache wrapper turns into the contract's true.
+        assert_eq!(
+            client
+                .add_agent_to_group(owner, &newbie.to_string(), east, role, &token.to_string())
+                .await
+                .unwrap(),
+            (true, String::new())
+        );
+        // 205-209: a `RESULT` that is `NULL` is false and the `REASON` beside
+        // it, read by the unguarded index at 207.
+        assert_eq!(
+            client
+                .add_agent_to_group(owner, &banned_agent.to_string(), east, role, "")
+                .await
+                .unwrap(),
+            (false, "You are banned from this group".to_owned())
+        );
+        // 202-203: a reply with no `RESULT` key at all — the recorded
+        // `setactive role no key` shape, `<ServerResponse />` — is false and no
+        // reason, a different null from the one above, which is why this call
+        // does not go through `result_rows`. A zero-length body is the pin's
+        // `ret == null` (720-721) and the region's parser answers it the same
+        // empty map (`xml.rs` 82-84), so both nulls land on this one arm.
+        assert_eq!(
+            client
+                .add_agent_to_group(owner, &hollow.to_string(), east, role, "")
+                .await
+                .unwrap(),
+            (false, String::new())
+        );
+        // 211 again: a `RESULT` that is neither a map nor `NULL` is the cast the
+        // pin throws, and the region refuses it rather than answering false.
+        assert!(matches!(
+            client
+                .add_agent_to_group(owner, &stranger.to_string(), east, role, "")
+                .await,
+            Err(GridError::InvalidReply)
+        ));
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 4);
+        assert_eq!(
+            posts[0],
+            format!(
+                "AgentID={newbie}&GroupID={east}&RoleID={role}&RequestingAgentID={owner}&AccessToken={token}&METHOD=ADDAGENTTOGROUP"
+            )
+        );
+        // The optional `AccessToken` key is posted whichever way it goes, and
+        // an empty text takes no `=` (`query.rs` 391-394, the pin's 405-409).
+        assert_eq!(
+            posts[1],
+            format!(
+                "AgentID={banned_agent}&GroupID={east}&RoleID={role}&RequestingAgentID={owner}&AccessToken&METHOD=ADDAGENTTOGROUP"
+            )
+        );
+        assert!(posts[2].starts_with(&format!("AgentID={hollow}&")));
+        assert!(posts[3].starts_with(&format!("AgentID={stranger}&")));
+        task.abort();
+    }
+
+    /// The acted-on agent goes to the wire as the text it was handed and not as
+    /// a `Uuid`, which is what lets the region post a principal id:
+    /// `GroupsServiceRemoteConnector.cs` 192, 218, 227, 456, 504, 530, 552,
+    /// 564, 578, 600 and 621 each add `AgentID` or the principal to the request
+    /// without parsing it, and the handler's own `new UUID` (399) is the only
+    /// place that reads it back as one. `invite uui add` records the shape —
+    /// an id, a realm url and a credential separated by semicolons — and the
+    /// region posts it url-encoded whole, as the pin's `UrlEncode` would.
+    #[tokio::test]
+    async fn the_acted_on_agent_is_posted_as_the_text_it_was_handed() {
+        let east = pin_id(10);
+        let owner = pin_id(2);
+        let role = pin_id(0x10);
+        // The text `invite uui add` posts as `AgentID`, verbatim from the fixture.
+        let uui = "00000000-0000-4000-8000-0000000000ca;http://grid.example/;CA";
+        // The reply only has to be the membership map, so this reuses the
+        // recorded one and the assertion below is about the body alone.
+        let stored = recorded("addagent owner adds newbie with role and token");
+        let (client, posts, task) = stub_robust(move |_| stored.clone()).await;
+
+        assert_eq!(
+            client
+                .add_agent_to_group(owner, uui, east, role, "")
+                .await
+                .unwrap(),
+            (true, String::new())
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(
+            posts[0],
+            "AgentID=00000000-0000-4000-8000-0000000000ca%3bhttp%3a%2f%2fgrid.example%2f%3bCA\
+             &GroupID=00000000-0000-4000-8000-00000000000a&RoleID=00000000-0000-4000-8000-000000000010\
+             &RequestingAgentID=00000000-0000-4000-8000-000000000002&AccessToken&METHOD=ADDAGENTTOGROUP"
+        );
+        task.abort();
+    }
+
     /// The ban and the notice calls over the seeded store, on the local arm.
     /// The seed carries neither a ban nor a notice, so the test adds the rows
     /// it needs: a role whose only bit is `GroupBanAccess` held by an agent who
@@ -7547,5 +7976,62 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Q751's thirteen with no connector answer the empty shape the pin's own
+    /// reads answer for a reply with no body: no member list, the add's false
+    /// and empty reason, no invite, no roles and no membership. The seven the
+    /// interface declares `void` answer `Ok(())`, which is the same nothing the
+    /// pin's modules answer and carries no value to compare — what they did is
+    /// read back through the reads beside them, and `the_thirteen_calls_follow_the_pin`
+    /// carries that. A call that fails outright is not this case: the pin's
+    /// `MakeRequest` throws on a failure (`GroupsServiceRemoteConnector.cs`
+    /// 709-727, `WebUtil.cs` 1278) and all thirteen propagate the error here, so
+    /// none answers a failure with an empty shape. An unopened local service is
+    /// the one case that must not pretend to have called, and
+    /// `a_read_before_the_open_answers_loudly` carries it.
+    #[tokio::test]
+    async fn the_thirteen_new_calls_answer_the_empty_shape_with_no_connector() {
+        let client = GroupsClient::default();
+        // The requester is the id every other call of this client takes, and
+        // the agent acted on is the text the pin's connectors post unchanged.
+        let (n, role, invite) = (Uuid::nil(), Uuid::nil(), Uuid::nil());
+        assert!(client.group_members(n, n).await.unwrap().is_empty());
+        assert_eq!(
+            client.add_agent_to_group(n, "", n, role, "").await.unwrap(),
+            (false, String::new())
+        );
+        assert!(client.remove_agent_from_group(n, "", n).await.is_ok());
+        assert!(
+            !client
+                .add_agent_to_group_invite(n, invite, n, role, "")
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .agent_to_group_invite(n, invite)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(client.remove_agent_to_group_invite(n, invite).await.is_ok());
+        assert!(client.add_agent_to_group_role(n, "", n, role).await.is_ok());
+        assert!(
+            client
+                .remove_agent_from_group_role(n, "", n, role)
+                .await
+                .is_ok()
+        );
+        assert!(client.agent_group_roles(n, "", n).await.unwrap().is_empty());
+        assert!(client.set_agent_active_group(n, "", n).await.is_ok());
+        assert!(
+            client
+                .set_agent_active_group_role(n, "", n, role)
+                .await
+                .is_ok()
+        );
+        assert!(client.update_membership(n, "", n, true, true).await.is_ok());
+        assert!(client.group_membership(n, "", n).await.unwrap().is_none());
     }
 }
