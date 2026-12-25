@@ -78232,8 +78232,8 @@ mod tests {
     /// records every message and answers the way its [`OffRegionAnswer`] says.
     struct OffRegionSpy {
         sent: Mutex<Vec<OutboundMessage>>,
-        /// What the door did, in order: the hand-off, and the undelivered handler
-        /// when the answer was the pin's.
+        /// What the door did, in order: the hand-off, the undelivered handler
+        /// when the answer was the pin's, and the answer the callback carried.
         log: Mutex<Vec<&'static str>>,
         /// The seat of a [`OffRegionAnswer::Hold`] hand-off, for the test to
         /// answer once the send has returned.
@@ -78287,15 +78287,16 @@ mod tests {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .push(message.clone());
             match self.answer {
-                OffRegionAnswer::Delivered => result.call(true),
-                OffRegionAnswer::Undeliverable => result.call(false),
+                OffRegionAnswer::Delivered => self.answered(result, true),
+                OffRegionAnswer::Undeliverable => self.answered(result, false),
                 OffRegionAnswer::HandlerThenUndeliverable => {
                     // `OfflineMessageModule.cs` 227-232 stores the offer and
-                    // returns; `MessageTransferModule.cs` 195-199 then calls the
-                    // callback, and 199's `false` is every dialog but
-                    // `MessageFromAgent`, which an inventory offer is not.
+                    // returns; `MessageTransferModule.cs` 195 raises the handler
+                    // and 195-199 then calls the callback, whose `false` is every
+                    // dialog but `MessageFromAgent`, which an inventory offer is
+                    // not.
                     self.note("handler");
-                    result.call(false);
+                    self.answered(result, false);
                 }
                 OffRegionAnswer::Hold => {
                     *self
@@ -78319,6 +78320,22 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .push(what);
+        }
+
+        /// Record the answer the door is about to give, then run the callback,
+        /// so the log is the whole of what the door did and not only the steps
+        /// before the answer: a test that reads the order of its entries reads
+        /// the order the door kept, handler and answer alike. The note goes in
+        /// before the call because the call is what can raise the alert a test
+        /// waits for, and an entry appended after it could still be missing by
+        /// the time the wait returns.
+        fn answered(&self, result: OffRegionResult, success: bool) {
+            self.note(if success {
+                "callback-true"
+            } else {
+                "callback-false"
+            });
+            result.call(success);
         }
     }
 
@@ -78670,13 +78687,15 @@ mod tests {
                 })
         });
         assert_eq!(alerts, "User not online. Inventory has been saved");
-        // The handler ran before the callback the alert came from, which is the
-        // order `MessageTransferModule.cs` 195-199 keeps: raise the event, then
-        // call `result`.
+        // The door's record of the pair `MessageTransferModule.cs` 195-199
+        // keeps — raise the event, then call `result` — so the log carries the
+        // handler and the answer the alert came from, in that order. The order
+        // is the door's to keep and not the frame's to observe: what the frame
+        // observes is the alert above, which is the claim this row is about.
         assert_eq!(
             door.log(),
-            vec!["send", "handler"],
-            "the undelivered handler ran, and the alert is none the weaker for it"
+            vec!["send", "handler", "callback-false"],
+            "the undelivered handler ran, then the callback answered false, and the alert is none the weaker for it"
         );
         assert!(
             offline_feed.take_avatar_packets(64).is_empty(),
