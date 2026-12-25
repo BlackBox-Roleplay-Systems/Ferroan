@@ -458,9 +458,25 @@ fn collect_keys(root: &Path, dir: &Path, keys: &mut BTreeSet<String>) {
             collect_keys(root, &path, keys);
         } else {
             let relative = path.strip_prefix(root).unwrap();
-            keys.insert(relative.to_string_lossy().into_owned());
+            keys.insert(manifest_key(relative));
         }
     }
+}
+
+/// The manifest's key form: the relative path's components joined with `/`,
+/// the separator the recording carries, on every host. A `Path`'s own display
+/// spells the separator the host uses — `\` on Windows — so a key built from
+/// it matches no manifest key there and a settled folder never reads as
+/// settled.
+fn manifest_key(relative: &Path) -> String {
+    let mut key = String::new();
+    for component in relative.components() {
+        if !key.is_empty() {
+            key.push('/');
+        }
+        key.push_str(&component.as_os_str().to_string_lossy());
+    }
+    key
 }
 
 /// Wait for the zoom worker to settle the folder on the phase's manifest:
