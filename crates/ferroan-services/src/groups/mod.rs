@@ -71,15 +71,25 @@
 //! `HGGroupsServiceRobustConnector.cs`, `POST /hg-groups` beside `POST
 //! /groups` over the same `[Groups]` section and the same stores, adding to the
 //! rules above rather than restating them. It is a second connector, so a grid
-//! that serves both lists both and Robust mounts both routers on one listener;
-//! `open.rs` carries its ini pass — the `HomeURI` chain, the two `LoadPlugin`
-//! keys and the `ControlPlaneAccess` its handler gates `POSTGROUP` and
-//! `ADDNOTICE` with. `GroupsServiceHGConnector` in the same file is the client
-//! half, the calls this grid makes to a group's **own** grid, which is the
-//! other direction and is what P1.14f2's two-grid scenario drives.
+//! that serves both lists both, each router mounting on the listener its own
+//! entry names and not necessarily on the other's; `open.rs` carries its ini
+//! pass — the `HomeURI` chain, the two `LoadPlugin` keys and the
+//! `ControlPlaneAccess` its handler gates `POSTGROUP` and `ADDNOTICE` with.
+//! `GroupsServiceHGConnector` in the same file is the client half, the calls
+//! this grid makes to a group's **own** grid, which is the other direction and
+//! is what P1.14f2's two-grid scenario drives.
+//!
+//! The retention pass is Q824: `cleanup.rs` is the timer `GroupsService.cs`
+//! 150-165 starts in the constructor a connector runs, and the first thing
+//! outside a test that calls the three stores' `delete_old_notices` and
+//! `delete_old_invites` — `docs/found/Q33e.md` scoped the timer out when it
+//! ported the rest of that constructor. On PostgreSQL the pin's own statements
+//! fail there and remove nothing (TB266); the statements the port issues work,
+//! and the difference is `D-Q824`.
 
 mod backend;
 mod change_notice;
+mod cleanup;
 mod hg;
 mod http;
 mod model;

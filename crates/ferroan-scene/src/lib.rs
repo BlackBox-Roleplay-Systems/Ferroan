@@ -119,6 +119,7 @@ pub mod estate_console;
 pub mod estate_flag_write;
 pub mod estate_floater;
 mod estate_store;
+pub mod estate_write;
 pub mod features;
 pub mod fixed6;
 mod frame;
@@ -144,6 +145,7 @@ pub mod linkset_store;
 mod llraw;
 mod look_at;
 pub mod map_refresh;
+pub mod map_tile_snapshot;
 pub mod media_write;
 mod merge;
 pub mod money;
@@ -243,7 +245,8 @@ pub use environment::{
     store_region_environment,
 };
 pub use environment_door::{
-    SETTINGS_SAVE_JOBS, SettingsSave, SettingsSaveInbox, SettingsSaveJob, SharedEnvironment,
+    ENVIRONMENT_STORE_JOBS, EnvironmentStoreInbox, EnvironmentStoreJob, SETTINGS_SAVE_JOBS,
+    SettingsSave, SettingsSaveInbox, SettingsSaveJob, SharedEnvironment,
 };
 pub use environment_module::{
     DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule,

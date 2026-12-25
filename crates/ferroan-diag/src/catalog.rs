@@ -34,6 +34,24 @@ pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
+pub const MAPIMAGE_POST_BODY: &str = "mapimage.post-body";
+pub const MAPIMAGE_DATA_BYTES: &str = "mapimage.data-bytes";
+pub const MAPIMAGE_IMAGE_SIZE: &str = "mapimage.image-size";
+pub const MAPIMAGE_COORDS: &str = "mapimage.coords";
+pub const MAPIMAGE_GET_FILE_NAME: &str = "mapimage.get-file-name";
+pub const MAPIMAGE_TILE_FILE_BYTES: &str = "mapimage.tile-file-bytes";
+pub const MAPIMAGE_ZOOM_QUEUE: &str = "mapimage.zoom-queue";
+pub const MAPIMAGE_GET_WAIT: &str = "mapimage.get-wait";
+/// The header walk's marker-iteration cap (`MAX_MARKER_SEGMENTS`, Q30). The
+/// pin leaves the 256x256 test to Skia's `DecodeBounds` and bounds nothing,
+/// while the port re-reads the markers itself, so a malformed file's walk
+/// stops here instead of running on; the answer is the pin's — the water or
+/// missing-tile fallback — and the readout is what tells that fallback apart
+/// from a file that simply is not a maptile. The route names the service and
+/// not one handler, because both the served GET and the zoom worker's
+/// read-back reach the walk. The observed value is the cap plus one: the walk
+/// stops at the cap, so the file's true marker count is unknown past it.
+pub const MAPIMAGE_MARKER_SEGMENTS: &str = "mapimage.marker-segments";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -210,6 +228,23 @@ pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
+/// Bytes one terrain download's viewer file name may carry
+/// (`terrain.download-name-bytes`, Q737). `HandleTerrainRequest`
+/// (`EstateManagementModule.cs` 1858-1891 at Pin10 `7dbaf74dd6`) hands the
+/// viewer's own `download filename` text to `SendInitiateDownload`, which
+/// fills the `InitiateDownload.ViewerFilename` `Variable 1` field with
+/// `Utils.StringToBytes` — the one-argument overload of TB298's shape, with
+/// no length limit — into a field whose one length byte cannot carry past
+/// 255, so the widest name that can arrive (255 bytes, the `(260)`
+/// parameter being itself a `Variable 1`) would write a count of 256 under
+/// a length byte of 0. The download's own file is named by `SimFilename`,
+/// the random Xfer key the same handler registers, and the viewer name only
+/// tells that viewer what to save the bytes as, so Ferroan cuts at the
+/// field's width and reports it under this id rather than refusing the
+/// download the way `xfer-upload.name-bytes` refuses an upload whose name
+/// would run under a cut. Charged on the cut, under the route
+/// `terrain-download`.
+pub const TERRAIN_DOWNLOAD_NAME_BYTES: &str = "terrain.download-name-bytes";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -505,6 +540,19 @@ pub const REGION_BAN_MARCH_STEPS: &str = "region.ban-march-steps";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_REQUEST_BYTES: &str = "groups.request-bytes";
 pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
+/// The region's own bound on the viewer's group-search text (Q749): the
+/// `GroupsModule.FindGroups` entry (`crates/ferroan-region/src/groups.rs`)
+/// measures the decoded text in bytes before any search runs and answers the
+/// empty list past 8,192, reporting the hit here. [`GROUPS_QUERY_BYTES`]
+/// bounds the same text at the service's Robust entry and answers the failure
+/// document past it, which the pin's connector shape reads as no hits; the
+/// region's figure is the service's, so a search the region lets through is
+/// one the remote service would not refuse either, and both arms answer the
+/// same for text past it. The pin caps no text on this path —
+/// `SQLiteGroupsData.cs` 74-82 binds the `LIKE` parameter with no length
+/// limit — so this is Ferroan's own bound under AGENTS.md section 6, and the
+/// refusal searches nothing and truncates nothing.
+pub const GROUPS_FIND_QUERY_BYTES: &str = "groups.find-query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
@@ -518,6 +566,12 @@ pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 /// reason: the grids that call this one are other grids, and the body arrives
 /// from outside the trust boundary `ControlPlaneAccess` draws.
 pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
+/// The notices one `GETNOTICES` reply answers before Ferroan keeps its newest
+/// and reports the rest (Q824). [`GROUPS_REPLY_ROWS`] bounds the same 4,096 and
+/// refuses past it; this id is separate because what the notice list does past
+/// its cap is not a refusal but a readout beside a list of the newest notices,
+/// and one id carries one kind and one action.
+pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
@@ -542,6 +596,35 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// no transaction id, so the next packet of a refused transaction is a first
 /// packet and clears again.
 pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
+/// Access and ban rows one parcel may hold when `ClientOnParcelEjectUser`
+/// bans its target (Q658a). The pin places no cap on this path either:
+/// `LandManagementModule.ClientOnParcelEjectUser`
+/// (`LandManagementModule.cs` 2618-2627) builds a `LandAccessEntry` carrying
+/// the target's id, `AccessList.Ban` and `Expires = 0` and adds it to
+/// `land.LandData.ParcelAccessList`, and `LandData.cs` 574-584 is a plain
+/// property over one field, so nothing counts the list — no count, limit or
+/// eviction appears on the path. The handler's gates are the target's presence
+/// (2598-2600), the target's administratorship (2603) and the caller's parcel
+/// power or its own administratorship (2607-2610), and none of them bounds
+/// what a parcel accumulates: the entry is a fresh row every time, with no
+/// flags-equality find and no replace, so one eject with the lowest bit set
+/// adds one row however many times the same caller repeats it. That is the
+/// shape `region.parcel-access-update`'s transaction resend has, and this path
+/// shares the update path's other half too — the pin's `Add` fires no
+/// `TriggerLandObjectUpdated`, so the row lives only as long as the region's
+/// land objects, and Ferroan queues no store for it either. Ferroan bounds one
+/// parcel's stored list at the 65,536 `region.parcel-access` (the region load),
+/// `oar.parcel-access` (the archive load) and `region.parcel-access-update`
+/// (the live update) already use, and an eject that would take a parcel past it
+/// still moves its target and still sends both alerts, because 2614-2616 run
+/// before the ban at 2618, and stores no row. Unlike the update path this cap
+/// does not reap first: `removed_by_expiry` reaps on the update path because a
+/// viewer's resend inside its 30 s window is a common writer and one expired
+/// row standing would refuse it forever, while reaching 65,536 rows here takes
+/// 65,536 power-gated eject packets against one parcel, by which point every
+/// writer of that parcel is already at its room. `docs/found/Q658a.md` records
+/// the divergence from the pin.
+pub const REGION_PARCEL_ACCESS_EJECT: &str = "region.parcel-access-eject";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Land removals the frame's pending queue holds at once (Q224). One entry is
 /// one parcel's global id, waiting for the region task to run the pin's
@@ -772,6 +855,18 @@ pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Script-driven environment stores the frame has admitted and the region's
+/// environment worker has not taken yet (`region.environment-stores`, Q462).
+/// `llSetEnvironment` and `llReplaceEnvironment` mutate the environment module's
+/// row and then store it and ask for the light-share refresh
+/// (`LSLSystemAPI.cs` 20949-20953, 20986-20990), neither of which can run on the
+/// frame thread: the refresh's spec carries two closures the region builds and
+/// the scene crate cannot, and the store is a database round trip that would
+/// stall the frame loop. The frame admits a job into its own queue and the
+/// region's worker runs both, a different pressure from `region.info-writes`'s
+/// sixteen human-driven estate writes and the same as `region.settings-saves`'s
+/// four, on a second queue because the two workers hold different handles.
+pub const REGION_ENVIRONMENT_STORES: &str = "region.environment-stores";
 /// Script-driven settings saves the frame has admitted and the region's write
 /// worker has not taken yet (`region.settings-saves`, Q803). The pin's
 /// `RegionSettings.Save()` (`RegionSettings.cs` 120-123) invokes `OnSave`
@@ -1220,6 +1315,35 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// The estate write queue's depth (Q723): how many whole `StoredEstate` rows
+/// the frame thread may have admitted into the region's estate writer and not
+/// yet had stored. The pin has no queue and no bound - `StoreEstateSettings`
+/// runs synchronously on whichever thread calls it, from three of its call
+/// sites: the two flag handlers (`EstateManagementModule.cs` 2268, 2300) and
+/// the access delta worker's flush (871). So the number is Ferroan's own, and
+/// it exists because the frame loop cannot make a database round trip (D39).
+/// Eight, against the sixteen `region.info-writes` gives the `RegionSettings`
+/// row and the four `region.settings-saves` gives a script's save: an estate
+/// write is a viewer or manager action on one row, and the flush stores once
+/// after all four of its branches - manager, allow, group and ban - have run,
+/// so a full queue means the frame thread is not answering, and the write is
+/// refused with a readout rather than queued behind a viewer's packet. The
+/// refused write leaves the live model carrying the change and the store
+/// without it, which is the divergence this id exists to make visible;
+/// nothing retries it.
+pub const ESTATE_WRITE_QUEUE: &str = "estate.write-queue";
+/// The one wait a region stop gives the estate writer (Q723): the bound on
+/// `stage_shutdown`'s drain of the estate write queue before it aborts the
+/// task. Five seconds, the same figure `region.stop-bound` gives the runtime
+/// stop's waits and for the same reason - `Scene.Close()` (`Scene.cs`
+/// 1559-1636 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) bounds
+/// nothing - but a different path and a different wait, so a different id:
+/// that entry's own sentence is that the process shutdown passes no bound, and
+/// this one is the estate writer's share of the shutdown, which the queue
+/// makes waitable. A crossing drops the remaining rows with a readout and
+/// aborts the task, because a stop that waited forever on a store that will
+/// not answer is a region that will not stop.
+pub const ESTATE_STOP_BOUND: &str = "estate.stop-bound";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
@@ -2028,3 +2152,35 @@ pub const MONEY_TRANS_PAGE_ROWS: &str = "money.trans-page-rows";
 /// so the database decides how much one open materialises. Ferroan streams the
 /// same rows and refuses the row that would pass this count.
 pub const MONEY_MIGRATE_ROWS: &str = "money.migrate-rows";
+
+/// Tiles one region's map upload worker may have in flight at once
+/// (`mapupload.busy`, Q675). One drawing per region and no queue is this
+/// side's property and not the pin's. `MapImageServiceModule.HandleMaptileRefresh`
+/// (`MapImageServiceModule.cs` 169–170 at Pin10) guards on `m_lastrefresh`,
+/// but that field is stamped at 188 after the `foreach` (175) and its
+/// `UploadMapTile` (179), so the guard measures the time since the last refresh
+/// *finished* and never looks at whether a handler is running, and
+/// `System.Timers.Timer` with `AutoReset = true` (110–114) raises `Elapsed`
+/// again while one is still drawing: a tick that lands during a draw passes the
+/// guard and starts a second upload of the same region. Measured, 8 to 9 of
+/// 12 guarded fires overlapped. Ferroan's worker holds the one slot instead: a
+/// request that arrives while it draws is refused here and reported, never
+/// queued. [TB434](../../../docs/tranquillity-bugs/tb434-a-second-map-refresh-starts-while-the-first-is-drawing.md)
+/// files the defect and [docs/found/Q675.md](../../../docs/found/Q675.md)
+/// carries the measurement. The configured count is the one slot and the
+/// observed count is the second request that found it taken.
+pub const MAPUPLOAD_BUSY: &str = "mapupload.busy";
+
+/// The largest `RefreshTime` one region's map upload timer may be given
+/// (`mapupload.refresh-minutes`, Q675). `MapImageServiceModule.Initialise`
+/// computes `m_refreshtime = refreshminutes * 60 * 1000`
+/// (`MapImageServiceModule.cs` 108 at Pin10) in unchecked `int` arithmetic, so
+/// past 35791 minutes — where the product is 2147460000, the last that fits —
+/// it wraps, and the wrapped value does two different things: 35792 minutes
+/// wraps to a negative interval and `System.Timers.Timer.Interval` (113) throws
+/// `ArgumentException` out of `Initialise`, which the module loader does not
+/// catch, while 100000 minutes wraps to a positive 1705032704 that is installed
+/// silently as an interval of just under twenty days. Ferroan refuses the whole
+/// range instead of reproducing either answer. The configured count is the
+/// bound and the observed count is the minutes the configuration asked for.
+pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";

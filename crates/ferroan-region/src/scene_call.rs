@@ -27,6 +27,7 @@ use ferroan_client::ObjectEdit;
 use ferroan_client::PermissionUpdate;
 use ferroan_client::SceneCall;
 use ferroan_client::ShapeUpdate;
+use std::net::SocketAddr;
 
 pub(super) fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_scene::MotionUpdate {
     ferroan_scene::MotionUpdate {
@@ -82,6 +83,21 @@ pub(super) fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
 
 /// One circuit call onto the frame. Nothing here waits for the frame thread.
 pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer {
+    scene_call_with_address(frame, agent, call, None)
+}
+
+/// [`scene_call`] with the owner viewer's circuit address for the arrival seat
+/// (Q374a). Only [`SceneCall::Arrive`] reads it: the address is carried onto the
+/// presence the frame seats, the way the pin's `IsFromOwnersViewerInRegion` reads
+/// the owner viewer's `RemoteEndPoint.Address` (`LSLSystemAPI.cs` 15387). The
+/// region consults the circuit for an arrival alone, so every other caller passes
+/// `None` and no address reaches the frame.
+pub(super) fn scene_call_with_address(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    call: SceneCall,
+    viewer_address: Option<SocketAddr>,
+) -> SceneAnswer {
     match call {
         SceneCall::Pose(pose, owner) => answered(
             frame.post_login(
@@ -137,8 +153,8 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             ),
             |stored| Ok(pose_reply(stored)),
         ),
-        SceneCall::Arrive(pose, look_at) => answered(
-            frame.arrive(
+        SceneCall::Arrive(pose, look_at) => {
+            let arrival = frame.arrive(
                 agent,
                 ferroan_scene::Presence {
                     position: pose.position,
@@ -148,9 +164,17 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                     draw_distance: pose.draw_distance,
                 },
                 look_at,
-            ),
-            |stored| Ok(pose_reply(stored)),
-        ),
+            );
+            // Q374a: post the address behind the arrival on the same channel, so
+            // the presence the frame seats exists when it lands; a stopped frame
+            // drops both. The pin compares this to the request's trimmed
+            // `x-remote-ip` (`LSLSystemAPI.cs` 15389–15390) and reads no
+            // forwarded-for header; Q374's predicate is the first reader.
+            if let Some(address) = viewer_address {
+                let _ = frame.set_viewer_address(agent, address);
+            }
+            answered(arrival, |stored| Ok(pose_reply(stored)))
+        }
         SceneCall::InitialLand => answered(frame.initial_land(agent), |()| Ok(SceneReply::Applied)),
         // `ClientSendDetailedEstateData` (Q715): the frame queues the
         // `estateupdateinfo` packet and the four `setaccess` lists onto this
@@ -277,6 +301,12 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         }
         SceneCall::ParcelObjectOwners { local_id } => {
             queued(frame.parcel_object_owners(agent, local_id))
+        }
+        SceneCall::ParcelFreeze { flags, target } => {
+            queued(frame.parcel_freeze(agent, flags, target))
+        }
+        SceneCall::ParcelEject { flags, target } => {
+            queued(frame.parcel_eject(agent, flags, target))
         }
         SceneCall::ParcelDwellRequest { local_id } => {
             queued(frame.parcel_dwell_request(agent, local_id))
@@ -462,6 +492,16 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             // this dispatcher does not carry. The arm keeps the match
             // exhaustive and refuses if it is reached directly, where
             // neither gate has run and the bake would write unasked.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::RequestTerrain(_) => {
+            // The same routing for Q737's `terrain`/`download filename`: the
+            // packet's gate (LLClientView.cs 11236, the download's only one —
+            // `HandleTerrainRequest` runs no owner gate) runs in the
+            // login-scene closure, which this dispatcher does not carry. The
+            // arm keeps the match exhaustive and refuses if it is reached
+            // directly, where the gate has not run and the terrain would be
+            // saved and offered to a viewer who never asked.
             SceneAnswer::Ready(Err(SceneRefused))
         }
         // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no

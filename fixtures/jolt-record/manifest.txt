@@ -81,6 +81,10 @@ avatar-stand-15
 avatar-stand-60
 avatar-stairs
 avatar-loose-gate
+avatar-force-across
+avatar-force-weight
+avatar-hover
+avatar-hover-15
 shuttle-keyframed-0
 shuttle-keyframed-2.5-drop2.6
 sit-ray
@@ -114,3 +118,4 @@ crash-headon
 crash-drop
 sailboat
 sailboat-calm
+avatar-sit-wide-top

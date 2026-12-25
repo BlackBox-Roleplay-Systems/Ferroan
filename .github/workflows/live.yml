@@ -219,7 +219,10 @@ jobs:
     # since that measurement, `parcel-ownership verify` (Q746), which has no
     # measured weight of its own: the 1889 s, the 5499 s and the 0.344 share
     # are the 53 measured commands' figures, and this job's wall is that
-    # estimate plus the new command's own time.
+    # estimate plus the new command's own time. The job carries a second
+    # unmeasured command, `parcel-freeze-eject verify` (Q658a), for the same
+    # reason: it waits out the pin's own thirty second freeze timer, so its
+    # weight is one build plus about forty seconds.
     timeout-minutes: 55
     steps:
       - name: Check out source
@@ -260,6 +263,7 @@ jobs:
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
           cargo xtask parcel-ownership verify
+          cargo xtask parcel-freeze-eject verify
           cargo xtask object-media verify
           cargo xtask wind verify
           cargo xtask sit-oracle verify
@@ -321,6 +325,7 @@ jobs:
           cargo xtask http status-verify
           cargo xtask http auth-verify
           cargo xtask http estate-verify
+          cargo xtask http map-verify
           cargo xtask avatar appearance-verify
           cargo xtask avatar bakes-verify
           cargo xtask asset verify

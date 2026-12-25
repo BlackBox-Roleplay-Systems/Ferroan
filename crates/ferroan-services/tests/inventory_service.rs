@@ -88,6 +88,13 @@ async fn sqlite_inventory_http_matches_the_pin() {
         "a SQLite seed step was skipped: {:?}",
         counts.skipped
     );
+    for (label, _, _, why) in rules.readings {
+        assert!(
+            counts.declared_readings.iter().any(|own| own == label),
+            "the step {label} was declared a reading and this run answered the recording's own \
+             bytes for it, so the rule waives a difference the recording does not have: {why}"
+        );
+    }
     // The service opened the pool from configuration; close it before the
     // guard removes the folder, and fail on a leftover (docs/TESTING.md).
     pool.close().await;
@@ -143,7 +150,9 @@ fn sql_config(backend: Backend, connection: &str) -> Config {
 /// row is one named id on one named table with its reason, a version shortfall is
 /// one named folder's capped by the version rises the recording's own steps made,
 /// and a different reply is one named step's answer taken from another recorded
-/// step rather than written out as a literal. Every
+/// step rather than written out as a literal. A declared reading is one named
+/// step whose row the pin refused and this store answers, checked against the
+/// text the recording's own seed wrote into it. Every
 /// difference the run observes must be covered by one of them and every one of
 /// them must fire, so a difference no rule covers fails and a rule that stops
 /// firing fails.
@@ -170,6 +179,14 @@ struct Expected {
     /// Replies this backend answers with another recorded step's answer: the
     /// step, the step whose recording is the expected answer, and why.
     replies: &'static [(&'static str, &'static str, &'static str)],
+    /// Steps whose recorded answer is the pin's refusal of a row this store
+    /// reads: the step, the recorded seed that wrote the row, the column whose
+    /// text the answer must carry, and why. Each names one NULL text cell the
+    /// pin's handler throws on and this store reads as the empty string. The
+    /// text comes out of the recording's own seed statement and not out of an
+    /// answer, so the expectation is the pin's and cannot drift with the
+    /// handler.
+    readings: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// Each named folder's version cap, filled in by [`expected`] from the
     /// recording rather than written as a literal. A folder with no rule has no
     /// entry, and a rule whose steps raised nothing caps at 0, which no shortfall
@@ -186,6 +203,15 @@ fn expected(backend: Backend, fixture: &Value) -> Expected {
             absent: &[],
             versions: &[],
             replies: &[],
+            readings: &[(
+                "item with a NULL creator",
+                "seed the NULL creatorID item",
+                "inventoryName",
+                "the seed writes a NULL creatorID, and the pin's SQLite handler throws on it — \
+                 `SQLiteGenericTableHandler.cs` 208 hands `SetValue` the `DBNull` with no guard — \
+                 so the connector answers the Failure document; this store reads the cell as the \
+                 empty string and answers the item, whose name the seed wrote",
+            )],
             caps: HashMap::new(),
         },
         Backend::Mysql => Expected {
@@ -230,6 +256,10 @@ fn expected(backend: Backend, fixture: &Value) -> Expected {
                  pin's own MySQL plugin answers when its ExecuteNonQuery swallows the refusal \
                  (docs/found/Q28b.md, D172)",
             )],
+            // No reading rule: MySQL declares `creatorID` `NOT NULL`, so
+            // `unseedable_seed` skips the seed and the step that reads it with
+            // it, and the reply is never compared.
+            readings: &[],
             caps: HashMap::new(),
         },
         Backend::Postgres => Expected {
@@ -255,6 +285,15 @@ fn expected(backend: Backend, fixture: &Value) -> Expected {
                 ),
             ],
             replies: &[],
+            readings: &[(
+                "item with a NULL creator",
+                "seed the NULL creatorID item",
+                "inventoryName",
+                "the seed writes a NULL creatorID, and the pin's PostgreSQL handler throws on it — \
+                 `PGSQLGenericTableHandler.cs` 301-304 hands `SetValue` the `DBNull` with no \
+                 guard — so the connector answers the Failure document; this store reads the cell \
+                 as the empty string and answers the item, whose name the seed wrote",
+            )],
             caps: HashMap::new(),
         },
     };
@@ -457,6 +496,13 @@ async fn the_recorded_observations_hold_on_mysql_and_postgres() {
              {why}"
         );
     }
+    for (label, _, _, why) in rules.readings {
+        assert!(
+            counts.declared_readings.iter().any(|own| own == label),
+            "{name}: the step {label} was declared a reading and the run never answered it \
+             differently, so the rule waives a difference the recording does not have: {why}"
+        );
+    }
     println!(
         "{name}: {} seeds run, {} replies byte-identical to the recording, {} more the same \
          beyond the row order, {} steps skipped, {} versions short",
@@ -518,6 +564,65 @@ fn pin_failure_document() -> Vec<u8> {
 /// answers true by it.
 fn pin_success_document() -> Vec<u8> {
     step_reply(&fixture(), "add folder to I's root")
+}
+
+/// One recorded seed's text for one column, read out of the statement the
+/// recording carries and not out of any answer. A reading rule judges a reply
+/// against this, so the expectation is the pin's seed.
+fn seeded_text(fixture: &Value, seed: &str, column: &str) -> String {
+    let steps = fixture["steps"].as_array().expect("the fixture's steps");
+    let step = steps
+        .iter()
+        .find(|step| step["label"].as_str() == Some(seed))
+        .unwrap_or_else(|| panic!("the fixture has no step labelled {seed}"));
+    let sql = step["sql"].as_str().expect("the seed's statement");
+    let parsed = insert(sql).expect("the seed is an insert");
+    let index = parsed
+        .columns
+        .iter()
+        .position(|name| name == column)
+        .unwrap_or_else(|| panic!("the seed writes no {column}"));
+    let value = parsed.values[index].trim();
+    assert!(
+        value.len() >= 2 && value.starts_with('\'') && value.ends_with('\''),
+        "the seed writes {column} as {value}, which is no literal this can read"
+    );
+    value[1..value.len() - 1].to_string()
+}
+
+/// A declared reading, and true when this step has one: the pin refused the row
+/// and this store answers it. The answer must be neither the pin's Failure
+/// document nor a document carrying the text the recording's own seed wrote into
+/// `column`, and a rule that names a step the run never answered differently is
+/// a waiver, which the caller's firing check refuses.
+fn declared_reading(
+    fixture: &Value,
+    label: &str,
+    body: &[u8],
+    rules: &Expected,
+    counts: &mut ReplayCounts,
+    observed: &mut Vec<String>,
+) -> bool {
+    let Some((_, seed, column, why)) = rules.readings.iter().find(|(step, _, _, _)| *step == label)
+    else {
+        return false;
+    };
+    let carried = seeded_text(fixture, seed, column);
+    let answered = String::from_utf8_lossy(body);
+    if body == pin_failure_document() {
+        observed.push(format!(
+            "{label}: the pin's own Failure document, where the rule for this step says the store \
+             answers the row: {why}"
+        ));
+    } else if !answered.contains(&carried) {
+        observed.push(format!(
+            "{label}: the answer is neither the pin's Failure document nor one carrying the \
+             {column} {carried:?} the recording's {seed} wrote: {why}"
+        ));
+    } else {
+        counts.declared_readings.push(label.to_string());
+    }
+    true
 }
 
 /// Every recorded step, in order: the clears and seeds, then each POST with its
@@ -670,6 +775,8 @@ struct ReplayCounts {
     absent_rows: Vec<(String, String)>,
     /// The declared replies this backend answered differently.
     declared_replies: Vec<String>,
+    /// The declared readings this backend answered, each the step's label.
+    declared_readings: Vec<String>,
 }
 
 /// The reason a recorded seed cannot run on this backend, read off the statement
@@ -889,6 +996,16 @@ fn compare_reply(
     if recorded == body {
         return;
     }
+    let recorded_canonical = canonical_document(recorded);
+    let answered_canonical = canonical_document(body);
+    if backend != Backend::Sqlite && recorded_canonical == answered_canonical {
+        counts.reordered += 1;
+        return;
+    }
+    // A declared reading: the pin refused this row and this store answers it.
+    if declared_reading(fixture, label, body, rules, counts, observed) {
+        return;
+    }
     if backend == Backend::Sqlite {
         // SQLite reads in a fixed order the seed steps fix, so the reply is
         // compared byte for byte with nothing normalised away.
@@ -900,12 +1017,6 @@ fn compare_reply(
             ),
             String::from_utf8_lossy(recorded)
         ));
-        return;
-    }
-    let recorded_canonical = canonical_document(recorded);
-    let answered_canonical = canonical_document(body);
-    if recorded_canonical == answered_canonical {
-        counts.reordered += 1;
         return;
     }
     // A declared divergence. The answer this backend gives must be another
