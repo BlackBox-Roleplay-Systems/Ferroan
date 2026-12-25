@@ -107,15 +107,15 @@ use crate::xml::apply_extra_param;
 /// `Util.BLANK_TEXTURE_UUID`.
 const BLANK_TEXTURE: Uuid = Uuid::from_u128(0x5748_decc_f629_461c_9a36_a35a_221f_e21f);
 
-const PROFILE_CIRCLE: u8 = 0;
-const PROFILE_SQUARE: u8 = 1;
-const PROFILE_EQUILATERAL: u8 = 3;
-const PROFILE_HALF: u8 = 5;
+pub(crate) const PROFILE_CIRCLE: u8 = 0;
+pub(crate) const PROFILE_SQUARE: u8 = 1;
+pub(crate) const PROFILE_EQUILATERAL: u8 = 3;
+pub(crate) const PROFILE_HALF: u8 = 5;
 const HOLLOW_TRIANGLE: u8 = 48;
-const PATH_STRAIGHT: u8 = 16;
-const PATH_CURVE1: u8 = 32;
-const PATH_CURVE2: u8 = 48;
-const PATH_FLEXIBLE: u8 = 128;
+pub(crate) const PATH_STRAIGHT: u8 = 16;
+pub(crate) const PATH_CURVE1: u8 = 32;
+pub(crate) const PATH_CURVE2: u8 = 48;
+pub(crate) const PATH_FLEXIBLE: u8 = 128;
 const SCULPT_MESH: u8 = 5;
 const MAX_MATERIAL: u8 = 7;
 

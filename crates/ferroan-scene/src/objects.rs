@@ -1166,7 +1166,7 @@ fn build_shape(row: &SqliteRow) -> Result<ObjectShape, ()> {
     })
 }
 
-fn default_box() -> ObjectShape {
+pub(crate) fn default_box() -> ObjectShape {
     ObjectShape {
         default_box: true,
         scale: [0.5, 0.5, 0.5],

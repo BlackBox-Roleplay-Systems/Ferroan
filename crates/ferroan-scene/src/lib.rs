@@ -170,6 +170,7 @@ mod persist_pgsql;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;
+mod prim_shape;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
