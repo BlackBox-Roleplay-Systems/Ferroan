@@ -830,7 +830,7 @@ fn an_async_restore_returns_while_the_command_loop_is_parked() {
 /// observation: the frame answers that call from the mark on its own thread
 /// (`bindings/get_time.cpp` 11-16), so a thread-level bridge that answers
 /// `SCENE_GET_TIME` itself would prove nothing about it.
-/// `docs/found/Q802.md` bullets 4 and 10 claim this arm's two effects.
+/// `docs/found/Q802.md` bullets 4 and 5 claim this arm's two effects.
 ///
 /// The script is the file's template with one call added between the sleep
 /// and the final say: the save captures it asleep, the restore resumes it

@@ -11260,7 +11260,7 @@ fn answer(
         } => {
             // Q802: the restart's restore. The body lives in `script_save`
             // under this file's busy-file rule; the re-read, the YEngine
-            // parity and the thread's synchronous restore are all there.
+            // parity and the thread's completion-form restore are all there.
             script_save::restore_at_restart(
                 scene,
                 item,
