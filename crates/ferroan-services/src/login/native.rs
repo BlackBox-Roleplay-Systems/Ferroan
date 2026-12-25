@@ -2328,8 +2328,10 @@ pub const COMMANDS: &[LoginCommand] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::IpAddr;
     use std::sync::Mutex as StdMutex;
 
+    use super::super::endpoint::{EndpointResolver, HostLookup, SystemClock};
     use super::super::service::LoginService;
     use crate::login::startup::{ACCESS_CONTROL_BYTE_CAP, Startup};
     use ferroan_config::Config;
@@ -2466,10 +2468,34 @@ mod tests {
         logged_in: Result<GridUserInfoRow, Failure>,
         friends: Result<Option<Vec<FriendInfo>>, Failure>,
         gestures: Result<Option<Vec<ItemBase>>, Failure>,
-        /// The addresses [`LoginStores::region_endpoint`] answers, by host
-        /// name. Empty is the seam's null for a name the resolver does not
-        /// answer, which every case above registers no host name for.
-        endpoints: Vec<(String, SocketAddr)>,
+        /// The addresses the case's table answers for a host name, and the
+        /// only source [`LoginStores::region_endpoint`] has for one. The
+        /// table holds an address and not an endpoint, so the port in a
+        /// reply can only come from the row it is read over, and no case can
+        /// pass by spelling a port out beside a name. Empty is the resolver's
+        /// null for a name the table does not carry, which every case above
+        /// registers no host name for.
+        endpoints: Vec<(String, IpAddr)>,
+    }
+
+    /// The resolver's one network call, answered from the case's own table: a
+    /// name the table carries answers that address, and any other name
+    /// answers the empty list the pin's resolver answers when it finds no
+    /// host (Util.cs 1864–1865), which the resolver reads as the pin's null.
+    /// The port is not the lookup's to answer — it is the row's, and the
+    /// resolver joins the two the way `Util.getEndPoint` does.
+    struct TableLookup(Vec<(String, IpAddr)>);
+
+    impl HostLookup for TableLookup {
+        fn lookup(&self, host: &str) -> super::super::service::LoginFuture<'_, Vec<IpAddr>> {
+            let answers = self
+                .0
+                .iter()
+                .find(|(name, _)| name == host)
+                .map(|(_, address)| vec![*address])
+                .unwrap_or_default();
+            Box::pin(std::future::ready(answers))
+        }
     }
 
     impl Mock {
@@ -2614,21 +2640,26 @@ mod tests {
             Box::pin(std::future::ready(Ok(true)))
         }
 
-        /// The getter's answer from the case's own table, and `None` for a
-        /// name the table does not carry — the seam's null, which every case
-        /// above registers no host name for and so never reads.
+        /// The getter's answer, run through the resolver the login runs in
+        /// production over the case's own table: the host name and the port
+        /// are both read off the row, so the address and the port in a reply
+        /// are the ones the resolver computes from that row and not ones the
+        /// mock spells out beside it. A row carrying no host name, a name the
+        /// table does not carry, and a row whose port is absent or past `u16`
+        /// all answer the pin's null the way the resolver answers them.
         fn region_endpoint(
             &self,
             row: &RegionRow,
         ) -> super::super::service::LoginFuture<'_, Option<SocketAddr>> {
-            let host = row.external_host_name.clone();
-            let endpoints = self.endpoints.clone();
+            let host = row.external_host_name.clone().unwrap_or_default();
+            let port = row.internal_end_point_port;
+            let table = self.endpoints.clone();
             Box::pin(async move {
-                let host = host?;
-                endpoints
-                    .into_iter()
-                    .find(|(name, _)| *name == host)
-                    .map(|(_, address)| address)
+                // A resolver per read: the cache is the resolver's own, and
+                // this seam's cases are about the row's two inputs, so nothing
+                // is remembered between them.
+                let resolver = EndpointResolver::with(TableLookup(table), SystemClock);
+                resolver.endpoint(&host, port).await
             })
         }
 
@@ -3340,7 +3371,10 @@ mod tests {
 
     /// The same section for a region registered under a host name: the row
     /// carries no literal endpoint, so the address the reply carries came from
-    /// the seam's read of the getter (Util.cs 1835–1883) and not from the row.
+    /// the seam's read of the getter (Util.cs 1835–1883) over the row's name,
+    /// and the port it carries is the row's own internal endpoint port — the
+    /// table answers an address and not an endpoint, so 9001 has nowhere else
+    /// to come from (IGridService.cs 473–476).
     #[tokio::test]
     async fn a_host_name_resolves_to_the_replys_region_fields() {
         let stores = mock(|m| {
@@ -3350,10 +3384,7 @@ mod tests {
                 "sim.example.org",
                 9001,
             )]));
-            m.endpoints = vec![(
-                "sim.example.org".to_string(),
-                "192.0.2.7:9001".parse().unwrap(),
-            )];
+            m.endpoints = vec![("sim.example.org".to_string(), "192.0.2.7".parse().unwrap())];
         });
         let login = service(stores);
         let LoginReply::Success(reply) = login.login(&login_request()).await else {
@@ -3361,6 +3392,33 @@ mod tests {
         };
         assert_eq!(reply.sections.sim_address.as_deref(), Some("192.0.2.7"));
         assert_eq!(reply.sections.sim_port, 9001);
+    }
+
+    /// The row's port is the getter's second argument, and the pin evaluates
+    /// `m_internalEndPoint.Port` before `getEndPoint` runs
+    /// (IGridService.cs 473–476), so a registered name whose row carries no
+    /// port resolves to nothing: the table answers an address for the name
+    /// here, so the null can only come from the row, and the reply writes no
+    /// region field (LLLoginResponse.cs 397–413) while still answering
+    /// success.
+    #[tokio::test]
+    async fn a_host_name_whose_row_carries_no_port_leaves_the_region_fields() {
+        let stores = mock(|m| {
+            m.defaults = Ok(Some(vec![RegionRow {
+                external_host_name: Some("sim.example.org".to_string()),
+                ..region(
+                    Uuid::parse_str("00000000-0000-4000-8000-000000000030").unwrap(),
+                    "Endpoint Region",
+                )
+            }]));
+            m.endpoints = vec![("sim.example.org".to_string(), "192.0.2.7".parse().unwrap())];
+        });
+        let login = service(stores);
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("a row with no port still answers the reply");
+        };
+        assert_eq!(reply.sections.sim_address, None);
+        assert_eq!(reply.sections.sim_port, 0);
     }
 
     /// A name the resolver does not answer is the pin's null (Util.cs
@@ -3387,7 +3445,9 @@ mod tests {
 
     /// 644 from the relaunch: the row a fallback landed on is read for its
     /// endpoint after the launch, so the reply carries the landed region's own
-    /// address and not the home region's.
+    /// address and its own port and not the home region's. The port is the
+    /// landed row's and not a number beside the name in the table, which
+    /// answers an address only.
     #[tokio::test]
     async fn the_landed_fallback_region_carries_its_own_endpoint() {
         let home = region(
@@ -3398,7 +3458,7 @@ mod tests {
             Uuid::parse_str("00000000-0000-4000-8000-000000000040").unwrap(),
             "Fallback Region",
             "landed.example.org",
-            9002,
+            9102,
         );
         let stores = mock(|m| {
             m.grid_user = Ok(Some(GridUserInfoRow {
@@ -3414,7 +3474,7 @@ mod tests {
             m.fallbacks = Ok(Some(vec![landed]));
             m.endpoints = vec![(
                 "landed.example.org".to_string(),
-                "192.0.2.44:9002".parse().unwrap(),
+                "192.0.2.44".parse().unwrap(),
             )];
         });
         let launch = launch_recorder();
@@ -3434,7 +3494,7 @@ mod tests {
                 .destination
                 .as_ref()
                 .and_then(|row| row.external_endpoint),
-            Some("192.0.2.44:9002".parse().unwrap()),
+            Some("192.0.2.44:9102".parse().unwrap()),
             "the landed row's own endpoint"
         );
     }
@@ -3452,10 +3512,7 @@ mod tests {
                 "sim.example.org",
                 9001,
             )]));
-            m.endpoints = vec![(
-                "sim.example.org".to_string(),
-                "192.0.2.7:9001".parse().unwrap(),
-            )];
+            m.endpoints = vec![("sim.example.org".to_string(), "192.0.2.7".parse().unwrap())];
         });
         let login = service(stores);
         let lines = Arc::new(StdMutex::new(Vec::new()));

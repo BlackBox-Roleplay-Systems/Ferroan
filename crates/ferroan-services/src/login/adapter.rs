@@ -838,8 +838,11 @@ mod tests {
 
     /// The row conversion: the raw URI and the name the null cell leaves
     /// empty, the identity and the sizes and location the clamp reads, the
-    /// three the endpoint and the `ServerURI` getter read, and the getter's
-    /// non-zero port arm no recording reaches.
+    /// four the endpoint and the `ServerURI` getter read — including the
+    /// internal endpoint port the `ExternalEndPoint` getter resolves a host
+    /// name over, which no recording reaches because no recorded row
+    /// registers a name — and the getter's non-zero port arm no recording
+    /// reaches.
     #[test]
     fn the_region_row_carries_the_raw_uri_and_the_getters_inputs() {
         let region = grid_region(Some("192.0.2.20"), Some(9001));
@@ -857,6 +860,7 @@ mod tests {
             Some("192.0.2.20:9001".parse().unwrap())
         );
         assert_eq!(row.external_host_name.as_deref(), Some("192.0.2.20"));
+        assert_eq!(row.internal_end_point_port, Some(9001));
         assert_eq!(row.http_port, 0);
         assert_eq!(row.resolved_server_uri(), "http://192.0.2.20:9000/");
 
@@ -868,6 +872,7 @@ mod tests {
         let row = region_row(&bare);
         assert_eq!(row.server_uri, "");
         assert_eq!(row.region_name, "");
+        assert_eq!(row.internal_end_point_port, None);
         assert_eq!(row.resolved_server_uri(), "http:///");
 
         // The getter's non-zero port arm (IGridService.cs 158–159): a row
