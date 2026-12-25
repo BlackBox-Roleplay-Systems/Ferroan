@@ -226,16 +226,16 @@ pub enum OffRegionSend {
     /// The callback ran with `false` (185-205 with no undelivered handler
     /// installed): the giver's `SendAlertMessage` at 268, whose text
     /// `SendAlertMessage` sends as an `AlertMessage` packet and not as an
-    /// `AgentAlertMessage` — `LLClientView.cs` 3186-3231 at Pin10 prepends no
+    /// `AgentAlertMessage` — `LLClientView.cs` 3186-3223 at Pin10 prepends no
     /// `/`, unlike 3232-3240.
     Undeliverable,
-    /// The callback never ran, and so the giver hears nothing. Three paths reach
+    /// The callback never ran, and so the giver hears nothing. Two paths reach
     /// this and the frame treats them alike: the pin's zero-recipient return,
-    /// which answers before it calls back (`MessageTransferModule.cs` 140-141);
-    /// the `OnUndeliveredMessage` path, which raises that event instead of the
-    /// callback (185-205 with a handler installed); and a Ferroan bound the
-    /// module refused and reported under its own limit id, which has no pin
-    /// equivalent because the pin's module bounds nothing.
+    /// which answers before it calls back (`MessageTransferModule.cs` 140-141),
+    /// and the `OnUndeliveredMessage` path, which raises that event instead of
+    /// the callback (185-205 with a handler installed). A Ferroan bound is not
+    /// one of them — [`OffRegionSendDoor::send`] answers a refused cap
+    /// `Err(DoorError::Bound)`, and the frame alerts only on `Undeliverable`.
     NoCallback,
 }
 

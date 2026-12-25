@@ -249,7 +249,7 @@ static class Program
         // has been saved and the recording shows it: `transferred` carries the
         // rewritten bucket and the copy's session id, and `alerts` carries the
         // `AlertMessage` text, which is not the `/`-prefixed `AgentAlertMessage`
-        // the refusals above use (LLClientView.cs 3186-3231 against 3232-3240).
+        // the refusals above use (LLClientView.cs 3186-3223 against 3232-3240).
         new("recipient-absent-send-fails") { Present = false, TransferFails = true },
         // The text the bulk update's osUTF8 holders cut (477-478): 255 bytes
         // of UTF-8 on a character boundary, and no terminator.

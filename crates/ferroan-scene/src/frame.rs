@@ -16761,13 +16761,13 @@ impl Scene {
         // or a hypergrid region whose `grid_instant_message` said
         // `success == "TRUE"` (`MessageTransferModule.cs` 140-184).
         // `NoCallback` is the callback never running: the module raised
-        // `OnUndeliveredMessage` instead (185-205 with a handler installed), or a
-        // Ferroan bound refused the message and reported it under its own limit
-        // id, which has no pin path because the pin's module bounds nothing.
+        // `OnUndeliveredMessage` instead (185-205 with a handler installed), or
+        // returned before it called back on zero recipients (140-141). A Ferroan
+        // bound is the `Err` arm, and the match below alerts on neither.
         if !matches!(outcome, Ok(OffRegionSend::Undeliverable)) {
             return;
         }
-        // 268: `client.SendAlertMessage` is `LLClientView.cs` 3186-3231, which
+        // 268: `client.SendAlertMessage` is `LLClientView.cs` 3186-3223, which
         // builds an `AlertMessage` packet with an empty `AlertInfo` on the task
         // throttle and prepends no `/` — unlike the `AgentAlertMessage` the
         // refusals at 234 and 183 go through (3232-3240), and unlike those
@@ -78021,7 +78021,7 @@ mod tests {
 
     /// Q666, an item, the send failed: the giver's `SendAlertMessage` at 268,
     /// whose text is the pin's literal and whose packet is an `AlertMessage`
-    /// (`LLClientView.cs` 3186-3231) and not the modal `AgentAlertMessage` the
+    /// (`LLClientView.cs` 3186-3223) and not the modal `AgentAlertMessage` the
     /// refusals use (3232-3240). The recipient here has a viewer entry and no
     /// presence — attached and never logged in — which is the frame's "offline"
     /// state and the same branch the pin takes at 254.

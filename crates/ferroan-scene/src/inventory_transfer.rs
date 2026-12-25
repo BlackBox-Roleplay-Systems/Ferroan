@@ -31,7 +31,7 @@
 //      GiveInventoryFolder 1446-1590 with the deny set 1446-1455)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendInstantMessage 1167-1256, SendBulkUpdateInventoryItem 2855-2859,
-//      SendAlertMessage 3186-3231)
+//      SendAlertMessage 3186-3223)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
 //     (SendBulkUpdateInventoryItem 466-516)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -126,7 +126,7 @@ pub const REFUSE_NO_FOLDER_GIVE: &str = "Can't find folder to give. Nothing give
 /// The giver's alert when the off-region send fails (Q666):
 /// `InventoryTransferModule.cs` 268 at Pin10, inside the callback the module's
 /// own off-region branch installs at 265-269. It reaches the giver through
-/// `client.SendAlertMessage`, which is `LLClientView.cs` 3186-3231 and builds an
+/// `client.SendAlertMessage`, which is `LLClientView.cs` 3186-3223 and builds an
 /// `AlertMessage` packet with an empty `AlertInfo` on the task throttle — so it
 /// carries no `/`, unlike the `AgentAlertMessage` the refusals above use
 /// (3232-3240). The frame sends it as [`AvatarPacket::Alert`] for that reason
@@ -983,13 +983,13 @@ pub fn instant_message(
 /// The text fields are the offer's own and are **not** cut here, which is the
 /// one place this builder differs from [`instant_message`]: that one encodes the
 /// viewer's packet and cuts the name and the message to their destinations
-/// (943-944), while the wire's `GridInstantMessage` carries what the viewer
+/// (963-964), while the wire's `GridInstantMessage` carries what the viewer
 /// sent and the region's own `check_outbound` bounds it, reporting a cap through
 /// its own limit id rather than cutting silently. A give whose text crossed
-/// either cap therefore answers [`crate::instant_message::OffRegionSend::NoCallback`]
-/// through [`crate::instant_message::DoorError::Bound`] and the giver is not
-/// alerted, because the pin's module bounds nothing and so has no callback to
-/// answer.
+/// either cap therefore answers [`crate::instant_message::DoorError::Bound`],
+/// the `Err` arm and not [`crate::instant_message::OffRegionSend::NoCallback`],
+/// and the giver is not alerted, because the pin's module bounds nothing and so
+/// has no callback to answer.
 pub fn off_region_message(
     job: &GiveJob,
     copy_id: Uuid,
@@ -3123,7 +3123,7 @@ mod replay {
             }
             // Q666: the alert an off-region send failure records is an
             // `AlertMessage` (268, through `LLClientView.SendAlertMessage`
-            // 3186-3231) and not the modal `AgentAlertMessage` the refusals use
+            // 3186-3223) and not the modal `AgentAlertMessage` the refusals use
             // (3232-3240), and 260-271 raises no modal alert at all. The two
             // lists are therefore disjoint in a single recording: a case that
             // carries the giver's alert carries no refusal beside it, and a
