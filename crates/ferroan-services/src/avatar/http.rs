@@ -125,7 +125,7 @@ async fn dispatch(service: &AvatarService, mut fields: FieldMap) -> Option<Vec<u
             let data = service
                 .get_avatar(id)
                 .await
-                .inspect_err(|error| log_store_error(error, "avatar", "getavatar", &id))
+                .inspect_err(|error| log_store_error(error, "avatar", "getavatar", id))
                 .ok()?;
             let mut row = FieldMap::from([(
                 "AvatarType".into(),
@@ -165,12 +165,12 @@ async fn dispatch(service: &AvatarService, mut fields: FieldMap) -> Option<Vec<u
             service
                 .set_avatar(id, &data)
                 .await
-                .inspect_err(|error| log_store_error(error, "avatar", "setavatar", &id))
+                .inspect_err(|error| log_store_error(error, "avatar", "setavatar", id))
         }
         "resetavatar" => service
             .reset_avatar(id)
             .await
-            .inspect_err(|error| log_store_error(error, "avatar", "resetavatar", &id)),
+            .inspect_err(|error| log_store_error(error, "avatar", "resetavatar", id)),
         "setitems" => {
             let (Field::List(names), Field::List(values)) =
                 (fields.get("Names")?, fields.get("Values")?)
@@ -180,7 +180,7 @@ async fn dispatch(service: &AvatarService, mut fields: FieldMap) -> Option<Vec<u
             service
                 .set_items(id, names, values)
                 .await
-                .inspect_err(|error| log_store_error(error, "avatar", "setitems", &id))
+                .inspect_err(|error| log_store_error(error, "avatar", "setitems", id))
         }
         "removeitems" => {
             let Field::List(names) = fields.get("Names")? else {
@@ -189,7 +189,7 @@ async fn dispatch(service: &AvatarService, mut fields: FieldMap) -> Option<Vec<u
             service
                 .remove_items(id, names)
                 .await
-                .inspect_err(|error| log_store_error(error, "avatar", "removeitems", &id))
+                .inspect_err(|error| log_store_error(error, "avatar", "removeitems", id))
         }
         _ => return None,
     };

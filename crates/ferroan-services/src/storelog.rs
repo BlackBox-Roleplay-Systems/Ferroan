@@ -109,10 +109,10 @@ mod tests {
         let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let principal = uuid::Uuid::from_u128(7);
         log_store_error(
-            &std::io::Error::new(std::io::ErrorKind::Other, "inventory database: closed"),
+            &std::io::Error::other("inventory database: closed"),
             "inventory",
             "getskeleton",
-            &principal,
+            principal,
         );
         drop(_guard);
         let text = String::from_utf8(lines.lock().unwrap().clone()).unwrap_or_default();
@@ -137,7 +137,7 @@ mod tests {
             .finish();
         let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         log_store_error(
-            &std::io::Error::new(std::io::ErrorKind::Other, "account database: closed"),
+            &std::io::Error::other("account database: closed"),
             "account",
             "GetUserBasicDetails",
             NO_PRINCIPAL,

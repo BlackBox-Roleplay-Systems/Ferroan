@@ -17,7 +17,7 @@ use ferroan_http::{Field, FieldMap, MAX_QUERY_BYTES, build_xml_response, parse_q
 use uuid::Uuid;
 
 use super::service::AliasService;
-use crate::storelog::log_store_error;
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 const FAILURE: &[u8] =
     b"<?xml version =\"1.0\"?><ServerResponse><result>Failure</result></ServerResponse>";
@@ -87,7 +87,7 @@ async fn get_user_for_alias(service: &AliasService, fields: &FieldMap) -> Result
         && let Some(alias) = service
             .get_user_for_alias(alias_id)
             .await
-            .inspect_err(|error| log_store_error(error, "alias", "getuserforalias", &alias_id))
+            .inspect_err(|error| log_store_error(error, "alias", "getuserforalias", NO_PRINCIPAL))
             .map_err(|_| ())?
     {
         let mut result = FieldMap::new();
@@ -103,7 +103,7 @@ async fn get_user_aliases(service: &AliasService, fields: &FieldMap) -> Result<V
         && let Some(aliases) = service
             .get_user_aliases(user_id)
             .await
-            .inspect_err(|error| log_store_error(error, "alias", "getuseraliases", &user_id))
+            .inspect_err(|error| log_store_error(error, "alias", "getuseraliases", user_id))
             .map_err(|_| ())?
     {
         let mut result = FieldMap::new();

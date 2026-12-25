@@ -569,7 +569,7 @@ pub(super) async fn delete_classified_record(
     match run_bound(pool, &sql, &[record_id.to_string()]).await {
         Ok(()) => Ok(true),
         Err(error) => {
-            log_store_error(&error, "profiles", "delete_classified_record", &record_id);
+            log_store_error(&error, "profiles", "delete_classified_record", NO_PRINCIPAL);
             Ok(false)
         }
     }
@@ -629,7 +629,7 @@ pub(super) async fn update_picks_record(
     match run_bound(pool, &sql, &values).await {
         Ok(()) => Ok(true),
         Err(error) => {
-            log_store_error(&error, "profiles", "update_picks_record", &pick.creator_id);
+            log_store_error(&error, "profiles", "update_picks_record", pick.creator_id);
             Ok(false)
         }
     }
@@ -687,7 +687,7 @@ pub(super) async fn update_avatar_notes(
     match outcome {
         Ok(()) => Ok(true),
         Err(error) => {
-            log_store_error(&error, "profiles", "update_avatar_notes", &note.user_id);
+            log_store_error(&error, "profiles", "update_avatar_notes", note.user_id);
             Ok(false)
         }
     }
@@ -720,7 +720,7 @@ pub(super) async fn update_avatar_properties(
                 &error,
                 "profiles",
                 "update_avatar_properties",
-                &props.user_id,
+                props.user_id,
             );
             Ok(false)
         }

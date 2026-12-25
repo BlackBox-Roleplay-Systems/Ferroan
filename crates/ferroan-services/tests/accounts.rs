@@ -799,58 +799,55 @@ impl tracing::field::Visit for ErrorFields<'_> {
 /// answer on the wire is the same `Failure` document it always was. The pool is
 /// closed before the first request, and `close_sqlx_pool` does not return until
 /// the pool holds no connection, so every read fails the way an unreachable
-/// database fails. Two requests fail at two different conversions: the one that
-/// has named no principal yet logs the empty one, and the one keyed on an id
-/// logs that id. Neither line carries a field the request gave the handler and
-/// the line does not log.
+/// database fails. Three requests fail at three conversions, and each answer is
+/// the `Failure` document its handler always answered. The lookup that has named
+/// no principal yet logs the empty one, the lookup keyed on an id logs that id,
+/// and the alias lookup logs the empty one too: an `AliasID` is a key of its own
+/// and not a person's, which is what `NO_PRINCIPAL` is for. No line carries a
+/// field the request gave the handler and the line does not log.
 #[tokio::test]
 async fn a_closed_store_logs_one_line_per_failure_and_answers_the_failure() {
     let (_dir, app, pool) = account_router(true, true).await;
+    let (_alias_dir, alias_app, alias_pool) = alias_router().await;
     let lines = Arc::new(Mutex::new(Vec::new()));
     let capture = ferroan_testkit::log_capture::set_default(ErrorStore(Arc::clone(&lines)));
     ferroan_db::close_sqlx_pool(&pool).await;
+    ferroan_db::close_sqlx_pool(&alias_pool).await;
 
     let principal = "11111111-1111-4111-8111-111111111111";
+    let alias_id = "44444444-4444-4444-8444-444444444444";
     let by_name = call(
         &app,
         "METHOD=getaccount&FirstName=GRID&LastName=SERVICES&Password=harness-password",
     )
     .await;
     let by_id = call(&app, &format!("METHOD=getaccount&PrincipalID={principal}")).await;
+    let by_alias = call_at(
+        &alias_app,
+        "/useralias",
+        &format!("METHOD=getuserforalias&AliasID={alias_id}"),
+    )
+    .await;
     drop(capture);
     // Cloned out so the guard does not outlive this line, as the inventory
     // service's capture test does.
     let logged: Vec<ErrorLine> = lines.lock().unwrap().clone();
     assert_eq!(
         logged.len(),
-        2,
+        3,
         "one line per conversion, and none duplicated by the layer below: {logged:?}"
     );
-    for answer in [&by_name, &by_id] {
+    for answer in [&by_name, &by_id, &by_alias] {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         assert_eq!(answer.body, FAILURE, "the wire answer is unchanged");
     }
-    let unnamed: Vec<&ErrorLine> = logged
+    let account: Vec<&ErrorLine> = logged
         .iter()
-        .filter(|line| line.principal.is_empty())
+        .filter(|line| line.service == "account")
         .collect();
-    assert_eq!(
-        unnamed.len(),
-        1,
-        "the lookup by name had named no principal: {logged:?}"
-    );
-    let keyed: Vec<&ErrorLine> = logged
-        .iter()
-        .filter(|line| line.principal == principal)
-        .collect();
-    assert_eq!(
-        keyed.len(),
-        1,
-        "the lookup keyed on an id logged that id: {logged:?}"
-    );
-    for line in unnamed.iter().chain(keyed.iter()) {
+    assert_eq!(account.len(), 2, "the two account lookups: {logged:?}");
+    for line in &account {
         assert_eq!(line.message, "store request failed");
-        assert_eq!(line.service, "account", "the store that failed, by name");
         assert_eq!(
             line.method, "getaccount",
             "the operation the handler matched"
@@ -868,8 +865,51 @@ async fn a_closed_store_logs_one_line_per_failure_and_answers_the_failure() {
             "no text the request carried reaches the line: {line:?}"
         );
     }
-    // Nothing left to close: the pool above holds no connection, so the
-    // temp-dir guard can remove the folder as the other tests' handles do.
+    let unnamed: Vec<&&ErrorLine> = account
+        .iter()
+        .filter(|line| line.principal.is_empty())
+        .collect();
+    assert_eq!(
+        unnamed.len(),
+        1,
+        "the lookup by name had named no principal: {logged:?}"
+    );
+    let keyed: Vec<&&ErrorLine> = account
+        .iter()
+        .filter(|line| line.principal == principal)
+        .collect();
+    assert_eq!(
+        keyed.len(),
+        1,
+        "the lookup keyed on an id logged that id: {logged:?}"
+    );
+    // An AliasID is a key of its own and not a person's, so its line names no
+    // principal, and the key the request carried is not on the line either.
+    let alias: Vec<&ErrorLine> = logged
+        .iter()
+        .filter(|line| line.service == "alias")
+        .collect();
+    assert_eq!(alias.len(), 1, "the alias lookup left one line: {logged:?}");
+    let alias_line = alias[0];
+    assert_eq!(alias_line.message, "store request failed");
+    assert_eq!(
+        alias_line.method, "getuserforalias",
+        "the operation the handler matched"
+    );
+    assert!(
+        alias_line.principal.is_empty(),
+        "an alias id is not a principal, so the line names none: {alias_line:?}"
+    );
+    assert!(
+        !alias_line.error.is_empty(),
+        "the driver's own error is on the line"
+    );
+    assert!(
+        !alias_line.error.contains(alias_id),
+        "the key the request named does not reach the line: {alias_line:?}"
+    );
+    // Nothing left to close: neither pool above holds a connection, so both
+    // temp-dir guards can remove their folders as the other tests' handles do.
 }
 
 struct Answer {

@@ -184,7 +184,7 @@ async fn lookup_id(
     service
         .get_by_principal(scope, id)
         .await
-        .inspect_err(|error| log_store_error(error, "account", "getaccount", &id))
+        .inspect_err(|error| log_store_error(error, "account", "getaccount", id))
         .map_err(|_| Outcome::Failure)
 }
 
@@ -238,7 +238,7 @@ async fn set_display_name(service: &AccountService, fields: &FieldMap) -> Result
     if service
         .get_by_principal(Uuid::nil(), id)
         .await
-        .inspect_err(|error| log_store_error(error, "account", "setdisplayname", &id))
+        .inspect_err(|error| log_store_error(error, "account", "setdisplayname", id))
         .map_err(|_| Outcome::Failure)?
         .is_none()
     {
@@ -250,7 +250,7 @@ async fn set_display_name(service: &AccountService, fields: &FieldMap) -> Result
     if !service
         .set_display_name(id, &name)
         .await
-        .inspect_err(|error| log_store_error(error, "account", "setdisplayname", &id))
+        .inspect_err(|error| log_store_error(error, "account", "setdisplayname", id))
         .map_err(|_| Outcome::Failure)?
     {
         return Err(Outcome::Failure);
@@ -269,7 +269,7 @@ async fn set_account(service: &AccountService, fields: &FieldMap) -> Result<Vec<
     let Some(mut account) = service
         .get_by_principal(scope, id)
         .await
-        .inspect_err(|error| log_store_error(error, "account", "setaccount", &id))
+        .inspect_err(|error| log_store_error(error, "account", "setaccount", id))
         .map_err(|_| Outcome::Failure)?
     else {
         return Err(Outcome::Failure);
@@ -304,7 +304,7 @@ async fn set_account(service: &AccountService, fields: &FieldMap) -> Result<Vec<
     if !service
         .store_user(&account)
         .await
-        .inspect_err(|error| log_store_error(error, "account", "setaccount", &id))
+        .inspect_err(|error| log_store_error(error, "account", "setaccount", id))
         .map_err(|_| Outcome::Failure)?
     {
         return Err(Outcome::Failure);
@@ -343,7 +343,7 @@ async fn create_user(service: &AccountService, fields: &FieldMap) -> Result<Vec<
             },
         )
         .await
-        .inspect_err(|error| log_store_error(error, "account", "createuser", &principal_id))
+        .inspect_err(|error| log_store_error(error, "account", "createuser", principal_id))
         .map_err(|_| Outcome::Failure)?;
     let Some(created) = created else {
         return Err(Outcome::Failure);

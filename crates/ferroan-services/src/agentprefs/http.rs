@@ -138,7 +138,7 @@ async fn get_prefs(service: &AgentPreferencesService, fields: &FieldMap) -> Opti
     let prefs = service
         .get(id)
         .await
-        .inspect_err(|error| log_store_error(error, "agentprefs", "getagentprefs", &id))
+        .inspect_err(|error| log_store_error(error, "agentprefs", "getagentprefs", id))
         .ok()?;
     let mut map = FieldMap::new();
     if let Some(prefs) = prefs {
@@ -154,7 +154,7 @@ async fn get_lang(service: &AgentPreferencesService, fields: &FieldMap) -> Optio
     let language = service
         .language(id)
         .await
-        .inspect_err(|error| log_store_error(error, "agentprefs", "getagentlang", &id))
+        .inspect_err(|error| log_store_error(error, "agentprefs", "getagentlang", id))
         .ok()?;
     let map = FieldMap::from([("Language".to_string(), Field::Str(language))]);
     Some(build_xml_response(&map).ok()?.into_bytes())
@@ -173,7 +173,7 @@ async fn set_prefs(service: &AgentPreferencesService, fields: &FieldMap) -> Opti
     service
         .store(&prefs)
         .await
-        .inspect_err(|error| log_store_error(error, "agentprefs", "setagentprefs", &id))
+        .inspect_err(|error| log_store_error(error, "agentprefs", "setagentprefs", id))
         .ok()?
         .then(|| SUCCESS_XML.to_vec())
 }

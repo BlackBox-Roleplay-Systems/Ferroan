@@ -852,7 +852,7 @@ impl ProfilesStore {
         match run_bound(self.sqlite()?, &sql, &values).await {
             Ok(()) => Ok(true),
             Err(error) => {
-                log_store_error(&error, "profiles", "update_picks_record", &pick.creator_id);
+                log_store_error(&error, "profiles", "update_picks_record", pick.creator_id);
                 Ok(false)
             }
         }
@@ -913,7 +913,7 @@ impl ProfilesStore {
         match outcome {
             Ok(()) => Ok(true),
             Err(error) => {
-                log_store_error(&error, "profiles", "update_avatar_notes", &note.user_id);
+                log_store_error(&error, "profiles", "update_avatar_notes", note.user_id);
                 Ok(false)
             }
         }
@@ -952,7 +952,7 @@ impl ProfilesStore {
                     &error,
                     "profiles",
                     "update_avatar_properties",
-                    &props.user_id,
+                    props.user_id,
                 );
                 Ok(false)
             }
