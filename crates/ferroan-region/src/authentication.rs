@@ -165,7 +165,10 @@
 //! alone, and the two Ferroan variants carry a fixed sentence. `set_password`
 //! never puts the password on the wire at all. The tests capture the log while
 //! each error path runs and read the password out of every error's `Display`
-//! and `Debug`.
+//! and `Debug`, and `no_error_text_carries_the_password` drives all seven
+//! faces the client can answer through a call that really carried the password
+//! and requires each stubbed call's posted form to carry it too, so neither
+//! half of that sentence can hold on a literal or on a call that sent nothing.
 
 use std::time::Duration;
 
@@ -417,6 +420,21 @@ mod tests {
         /// on (`WebUtil.cs` 1288-1292), and the service gets its own budget at
         /// 295-299, so a slow service is a deadline and nothing else.
         async fn start_after(delay: Duration, replies: Vec<(u16, String)>) -> Self {
+            Self::start_raw(
+                delay,
+                replies
+                    .into_iter()
+                    .map(|(status, text)| (status, text.into_bytes()))
+                    .collect(),
+            )
+            .await
+        }
+
+        /// The same stub answering raw reply bytes, which is the only way to
+        /// force a reply that is not utf-8: a `String` cannot hold one, and
+        /// `ferroan_http` refuses those bytes before its parse runs, so the
+        /// face is reachable only from here.
+        async fn start_raw(delay: Duration, replies: Vec<(u16, Vec<u8>)>) -> Self {
             let queue = std::sync::Arc::new(std::sync::Mutex::new(replies));
             let posted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let taken = posted.clone();
@@ -440,7 +458,7 @@ mod tests {
                         if !delay.is_zero() {
                             tokio::time::sleep(delay).await;
                         }
-                        let (status, text) = {
+                        let (status, bytes) = {
                             let mut served = served.lock().expect("the reply queue");
                             if served.len() > 1 {
                                 served.remove(0)
@@ -451,7 +469,7 @@ mod tests {
                         (
                             axum::http::StatusCode::from_u16(status).expect("a recorded status"),
                             [(axum::http::header::CONTENT_TYPE, "application/xml")],
-                            text,
+                            axum::body::Body::from(bytes),
                         )
                     }
                 },
@@ -781,29 +799,175 @@ mod tests {
         );
     }
 
-    /// No error's text carries the password, in `Display` or in `Debug`, for
-    /// every variant the client can answer.
-    #[test]
-    fn no_error_text_carries_the_password() {
-        let errors = [
-            AuthError::Http(HttpError::Status { status: 503 }),
-            AuthError::Http(HttpError::Transport("connection refused".to_owned())),
-            AuthError::Http(HttpError::Limit {
-                what: "reply",
-                limit: MAX_SERVICE_REPLY,
-                got: MAX_SERVICE_REPLY + 1,
-            }),
-            AuthError::NoResult,
-            AuthError::NoToken,
-        ];
-        for error in errors {
-            let displayed = error.to_string();
-            let debugged = format!("{error:?}");
-            assert!(
-                !displayed.contains(SECRET) && !debugged.contains(SECRET),
-                "{displayed} / {debugged}"
-            );
+    /// Which face of the client an error is, one word per error it can answer.
+    /// The match is exhaustive over [`AuthError`], so a variant added without a
+    /// face here does not compile and cannot slip past the test below. The last
+    /// three arms are not reachable from this client — the posted form is four
+    /// short fields and nothing here parses LLSD — and are present only to keep
+    /// that exhaustiveness.
+    fn face(error: &AuthError) -> &'static str {
+        match error {
+            AuthError::Http(HttpError::Transport(_)) => "transport",
+            AuthError::Http(HttpError::Status { .. }) => "status",
+            // The bound's own name, so a refusal says which bound it hit and
+            // not merely that one was hit.
+            AuthError::Http(HttpError::Limit { what, .. }) => what,
+            AuthError::Http(HttpError::Xml(_)) => "not utf-8",
+            AuthError::Http(HttpError::Query(_)) => "query",
+            AuthError::Http(HttpError::Unsupported(_)) => "unsupported media type",
+            AuthError::Http(HttpError::Llsd(_)) => "llsd",
+            AuthError::NoResult => "no result cell",
+            AuthError::NoToken => "no token cell",
         }
+    }
+
+    /// Assert an error the client answered carries the password nowhere, in
+    /// `Display` or in `Debug`.
+    fn no_password_in(error: &AuthError, label: &str) {
+        let shown = format!("{error} {error:?}");
+        assert!(
+            !shown.contains(SECRET),
+            "{label}: the error carries the password: {shown}"
+        );
+    }
+
+    /// No error the client answers carries the password, in `Display` or in
+    /// `Debug`, and every face is a call that really carried [`SECRET`] rather
+    /// than an error built beside the assertion.
+    ///
+    /// Seven faces, seven causes: a port nothing listens on, a 503, a reply
+    /// past [`MAX_SERVICE_REPLY`], a reply that is not utf-8, a reply nested
+    /// past the depth bound, a reply with no `Result` cell and a `Success`
+    /// reply with no `Token` cell. Each is matched to the face the production
+    /// call returned, so a face that stops being reachable reddens here instead
+    /// of quietly widening another face's assertion, and [`face`] is exhaustive
+    /// so an eighth cannot be added unwitnessed.
+    ///
+    /// **The two guards against vacuity point in opposite directions.** An
+    /// error built from a literal proves nothing, because a literal that does
+    /// not contain [`SECRET`] satisfies the assertion for any `Display` and
+    /// `Debug` and the test could not fail; and neither does a call whose
+    /// password never reached the service, which leaves the error text with
+    /// nothing to leak. So every face is driven through
+    /// [`AuthClient::authenticate`] with [`SECRET`] as its password, and every
+    /// stubbed face's recorded posted form is required to carry it. The body is
+    /// measured and not printed on failure, because printing it would put the
+    /// password in the test's own output.
+    ///
+    /// The missing-service face is the one with no stub, so nothing records its
+    /// body; what it witnesses is the transport text `ferroan_http`'s `scrub`
+    /// answers from a driver's own error. The log capture is the same one
+    /// `a_missing_slow_or_refusing_service_throws_and_logs_no_password` takes,
+    /// over all seven faces: a password in no line at `TRACE`, ours or a
+    /// dependency's.
+    #[tokio::test]
+    async fn no_error_text_carries_the_password() {
+        let closed = {
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a loopback port");
+            let address = socket.local_addr().expect("the bound address");
+            drop(socket);
+            format!("http://{address}")
+        };
+        // Seventy levels of nesting against a depth bound of 64, well formed
+        // and well inside the reply bound, so the refusal is the parse's own
+        // and not the reader's. The nesting is `type="List"` at every level
+        // because that is the only element the counter advances for
+        // (`ferroan_http`'s `xml.rs` 539-543): seventy plain `<a>` elements
+        // inside a `ServerResponse` parse as one cell and answer the missing
+        // `Result` face instead, so they never reach this one.
+        let deep = format!(
+            "<ServerResponse>{}{}</ServerResponse>",
+            "<a type=\"List\">".repeat(70),
+            "</a>".repeat(70)
+        );
+        // A label the assertions name the case by, the reply that forces the
+        // face, and the face the call must answer.
+        type Case = (&'static str, (u16, Vec<u8>), &'static str);
+        let cases: Vec<Case> = vec![
+            ("a service that answers 503", (503, Vec::new()), "status"),
+            (
+                "a service that answers a reply past the bound",
+                (200, vec![b'x'; MAX_SERVICE_REPLY + 1]),
+                "reply",
+            ),
+            (
+                "a service that answers a reply that is not utf-8",
+                (200, vec![0xff, 0xfe, 0xfd, 0xfc]),
+                "not utf-8",
+            ),
+            (
+                "a service that answers a reply nested past the depth bound",
+                (200, deep.into_bytes()),
+                "xml depth",
+            ),
+            (
+                "a service that answers a reply with no Result cell",
+                (
+                    200,
+                    format!(
+                        "<ServerResponse>\n  <Token>{}</Token>\n</ServerResponse>",
+                        token()
+                    )
+                    .into_bytes(),
+                ),
+                "no result cell",
+            ),
+            (
+                "a service that answers Success with no Token cell",
+                (
+                    200,
+                    "<ServerResponse>\n  <Result>Success</Result>\n</ServerResponse>"
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                "no token cell",
+            ),
+        ];
+
+        let logs = captured_logs(|| async {
+            let missing = AuthClient::new(&closed)
+                .authenticate(principal(), SECRET, 30)
+                .await
+                .expect_err("a service that is not there is not an answer");
+            assert_eq!(
+                face(&missing),
+                "transport",
+                "a service that is not there is the transport face"
+            );
+            no_password_in(&missing, "a service that is not there");
+
+            for (label, reply, expected) in cases {
+                let stub = Stub::start_raw(Duration::ZERO, vec![reply]).await;
+                let error = AuthClient::new(&stub.base)
+                    .authenticate(principal(), SECRET, 30)
+                    .await
+                    .expect_err(&format!("{label} is not an answer"));
+                assert_eq!(face(&error), expected, "{label} answers its own face");
+                no_password_in(&error, label);
+                let requests = stub.requests();
+                assert_eq!(requests.len(), 1, "{label} took one request");
+                let body = &requests[0].body;
+                assert!(
+                    body.contains(SECRET),
+                    "{label}: the call never put the password on the wire, so \
+                     its error text proves nothing; the posted form was {} bytes",
+                    body.len()
+                );
+            }
+        })
+        .await;
+
+        assert_eq!(
+            ferroan_lines(&logs),
+            Vec::<String>::new(),
+            "the client logs nothing on any error path: {logs}"
+        );
+        assert!(
+            !logs.contains(SECRET),
+            "the password is in no captured line, ours or a dependency's: {logs}"
+        );
     }
 
     /// The reply bound is the crate's own service-reply bound, so a service that
