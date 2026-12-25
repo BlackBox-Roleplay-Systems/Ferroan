@@ -11747,15 +11747,15 @@ fn answer(
             // The pin clamps the call's velocity at the region boundary
             // (`ScenePresence.cs` 1914-1938) before it feeds the move, and the
             // clamp reads the request's own position. A non-finite velocity is
-            // refused here rather than written, as `Body::add_new_movement`
-            // refuses one already does (`motion.rs` 1322-1332). What the guard
+            // refused here rather than written, as `Body::add_new_movement` in
+            // `motion.rs` refuses one already does. What the guard
             // protects is the stand-in's next step and not the packet:
             // `step_physics` integrates `physics_velocity` through
-            // `walk::integrate` and `walk::fail_border`, whose border correction
-            // doubles the velocity (`walk.rs` 135-142), so an infinity left in one
+            // `walk::integrate` and `walk::fail_border` in `walk.rs`, whose
+            // border correction doubles the velocity, so an infinity left in one
             // leaves an infinite position behind and a position does reach the
-            // wire. A `NaN` is quieter - the terse feed's `velocity_moved` test is
-            // false for one (`terse.rs` 227-230), so the update the pin sends at
+            // wire. A `NaN` is quieter - the terse feed's `velocity_moved` is
+            // false for one in `terse.rs`, so the update the pin sends at
             // 1999 is never queued here. The guard is a finiteness test and not a
             // bound on the magnitude: `f32::MAX` is finite, so it is written to
             // all three bodies like an ordinary velocity and the doubling then
@@ -11820,8 +11820,8 @@ fn answer(
             // `halt_command` zeroes both of the body's velocity fields, so the
             // momentum is written after it and not before.
             avatar.body.halt_command();
-            // The stand-in integrates `physics_velocity` (`Body::step_physics`,
-            // `motion.rs` 1448-1456), so this is what its next step walks from -
+            // The stand-in integrates `physics_velocity` (`Body::step_physics`
+            // in `motion.rs`), so this is what its next step walks from -
             // the move the pin's `SetMomentum` (1995) gives the actor. The Jolt
             // character takes the same velocity through the carry door below.
             avatar.body.set_step_velocity(velocity);

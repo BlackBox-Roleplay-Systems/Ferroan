@@ -73,12 +73,12 @@ struct Row {
 impl Row {
     /// Whether the pin's answer is a velocity Ferroan's handler writes. The arm
     /// refuses a non-finite one to `[0.0; 3]` rather than store it, because the
-    /// stand-in integrates it and `walk::fail_border` doubles it
-    /// (`walk.rs` 135-142), so an infinity left in one leaves an infinite
-    /// position behind. The test is finiteness and not magnitude, so the
-    /// `max-finite` row is written like an ordinary one, which is what the pin's
-    /// own clamp does with it; the recording keeps the pin's `NaN` and infinity,
-    /// which is the divergence `docs/found/Q511b.md` records.
+    /// stand-in integrates it and `walk::fail_border` in `walk.rs` doubles it,
+    /// so an infinity left in one leaves an infinite position behind. The test
+    /// is finiteness and not magnitude, so the `max-finite` row is written like
+    /// an ordinary one, which is what the pin's own clamp does with it; the
+    /// recording keeps the pin's `NaN` and infinity, which is the divergence
+    /// `docs/found/Q511b.md` records.
     fn writable(&self) -> bool {
         self.stored.iter().all(|component| component.is_finite())
     }
@@ -237,14 +237,14 @@ fn the_recorded_rig_holds_no_physics_actor() {
 ///
 /// A row whose recorded velocity is finite must reach both bodies whole: the
 /// pose's velocity, which is the `m_velocity` the pin's gate writes at 1996 and
-/// the terse feed packs at `terse.rs` 393, and the stand-in's step velocity,
-/// which is what its next step walks from (`Body::step_physics`, `motion.rs`
-/// 1448-1458) and so the move 1995's `SetMomentum` gives the actor. A row whose
-/// recorded velocity is not finite reaches neither: the arm refuses it to
-/// `[0.0; 3]` rather than store it, and the reason it does is the stand-in's next
-/// step and not the packet - `walk::fail_border` doubles the velocity
-/// (`walk.rs` 135-142), so an infinity left in one leaves an infinite position
-/// behind. The guard is a finiteness test and not a bound on the magnitude, so
+/// the terse feed packs in `terse.rs`, and the stand-in's step velocity, which
+/// is what its next step walks from (`Body::step_physics` in `motion.rs`) and so
+/// the move 1995's `SetMomentum` gives the actor. A row whose recorded velocity
+/// is not finite reaches neither: the arm refuses it to `[0.0; 3]` rather than
+/// store it, and the reason it does is the stand-in's next step and not the
+/// packet - `walk::fail_border` in `walk.rs` doubles the velocity, so an
+/// infinity left in one leaves an infinite position behind. The guard is a
+/// finiteness test and not a bound on the magnitude, so
 /// `max-finite` is among the thirteen written and the doubling overflows on its
 /// own. That divergence is what `docs/found/Q511b.md` records.
 ///
