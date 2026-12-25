@@ -349,11 +349,13 @@ mod scene_capability_light_share;
 // Q569e: the viewer-time delivery's frame half, in its own file per the same
 // rule and beside Q569d's — the next part of the same split, reading the same
 // capability word this file's Q569d module builds. `frame.rs` carries the
-// `mod` line, the `viewer_delivery` field on `Scene`, the `ViewerDelivery`
-// variant and its dispatch arm, the two call sites — `tick`'s and
-// `note_parcel_crossings`'s — and adds no import: the module reaches the
-// packet and the arithmetic by full path from `crate::viewer_time`, and the
-// one clock helper it reads is `ferroan_scripting`'s, imported there.
+// `mod` line, the `ViewerDelivery` request variant and its dispatch arm, the
+// `note_parcel_crossings` call site and the field's two test `Scene`
+// literals, and adds no import: the module reaches the packet and the
+// arithmetic by full path from `crate::viewer_time`, the one clock helper it
+// reads is `ferroan_scripting`'s and imported there, and the `viewer_delivery`
+// field is `scene_state.rs`'s, initialised in `scene_open.rs` and called from
+// `frame/run.rs`'s tick rather than from here.
 mod scene_viewer_time;
 // Q803: the environment module's door and the script-driven settings save's
 // frame half, in its own file per the same rule, beside Q569d's — the two
