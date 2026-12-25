@@ -677,14 +677,23 @@ static class Program
             Actor: "owner",
             Brushes: [new Brush(Action: 1, Seconds: 4f, LocalId: 2,
                 North: 16, West: 8, South: 8, East: 24)]),
-        // The missing parcel, on the one id where it is reachable. `-5` is
+        // The missing parcel, on the id below zero that reaches it. `-5` is
         // below 0, so `CanTerraformLand`'s own encoding (PermissionsModule.cs
         // 2048-2053) sends it to `GetLandObjectClippedXY(-1, -1)` — the parcel
         // at the region's south-west cell, the owner's, which admits — and the
         // branch's own `GetLandObject(-5)` (1490-1492) then finds nothing and
-        // returns. An id at or above 0 cannot show this return: the same
-        // lookup inside the permission refuses it first (2055-2056), as
-        // `flood-parcel-id-foreign-refused` records.
+        // returns. An id at or above 0 cannot show this return for an actor the
+        // estate permission does not admit: the same lookup inside the
+        // permission refuses it first (2055-2056), as
+        // `flood-parcel-id-foreign-refused` records. `GenericEstatePermission`
+        // (2035-2036) answers before any lookup, so an estate manager naming a
+        // missing id is admitted with no parcel resolved and the branch's own
+        // miss is the only refusal left. No row here combines the two — this
+        // branch's one estate row, `flood-raise-estate-manager`, names no id
+        // and so takes the `-1` arm — and the frame test
+        // `a_flood_naming_a_parcel_the_map_does_not_hold_paints_nothing` in
+        // `crates/ferroan-scene/src/frame.rs` carries the return instead.
+        // docs/found/Q728.md records the correction.
         new("flood-parcel-id-missing",
             Map: new MapSpec("bump", 18f),
             Parcels: [new Parcel("west", "owner"), new Parcel("east", "stranger")],

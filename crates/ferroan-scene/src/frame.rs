@@ -70746,8 +70746,15 @@ mod tests {
     /// `estate_staff || administrator` check preceding its own `let Some(parcel)
     /// else return false` — and the refusal is the branch's own
     /// `GetLandObject(parcelLocalID)` miss and no permission's. docs/found/Q728.md
-    /// records the return; the fixture's `flood-parcel-id-missing` row drives
-    /// it as a stranger, which the pin refuses one check earlier, at 2055-2056.
+    /// records the return and the correction it forces: the fixture's
+    /// `flood-parcel-id-missing` row reaches the same return through the other
+    /// door, its id being `-5`, so the permission resolves the clipped
+    /// south-west parcel — the owner's, admitted by the owner check at
+    /// 2065-2066 — and the branch's own `GetLandObject(-5)` then finds nothing.
+    /// A non-negative id could not show that for that row's actor; an estate
+    /// manager can, because 2035-2036 answers before any lookup, and no
+    /// recorded flood row combines the two — the branch's one estate row,
+    /// `flood-raise-estate-manager`, names no id and so takes the `-1` arm.
     #[test]
     fn a_flood_naming_a_parcel_the_map_does_not_hold_paints_nothing() {
         let estate = Uuid::from_u128(0x728_0002);
