@@ -162,6 +162,13 @@ public static class Program
     // id and of the 0x100, 0x200 and 0x300 runs.
     static readonly UUID GridGodId = UUID.Parse("00000000-0000-0000-0000-000000000034");
     const int AccessIdSeed = 0x400;
+    // The group rows' seed word (Q620, 0x600 upward), clear of the 0x100, 0x200,
+    // 0x300 and 0x400 runs — the last of which ends at 0x5f3, the 500th allow
+    // seed. 62 leaves one slot under `Constants.EstateAccessLimits.AllowedGroups`
+    // (Constants.cs 102, the literal 63) and 63 is the cap itself, so the two
+    // cap seeds are the run's two ends and the boundary row's target is the word
+    // past the 62-run, which keeps the committed list one uniform run.
+    const int GroupIdSeed = 0x600;
 
     public static int Main(string[] args)
     {
@@ -216,6 +223,23 @@ public static class Program
             "#   id the grid-god world's account stub answers level 200 for - the one",
             "#   actor that reaches the worker's recheck (927-933) through",
             "#   `IsGridAdministrator`'s account arm (654-656).",
+            "# group rows (Q620): the seed field is `seed_groups=none|stranger|62|63` -",
+            "#   `none` empty, `stranger` the one id the stranger carries, `62` and `63`",
+            "#   the runs 000000000600 upward, one slot short of",
+            "#   `Constants.EstateAccessLimits.AllowedGroups` (Constants.cs 102) and at it.",
+            "#   Neither group branch reads the ban or the access list, so those are reset",
+            "#   to empty and not recorded. `user=seeded-group-next` is the word past the",
+            "#   62-id run, so that row's add commits the 63rd and the list stays the",
+            "#   uniform run `groups=`'s base names. A result carries `alerts=[…]`,",
+            "#   `lists=[…]` - one `SendEstateList` per entry of `sendGroups` (848), at",
+            "#   `Constants.EstateAccessCodex.AllowedGroups` 2, the ids raw as the delta",
+            "#   and access rows carry them - `stored=[groups=…]` (what the flush's",
+            "#   `StoreEstateSettings` (871) would write), and `groups=` (the live list",
+            "#   after the flush), the last two in the base=/count= form above four ids.",
+            "#   The reply is the row's own witness and not a convention: 1043 and 1063",
+            "#   write `sendGroups` unconditionally, so a `bits=` carrying 1024 with a",
+            "#   group bit still answers with the code-2 list, where the access rows' 1028",
+            "#   and 1032 answer with `lists=[]`.",
         };
         World enforce, bypass, nomodule, god, gridgod, presence;
         try
@@ -242,10 +266,12 @@ public static class Program
         GodWorldCases(cases, god);
         BanListCases(cases);
         PresenceCases(cases, presence);
-        // Q619's rows go last, so the fixture grows by an append and every
-        // line the Q617 and Q618 rows wrote stays where it was.
+        // The rows go on the end, Q619's before Q620's, so the fixture grows by
+        // an append and every line the Q617, Q618 and Q619 rows wrote keeps its
+        // text and its place among the observations.
         AccessDeltaCases(cases, enforce, bypass, nomodule);
         GridGodAccessCases(cases, gridgod);
+        GroupDeltaCases(cases, enforce, bypass, nomodule);
 
         string text = string.Join("\n", cases) + "\n";
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -304,6 +330,12 @@ public static class Program
         public List<string> Lists { get; } = new();
         public List<string> Stored { get; } = new();
         public List<string> StoredLists { get; } = new();
+        // The allowed-groups column of the same StoreEstateSettings calls
+        // (Q620), kept apart from StoredLists on purpose: that field is the
+        // ban and access rows' recorded result and every line it wrote stays
+        // as it was, so the group rows read a list of their own and no access
+        // or ban row gains a word.
+        public List<string> StoredGroups { get; } = new();
 
         readonly FieldInfo mIsRunning;
         readonly FieldInfo runningDeltaExec;
@@ -327,6 +359,7 @@ public static class Program
                         StoredLists.Add(
                             $"bans={BanListText(((EstateSettings)args[0]).EstateBans)} " +
                             $"users={AccessListText(((EstateSettings)args[0]).EstateAccess)}");
+                        StoredGroups.Add($"groups={AccessListText(((EstateSettings)args[0]).EstateGroups)}");
                         return null;
                     case "GetEstatesByOwner":
                         return new List<int>();
@@ -525,6 +558,52 @@ public static class Program
             return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
                    $"stored=[{string.Join("|", StoredLists)}] " +
                    $"bans={BanListText(estate.EstateBans)} users={AccessListText(estate.EstateAccess)}";
+        }
+
+        /// One group delta case (Q620): the estate reset to the seeded shape the
+        /// group branches read — owner, the one manager, the allowed-groups list
+        /// — with the ban, the access and the two deny fields back where the
+        /// group branches do not read them. Neither branch touches those, so
+        /// recording them would say the branch did; the reset is still here
+        /// because a case must not inherit the last case's ban or access list.
+        /// Clear the recordings, run the outer gate and the handler, and read the
+        /// result after the worker's flush finished.
+        ///
+        /// The result's four fields are the group rows' own: `alerts` (1022),
+        /// `lists` — the flush's `sendGroups` entries (848, sent 891-895), one
+        /// `SendEstateList` per changed estate at `Constants.EstateAccessCodex-
+        /// .AllowedGroups` 2 — `stored` (the same flush's `StoreEstateSettings`
+        /// at 871, the groups column) and `groups` (the live list after the
+        /// flush, in `AccessListText`'s form). No `bans=`, no `users=`, no deny
+        /// bits and no `managers=`: the group branches read none of them.
+        public string RunGroupDelta(string name, UUID actor, int bits, UUID user, UUID[] seedGroups)
+        {
+            var estate = Scene.RegionInfo.EstateSettings;
+            estate.EstateOwner = OwnerId;
+            estate.EstateManagers = new[] { ManagerId };
+            estate.EstateGroups = seedGroups;
+            estate.EstateBans = new EstateBan[0];
+            estate.EstateAccess = new UUID[0];
+            estate.DenyAnonymous = false;
+            estate.DenyMinors = false;
+            estate.DoDenyAnonymous = true;
+            estate.DoDenyMinors = true;
+            Alerts.Clear();
+            Lists.Clear();
+            Stored.Clear();
+            StoredLists.Clear();
+            StoredGroups.Clear();
+
+            if (!Scene.Permissions.CanIssueEstateCommand(actor, false))
+                return "gate=false";
+
+            var client = Client(actor);
+            handler.Invoke(Estate, new object[] { client, InvoiceId, bits, user });
+            WaitDelta(name);
+
+            return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
+                   $"stored=[{string.Join("|", StoredGroups)}] " +
+                   $"groups={AccessListText(estate.EstateGroups)}";
         }
 
         /// The send-home leg's reading beside the ban result (Q618): the
@@ -1119,6 +1198,78 @@ public static class Program
         }
     }
 
+    /// The group delta's rows (Q620): bits 16 and 32, the estate module's group
+    /// add and group remove branches (1015-1045, 1047-1064) against the same
+    /// three worlds the access rows use. The table's interest is where the two
+    /// branches differ from the allow and ban branches beside them: the cap and
+    /// its alert (1017-1024, `Constants.EstateAccessLimits.AllowedGroups` 63),
+    /// the zero-id and duplicate skips `AddEstateGroup` makes for itself
+    /// (`EstateSettings.cs` 343-350) and which still queue the reply, the miss
+    /// `RemoveEstateGroup` (352-355) answers silently, the remove side's lack of
+    /// any cap, both bits in one delta in the pin's own order (1015 before
+    /// 1047), and the reply bit (919) — which these two branches do not read, so
+    /// 1024 alongside 16 or 32 still answers with the code-2 list where the
+    /// access rows' 1028 and 1032 answer with `lists=[]`. Those two are the row's
+    /// own closing case, and the reason `EstateGroupsDelta` carries no
+    /// `need_reply`.
+    ///
+    /// No row sets bits 1 or 2: the other-estates fan-out (920, 1027-1038,
+    /// 1049-1058) is Q719's, and the estate data stub answers `GetEstatesByOwner`
+    /// with an empty list, so the fan-out has nothing to walk even when asked.
+    /// No row uses the god or the grid-god world: neither branch reads a
+    /// permission of the target's — unlike the ban add's administrator read at
+    /// 1068 — so what those two worlds change, who counts as an administrator,
+    /// changes nothing here. The owner-only gate is still worth a row (272 with
+    /// the manager actor): it refuses the manager bits and its `continue` (1206-
+    /// 1210) leaves the group branch's reply queued, which is the shape the
+    /// comment at 1202-1205 promises and no access row recorded.
+    static void GroupDeltaCases(
+        List<string> cases,
+        World enforce,
+        World bypass,
+        World nomodule)
+    {
+        (string Name, string Actor, int Bits, string User, string SeedGroups)[] table =
+        {
+            ("owner-adds-new", "owner", 16, "added", "none"),
+            ("owner-adds-duplicate", "owner", 16, "stranger", "stranger"),
+            ("owner-adds-zero", "owner", 16, "zero", "none"),
+            ("owner-adds-staff-target", "owner", 16, "manager", "none"),
+            ("owner-adds-full", "owner", 16, "added", "63"),
+            ("owner-adds-at-boundary", "owner", 16, "seeded-group-next", "62"),
+            ("owner-removes-existing", "owner", 32, "stranger", "stranger"),
+            ("owner-removes-absent", "owner", 32, "added", "none"),
+            ("owner-removes-nil", "owner", 32, "zero", "none"),
+            ("owner-removes-at-cap", "owner", 32, "seeded-group-first", "63"),
+            ("owner-adds-no-reply", "owner", 1040, "added", "none"),
+            ("owner-removes-no-reply", "owner", 1056, "stranger", "stranger"),
+            ("owner-adds-full-no-reply", "owner", 1040, "added", "63"),
+            ("owner-both-group-bits", "owner", 48, "added", "none"),
+            ("owner-both-group-bits-on-seeded", "owner", 48, "stranger", "stranger"),
+            ("group-and-ban-add", "owner", 80, "added", "none"),
+            ("group-and-manager-add", "owner", 272, "added", "none"),
+            ("manager-adds-group", "manager", 16, "added", "none"),
+            ("manager-removes-group", "manager", 32, "stranger", "stranger"),
+            ("manager-adds-group-and-manager", "manager", 272, "added", "none"),
+            ("stranger-adds-group", "stranger", 16, "added", "none"),
+            ("nil-actor-adds-group", "nil", 16, "added", "none"),
+            ("nil-actor-removes-group", "nil", 32, "stranger", "stranger"),
+        };
+        (string World, World Run)[] worlds =
+        {
+            ("enforce", enforce), ("bypass", bypass), ("nomodule", nomodule),
+        };
+        foreach ((string world, World run) in worlds)
+        {
+            foreach ((string name, string actor, int bits, string user, string seedGroups) in table)
+            {
+                cases.Add(GroupRow(world, name, actor, bits, user, seedGroups,
+                    run.RunGroupDelta(name, Actor(actor), bits, Target(user),
+                        SeedGroups(seedGroups))));
+            }
+        }
+    }
+
     /// The ban list's packet rows: the pin's `SendBannedUserList` on the
     /// real client view — the empty list, one id, the zero-id drop beside
     /// two ids recorded raw, and the 67 raw rows with a zero at each end
@@ -1240,6 +1391,14 @@ public static class Program
     /// `SeededAccessId(499)` commits the 500th and the run stays uniform.
     static UUID SeededAccessId(int index) => UUID.Parse($"00000000-0000-0000-0000-{(AccessIdSeed + index):x12}");
 
+    /// A seeded allowed-groups id for the cap rows (Q620): the same base/count
+    /// convention's spelling, from 0x600 upward. 62 leaves one slot under the
+    /// cap and `SeededGroupId(62)` — the word `seeded-group-next` names — is the
+    /// add that commits the 63rd, so the boundary row's committed list is the
+    /// uniform run `AccessListText`'s base names rather than a run with a
+    /// stranger's id at the front of it.
+    static UUID SeededGroupId(int index) => UUID.Parse($"00000000-0000-0000-0000-{(GroupIdSeed + index):x12}");
+
     /// A seeded ban row: the store's load shape — the host columns the pin's
     /// read hardcodes (`SQLiteEstateData.cs` 291-292), the owner as banner,
     /// a fixed stamp the rows never record.
@@ -1318,6 +1477,25 @@ public static class Program
         _ => throw new InvalidOperationException($"unknown access seed '{which}'"),
     };
 
+    /// The estate's seeded allowed-groups list (Q620). The two cap seeds are the
+    /// uniform runs `AccessListText`'s base/count form names, and they are the
+    /// cap's two ends: 62 leaves one slot under
+    /// `Constants.EstateAccessLimits.AllowedGroups` (Constants.cs 102, the
+    /// literal 63), so the add commits and the list reaches 63, and 63 is the
+    /// cap, so the add is refused with the alert. `AddEstateGroup`'s own
+    /// `Count < 63` test (EstateSettings.cs 343-350) is what refuses, and the
+    /// worker's `EstateGroupsCount() >= 63` (1017) is what refuses first and
+    /// alerts — the same number read twice, which is why the boundary and the
+    /// cap rows are two rows and not one.
+    static UUID[] SeedGroups(string which) => which switch
+    {
+        "none" => new UUID[0],
+        "stranger" => new[] { StrangerId },
+        "62" => Enumerable.Range(0, 62).Select(SeededGroupId).ToArray(),
+        "63" => Enumerable.Range(0, 63).Select(SeededGroupId).ToArray(),
+        _ => throw new InvalidOperationException($"unknown group seed '{which}'"),
+    };
+
     /// The delta's actor. `gridgod` is the allow rows' (Q619): the id the
     /// grid-god world's account stub answers level 200 for, so it reaches the
     /// worker's recheck (927-933) through `IsGridAdministrator`'s account arm
@@ -1334,7 +1512,12 @@ public static class Program
 
     /// The delta's target. `seeded-next` is the allow rows' (Q619): the word
     /// the 499-id access seed's run ends at, so the add commits the 500th and
-    /// the list stays the uniform run `AccessListText`'s base names.
+    /// the list stays the uniform run `AccessListText`'s base names. The two
+    /// group words (Q620) are the same trick at the group cap:
+    /// `seeded-group-next` is the word past the 62-id run, so that add commits
+    /// the 63rd, and `seeded-group-first` is the run's first id, which the
+    /// remove at the cap takes and leaves the still-uniform 62-id run
+    /// `AccessListText` names from `SeededGroupId(1)`.
     static UUID Target(string name) => name switch
     {
         "stranger" => StrangerId,
@@ -1342,6 +1525,8 @@ public static class Program
         "manager" => ManagerId,
         "zero" => UUID.Zero,
         "seeded-next" => SeededAccessId(499),
+        "seeded-group-next" => SeededGroupId(62),
+        "seeded-group-first" => SeededGroupId(0),
         _ => throw new InvalidOperationException($"unknown target '{name}'"),
     };
 
@@ -1379,6 +1564,24 @@ public static class Program
         string result) =>
         $"access {world} {name} actor={actor} bits={bits} user={user} " +
         $"seed_bans={seedBans} seed_access={seedAccess} -> {result}";
+
+    /// One group row (Q620): the world and case names, the one seed field the
+    /// estate's allowed-groups list was reset to, and the result the flush left.
+    /// The ban and access rows' two seed fields and the two deny bits are not
+    /// here — neither group branch reads any of them, and `RunGroupDelta` puts
+    /// every one back at its field initialiser (`EstateSettings.cs` 155 and 235
+    /// for the two stored deny bits, 307-308 for the two `DoDeny*` factors, 274
+    /// for the groups list), so a case never inherits the last case's estate.
+    static string GroupRow(
+        string world,
+        string name,
+        string actor,
+        int bits,
+        string user,
+        string seedGroups,
+        string result) =>
+        $"group {world} {name} actor={actor} bits={bits} user={user} " +
+        $"seed_groups={seedGroups} -> {result}";
 
     static string IdList(UUID[] ids) => string.Join(",", ids.Select(id => id.ToString()));
 

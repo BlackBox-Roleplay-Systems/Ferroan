@@ -86,6 +86,7 @@
 
 pub mod animation;
 pub mod arrival;
+pub mod attachment_save;
 pub mod attachments;
 pub mod avatars;
 mod bits;
@@ -188,6 +189,7 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+mod targets;
 mod terrain_brush;
 pub mod terrain_formats;
 pub mod terrain_handshake;
@@ -248,10 +250,11 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS,
-    ESTATE_CODE_MANAGERS, EstateAccess, EstateAccessListDelta, EstateBansDelta, EstateDeltaSend,
-    EstateError, EstateManagersReply, MAX_ESTATE_MANAGERS, estate_list_packets,
-    estate_region_flags, open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
+    ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_GROUPS,
+    ESTATE_CODE_MANAGERS, ESTATE_GROUP_LIMIT, EstateAccess, EstateAccessListDelta, EstateBansDelta,
+    EstateDeltaSend, EstateError, EstateGroupsDelta, EstateManagersReply, MAX_ESTATE_MANAGERS,
+    estate_list_packets, estate_region_flags, open_create_pool, open_estate, open_estate_on,
+    open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{
@@ -289,12 +292,12 @@ pub use ferroan_scripting::{
     VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS,
 };
 pub use frame::{
-    CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
-    HeightmapInstall, HeightmapInstallRefusal, HopReturn, Leaving, LocalTeleport, MovedAway,
-    OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
-    OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence, PresenceRow,
-    SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored,
-    TerrainFrame, TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
+    BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
+    DeleteRights, HeightmapInstall, HeightmapInstallRefusal, HopReturn, Leaving, LocalTeleport,
+    MovedAway, OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied,
+    OarObjectInbox, OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence,
+    PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING,
+    TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};

@@ -351,6 +351,26 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_id: u32,
     },
+    /// `ObjectDetach` (113, Q571h): the detached local id and the circuit's own
+    /// agent as the wearer. The frame runs `AttachmentsModule.Client_OnObjectDetach`
+    /// (1505–1516) into `DetachSingleAttachmentToInv` (916–977). The pin's
+    /// `HandleObjectDetach` (`LLClientView.cs` 9424–9435) loops the packet's
+    /// variable `ObjectData`, so the circuit posts one of these per block, as it
+    /// does for `ObjectDrop` (114) and unlike `ObjectAttach` (112).
+    ObjectDetach {
+        agent: Uuid,
+        local_id: u32,
+    },
+    /// `DetachAttachmentIntoInv` (397, Q571h): the item the viewer asked to
+    /// detach into the inventory and the circuit's own agent as the wearer. The
+    /// frame runs `AttachmentsModule.Client_OnDetachAttachmentIntoInv`
+    /// (1518–1534) into `DetachSingleAttachmentToInv` (916–977), matching the
+    /// item against the presence's worn groups. 397's `ObjectData` is a
+    /// `Single` block, so one post carries one item.
+    DetachAttachmentIntoInv {
+        agent: Uuid,
+        item: Uuid,
+    },
     /// `MultipleObjectUpdate`. One block is one edit.
     ObjectChange {
         agent: Uuid,
@@ -764,6 +784,22 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
+    /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
+    /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
+    /// which is what [`crate::terse::UNIT_W`] is, and the pin's writers are
+    /// `PhysicsCollisionUpdate` — the lowest `CharacterFeet` contact of the
+    /// frame's set, its normal reversed, W the position dotted with it (5718-5743
+    /// at Pin10, 5708-5733 at Pin9) — and `MakeChildAgent`, which puts it back
+    /// (1802 at Pin10, 1792 at Pin9).
+    ///
+    /// Q153e's writer is the character leg: [`super::character::apply`] takes the
+    /// plane the worker's dispatch answered for this presence, and
+    /// [`super::character::acknowledge`] puts the constant back when the seat
+    /// goes. The stand-in owns no character, is answered no plane and keeps the
+    /// constant, which is what it wrote before this row and what its own comment
+    /// said.
+    pub(super) collision_plane: [f32; 4],
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -1168,6 +1204,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::ObjectDrop { agent, local_id } => {
             scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())
         }
+        Inbound::ObjectDetach { agent, local_id } => {
+            scene.client_on_object_detach(agent, local_id, Instant::now())
+        }
+        Inbound::DetachAttachmentIntoInv { agent, item } => {
+            scene.client_on_detach_attachment_into_inv(agent, item, Instant::now())
+        }
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
         Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
@@ -1350,6 +1392,9 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
+            // Vector4.UnitW;`. Only the character leg writes anything else.
+            collision_plane: crate::terse::UNIT_W,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
