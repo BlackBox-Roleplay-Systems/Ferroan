@@ -52,9 +52,12 @@
 //! bounds what the pin leaves unbounded, each bound with its limit id under
 //! `docs/limits/`: the form body, the decoded upload, the image's pixel span,
 //! the tile coordinate span, a served file's size, the served name's path
-//! containment, the zoom queue's depth and the GET handler's wait. The
-//! recording of all of it is `fixtures/mapimage`, replayed by
-//! `tools/mapimage-oracle` and documented in
+//! containment, the zoom queue's depth, the GET handler's wait and the
+//! header walk's iteration cap. That ninth is the port's own cost bound —
+//! the pin hands the scan to Skia's `DecodeBounds` and sets no cap of its
+//! own, while the port re-reads the markers and stops at
+//! `MAX_MARKER_SEGMENTS`. The recording of all of it is `fixtures/mapimage`,
+//! replayed by `tools/mapimage-oracle` and documented in
 //! `docs/testing/oracles/mapimage.md`.
 
 mod http;
