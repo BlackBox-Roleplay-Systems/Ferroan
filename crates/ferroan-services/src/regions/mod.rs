@@ -464,14 +464,16 @@ fn drops(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// The two SQL providers' ceiling tests read and move the one process-global
-/// `regions.results` counter, and libtest runs their bodies in parallel threads
-/// of a single process, so without this lock each reads the other's cut as a
-/// second hit and `before + 1` fails as `before + 2`. They are this crate's only
-/// movers of that counter: the Null provider holds at most `regions.null-regions`
-/// regions, below the ceiling, and `tests/regions_null_bounds.rs` links the
-/// library as a separate binary. Each holds the guard for its whole body, as
-/// `login/adapter.rs`'s `LIST_BOUND_SERIAL` does for the same reason.
+/// The one process-global `regions.results` counter is read and moved by more
+/// than one test of this crate, and libtest runs those bodies in parallel threads
+/// of a single process, so every test that reads it or moves it takes this lock
+/// for its whole body. Without it the two SQL providers' ceiling tests each read
+/// the other's cut as a second hit and `before + 1` fails as `before + 2`, and
+/// the Null provider's whole-list test reads a neighbour's cut into an assertion
+/// that no Null read can move the counter. Those two ceiling tests are the crate's
+/// only movers: the Null provider holds at most `regions.null-regions` regions,
+/// below the ceiling, and `tests/regions_null_bounds.rs` links the library as a
+/// separate binary. The shape follows `login/adapter.rs`'s `LIST_BOUND_SERIAL`.
 #[cfg(test)]
 static CEILING_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

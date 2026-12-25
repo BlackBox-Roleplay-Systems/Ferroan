@@ -14,9 +14,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
-    MAX_FIELDS, MAX_NULL_REGIONS, MAX_ROW_BYTES, NullRegionData, RegionData, RegionFlag,
-    RegionLimit, RegionStore, RegionStoreError, compare_floats, contains, distance_compare, drops,
-    flagged, like_matcher, overlaps, unescape_like,
+    CEILING_LOCK, MAX_FIELDS, MAX_NULL_REGIONS, MAX_ROW_BYTES, NullRegionData, RegionData,
+    RegionFlag, RegionLimit, RegionStore, RegionStoreError, compare_floats, contains,
+    distance_compare, drops, flagged, like_matcher, overlaps, unescape_like,
 };
 
 /// A limit refusal, whose `maximum` the tests compare with the figure published
@@ -623,6 +623,10 @@ fn bulk_elsewhere(index: u128, flags: &str) -> Arc<RegionData> {
 /// `tests/regions_null_bounds.rs` is the binary that does.
 #[tokio::test]
 async fn the_null_provider_answers_every_region_it_holds_and_reports_no_cut() {
+    // This test reads the counter but cannot move it, and the two SQL providers'
+    // ceiling tests move it in other threads of this process; see `CEILING_LOCK`.
+    let _serial = CEILING_LOCK.lock().await;
+
     let store = NullRegionData::local();
     let held = MAX_NULL_REGIONS - 2;
     for index in 0..held as u128 {
