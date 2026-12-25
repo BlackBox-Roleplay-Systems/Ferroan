@@ -65513,6 +65513,8 @@ mod tests {
         let queued = take_queued(&mut scene).expect("the buy queued a land write");
         let id = queued.land.as_ref().unwrap().parcel.id;
         let cells = queued.land.as_ref().unwrap().bitmap.clone();
+        let stamped = queued.land.as_ref().unwrap().parcel.claim_date;
+        let before = sale.by_local_id(local_id).cloned().unwrap().claim_date;
         let map = stored_and_reopened(&queued).await;
         let stored = reopened_parcel(&map, id);
         assert_eq!(
@@ -65525,8 +65527,12 @@ mod tests {
             "the buy path: the price paid (759)"
         );
         assert!(
-            stored.claim_date > current.claim_date,
-            "the buy path: the claim date is the epoch (757)"
+            stamped > before,
+            "the buy path: the claim date moved off the parcel's own (757)"
+        );
+        assert_eq!(
+            stored.claim_date, stamped,
+            "the buy path: the store carries the claim date the handler stamped"
         );
         assert_eq!(
             stored.flags & SALE_BITS,
