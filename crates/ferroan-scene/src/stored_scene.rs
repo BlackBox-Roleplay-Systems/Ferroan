@@ -12356,7 +12356,9 @@ mod backup_tests {
     /// the pin's actor creation reads the root's `Buoyancy` getter for each
     /// part (`SceneObjectPart.cs` 5076), on the admitted branch and the
     /// runtime branch alike. A root no `llSetBuoyancy` touched reads 0, the
-    /// default the pin's restored part starts at.
+    /// default the pin's restored part starts at, and a value that is not a
+    /// number reaches the dynamics unchanged, which is the arm that keeps the
+    /// finiteness fold in the worker rather than in this map.
     #[test]
     fn the_buoyancy_overlay_reaches_the_placement() {
         let mut physical = box_part(1, [1.0; 3]);
@@ -12371,6 +12373,28 @@ mod backup_tests {
         assert_eq!(prims.len(), 1);
         assert_eq!(prims[0].dynamics.map(|d| d.buoyancy), Some(0.42));
         assert_ne!(prims, untouched, "the overlay rides the placement");
+
+        // A value that is not a number rides the overlay too, and this is the
+        // arm that says so on purpose: the store is the pin's unconditional
+        // `m_buoyancy` write (`SceneObjectPart.cs` 1756, witnessed by
+        // `the_overlays_store_what_the_handlers_forward`) and the placement
+        // reads it, so the finiteness fold belongs to the worker —
+        // `PrimDynamics::gravity_factor` and `place_prim`'s report under
+        // `physics.prim-finite` — and not to this map. Filtering it here would
+        // diverge from the pin's store to fix a divergence the pin does not
+        // have, which is the remedy `docs/found/Q466a.md` records as rejected,
+        // so a later "guard the overlay" edit reddens here rather than
+        // silently changing the store's meaning.
+        scene.set_buoyancy(root_id, f32::NAN);
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 1);
+        assert!(
+            prims[0]
+                .dynamics
+                .is_some_and(|dynamics| dynamics.buoyancy.is_nan()),
+            "the overlay filtered a buoyancy the pin's store keeps: {:?}",
+            prims[0].dynamics
+        );
 
         // The runtime branch reads the same overlay: a solo installed by a
         // commit, then given a value.

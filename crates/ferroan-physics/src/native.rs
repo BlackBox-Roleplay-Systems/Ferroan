@@ -4859,6 +4859,29 @@ impl RegionScene {
         // and refuse a non-finite one, leaving the start (`JoltPrim.cs`
         // 1297, 1441). A density the create never stored reads as `0`, the
         // getter's "use `BodyDesc.Default.Density`" (`JoltPrim.cs` 1294).
+        // The three folds in `actor` below are those refusals, so they report
+        // before they fold rather than after: the pin logs a non-finite
+        // Density, GravModifier and Buoyancy through `NonFiniteGuard.Rejected`
+        // at the three setters, the numbers `docs/limits/physics.prim-finite.md`
+        // records for them, and a fold that says nothing leaves that log line
+        // missing on the one create path a script can reach. Q466a opened the
+        // path: the scene's overlay hands every member's actor the root's
+        // `llSetBuoyancy` value at this create, where the constant 0 stood
+        // before it, and the handler stores whatever the call carries because
+        // the pin's setter does. The fold stays a fold and not a refusal
+        // because the pin's actor keeps its start after its refusal, so the
+        // report is what tells the two apart and changes no outcome.
+        if let Some(dynamics) = prim.dynamics {
+            let floats = [
+                dynamics.density,
+                dynamics.gravity_modifier,
+                dynamics.buoyancy,
+            ];
+            let failed = unusable_floats(&floats, false);
+            if failed > 0 {
+                report_prim_finite(floats.len() as u64, failed as u64, ROUTE_SCENE);
+            }
+        }
         let actor = ActorFields {
             friction,
             restitution,
@@ -25662,6 +25685,134 @@ mod tests {
             assert!(scene.set_script_force(5150, [25.0, 0.0, 0.0], true));
             assert_eq!(scene.script_forced.len(), 1);
             assert_eq!(hit(), before, "an admissible force drew a report");
+            Ok(())
+        });
+    }
+
+    /// The create's fold of the three dynamics floats, which Q466a's overlay
+    /// turned into a script route: `llSetBuoyancy`'s handler stores whatever
+    /// the call carries, as the pin's setter does, and every member's actor
+    /// takes the root's value at this create, where the constant 0 stood
+    /// before. A non-finite buoyancy arrives here, the pin refuses it at the
+    /// actor's `Buoyancy` setter and logs it (`JoltPrim.cs` 1789 at Pin9 over
+    /// `NonFiniteGuard.cs` 44), and the fold keeps the actor's start exactly
+    /// as the pin's refusal leaves it. What the fold owes for not being
+    /// silent is the report, and the counter is the only part of it a test can
+    /// read — `configured` and `observed` go to a log ring with no reader — so
+    /// each refusal is a delta under the crate-wide lock every test counting a
+    /// shared id takes. The placement that still succeeds, with the actor at
+    /// its start, is the control that the fold stayed a fold: a create turned
+    /// into a refusal would drop the part from the place count and leave no
+    /// entry to read back.
+    #[test]
+    fn a_non_finite_dynamics_float_reports_and_still_places_the_actor() {
+        let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
+        run_scene(|scene| {
+            let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+            let place = |scene: &mut RegionScene, local: u32, dynamics: PrimDynamics| {
+                scene.sync_prims(
+                    &[],
+                    std::slice::from_ref(&ScenePrim {
+                        local,
+                        shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [0.25; 3],
+                        }),
+                        position: [128.0, 128.0, 45.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: true,
+                        convex: false,
+                        shape_none: false,
+                        dynamics: Some(dynamics),
+                        link_root: local,
+                        friction: 0.6,
+                        restitution: 0.0,
+                        rotation_axis_locks: 0,
+                    }),
+                )
+            };
+            // The admissible create first: without it a fold that reported
+            // every create would pass the two deltas below.
+            let before = hit();
+            assert_eq!(
+                place(
+                    scene,
+                    5160,
+                    PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.42,
+                    },
+                ),
+                1
+            );
+            assert_eq!(hit(), before, "an admissible create drew a report");
+            let stored = scene
+                .stored_actor(5160)
+                .expect("the admissible create stored no actor");
+            assert_eq!(stored.buoyancy, 0.42, "an admissible buoyancy was not kept");
+            // One non-finite float: the report moves by one and the part is
+            // placed with the actor's start, which is what the pin's refusal
+            // leaves behind.
+            let before = hit();
+            assert_eq!(
+                place(
+                    scene,
+                    5161,
+                    PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: f32::NAN,
+                    },
+                ),
+                1,
+                "a non-finite buoyancy refused the create"
+            );
+            assert_eq!(
+                hit(),
+                before + 1,
+                "the folded buoyancy drew no report from physics.prim-finite"
+            );
+            let stored = scene
+                .stored_actor(5161)
+                .expect("the folded create stored no actor");
+            assert_eq!(
+                stored.buoyancy, 0.0,
+                "the fold did not keep the actor's start"
+            );
+            // The other two floats take the same route, and one create carrying
+            // two of them reports once with the two as the observed.
+            let before = hit();
+            assert_eq!(
+                place(
+                    scene,
+                    5162,
+                    PrimDynamics {
+                        density: f32::INFINITY,
+                        gravity_modifier: f32::NAN,
+                        buoyancy: 0.0,
+                    },
+                ),
+                1
+            );
+            assert_eq!(
+                hit(),
+                before + 1,
+                "the two folded floats drew no report from physics.prim-finite"
+            );
+            let stored = scene
+                .stored_actor(5162)
+                .expect("the folded create stored no actor");
+            assert_eq!(
+                stored.sim_density, 0.0,
+                "the folded density did not keep the create's start"
+            );
+            assert_eq!(
+                stored.gravity_modifier, 1.0,
+                "the folded modifier did not keep the create's start"
+            );
             Ok(())
         });
     }
