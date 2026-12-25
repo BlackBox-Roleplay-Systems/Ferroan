@@ -24,15 +24,16 @@
 //! It is not a Q795 move: the row
 //! adds no `impl Scene` banner group.
 //!
-//! The save's window is the run loop's exit, the pin's `OnShutdown`
-//! (`PhloxEngine.cs` 942-981) at the frame's own scale: `run.rs` drops the
-//! request channel first, so a script parked in a scene call answers its
-//! call's failure and the command loop frees, then this hook waits the bound
-//! for the loop to answer with every held session's payload. A script still
-//! inside an execute call holds the loop until its call returns — a body that
-//! will not finish — and an expired save carries nothing new: the entries an
-//! earlier answering save left in the store stand, and only an item the store
-//! holds no entry for begins fresh (`script.save-bound` reports the wait).
+//! The save's window is the run loop's exit, the pin's shutdown and final save
+//! (`PhloxEngine.cs` 942-981: `OnShutdown` 942-951 and `SaveStateAtStop`
+//! 958-981) at the frame's own scale: `run.rs` drops the request channel first,
+//! so a script parked in a scene call answers its call's failure and the
+//! command loop frees, then this hook waits the bound for the loop to answer
+//! with every held session's payload. A script still inside an execute call
+//! holds the loop until its call returns — a body that will not finish — and an
+//! expired save carries nothing new: the entries an earlier answering save left
+//! in the store stand, and only an item the store holds no entry for begins
+//! fresh (`script.save-bound` reports the wait).
 
 use std::sync::Arc;
 
