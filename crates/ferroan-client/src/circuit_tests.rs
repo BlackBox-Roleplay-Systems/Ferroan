@@ -1261,6 +1261,113 @@ async fn agent_data_update_requests_past_the_bound_are_dropped() {
     assert!(state.pending_task.is_empty());
 }
 
+/// A `login_scene` that records every post and answers applied. Both wear
+/// packets get applied because neither answer reaches the viewer: 9385 and 9399
+/// each invoke the module's event and drop its return, so the circuit's whole
+/// contribution is the post and this records what was posted.
+fn wear_recorder(posted: Arc<Mutex<Vec<SceneCall>>>) -> LoginScene {
+    Arc::new(move |_agent, call| {
+        posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        let result: crate::circuit::SceneResult = Ok(SceneReply::Applied);
+        result.into()
+    })
+}
+
+/// One `ObjectData` block of a 396: the item id and the point, which are the
+/// only two fields 9396–9397 pairs into the list.
+fn wear_block(
+    item: Uuid,
+    point: u8,
+) -> ferroan_protocol::msgs::rez_multiple_attachments_from_inv::ObjectData {
+    let mut block =
+        ferroan_protocol::msgs::rez_multiple_attachments_from_inv::ObjectData::default();
+    block.item_id = item;
+    block.attachment_pt = point;
+    block
+}
+
+/// Packet 395 through the shipped arm (Q571e1). The arm decodes and posts the
+/// two `ObjectData` fields `HandlerRezSingleAttachmentFromInv` (9382–9387)
+/// reads, and the point travels raw: `0x80` is the append bit and 796–797
+/// splits it on the frame's side of D39, so an arm that masked it here would
+/// hand the module a point the pin's never saw and the frame would split a bit
+/// already gone.
+#[tokio::test(start_paused = true)]
+async fn a_single_rez_attachment_packet_posts_the_item_and_the_raw_point() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    state.login_scene = Some(wear_recorder(Arc::clone(&posted)));
+
+    let item = Uuid::from_u128(0xb2);
+    let mut request = ferroan_protocol::msgs::RezSingleAttachmentFromInv::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.object_data.item_id = item;
+    // Point 5 with the append bit on. `APPEND_BIT` is `0x80` and `POINT_MASK`
+    // `0x7f`, and the split between them is 796–797's and not this arm's.
+    request.object_data.attachment_pt = 0x85;
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &wire(&request, 2, &[])).await;
+
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "9385 invokes once and drops, so one post");
+    let SceneCall::RezSingleAttachmentFromInv(posted_item, posted_point) = &calls[0] else {
+        panic!("expected the single wear post, got {:#?}", calls[0]);
+    };
+    assert_eq!(*posted_item, item);
+    assert_eq!(
+        *posted_point, 0x85,
+        "the append bit travels raw to the frame"
+    );
+}
+
+/// Packet 396 through the shipped arm (Q571e1), two blocks and the second
+/// carrying the append bit. `HandleRezMultipleAttachmentsFromInv` (9389–9400)
+/// loops `rez.ObjectData` into one list and invokes once, so one post carries
+/// every pair and not one per block, in the packet's own order. The order is
+/// the whole of what this witnesses: the region posts the rezzes in it and the
+/// frame arms 815's save behind the loop, so a post that sorted, deduplicated
+/// or reversed the pairs would arm a save the pin does not arm.
+#[tokio::test(start_paused = true)]
+async fn a_multiple_rez_attachment_packet_posts_every_pair_in_the_packet_order() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    state.login_scene = Some(wear_recorder(Arc::clone(&posted)));
+
+    let held = Uuid::from_u128(0xa1);
+    let appended = Uuid::from_u128(0xb2);
+    let mut request = ferroan_protocol::msgs::RezMultipleAttachmentsFromInv::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.object_data = vec![wear_block(held, 5), wear_block(appended, 0x86)];
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &wire(&request, 2, &[])).await;
+
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        calls.len(),
+        1,
+        "9399 invokes once for the whole list, so one post and not two"
+    );
+    let SceneCall::RezMultipleAttachmentsFromInv(pairs) = &calls[0] else {
+        panic!("expected the batch wear post, got {:#?}", calls[0]);
+    };
+    assert_eq!(
+        pairs.as_slice(),
+        &[(held, 5u8), (appended, 0x86)],
+        "the pairs in the packet's own order, the second still carrying its append bit"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_task_flood_stays_within_the_viewer_task_rate() {
     let mut state = State::new(captured_config(), ArrivalConfig::default());
