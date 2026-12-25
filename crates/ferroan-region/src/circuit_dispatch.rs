@@ -991,10 +991,21 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
 ///
 /// One task per packet, as `god_mark_post` makes one per god mark: the circuit's
 /// arm posts and drops the answer, so a future that had to await the plan would
-/// be dropped unpolled. The task lives one frame round trip — the plan answer —
-/// and the frame answers every request it is given on its next tick, so none
-/// accumulates. A 396 is one task however many blocks it carries, because the
-/// frame's own door loops as 802–816 does.
+/// be dropped unpolled. A 396 is one task however many blocks it carries,
+/// because the frame's own door loops as 802–816 does.
+///
+/// The task carries no cap of its own and owes none, which is the one place it
+/// parts ways with the precedent it names. `god_mark_post` caps its resolutions
+/// because each of its tasks awaits two account and group lookups over HTTP,
+/// whose latency belongs to a remote server; this one awaits the frame's own
+/// answer, which the frame gives on its next tick, and its only outward effect
+/// is [`TerrainFrame::rez_object`] — a `try_send` into the region's rez worker,
+/// capped at 16 jobs and refusing with a readout under
+/// `region.inventory-rez-jobs`
+/// ([docs/limits/region.inventory-rez-jobs.md](../../../docs/limits/region.inventory-rez-jobs.md))
+/// when the worker is behind. What a flood of 395s can hold, then, is one tick's
+/// worth of oneshot receivers, and what it can get rezzed is the cap's 16 at a
+/// time and reported.
 fn rez_single_attachment_post(
     frame: Arc<TerrainFrame>,
     agent: Uuid,
