@@ -375,7 +375,9 @@ fn remove_entry(list: &mut Vec<Uuid>, target: Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferroan_scene::default_stored;
+    use ferroan_scene::{
+        EstateDeltaSend, TerrainFrame, default_stored, parcels::test_parcel_cover,
+    };
 
     fn agent(n: u128) -> Uuid {
         Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0000 + n)
@@ -716,5 +718,88 @@ mod tests {
         assert_eq!(list, vec![agent(10), agent(9)]);
         remove_entry(&mut list, agent(99));
         assert_eq!(list, vec![agent(10), agent(9)]);
+    }
+
+    /// How many times a limit id has refused in this process, read from
+    /// `ferroan_diag::metrics()` — the same helper the region's other bound
+    /// tests take (`crates/ferroan-region/src/groups.rs`), and process-global
+    /// for the same reason: only this test fires `estate.fanout-jobs`, so the
+    /// count below is this test's.
+    fn limit_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The bound's own readout, filled the way the region fills it. A job is
+    /// nothing but the frame's pending verdict, so the inbox is filled with real
+    /// frames' pendings and not with stand-ins: `FANOUT_QUEUE` of them queue and
+    /// the next drops with `estate.fanout-jobs` reported once (AGENTS §6 — every
+    /// bound leaves a readout). The sixteen already admitted are still in the
+    /// inbox afterwards, which is what makes the drop the bound's and not the
+    /// channel's. The dropped job's own pending goes with it, and the frame's
+    /// send into a dropped receiver is already tolerated, so the loss is the
+    /// owner's other estates and not this delta's answer.
+    #[tokio::test]
+    async fn a_full_queue_drops_the_next_job_and_reports_the_bound() {
+        let frame =
+            TerrainFrame::start_region(None, Some(test_parcel_cover(Uuid::from_u128(7), 0)))
+                .expect("a region with no heightmap still starts a frame");
+        let (sender, mut inbox) = mpsc::channel(FANOUT_QUEUE);
+
+        let mut made = Vec::with_capacity(FANOUT_QUEUE + 1);
+        for index in 0..=FANOUT_QUEUE {
+            made.push(
+                frame
+                    .estate_access_delta(
+                        agent(index as u128),
+                        EstateDeltaSend {
+                            fan_out: Some(facts(agent(index as u128), agent(9))),
+                            groups: None,
+                            alert: None,
+                            access: None,
+                            bans: None,
+                            managers: None,
+                        },
+                    )
+                    .expect("a started frame answers a delta"),
+            );
+        }
+
+        let before = limit_hits(ESTATE_FANOUT_JOBS);
+        let mut made = made.into_iter();
+        for _ in 0..FANOUT_QUEUE {
+            admit_fanout(
+                &sender,
+                EstateFanOutJob {
+                    pending: made.next().expect("one made per admission"),
+                },
+            );
+        }
+        admit_fanout(
+            &sender,
+            EstateFanOutJob {
+                pending: made.next().expect("one made per admission"),
+            },
+        );
+
+        assert_eq!(
+            limit_hits(ESTATE_FANOUT_JOBS),
+            before + 1,
+            "the seventeenth reports the bound once, under its own id"
+        );
+        let mut queued = 0;
+        while inbox.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(
+            queued, FANOUT_QUEUE,
+            "the sixteen already admitted are untouched; only the seventeenth dropped"
+        );
     }
 }
