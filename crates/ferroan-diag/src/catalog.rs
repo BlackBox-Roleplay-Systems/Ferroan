@@ -1876,21 +1876,31 @@ pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 /// The wait one host-name lookup may take — `Util.getEndPoint`'s
 /// `Dns.GetHostEntry` (`Util.cs` 1857 at Pin10), which has none and which the
 /// login blocks on. A name past the wait answers the pin's null and reports
-/// here, the way the region's neighbour resolution does. [D249](../../../docs/DECISIONS.md).
+/// here, the way the region's neighbour resolution does.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
 pub const LOGIN_ENDPOINT_DNS: &str = "login.endpoint-dns";
 
 /// Entries the login's endpoint cache keeps, and the 300 seconds one of them
 /// lasts — `Util.getEndPoint`'s `dnscache` (`Util.cs` 1743, 1840, 1849 and
 /// 1880 at Pin10), an `ExpiringCacheOS` the pin gives no cap. A new name past
-/// the cap drops the soonest entry and reports the drop. [D249](../../../docs/DECISIONS.md).
+/// the cap drops the soonest entry and reports the drop.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
 pub const LOGIN_ENDPOINT_CACHE_ENTRIES: &str = "login.endpoint-cache-entries";
 
 /// Bytes of a region's host name the login's endpoint cache keeps — the
 /// grid database's `serverIP` cell (`IGridService.cs` 473–476 at Pin10), which
 /// the pin remembers at any length. A longer name cannot name a host a
 /// resolver answers, so it answers the pin's null and reports here.
-/// [D249](../../../docs/DECISIONS.md).
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
 pub const LOGIN_ENDPOINT_HOST_BYTES: &str = "login.endpoint-host-bytes";
+
+/// Distinct host names the login's endpoint lookup has a question in flight
+/// for at once — `Util.getEndPoint`'s `Dns.GetHostEntry` (`Util.cs` 1857 at
+/// Pin10), which the pin blocks a login thread on and gives no share and no
+/// cap. A login that arrives past the cap answers the pin's null and reports
+/// here without asking the resolver.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";

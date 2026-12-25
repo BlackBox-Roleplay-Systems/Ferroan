@@ -33,19 +33,26 @@
 //! 691–696: the pin's `getEndPoint` catches its lookup's exception at
 //! 1855–1862 and answers null, and so does this.
 //!
-//! A miss is not remembered. 1861 and 1865 return before the `AddOrUpdate`, so
-//! a name that does not resolve is asked of the resolver again on every read,
-//! which is what the pin does and what [`EndpointResolver`] does.
+//! A miss is remembered, and one question per name is in flight at a time. The
+//! pin remembers no miss — 1861 and 1865 return before the `AddOrUpdate` — and
+//! puts a question out per login, so a region registered under a name its
+//! resolver never answers costs every login the wait and leaves an
+//! uncancellable `getaddrinfo` behind it. [`EndpointResolver`] shares one
+//! question per name, remembers the miss for [`MISS_MS`], and bounds the names
+//! in flight under [`INFLIGHT_CAP`];
+//! [D-Q825](../../../../docs/decisions/D-Q825-one-question-per-host-name.md)
+//! records the departure and the figures.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Kind, LOGIN_ENDPOINT_CACHE_ENTRIES, LOGIN_ENDPOINT_DNS, LOGIN_ENDPOINT_HOST_BYTES, drop_bound,
-    refuse,
+    Kind, LOGIN_ENDPOINT_CACHE_ENTRIES, LOGIN_ENDPOINT_DNS, LOGIN_ENDPOINT_HOST_BYTES,
+    LOGIN_ENDPOINT_INFLIGHT, drop_bound, refuse,
 };
+use tokio::sync::watch;
 
 use super::service::LoginFuture;
 
@@ -70,6 +77,27 @@ pub const CACHE_CAP: usize = 4096;
 /// cell and the pin remembers it at any length; 253 is the longest name a
 /// resolver answers, so a longer cell cannot name a host.
 pub const HOST_BYTES: usize = 253;
+
+/// Milliseconds a miss is remembered, the second lifetime
+/// `login.endpoint-cache-entries` carries. The pin remembers no miss, so a name
+/// its resolver does not answer is asked again on every read — and because
+/// [`SystemLookup`] puts `getaddrinfo` on the runtime's blocking pool and
+/// dropping its future does not cancel it, every one of those reads leaves a
+/// worker held past [`DNS_WAIT`] for as long the OS takes. Thirty seconds is a
+/// tenth of a resolved entry's window and longer than a viewer's retry, so a
+/// dead name holds one question per half minute instead of one per login, and a
+/// name whose resolver comes good is asked for again at most that long after it
+/// came good. The miss does not slide on a read the way an address's does:
+/// sliding would keep a name alive forever under the very load this bound
+/// exists to stop.
+pub const MISS_MS: u64 = 30_000;
+
+/// Distinct host names with a lookup in flight at once, the share's own bound,
+/// reported under `login.endpoint-inflight`. One question per name makes the
+/// count in flight the count of distinct names, and that count is the grid
+/// database's `serverIP` cell over however many regions a grid registers, so it
+/// is outside input and owes a bound of its own.
+pub const INFLIGHT_CAP: usize = 64;
 
 /// The clock the entries' expiries read. [`SystemClock`] in production; a test
 /// holds one it moves, the way the grid-user service's cache is tested.
@@ -121,9 +149,72 @@ impl HostLookup for SystemLookup {
     }
 }
 
-struct Entry {
-    address: IpAddr,
-    expires_at: u64,
+/// What one remembered name holds: the address the pin's cache wrote, or the
+/// miss this module wrote for it.
+enum Entry {
+    Address { address: IpAddr, expires_at: u64 },
+    Miss { expires_at: u64 },
+}
+
+impl Entry {
+    fn expires_at(&self) -> u64 {
+        match self {
+            Entry::Address { expires_at, .. } | Entry::Miss { expires_at } => *expires_at,
+        }
+    }
+}
+
+/// What a remembered name answers: the pin's address, or the miss.
+enum Remembered {
+    Address(IpAddr),
+    Miss,
+}
+
+/// What one in-flight lookup will answer. A [`tokio::sync::watch`] value and
+/// not a [`tokio::sync::Notify`]: a `Notified` registers on its first poll, so
+/// a driver answering between a joiner's check and its wait would be missed and
+/// the joiner would wait the whole remainder for an answer already in hand,
+/// while a watch receiver holds the value and a send before the subscription is
+/// read out of it.
+#[derive(Clone)]
+enum Outcome {
+    /// The lookup has not answered yet.
+    Pending,
+    /// What the resolver answered: every address it named, and none when it
+    /// named none.
+    Answers(Vec<IpAddr>),
+}
+
+/// One host's lookup, in flight. The map holds one reference per name and the
+/// login that asked first drives it, so a name asked of while its lookup runs
+/// joins the same question instead of putting another one out.
+struct Flight {
+    /// When the question went out, the instant the wait counts from. A real
+    /// instant and not the [`EndpointClock`]: the wait is real, and a clock a
+    /// test holds does not move during it.
+    started: Instant,
+    done: watch::Sender<Outcome>,
+}
+
+/// How a login's ask for one name was answered before the lookup ran.
+enum Started {
+    /// This login asked first and drives the question.
+    Driver(Arc<Flight>),
+    /// A question for this name is already in flight, and this login waits out
+    /// what is left of the wait on it.
+    Join(Arc<Flight>),
+    /// Every slot is taken. No question is asked and nothing is remembered.
+    Full,
+}
+
+/// What the lookup answered. [`LookedUp::Null`] carries every diagnosis the
+/// lookup makes — the refusal, the miss and the log line — so that the driver
+/// reports once for the question however many logins shared it.
+enum LookedUp {
+    /// What the resolver answered, and never an empty list.
+    Answers(Vec<IpAddr>),
+    /// The pin's null.
+    Null,
 }
 
 /// `Util.getEndPoint`'s cache and lookup, one per process: the pin's
@@ -133,6 +224,8 @@ pub struct EndpointResolver<L = SystemLookup, C = SystemClock> {
     lookup: L,
     clock: C,
     cache: Mutex<HashMap<String, Entry>>,
+    /// The questions in flight, one per host name, bounded by [`INFLIGHT_CAP`].
+    flights: Mutex<HashMap<String, Arc<Flight>>>,
 }
 
 impl Default for EndpointResolver {
@@ -159,6 +252,7 @@ where
             lookup,
             clock,
             cache: Mutex::new(HashMap::new()),
+            flights: Mutex::new(HashMap::new()),
         }
     }
 
@@ -191,9 +285,13 @@ where
         // 1840–1841: a remembered address answers without a lookup, and the
         // read rewrites the entry's expiry the way `TryGetValue`'s does
         // (ExpiringCacheOS.cs 296–323), so a name read twice inside the
-        // window is asked of the resolver once.
-        if let Some(address) = self.cached(host) {
-            return endpoint_address(address, port);
+        // window is asked of the resolver once. A remembered miss answers the
+        // same null without a lookup and does not slide.
+        if let Some(remembered) = self.cached(host) {
+            return match remembered {
+                Remembered::Address(address) => endpoint_address(address, port),
+                Remembered::Miss => None,
+            };
         }
         // 1843–1851: a literal address is never asked of the resolver, and the
         // any-addresses answer null. The parse is Rust's `IpAddr` parse and
@@ -221,25 +319,19 @@ where
             tracing::debug!("the login's endpoint host is an address spelling, not a name");
             return None;
         }
-        // 1854–1865: the lookup, under Ferroan's wait. A name that does not
-        // resolve is not remembered, and neither is one the wait ran out on.
-        let answers = match tokio::time::timeout(DNS_WAIT, self.lookup.lookup(host)).await {
-            Ok(answers) => answers,
-            Err(_) => {
-                let waited = u64::try_from(DNS_WAIT.as_millis()).unwrap_or(u64::MAX);
-                refuse(LOGIN_ENDPOINT_DNS, Kind::Hard, waited, waited, "login");
-                tracing::warn!("the login's endpoint lookup timed out for {host}");
-                return None;
-            }
+        // 1854–1865: the lookup, under Ferroan's wait and one question per name
+        // at a time. A name the resolver leaves unknown and a name the wait ran
+        // out on are both remembered as a miss, which the pin does not do: its
+        // 1861 and 1865 return before the `AddOrUpdate`, and this module's wait
+        // releases the login and not the resolution.
+        let answers = match self.look_up(host).await {
+            LookedUp::Null => return None,
+            LookedUp::Answers(answers) => answers,
         };
-        if answers.is_empty() {
-            tracing::warn!("the login's endpoint lookup answered no address for {host}");
-            return None;
-        }
         // 1868–1877: the first address of the list, and the first IPv4 when
-        // the list carries one. The list is not empty at this point, so the
-        // `?` is the emptiness test above read once more and not a second
-        // bound on the answers.
+        // the list carries one. `look_up` answers no empty list, so the `?` is
+        // the emptiness test read once more and not a second bound on the
+        // answers.
         let address = answers
             .iter()
             .find(|answer| answer.is_ipv4())
@@ -249,20 +341,195 @@ where
         endpoint_address(address, port)
     }
 
+    /// One question per host name at a time, under `login.endpoint-inflight`.
+    ///
+    /// The pin blocks the login thread on `Dns.GetHostEntry` and holds one
+    /// thread per name. This module holds one question per name and lets the
+    /// logins that arrive while it runs share it, which is what bounds the
+    /// work: a dropped `lookup_host` future does not cancel the blocking-pool
+    /// worker under it, so a name the resolver never answers would otherwise
+    /// leave one worker behind per login. The cap is the other half, because
+    /// the share leaves the number of distinct names unbounded and that number
+    /// is the grid database's.
+    async fn look_up(&self, host: &str) -> LookedUp {
+        match self.start(host) {
+            Started::Full => {
+                let configured = u64::try_from(INFLIGHT_CAP).unwrap_or(u64::MAX);
+                refuse(
+                    LOGIN_ENDPOINT_INFLIGHT,
+                    Kind::Hard,
+                    configured,
+                    configured.saturating_add(1),
+                    "login",
+                );
+                tracing::warn!(
+                    "the login's endpoint lookup found every slot in flight taken for {host}"
+                );
+                LookedUp::Null
+            }
+            Started::Join(flight) => self.join(&flight).await,
+            Started::Driver(flight) => self.drive(host, flight).await,
+        }
+    }
+
+    /// The login that asked first drives the question and answers every login
+    /// waiting on it. The answer is written before the question leaves the map,
+    /// so a login arriving while it is still listed reads the answer out of the
+    /// watch instead of starting a second question for a name already answered.
+    async fn drive(&self, host: &str, flight: Arc<Flight>) -> LookedUp {
+        let answered = tokio::time::timeout(DNS_WAIT, self.lookup.lookup(host))
+            .await
+            .ok();
+        let outcome = match answered {
+            Some(answers) if !answers.is_empty() => {
+                let _ = flight.done.send(Outcome::Answers(answers.clone()));
+                LookedUp::Answers(answers)
+            }
+            // 1864–1865: an empty list is the pin's null, and 1861 and 1865
+            // both return before the write, so the pin remembers nothing here.
+            // This module remembers the miss, because the question is already
+            // out and cannot be taken back.
+            Some(_) => {
+                tracing::warn!("the login's endpoint lookup answered no address for {host}");
+                self.forget(host);
+                LookedUp::Null
+            }
+            // The wait ran out, which releases the login and not the
+            // resolution: the dropped future leaves `getaddrinfo` running on
+            // the runtime's blocking pool until the OS answers or fails, so the
+            // name is remembered as a miss and not asked again inside the
+            // window. The pin's own catch at 1855–1862 answers null and
+            // remembers nothing.
+            None => {
+                let waited = u64::try_from(DNS_WAIT.as_millis()).unwrap_or(u64::MAX);
+                refuse(LOGIN_ENDPOINT_DNS, Kind::Hard, waited, waited, "login");
+                tracing::warn!("the login's endpoint lookup timed out for {host}");
+                self.forget(host);
+                LookedUp::Null
+            }
+        };
+        // The question is out of the map whichever way it went: a name answered
+        // is read from the cache and a name missed from the miss, and neither
+        // is asked of this question again.
+        self.drop_flight(host, &flight);
+        outcome
+    }
+
+    /// Wait out what is left of the wait on a question another login is
+    /// driving, and answer with what it answers. The refusal is the driver's to
+    /// report: one question, one report, however many logins shared it.
+    async fn join(&self, flight: &Arc<Flight>) -> LookedUp {
+        let mut waiting = flight.done.subscribe();
+        loop {
+            // `borrow_and_update` marks the value read, so a send landing
+            // between this and `changed()` still wakes it: nothing is missed
+            // and nothing is waited for twice.
+            if let Outcome::Answers(answers) = waiting.borrow_and_update().clone() {
+                return LookedUp::Answers(answers);
+            }
+            let left = DNS_WAIT.saturating_sub(flight.started.elapsed());
+            match tokio::time::timeout(left, waiting.changed()).await {
+                Ok(Ok(())) => {}
+                // The driver is gone — dropped mid-lookup, with no one left to
+                // answer — or this login's own wait ran out. Either way the
+                // answer is the pin's null, and the driver reports the refusal
+                // for the question.
+                _ => return LookedUp::Null,
+            }
+        }
+    }
+
+    /// This login's place for one name: the first to ask drives the question,
+    /// the ones behind it join it, and past the cap none is asked.
+    fn start(&self, host: &str) -> Started {
+        let mut flights = self
+            .flights
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // A question whose wait has run out is no question: its driver is past
+        // the point of answering, and one a login was dropped mid-way through
+        // has no driver at all. Both leave the name to be asked again.
+        flights.retain(|_, flight| flight.started.elapsed() < DNS_WAIT);
+        if let Some(flight) = flights.get(host) {
+            return Started::Join(Arc::clone(flight));
+        }
+        if flights.len() >= INFLIGHT_CAP {
+            return Started::Full;
+        }
+        let (done, _) = watch::channel(Outcome::Pending);
+        let flight = Arc::new(Flight {
+            started: Instant::now(),
+            done,
+        });
+        flights.insert(host.to_string(), Arc::clone(&flight));
+        Started::Driver(flight)
+    }
+
+    /// Take this question out of the map, and only this one: a login that
+    /// arrived after the wait ran out may already have started another for the
+    /// name, and that one stays.
+    fn drop_flight(&self, host: &str, flight: &Arc<Flight>) {
+        let mut flights = self
+            .flights
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if flights
+            .get(host)
+            .is_some_and(|held| Arc::ptr_eq(held, flight))
+        {
+            flights.remove(host);
+        }
+    }
+
     /// `dnscache.TryGetValue(host, 300000, out ia)`, which also rewrites the
     /// entry's expiry. Expired entries are dropped here, on the next use, the
     /// way the grid-user service's cache drops them.
-    fn cached(&self, host: &str) -> Option<IpAddr> {
+    fn cached(&self, host: &str) -> Option<Remembered> {
+        let now = self.clock.mono_millis();
         let mut cache = self.swept();
         let entry = cache.get_mut(host)?;
-        entry.expires_at = self.clock.mono_millis().saturating_add(CACHE_MS);
-        Some(entry.address)
+        match entry {
+            Entry::Address {
+                address,
+                expires_at,
+            } => {
+                *expires_at = now.saturating_add(CACHE_MS);
+                Some(Remembered::Address(*address))
+            }
+            // A miss does not slide. Its window runs from the miss and not from
+            // the last read, so a name a grid keeps reading and its resolver
+            // never answers is asked once per window and not never.
+            Entry::Miss { .. } => Some(Remembered::Miss),
+        }
     }
 
     /// `dnscache.AddOrUpdate(host, ia, 300)` (Util.cs 1849, 1880), past the
     /// entry cap dropping the soonest entry and reporting the drop.
     fn remember(&self, host: &str, address: IpAddr) {
         let now = self.clock.mono_millis();
+        self.write(
+            host,
+            Entry::Address {
+                address,
+                expires_at: now.saturating_add(CACHE_MS),
+            },
+        );
+    }
+
+    /// The miss, written where an address is written and under the same cap,
+    /// and dropped first of all past it because its expiry is the sooner. The
+    /// pin writes no miss at all: 1861 and 1865 return before the write.
+    fn forget(&self, host: &str) {
+        let now = self.clock.mono_millis();
+        self.write(
+            host,
+            Entry::Miss {
+                expires_at: now.saturating_add(MISS_MS),
+            },
+        );
+    }
+
+    fn write(&self, host: &str, entry: Entry) {
         let mut cache = self.swept();
         if !cache.contains_key(host)
             && cache.len() >= CACHE_CAP
@@ -278,19 +545,13 @@ where
                 "login",
             );
         }
-        cache.insert(
-            host.to_string(),
-            Entry {
-                address,
-                expires_at: now.saturating_add(CACHE_MS),
-            },
-        );
+        cache.insert(host.to_string(), entry);
     }
 
     fn swept(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
         let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
         let now = self.clock.mono_millis();
-        cache.retain(|_, entry| now < entry.expires_at);
+        cache.retain(|_, entry| now < entry.expires_at());
         cache
     }
 }
@@ -366,8 +627,8 @@ fn soonest_key(cache: &HashMap<String, Entry>) -> Option<String> {
     cache
         .iter()
         .min_by(|(left_key, left), (right_key, right)| {
-            left.expires_at
-                .cmp(&right.expires_at)
+            left.expires_at()
+                .cmp(&right.expires_at())
                 .then_with(|| left_key.cmp(right_key))
         })
         .map(|(key, _)| key.clone())
@@ -471,6 +732,45 @@ mod tests {
             Box::pin(async move {
                 tokio::time::sleep(DNS_WAIT + Duration::from_millis(50)).await;
                 Vec::new()
+            })
+        }
+    }
+
+    /// A lookup that takes a moment to answer and records every name it was
+    /// asked for, so several logins can be in flight for one name at the same
+    /// instant the way a real resolver's are.
+    struct Delayed {
+        wait: Duration,
+        asks: Mutex<Vec<String>>,
+    }
+
+    impl Delayed {
+        fn new(wait: Duration) -> Self {
+            Self {
+                wait,
+                asks: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asks
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        }
+    }
+
+    impl HostLookup for &Delayed {
+        fn lookup(&self, host: &str) -> LoginFuture<'_, Vec<IpAddr>> {
+            let owned = host.to_owned();
+            let wait = self.wait;
+            Box::pin(async move {
+                self.asks
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(owned);
+                tokio::time::sleep(wait).await;
+                vec![ipv4(7)]
             })
         }
     }
@@ -704,21 +1004,88 @@ mod tests {
         );
     }
 
-    /// 1854–1865: a name the resolver does not answer is null and is not
-    /// remembered, so the next read asks again — the pin asks again too.
+    /// 1854–1865 and `login.endpoint-cache-entries`: a name the resolver does
+    /// not answer is the pin's null, and Ferroan remembers the miss for
+    /// `MISS_MS` where the pin remembers nothing. The window runs from the miss
+    /// and not from the last read, so the name is asked again once it has run
+    /// out however often the logins arrive inside it.
     #[tokio::test]
-    async fn a_name_that_does_not_resolve_is_not_remembered() {
+    async fn a_miss_is_remembered_for_its_window_and_does_not_slide() {
         let table = Recording::new(&[]);
-        let endpoints = EndpointResolver::with(&table, Hand::default());
+        let hand = Hand::default();
+        let endpoints = EndpointResolver::with(&table, &hand);
         assert_eq!(
             endpoints.endpoint("nowhere.example.org", Some(1)).await,
             None
         );
+        assert_eq!(table.asked().len(), 1);
+        for _ in 0..5 {
+            hand.advance(MISS_MS / 6);
+            assert_eq!(
+                endpoints.endpoint("nowhere.example.org", Some(1)).await,
+                None
+            );
+        }
+        assert_eq!(
+            table.asked().len(),
+            1,
+            "five reads inside the window asked nothing and slid nothing"
+        );
+        hand.advance(MISS_MS);
         assert_eq!(
             endpoints.endpoint("nowhere.example.org", Some(1)).await,
             None
         );
-        assert_eq!(table.asked().len(), 2);
+        assert_eq!(table.asked().len(), 2, "the window ran out");
+    }
+
+    /// One question per host name at a time: the logins that arrive for a name
+    /// whose lookup is still running wait out what is left of the wait on that
+    /// question instead of putting another uncancellable one on the runtime's
+    /// blocking pool, and every one of them is answered by what it answers.
+    #[tokio::test]
+    async fn concurrent_logins_for_one_name_share_one_lookup() {
+        let slow = Delayed::new(Duration::from_millis(200));
+        let endpoints = EndpointResolver::with(&slow, Hand::default());
+        let logins = (0..8)
+            .map(|_| endpoints.endpoint("sim.example.org", Some(9001)))
+            .collect::<Vec<_>>();
+        // Driven together the way the runtime drives them, so all eight are in
+        // flight before the first is answered.
+        let answers = futures_util::future::join_all(logins).await;
+        let wanted = Some("192.0.2.7:9001".parse().unwrap());
+        assert!(
+            answers.iter().all(|answer| *answer == wanted),
+            "every login sharing the question is answered by it"
+        );
+        assert_eq!(
+            slow.asked(),
+            vec!["sim.example.org".to_string()],
+            "eight logins, one question"
+        );
+    }
+
+    /// One question, one report: the logins sharing a question whose wait runs
+    /// out all answer the pin's null and the refusal is reported once, for the
+    /// question and not per login.
+    #[tokio::test]
+    async fn logins_sharing_a_question_report_the_wait_once() {
+        let _serial = COUNTER_SERIAL.lock().await;
+        let endpoints = EndpointResolver::with(Slow, Hand::default());
+        let before = count(ferroan_diag::LOGIN_ENDPOINT_DNS, "refuse");
+        let logins = (0..4)
+            .map(|_| endpoints.endpoint("slow.example.org", Some(1)))
+            .collect::<Vec<_>>();
+        let answers = futures_util::future::join_all(logins).await;
+        assert!(
+            answers.iter().all(|answer| answer.is_none()),
+            "every login sharing the question answers the pin's null"
+        );
+        assert_eq!(
+            count(ferroan_diag::LOGIN_ENDPOINT_DNS, "refuse"),
+            before + 1,
+            "four logins shared one question and one refusal"
+        );
     }
 
     /// ExpiringCacheOS.cs 296–323: the read rewrites the entry's expiry, so a
@@ -765,6 +1132,47 @@ mod tests {
             before + 1
         );
         assert_eq!(DNS_WAIT, Duration::from_secs(2));
+    }
+
+    /// `login.endpoint-inflight`: past the cap a login answers the pin's null,
+    /// reports the refusal, asks nothing and remembers nothing, while the names
+    /// already in flight are answered by their own questions.
+    #[tokio::test]
+    async fn past_the_inflight_cap_a_login_answers_null_and_reports() {
+        let _serial = COUNTER_SERIAL.lock().await;
+        let slow = Delayed::new(Duration::from_millis(200));
+        let endpoints = EndpointResolver::with(&slow, Hand::default());
+        let names: Vec<String> = (0..INFLIGHT_CAP + 5)
+            .map(|index| format!("region-{index:03}.example.org"))
+            .collect();
+        let before = count(ferroan_diag::LOGIN_ENDPOINT_INFLIGHT, "refuse");
+        let logins = names
+            .iter()
+            .map(|name| endpoints.endpoint(name, Some(1)))
+            .collect::<Vec<_>>();
+        let answers = futures_util::future::join_all(logins).await;
+        assert_eq!(
+            count(ferroan_diag::LOGIN_ENDPOINT_INFLIGHT, "refuse"),
+            before + 5,
+            "the five names past the cap were refused"
+        );
+        assert!(
+            answers[..INFLIGHT_CAP]
+                .iter()
+                .all(|answer| answer.is_some()),
+            "the names inside the cap were answered by their questions"
+        );
+        assert!(
+            answers[INFLIGHT_CAP..]
+                .iter()
+                .all(|answer| answer.is_none()),
+            "the names past the cap answered the pin's null"
+        );
+        assert_eq!(
+            slow.asked().len(),
+            INFLIGHT_CAP,
+            "no question was asked past the cap"
+        );
     }
 
     /// `login.endpoint-host-bytes`: a name past the remembered length answers
@@ -822,13 +1230,16 @@ mod tests {
         );
     }
 
-    /// The two documented lifetimes: an entry lasts 300 seconds and the cap is
-    /// 4096 entries, the numbers `docs/limits/login.endpoint-cache-entries.md`
-    /// names.
+    /// The documented figures: an address entry lasts 300 seconds, a miss 30,
+    /// the cap is 4096 entries and 64 names are in flight at once, the numbers
+    /// `docs/limits/login.endpoint-cache-entries.md` and
+    /// `docs/limits/login.endpoint-inflight.md` name.
     #[test]
-    fn the_documented_lifetimes_are_the_ones_the_code_holds() {
+    fn the_documented_figures_are_the_ones_the_code_holds() {
         assert_eq!(CACHE_MS, 300_000);
         assert_eq!(CACHE_CAP, 4096);
+        assert_eq!(MISS_MS, 30_000);
+        assert_eq!(INFLIGHT_CAP, 64);
     }
 
     /// The pin's recorded answers for `Util.getEndPoint(string, int)`, which

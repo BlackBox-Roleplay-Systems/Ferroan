@@ -37,8 +37,12 @@ sha2 = "0.10.9"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "mysql", "postgres", "uuid"] }
 thiserror = "2.0.21"
 # `net` is the login's host-name lookup (`login/endpoint.rs`), the same
-# feature `ferroan-region`'s neighbour resolution already pulls in.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+# feature `ferroan-region`'s neighbour resolution already pulls in. `sync` is
+# that module's `watch`, which shares one name's answer with the logins that
+# arrive while its lookup is in flight; `Notify` cannot, because a `Notified`
+# registers on its first poll and a driver answering between a joiner's check
+# and its wait is missed.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tracing = "0.1"
 uuid = { version = "1.27.0", features = ["v4"] }
 xml = "1.4.0"
