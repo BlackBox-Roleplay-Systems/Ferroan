@@ -3238,8 +3238,11 @@ impl RegionScene {
     /// pin checks the acceleration finite and counts a refused one
     /// (`CountRejectedNonFinite` 4455); this port refuses it with `Bounds` and
     /// leaves the record, moving the counter as the character setters' refusals
-    /// do (docs/found/Q174.md). A handle the scene does not hold answers `Ok`, as
-    /// the pin's `TryGet` miss does. The acceleration is the whole request:
+    /// do, and `a_refused_attachment_force_leaves_the_record_and_counts` is the
+    /// only witness: the pin's actor layer refuses a non-finite force and tau
+    /// earlier still, so no recording reaches either arm. A handle the scene does
+    /// not hold answers `Ok`, as the pin's `TryGet` miss does. The acceleration
+    /// is the whole request:
     /// [`Self::step_character`] reads `force_acceleration` each step, and the
     /// velocity it has given is [`Self::finish_force_carry`]'s.
     pub(crate) fn set_character_constant_force(
