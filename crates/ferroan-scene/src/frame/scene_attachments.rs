@@ -1273,7 +1273,7 @@ impl Scene {
                 .any(|record| record.item == item_id)
         });
         if already_on {
-            // 789–793: the refusal's line, still naming the raw point.
+            // 790–792: the refusal's line, still naming the raw point.
             if self.attachments.debug_level() > 0 {
                 tracing::debug!(
                     "[ATTACHMENTS MODULE]: Ignoring request by {agent} to wear item {item_id} at {point} since it is already worn"
@@ -1302,11 +1302,11 @@ impl Scene {
         agent: Uuid,
         items: &[(Uuid, u8)],
     ) -> Vec<Option<inventory_rez::RezObjectRequest>> {
-        // 802–803: `if (!Enabled) return;`, which answers no slots at all.
+        // 804–805: `if (!Enabled) return;`, which answers no slots at all.
         if !self.attachments.enabled() {
             return Vec::new();
         }
-        // 806–808: the debug line, with the packet's own count.
+        // 807–809: the debug line, with the packet's own count.
         if self.attachments.debug_level() > 0 {
             tracing::debug!(
                 "[ATTACHMENTS MODULE]: Rezzing {} attachments from inventory for {agent} in {}",
