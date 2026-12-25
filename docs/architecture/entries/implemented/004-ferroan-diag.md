@@ -1,1 +1,1 @@
-| [`ferroan-diag`](../../../../crates/ferroan-diag/README.md) | Limit readouts, recent events and diagnostic dumps | 0 | In use by the region and Robust |
+| [`ferroan-diag`](../../../../crates/ferroan-diag/README.md) | Limit readouts, recent events and diagnostic dumps, and the clear a region that starts again in the same process runs between its two starts (Q819) | 0 | In use by the region and Robust |

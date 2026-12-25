@@ -276,6 +276,7 @@ async fn copy_bundle(
         sale_price: bundle.root.sale_price,
         sale_type: i32::from(bundle.root.sale_type),
         creation_date: created,
+        experience_id: Uuid::nil(),
     };
     add_inventory_item(inventory, &mut item).await;
     // `CopyBundleToInventory` 623–640: the reply describes the added item —
