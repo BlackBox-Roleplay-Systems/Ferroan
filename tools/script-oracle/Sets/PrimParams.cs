@@ -236,6 +236,54 @@ internal static partial class Program
         // after: the equal values are the record of the walk being the same.
         ("fast_form", "WLinkFast(-1, [7, <0.375,0.625,0.375>])"),
         ("nonfast_form", "WLink(-1, [7, <0.625,0.375,0.625>])"),
+        // ── Q502, the P4.G12.7b row: the seven shape rules ───────────────────
+        //
+        // Each case writes its rule and reads the same rule back, so the
+        // read-back is the write's proof and a wrong implementation reddens its
+        // own line. The prim-type cases follow the pin's own switch order, each
+        // with the arguments its case takes and the fudge it answers; the slice,
+        // material, flexible, point-light, projector and probe cases carry the
+        // clamp, the short remainder or the guard the pin answers. The values
+        // are chosen off the wire grid wherever the rule stores a float, because
+        // an on-grid value cannot tell a property store from a blob store.
+        // The projector's missing texture is the row's one new shout, and the
+        // run's debug-channel count moves from three to four with it.
+        ("get_type_initial", "GP([9])"),
+        ("type_box", "WR([9, 0, 0, <0.5,0.5,0.5>, 0.25, <0.1,0.2,0.0>, <0.3,0.0,0.0>, <0.0,0.1,0.0>], [9])"),
+        ("type_cylinder", "WR([9, 1, 16, <0.4,0.4,0.4>, 0.5, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>], [9])"),
+        ("type_prism", "WR([9, 2, 48, <0.3,0.3,0.3>, 0.0, <0.0,0.0,0.0>, <1.0,0.0,0.0>, <0.0,0.0,0.0>], [9])"),
+        ("type_sphere", "WR([9, 3, 0, <0.5,0.5,0.5>, 0.25, <0.0,0.0,0.0>, <0.0,0.0,0.0>], [9])"),
+        ("type_torus", "WR([9, 4, 1, <0.2,0.2,0.2>, 0.0, <0.0,0.0,0.0>, <0.5,0.5,0.5>, <0.0,0.0,0.0>, <0.1,0.9,0.0>, <0.5,0.0,0.0>, 2.0, 0.5, 0.3], [9])"),
+        ("type_tube", "WR([9, 5, 1, <0.2,0.2,0.2>, 0.0, <0.0,0.0,0.0>, <0.5,0.5,0.5>, <0.0,0.0,0.0>, <0.1,0.9,0.0>, <0.5,0.0,0.0>, 3.0, 0.25, 0.0], [9])"),
+        ("type_ring", "WR([9, 6, 1, <0.2,0.2,0.2>, 0.0, <0.0,0.0,0.0>, <0.5,0.5,0.5>, <0.0,0.0,0.0>, <0.1,0.9,0.0>, <0.5,0.0,0.0>, 4.0, 0.75, 0.9], [9])"),
+        ("type_clamp", "WR([9, 0, 99, <2.0,-1.0,0.5>, 5.0, <9.0,-9.0,0.0>, <9.0,-9.0,0.0>, <9.0,9.0,0.0>], [9])"),
+        ("type_short_box", "WR([9, 0, 0, <0.5,0.5,0.5>], [9])"),
+        ("type_sculpt_key", "WR([9, 7, \"50200000-0000-4000-8000-000000000001\", 1], [9])"),
+        ("type_sculpt_type5", "WR([9, 7, \"50200000-0000-4000-8000-000000000001\", 5], [9])"),
+        ("type_sculpt_unknown_name", "WR([9, 7, \"PPNoSuchTexture\", 1], [9])"),
+        ("slice_after_box", "WSliceBox(<0.2,0.8>)"),
+        ("slice_after_cylinder", "WSliceCyl(<0.3,0.9>)"),
+        ("slice_after_sphere", "WSliceSphere(<0.3,0.9>)"),
+        ("slice_after_sculpt", "WSliceSculpt(<0.1,0.5>)"),
+        ("slice_tight", "WSliceBox(<0.5,0.505>)"),
+        ("material_seven", "WMaterial(7)"),
+        ("material_text", "WMaterialText(\"3\")"),
+        ("material_refused", "WMaterial(8)"),
+        ("flexi_on", "WFlexi(1, 2, 1.234, 0.5678, 2.3456, 3.4567, <1.0,2.0,3.0>)"),
+        ("flexi_clamp", "WFlexi(1, 9, -50.0, 99.0, -99.0, 99.0, <0.0,0.0,0.0>)"),
+        ("flexi_short", "WFlexiShort(1, 2, 0.5)"),
+        ("flexi_off", "WFlexi(0, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>)"),
+        ("light_on", "WLight(1, <0.4,0.7,0.9>, 0.75, 5.0, 0.5)"),
+        ("light_clamp", "WLight(1, <2.0,-1.0,0.5>, 5.0, 0.001, 99.0)"),
+        ("light_short", "WLightShort(1, <1.0,1.0,1.0>)"),
+        ("light_off", "WLight(0, <0.0,0.0,0.0>, 0.0, 1.0, 0.1)"),
+        ("projector_off", "WProjector(\"\", 1.0, 0.0, 0.5)"),
+        ("projector_on", "WProjector(\"50200000-0000-4000-8000-000000000002\", 1.0, 0.0, 0.5)"),
+        ("projector_clamp", "WProjector(\"50200000-0000-4000-8000-000000000002\", 99.0, -99.0, 99.0)"),
+        ("projector_name_missing", "WProjector(\"PPNoSuchTexture\", 1.0, 0.0, 0.5)"),
+        ("probe_on", "WProbe(1, 50.123, 100.456, 3)"),
+        ("probe_clamp", "WProbe(1, 999.0, 9999.0, 300)"),
+        ("probe_off", "WProbe(0, 0.0, 0.0, 0)"),
         // The final state through the getter walk: the text triple and the
         // whole rule set in one list.
         ("final_text", "GP([26])"),
@@ -303,7 +351,41 @@ internal static partial class Program
         + "string LinkTargetMid()\n{\n    llSetLinkPrimitiveParams(-1, [7, <0.5,0.5,0.5>, 34, 2, 6, <6.0,0.0,0.0>]);\n    return RScale() + \" \" + RPos() + \" \" + RLink(2, [33, 29]);\n}\n\n"
         // The child's offset cap: 300 m stops at the child's 256 m cap along
         // the same line, read back as link 2's local position.
-        + "string ChildCap()\n{\n    llSetLinkPrimitiveParams(2, [6, <300.0,0.0,0.0>]);\n    return RLink(2, [33]);\n}\n\n";
+        + "string ChildCap()\n{\n    llSetLinkPrimitiveParams(2, [6, <300.0,0.0,0.0>]);\n    return RLink(2, [33]);\n}\n\n"
+        // ── Q502, the shape rules ────────────────────────────────────────────
+        //
+        // The generic write-then-read-back, and one helper per shape rule whose
+        // argument order is the pin's own and not the wiki's: PRIM_FLEXIBLE is
+        // `on, softness, gravity, drag, wind, tension, force` and
+        // PRIM_POINT_LIGHT is `on, color, intensity, radius, falloff`. Each
+        // helper that depends on the shape it is applied to writes that shape
+        // first, so a case witnesses its own rule from a known prim and not from
+        // whatever the previous case left behind.
+        + "string WR(list w, list r)\n{\n    llSetPrimitiveParams(w);\n    return R(llGetPrimitiveParams(r));\n}\n\n"
+        // The slice branches on the prim type in the setter and again in the
+        // getter, and not the same way in each: the write reaches the profile
+        // fields only for a sphere, torus, tube or ring, while the read answers
+        // the default for a sculpt as well. So a box and a cylinder both take
+        // the path fields, a sphere the profile fields, and a sculpt reads back
+        // the default whatever was written to it. The tight case is the pin's
+        // own repair of an end within 0.02 of its begin.
+        + "string WSliceBox(vector s)\n{\n    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n    llSetPrimitiveParams([35, s]);\n    return GP([35]);\n}\n\n"
+        + "string WSliceCyl(vector s)\n{\n    llSetPrimitiveParams([9, 1, 16, <0.4,0.4,0.4>, 0.5, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n    llSetPrimitiveParams([35, s]);\n    return GP([35]);\n}\n\n"
+        + "string WSliceSphere(vector s)\n{\n    llSetPrimitiveParams([9, 3, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n    llSetPrimitiveParams([35, s]);\n    return GP([35]);\n}\n\n"
+        + "string WSliceSculpt(vector s)\n{\n    llSetPrimitiveParams([9, 7, \"50200000-0000-4000-8000-000000000001\", 1]);\n    llSetPrimitiveParams([35, s]);\n    return GP([35]);\n}\n\n"
+        + "string WMaterial(integer m)\n{\n    llSetPrimitiveParams([2, m]);\n    return GP([2]);\n}\n\n"
+        + "string WMaterialText(string m)\n{\n    llSetPrimitiveParams([2, m]);\n    return GP([2]);\n}\n\n"
+        // The flexible rule on a known straight box, so the path-curve branch
+        // the pin takes for a straight unsculpted prim is the one it reaches.
+        + "string WFlexi(integer on, integer softness, float gravity, float drag, float wind, float tension, vector force)\n{\n    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n    llSetPrimitiveParams([21, on, softness, gravity, drag, wind, tension, force]);\n    return GP([21]);\n}\n\n"
+        + "string WFlexiShort(integer on, integer softness, float gravity)\n{\n    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n    llSetPrimitiveParams([21, on, softness, gravity]);\n    return GP([21]);\n}\n\n"
+        + "string WLight(integer on, vector color, float intensity, float radius, float falloff)\n{\n    llSetPrimitiveParams([23, on, color, intensity, radius, falloff]);\n    return GP([23]);\n}\n\n"
+        + "string WLightShort(integer on, vector color)\n{\n    llSetPrimitiveParams([23, on, color]);\n    return GP([23]);\n}\n\n"
+        // The projector's texture resolves as a key before it resolves as a
+        // name, so a key turns projection on with no inventory lookup and no
+        // shout; the missing name is the row's one new shout.
+        + "string WProjector(string texture, float fov, float focus, float ambiance)\n{\n    llSetPrimitiveParams([42, texture, fov, focus, ambiance]);\n    return GP([42]);\n}\n\n"
+        + "string WProbe(integer on, float ambiance, float clip, integer flags)\n{\n    llSetPrimitiveParams([44, on, ambiance, clip, flags]);\n    return GP([44]);\n}\n\n";
 
     // The script: the exact-text functions, the list renderers, the helpers,
     // then one llSay line per case in list order, as the colour and position
@@ -452,11 +534,20 @@ internal static partial class Program
         }
     }
 
+    // The shape rules Q502 added to this set are slower than the rules already
+    // here — a sculpt and a mesh prim cost the engine more than a box does — so
+    // this set pumps on a window of its own rather than the shared 120 s the
+    // shorter lists ran in. The window only bounds a wait: PumpUntil returns the
+    // moment the script has said every case and settled, so a fast run is not
+    // slowed by it.
+    private static readonly TimeSpan PPCap = TimeSpan.FromSeconds(300);
+
     /// <summary>
     /// One section's run: rez the prim-params script into <paramref name="part"/>,
     /// pump until it said every case and waits, and return the lines. The run
     /// fails loudly unless the script settled on every case, said on no other
-    /// channel, and shouted exactly the three times the walk stops shout.
+    /// channel, and shouted exactly the four times the walk stops and the
+    /// projector's missing texture shout.
     /// </summary>
     private static List<(int Channel, string Message)> RunPPSection(
         SchedulerHarness h, SceneObjectPart part)
@@ -465,7 +556,7 @@ internal static partial class Program
         var tap = new EventTap(h, item);
         if (!tap.PumpUntil(
                 () => h.SaidOn.Count(s => s.Channel == 0) >= PrimParamsCases.Length && h.RunStateOf(item) == "Waiting",
-                Cap))
+                PPCap))
             throw new InvalidOperationException(
                 "the prim-params script did not say every case: "
                 + h.Diagnose(item) + h.StatusOf(item) + DiagnoseLoader(h.Loader, item));
@@ -480,8 +571,8 @@ internal static partial class Program
         if (said != PrimParamsCases.Length)
             throw new InvalidOperationException($"the prim-params run said {said} channel-0 lines, not {PrimParamsCases.Length}");
         int debug = h.SaidOn.Count(s => s.Channel == DebugChannel);
-        if (debug != 3)
-            throw new InvalidOperationException($"the prim-params run shouted {debug} times, not 3");
+        if (debug != 4)
+            throw new InvalidOperationException($"the prim-params run shouted {debug} times, not 4");
         return h.SaidOn.ToList();
     }
 
