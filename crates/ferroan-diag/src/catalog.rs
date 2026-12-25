@@ -1032,6 +1032,27 @@ pub const OAR_OBJECTS: &str = "oar.objects";
 /// Bytes in all the `objects/` members of one OAR load (Q219). Pin8 has no
 /// bound.
 pub const OAR_OBJECT_XML_BYTES: &str = "oar.object-xml-bytes";
+/// Events one OAR object load may leave for the frame before the walk has to
+/// wait for it (Q219b). The pin places every object it has read inside the
+/// calling thread's one run, so it has no queue and no bound; this is
+/// Ferroan's, and it is the back-pressure between the two threads.
+pub const OAR_OBJECT_QUEUE: &str = "oar.objects-queue";
+/// Events one frame applies from an OAR object load (Q219b). The pin's
+/// `LoadObjects` loop is not bounded per frame.
+pub const OAR_OBJECTS_PER_FRAME: &str = "oar.objects-per-frame";
+/// Roots one frame deletes for an OAR load's clear (Q219b), standing in for
+/// the pin's synchronous `DeleteAllSceneObjects`.
+pub const OAR_OBJECTS_CLEAR_PER_FRAME: &str = "oar.objects-clear-per-frame";
+/// OAR object loads one region may hold at once (Q219b). The pin's console
+/// command is what serialises two of them, and this row's driver answers a
+/// second one itself.
+pub const OAR_OBJECTS_CONCURRENT: &str = "oar.objects-concurrent";
+/// An OAR object load abandoned when its queue closed under it (Q219b), which
+/// the region's reader reports when the frame is gone.
+pub const OAR_OBJECTS_STOPPED: &str = "oar.objects-stopped";
+/// Scenes one OAR object load may name (Q219b). The pin's clear is scoped
+/// because each dearchive context carries its own `Scene`; the frame owns one.
+pub const OAR_OBJECTS_SCENES: &str = "oar.objects-scenes";
 pub const YENGINE_SOURCE_CHARS: &str = "yengine.source-chars";
 pub const YENGINE_NAME_CHARS: &str = "yengine.name-chars";
 pub const YENGINE_STRING_CHARS: &str = "yengine.string-chars";
@@ -1117,6 +1138,22 @@ pub const ESTATE_MAX_BANS: &str = "estate.max-bans";
 /// kind marks the refused add, as `estate.max-bans` marks a refused ban; the
 /// allow-remove branch has no cap and raises nothing.
 pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
+/// The estate allowed-groups list's cap (Q620): `Constants.EstateAccessLimits.AllowedGroups`
+/// 63 at the pin - a literal in the enum, not `MaxEstateAccessIds`, and the same
+/// number `LLClientView.SendEstateList` batches at - the count the worker's
+/// group-add branch tests before it adds (`EstateManagementModule.cs` 1017-1024)
+/// and `EstateSettings.AddEstateGroup` re-tests inside the branch the cap test
+/// let through (`EstateSettings.cs` 343-350). Ferroan refuses the add at the cap
+/// exactly where the pin does - the entry is not stored and the viewer gets the
+/// pin's `Estate Allowed groups list is full` alert - and reports the hit under
+/// this id, the observed value being the count the list would have reached. The
+/// hard kind marks the refused add, as `estate.max-access` marks a refused allow
+/// entry; the group-remove branch has no cap and raises nothing. What the refusal
+/// does not take away is the group reply: 1043 and 1063 write `sendGroups`
+/// unconditionally, so an add or remove that is not refused answers with the
+/// code-2 list even with the no-reply bit (1024) set, where the allow and ban
+/// branches gate the same write on it.
+pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
