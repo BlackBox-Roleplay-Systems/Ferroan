@@ -2240,6 +2240,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::EstateCovenantReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateCovenantReply(packet));
                 }
+                // The frame already built the telehub reply from the installed
+                // telehub state and its spawn points (Q743). It carries no
+                // `AgentData`, so unlike `RegionInfo` above there is no session
+                // for the circuit to stamp.
+                ferroan_scene::AvatarPacket::TelehubInfo(packet) => {
+                    out.push(ferroan_client::AvatarPacket::TelehubInfo(packet));
+                }
                 // The frame already built the `setaccess` packet from the
                 // changed manager list (Q617); only the circuit's own
                 // session is missing, and `take_avatar_packets` stamps it.

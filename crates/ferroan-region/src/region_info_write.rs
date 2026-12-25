@@ -305,11 +305,11 @@ pub struct RegionInfoWriteJob {
 
 /// One job on the region's write queue (Q621): the region-info write Q616
 /// added, one (260) terrain packet, one (260) `setregionterrain` packet
-/// (Q622), one (260) `estatechangecovenantid` packet (Q724), one estate
-/// console setter (Q727), or one script-driven settings save (Q803). All six
-/// paths mutate the same `Scene.RegionInfo.RegionSettings` object and persist
-/// it, so one worker serves all six and they cannot interleave a
-/// read-modify-write.
+/// (Q622), one (260) `estatechangecovenantid` packet (Q724), one (260)
+/// `telehub` packet (Q743), one estate console setter (Q727), or one
+/// script-driven settings save (Q803). All seven paths mutate the same
+/// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker
+/// serves all seven and they cannot interleave a read-modify-write.
 pub enum RegionWriteJob {
     /// `setregioninfo` (260) or `DispatchRegionInfo`.
     Info(RegionInfoWriteJob),
@@ -323,6 +323,16 @@ pub enum RegionWriteJob {
     Water(WaterWrite),
     /// One `estatechangecovenantid` packet (260, Q724).
     Covenant(CovenantWriteJob),
+    /// One `telehub` packet (260, Q743): the command word
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs` 1577-1612)
+    /// switches on, the `param1` it reads at 11276-11282, and the viewer to
+    /// answer at 1614-1615. One of the six viewer-driven paths — the other five
+    /// being `Info`, `Terrain`, `Water`, `Covenant` and `Console` — and the one
+    /// whose job writes two named columns of `RegionSettings`,
+    /// `TelehubObject` and `l_SpawnPoints` (`RegionSettings.cs` 481-484,
+    /// 486-517), and the only one of the seven whose frame leg answers whether a
+    /// `Save()` ran at all (`ferroan_scene::telehub::TelehubOutcome::saved`).
+    Telehub(ferroan_scene::telehub::TelehubInput),
     /// One estate console setter (Q727): `EstateManagementCommands.cs`
     /// `consoleSetTerrainTexture` (89-127), `consoleSetTerrainPBR` (128-165),
     /// `consoleSetWaterHeight` (166-188) or `consoleSetTerrainHeights`
@@ -333,13 +343,13 @@ pub enum RegionWriteJob {
     /// handshake (122-124, 160-162, 183-185, 238-240).
     Console(ferroan_scene::ConsoleWrite),
     /// One script-driven `RegionSettings.Save()` the frame thread admitted
-    /// (Q803). The sixth path to the one `RegionSettings` object: unlike the
-    /// five above it starts from a *script* and not from a viewer, so the pin's
+    /// (Q803). The seventh path to the one `RegionSettings` object: unlike the
+    /// six above it starts from a *script* and not from a viewer, so the pin's
     /// inline `OnSave?.Invoke(this)` (`RegionSettings.cs` 120-123) runs here
     /// instead, and the frame thread never waits on the row. The job carries
     /// the value the caller put on the door and the caller's answer, and the
     /// leg assigns the one onto the row it opens — the same read-modify-write
-    /// [`save_settings_row`] runs for the five, and with the same two refusals.
+    /// [`save_settings_row`] runs for the six, and with the same two refusals.
     ///
     /// The value is the caller's and not the scene's model, and that is the
     /// pin's own division: `osSetRegionSunSettings` (`LSLSystemAPI.cs`
@@ -536,6 +546,16 @@ async fn run_job(
                 tracing::warn!("ferroan-region: the covenant write failed: {error}");
             }
         }
+        RegionWriteJob::Telehub(input) => {
+            // The (260) telehub path answers nothing for the same reason
+            // (Q743): the pin raises a void delegate the packet queue does not
+            // wait on. Its frame leg is the only one of the seven that can
+            // answer that it stored nothing, and [`write_telehub_job`] logs
+            // that refusal here rather than answering it.
+            if let Err(error) = write_telehub_job(frame, &input, store, region).await {
+                tracing::warn!("ferroan-region: the telehub write failed: {error}");
+            }
+        }
         RegionWriteJob::Water(write) => {
             // The same silence as the terrain path: `setregionterrain` (260)
             // has no answer channel, and the pin's packet queue drops a failed
@@ -555,7 +575,7 @@ async fn run_job(
             }
         }
         RegionWriteJob::SettingsSave(job) => {
-            // The one path of the six that answers its caller, and not through
+            // The one path of the seven that answers its caller, and not through
             // a log line alone: a script-driven `Save()` has no HTTP answer and
             // no packet queue to drop into, so the outcome rides the job's own
             // `done` channel and the warning joins it for the readout. The pin
@@ -581,7 +601,7 @@ async fn run_job(
 
 /// One admitted `RegionSettings.Save()` end to end: the row the store holds,
 /// the column the caller named assigned onto it, and the write. The same
-/// read-modify-write and the same two refusals as the five viewer-driven paths
+/// read-modify-write and the same two refusals as the six viewer-driven paths
 /// — no store configured is the pin's `OnSave?.Invoke` with no subscriber, and
 /// a store with no row for this region has nothing to modify — so a skipped
 /// save answers `Ok` and is logged by [`save_settings_row`] rather than
@@ -870,6 +890,79 @@ async fn save_covenant_row(
     store_region_settings_on(&store.connection, store.kind, &row)
         .await
         .map_err(|error| format!("the settings store write failed: {error}"))
+}
+
+/// One (260) `telehub` command end to end (Q743): the frame's half of
+/// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs` 1573-1616) and
+/// then the `RegionSettings.Save()` its `TelehubManager` call ends with
+/// (48-91). The two legs are one job because the pin's handler runs them on one
+/// thread with nothing interleaved, and because the frame leg is the only one of
+/// the seven that can answer that it stored nothing: a command whose addressed
+/// part is not in the scene, or a `spawnpoint remove` index the pin's unchecked
+/// `RemoveAt` (`RegionSettings.cs` 503) would have thrown on. Either refusal
+/// stops the save, as the pin's own `return` does, and is logged here in place
+/// of the exception the pin's packet queue would have swallowed.
+///
+/// No fan-out and no trigger that reaches a subscriber, for the reason
+/// [`RegionWriteJob::SettingsSave`] gives. The pin raises nothing after the
+/// save: `OnEstateManageTelehub` is invoked once, at `LLClientView.cs` 11286,
+/// and `TelehubManager`'s four methods call `RegionSettings.Save()` and nothing
+/// else.
+async fn write_telehub_job(
+    frame: &TerrainFrame,
+    job: &ferroan_scene::telehub::TelehubInput,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    let outcome = frame
+        .telehub_command(job.clone())
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(stop) = outcome.stopped {
+        tracing::warn!(
+            "ferroan-region: the telehub {stop:?} refused the write, the command stored nothing"
+        );
+        return Ok(());
+    }
+    match outcome.saved {
+        // A command that reached 1614 without running a `Save()` — `info ui`, an
+        // unknown word, a `delete` or a spawn-point command the guards at
+        // `TelehubManager.cs` 59-60, 70-75 and 86-87 returned from — has no row
+        // to write. The reply still went out, from the frame leg, and the two
+        // columns the answer carries are the ones already installed.
+        false => Ok(()),
+        true => save_telehub_row(store, region, &outcome.state).await,
+    }
+}
+
+/// `RegionSettings.Save()` (`TelehubManager.cs` 53, 64, 80 and 90) for the
+/// telehub write: the two columns the command left, `TelehubObject` and
+/// `l_SpawnPoints` (`RegionSettings.cs` 481-484, 486-517), in one
+/// read-modify-write of one row through [`save_settings_row`], on the same
+/// worker and with the same two refusals as the paths beside it.
+///
+/// Both columns ride together because all four `TelehubManager` methods assign
+/// both and save once: `Connect` (50-53) clears the list and assigns the object,
+/// `Disconnect` (62-64) nils the object and clears the list, and the two
+/// spawn-point methods (79 and 89) assign the list and leave the object. A row
+/// written from one column alone would leave the two disagreeing, which is a
+/// state none of the four can leave `RegionSettings` in.
+///
+/// Q219b's OAR load writes `TelehubObject` through
+/// [`RegionWriteJob::SettingsSave`] and not here: an archive carries the column
+/// and no list, and that leg is unchanged by this row.
+async fn save_telehub_row(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    save: &ferroan_scene::telehub::TelehubSave,
+) -> Result<(), String> {
+    save_settings_row(store, region, "telehub", move |row| {
+        row.telehub_object = save.telehub_object;
+        row.spawn_points = save.spawn_points.clone();
+    })
+    .await
 }
 
 /// The pin's three tail steps, in the pin's order.

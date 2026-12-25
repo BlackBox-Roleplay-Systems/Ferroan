@@ -286,6 +286,24 @@ pub(super) async fn dispatch_circuits(
                     change,
                 );
             }
+            // Q743: `telehub` (LLClientView.cs 11273-11288) joins the same
+            // routed calls, and the region's write queue like `estatechangeid`
+            // does. The gate is the pin's `CanIssueEstateCommand` at 11274,
+            // asked before either parameter is read, and a refusal is the
+            // case's silent `return` at 11288: no conversion, no event, no
+            // packet, no alert and no error. The word and `param1` are already
+            // converted at the circuit — `info ui` reads no second block, and a
+            // word that will not convert leaves `param1` at zero (11276-11284)
+            // — so a packet that arrives here has passed the pin's own
+            // conversions.
+            if let SceneCall::Telehub(message) = call {
+                return ferroan_region::telehub::estate_telehub(
+                    region_writes.clone(),
+                    &estate_gate,
+                    agent,
+                    message,
+                );
+            }
             if let SceneCall::EstateAccessDelta(delta) = call {
                 return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
             }

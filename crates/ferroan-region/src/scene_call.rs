@@ -195,6 +195,14 @@ pub(super) fn scene_call_with_address(
             // there is no gate to ask and no staff state to ask it with.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::Telehub(_) => {
+            // The same shape for Q743's `telehub`: the login-scene closure
+            // routes it to `ferroan_region::telehub::estate_telehub`, which asks
+            // the pin's 11274 gate before the queue send; the arm keeps the
+            // match exhaustive and refuses if it is reached directly, where
+            // there is no gate to ask and no staff state to ask it with.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),
