@@ -179,7 +179,13 @@ jobs:
           # a pull request that adds entry files only, which must not fail
           # on a section its own diff did not touch (D-Q797).
           FERROAN_FOLD_REAL_TREE: ${{ steps.scope.outputs.folded }}
-        run: cargo xtask check
+        run: |
+          # `cargo xtask check` type-checks the whole workspace for
+          # x86_64-pc-windows-msvc from this host as well as for its own (Q818).
+          # The target's standard library is Rust's own build of it: no compiler,
+          # linker or header from Microsoft is installed or needed.
+          rustup target add x86_64-pc-windows-msvc
+          cargo xtask check
       - name: Check documentation only
         if: steps.scope.outputs.docs_only == 'true'
         run: cargo xtask check --docs-only
