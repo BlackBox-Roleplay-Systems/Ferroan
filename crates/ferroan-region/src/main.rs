@@ -11972,10 +11972,17 @@ mod tests {
             // as the pin's `RegionLoaded` (EstateModule.cs 117–127) leaves
             // it. The hub is the handler's teleport leg's, which no dispatch
             // path calls.
+            //
+            // The connector is `None` (Q725): the harness runs no write worker
+            // and serves no `/estate` route, so neither the covenant trigger
+            // nor the handler's two receive-side legs has a caller here, and
+            // the harness asserts the raise's delivery and the dispatch's
+            // routing rather than a post.
             let estate_handler = ferroan_region::estate::handler(
                 &config,
                 scene.as_ref(),
                 &ferroan_client::ServerTeleportHub::new(),
+                None,
             );
             let running = tokio::spawn(dispatch_circuits(
                 circuit,
@@ -11989,6 +11996,7 @@ mod tests {
                 region_writes,
                 caps.clone(),
                 estate_handler,
+                None,
             ));
             let tasks = vec![
                 mock.abort_handle(),

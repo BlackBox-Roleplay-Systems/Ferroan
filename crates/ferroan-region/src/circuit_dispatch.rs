@@ -74,6 +74,13 @@ pub(super) async fn dispatch_circuits(
     // raise's event has no subscriber, exactly as the pin's
     // `EstateModule.RegionLoaded` leaves it unsubscribed.
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    // The estate connector (Q725) the (260) `estatechangeinfo` completion
+    // posts through — the pin's `TriggerEstateInfoChange` at
+    // `EstateManagementModule.cs` 2275: `None` is the module off, which the
+    // pin's `Initialise` leaves connector-less — its early return at 77
+    // precedes the build at 88 — or the token unset,
+    // which Ferroan does not post with (docs/found/Q725.md).
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -265,6 +272,7 @@ pub(super) async fn dispatch_circuits(
                     &estate_gate,
                     agent,
                     change,
+                    estate_connector.clone(),
                 );
             }
             if let SceneCall::EstateAccessDelta(delta) = call {

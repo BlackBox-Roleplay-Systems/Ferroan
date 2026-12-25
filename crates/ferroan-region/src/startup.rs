@@ -106,7 +106,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &object_backup,
     )
     .await?;
-    let mut region_write_drive = stage_estate(
+    let (mut region_write_drive, estate_connector) = stage_estate(
         &config,
         &mut simulation,
         &terrain,
@@ -142,6 +142,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         metrics_listener,
         remote_admin_listener,
         &teleport_hub,
+        estate_connector.clone(),
     )
     .await?;
     let (grid, terrain, stop_http, stop_metrics, stop_remote_admin) = stage_register(
@@ -186,6 +187,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut shutdown,
         &mut http,
         estate_handler,
+        estate_connector,
     )
     .await?;
     stage_shutdown(
@@ -1522,8 +1524,8 @@ async fn stage_workers(
 
 /// The estate rows and the frame's installs: the parcel
 /// administrator, the region values, the region-info model, the
-/// terrain row, the handshake builder, the write worker and the
-/// water height.
+/// terrain row, the handshake builder, the estate connector (Q725), the
+/// write worker and the water height.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_estate(
@@ -1538,7 +1540,13 @@ async fn stage_estate(
     experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
-) -> Result<Option<tokio::task::JoinHandle<()>>, RunError> {
+) -> Result<
+    (
+        Option<tokio::task::JoinHandle<()>>,
+        Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    ),
+    RunError,
+> {
     let mut stored_estate = None;
     match (config.estate_store.as_deref(), config.estate_kind) {
         (Some(connection), Some(kind)) => {
@@ -1630,6 +1638,13 @@ async fn stage_estate(
     // answers 501 and serves no write, as the listener does not serve until
     // after this.
     estate_change_info_caps.bind_gate(simulation.staff_gate());
+    // The estate connector (Q725), built inside the frame guard below and
+    // returned for `serve` to hand the `/estate` route and the circuit
+    // dispatch. `None` is the module off or the token unset: the pin's
+    // `Initialise` returns at 74–77 before it builds the connector at 88,
+    // so its `EstateModule` is connector-less there, and every leg stays
+    // inert (docs/found/Q725.md).
+    let mut estate_connector = None;
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -1717,6 +1732,18 @@ async fn stage_estate(
                 );
             }
         }
+        // The estate connector (Q725), built here and not earlier: its seed
+        // reads the covenant off the live model, so it waits on the install
+        // above, and its worker's first trigger already has a connector to
+        // carry because the write worker below starts after this. The cap's
+        // binding joins the gate's at the same point, so a (260)
+        // `estatechangeinfo` that lands before the listener serves still posts.
+        estate_connector =
+            ferroan_region::estate_connector::EstateConnector::build(config, Arc::clone(frame))
+                .await;
+        if let Some(connector) = &estate_connector {
+            estate_change_info_caps.bind_connector(Arc::clone(connector));
+        }
         // The region's write worker (Q616, Q621): the DispatchRegionInfo cap,
         // the (260) setregioninfo method and the two (260) terrain methods
         // queue here, and the worker owns the model move, the stored row and
@@ -1739,6 +1766,7 @@ async fn stage_estate(
                         settings,
                         config.object_store.clone(),
                         config.id,
+                        estate_connector.clone(),
                     ),
                 );
             }
@@ -1751,6 +1779,7 @@ async fn stage_estate(
                     region_info_inbox,
                     config.object_store.clone(),
                     config.id,
+                    estate_connector.clone(),
                 ));
             }
         }
@@ -1769,7 +1798,7 @@ async fn stage_estate(
             }
         }
     }
-    Ok(region_write_drive)
+    Ok((region_write_drive, estate_connector))
 }
 
 /// The status and console mounts, the currency attach, the estate
@@ -1794,6 +1823,11 @@ async fn stage_http(
         axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr>,
     )>,
     teleport_hub: &ServerTeleportHub,
+    // The estate connector (Q725) the `/estate` route's handler holds for its
+    // two receive-side legs. `serve` clones it here and moves the original to
+    // `stage_circuits`, so the route and the (260) `estatechangeinfo`
+    // completion post through the one connector and the one queue.
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -1895,9 +1929,16 @@ async fn stage_http(
     // carries the handler beside the router: the circuit dispatch's
     // `instantmessage` raise delivers through the same instance the route
     // reads, and `None` is the module off, its event without a subscriber
-    // (Q664).
-    let (mut app, estate_handler) =
-        ferroan_region::estate::attach(app, &config, terrain.as_ref(), &teleport_hub);
+    // (Q664). The connector rides along (Q725): the handler holds it for the
+    // known-covenant record and the estate message's post, and `None` leaves
+    // both legs inert.
+    let (mut app, estate_handler) = ferroan_region::estate::attach(
+        app,
+        &config,
+        terrain.as_ref(),
+        &teleport_hub,
+        estate_connector,
+    );
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
@@ -2136,6 +2177,10 @@ async fn stage_circuits(
     mut shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    // The estate connector (Q725) the (260) `estatechangeinfo` completion
+    // posts through. `serve` moves it here after cloning it for `stage_http`,
+    // so the route and the cap share the one connector and the one queue.
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
 ) -> Result<(Result<(), RunError>, Option<Arc<TerrainFrame>>), RunError> {
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
@@ -2152,6 +2197,7 @@ async fn stage_circuits(
         region_info_jobs.clone(),
         caps.clone(),
         estate_handler,
+        estate_connector,
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {

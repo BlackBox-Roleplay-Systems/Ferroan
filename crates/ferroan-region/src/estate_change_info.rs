@@ -102,6 +102,7 @@ use ferroan_scene::TerrainFrame;
 use ferroan_scene::estate_flag_write::{EstateCapWrite, EstateFlagInput, EstateFlagWrite};
 use uuid::Uuid;
 
+use crate::estate_connector::EstateConnector;
 use crate::region_info_write::{osd_bool, parse_body};
 use crate::staff::StaffGate;
 
@@ -121,6 +122,12 @@ const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 pub struct EstateChangeInfoCaps {
     frame: Option<Arc<TerrainFrame>>,
     gate: Arc<OnceLock<StaffGate>>,
+    /// The estate connector (Q725) the cap path's completion posts through,
+    /// the pin's `TriggerEstateInfoChange` at `EstateManagementModule.cs`
+    /// 2304. Bound once at startup beside the gate's bind, and only when the
+    /// connector exists — a tokenless region posts nothing, and the unbound
+    /// lock reads `None`.
+    connector: Arc<OnceLock<Arc<EstateConnector>>>,
 }
 
 impl Default for EstateChangeInfoCaps {
@@ -128,6 +135,7 @@ impl Default for EstateChangeInfoCaps {
         Self {
             frame: None,
             gate: Arc::new(OnceLock::new()),
+            connector: Arc::new(OnceLock::new()),
         }
     }
 }
@@ -149,6 +157,14 @@ impl EstateChangeInfoCaps {
     /// the estate row's own bind.
     pub fn bind_gate(&self, gate: StaffGate) {
         let _ = self.gate.set(gate);
+    }
+
+    /// The estate connector (Q725) the completion posts through. Bound once at
+    /// startup beside the gate, and only when the connector exists: the
+    /// tokenless region — and the module-off region — posts nothing, and the
+    /// unbound lock reads `None`, the write's own answer unchanged.
+    pub fn bind_connector(&self, connector: Arc<EstateConnector>) {
+        let _ = self.connector.set(connector);
     }
 
     /// The cap service the registry composes, as `EstateAccessCaps::service`
@@ -238,7 +254,23 @@ impl EstateChangeInfoCaps {
         // none on this path — is queued.
         match frame.estate_flag_write(EstateFlagInput::Cap(write)) {
             Ok(pending) => match pending.wait().await {
-                Ok(_outcome) => status(StatusCode::OK, Vec::new()),
+                Ok(_outcome) => {
+                    // The pin's raiser (`EstateManagementModule.cs` 2304,
+                    // `TriggerEstateInfoChange` once the settings are stored):
+                    // the estate's other regions hear of the flag write
+                    // through the connector (Q725). A refusal is logged and
+                    // carried on from — the write landed, and the answer is
+                    // the pin's 200 either way (2306).
+                    if let Some(connector) = self.connector.get()
+                        && let Err(error) = connector.on_estate_info_change().await
+                    {
+                        tracing::warn!(
+                            error = %error,
+                            "the estate change info cap's write was not sent to the estate"
+                        );
+                    }
+                    status(StatusCode::OK, Vec::new())
+                }
                 Err(error) => {
                     tracing::warn!(
                         error = %error,
@@ -330,6 +362,7 @@ pub fn estate_change_write(
     staff: &StaffGate,
     agent: Uuid,
     change: EstateChangeInfoMessage,
+    connector: Option<Arc<EstateConnector>>,
 ) -> SceneAnswer {
     if !staff.can_issue_estate_command(agent) {
         return SceneAnswer::Ready(Ok(SceneReply::Applied));
@@ -344,7 +377,23 @@ pub fn estate_change_write(
     }) {
         Ok(pending) => SceneAnswer::wait(async move {
             match pending.wait().await {
-                Ok(_outcome) => Ok(SceneReply::Applied),
+                Ok(_outcome) => {
+                    // The pin's raiser (`EstateManagementModule.cs` 2275,
+                    // `TriggerEstateInfoChange` once the packet is sent):
+                    // the estate's other regions hear of the flag write
+                    // through the connector (Q725). A refusal is logged and
+                    // carried on from — the write landed, and the answer is
+                    // Applied either way.
+                    if let Some(connector) = connector
+                        && let Err(error) = connector.on_estate_info_change().await
+                    {
+                        tracing::warn!(
+                            error = %error,
+                            "the estate change info write was not sent to the estate"
+                        );
+                    }
+                    Ok(SceneReply::Applied)
+                }
                 Err(_error) => Err(SceneRefused),
             }
         }),
@@ -354,6 +403,7 @@ pub fn estate_change_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::estate_connector::{SendJob, connector_with};
     use ferroan_llsd::to_xml;
     use ferroan_scene::Presence;
 
@@ -879,7 +929,7 @@ mod tests {
             flags: 0,
             parms2: 7,
         };
-        let answer = estate_change_write(&frame, &staff, STRANGER, change);
+        let answer = estate_change_write(&frame, &staff, STRANGER, change, None);
         match answer {
             SceneAnswer::Ready(Ok(reply)) => {
                 assert!(
@@ -914,6 +964,7 @@ mod tests {
                     flags: 0,
                     parms2: 7,
                 },
+                None,
             );
             match answer {
                 SceneAnswer::Waiting(_) => {}
@@ -932,6 +983,94 @@ mod tests {
         assert!(estate.tax_free, "and stored its negation");
         assert!(!estate.allow_direct_teleport);
         assert!(!estate.allow_voice);
+    }
+
+    /// A frame whose estate carries an id the post can name, so a trigger row's
+    /// witness is a value rather than the default zero.
+    async fn frame_in_estate(estate_id: u32) -> Arc<TerrainFrame> {
+        let frame = seeded_frame(true, true).await;
+        let mut model = frame.region_info_state().unwrap().wait().await.unwrap().0;
+        model.estate.estate_id = estate_id;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// The cap's completion raises the estate change (Q725): the pin runs
+    /// `TriggerEstateInfoChange` at `EstateManagementModule.cs` 2304,
+    /// after the packet is sent, so the 200 answer carries the post and the
+    /// job names the estate the write just stored. A write the gate refuses
+    /// raises nothing, which the stranger row above already answers for the
+    /// scene leg.
+    #[tokio::test]
+    async fn the_caps_completion_raises_the_estate_change() {
+        let frame = frame_in_estate(7).await;
+        let caps = cap_set(Some(Arc::clone(&frame)), OWNER);
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), OWNER);
+        caps.bind_connector(connector);
+        let answer = caps
+            .handle(exchange(OWNER, "POST", body(&full_body())))
+            .await;
+        assert_eq!(answer.status.as_u16(), 200, "the write was admitted");
+        assert_eq!(
+            inbox.try_recv().expect("the completion queued one send"),
+            SendJob::UpdateEstate { estate_id: 7 },
+            "the job names the estate the live model carries"
+        );
+        assert!(inbox.try_recv().is_err(), "one write, one post");
+    }
+
+    /// The (260) route's raiser (`EstateManagementModule.cs` 2275) runs after
+    /// the write lands and before the `Applied` answer, so a caller that
+    /// awaits the answer has seen the post queued. The write is the same one
+    /// the refusal row above drives, and the answer is unchanged by the
+    /// connector: a refusal to queue is logged and carried on from.
+    #[tokio::test]
+    async fn the_udp_route_raises_the_estate_change_after_the_write() {
+        let frame = frame_in_estate(9).await;
+        let staff = gate_for(OWNER, &[MANAGER]);
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), OWNER);
+        let change = EstateChangeInfoMessage {
+            invoice: INVOICE,
+            flags: 0,
+            parms2: 7,
+        };
+        let result = estate_change_write(&frame, &staff, OWNER, change, Some(connector))
+            .reply()
+            .await;
+        assert!(
+            matches!(result, Ok(SceneReply::Applied)),
+            "the pin answers Applied"
+        );
+        assert_eq!(
+            inbox.try_recv().expect("the raiser queued one send"),
+            SendJob::UpdateEstate { estate_id: 9 }
+        );
+        assert!(inbox.try_recv().is_err(), "one write, one post");
+
+        // The refused route queues nothing: a stranger's write never reaches
+        // the frame, so there is no completion to raise from.
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), OWNER);
+        let answer = estate_change_write(
+            &frame,
+            &staff,
+            STRANGER,
+            EstateChangeInfoMessage {
+                invoice: INVOICE,
+                flags: 0,
+                parms2: 7,
+            },
+            Some(connector),
+        );
+        assert!(
+            matches!(answer.reply().await, Ok(SceneReply::Applied)),
+            "the refusal answers Applied too"
+        );
+        assert!(inbox.try_recv().is_err(), "a stranger raises nothing");
     }
 
     /// A frame whose estate starts away from every value the cap's body
