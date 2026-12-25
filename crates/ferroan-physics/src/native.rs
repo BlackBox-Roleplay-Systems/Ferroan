@@ -678,6 +678,13 @@ pub(crate) struct SceneSettings {
     /// settings (`JoltPhysicsBackend.cs` 2102–2103) — a field Jolt 5.6 does
     /// not enforce while stepping, so the cut is the only enforcement.
     pub(crate) body_max_angular_speed: f32,
+    /// `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs` 97): the speed cap a
+    /// constant force (an attachment's `llSetForce` on its wearer) is limited
+    /// to, as a prim under `llSetForce` meets the engine's body cap
+    /// (`JoltPhysicsBackend.cs` 4472, `ForceSpeedCap`). The shipped value is
+    /// [`MAX_LINEAR_SPEED`], the same 500 m/s `JoltMaxLinearSpeed` carries and
+    /// the config defaults to; a non-positive or NaN cap falls back to it.
+    pub(crate) body_max_linear_speed: f32,
     /// `[Jolt] KeyframedMotionCarriesRiders` (`JoltConfig.cs` 141, default
     /// true): the hint arm of `KinematicWanted`
     /// (`JoltPrim.Kinematic.cs` 137–139) — a prim keyframed motion moves has a
@@ -702,6 +709,7 @@ impl SceneSettings {
         avatar_object_push_per_momentum: 100.0,
         avatar_object_push_max_force: 2000.0,
         body_max_angular_speed: max_angular_speed(),
+        body_max_linear_speed: MAX_LINEAR_SPEED,
         keyframed_motion_carries_riders: true,
     };
 
@@ -728,6 +736,7 @@ impl SceneSettings {
             avatar_object_push_per_momentum: 100.0,
             avatar_object_push_max_force: 2000.0,
             body_max_angular_speed: max_angular_speed(),
+            body_max_linear_speed: MAX_LINEAR_SPEED,
             keyframed_motion_carries_riders: true,
         })
     }
@@ -783,6 +792,15 @@ impl SceneSettings {
     pub(crate) fn with_body_max_angular_speed(self, body_max_angular_speed: f32) -> Self {
         Self {
             body_max_angular_speed,
+            ..self
+        }
+    }
+
+    /// The same settings with `[Jolt] BodyMaxLinearSpeed` as given
+    /// (`JoltConfig.cs` 97), the speed cap a constant force is limited to.
+    pub(crate) fn with_body_max_linear_speed(self, body_max_linear_speed: f32) -> Self {
+        Self {
+            body_max_linear_speed,
             ..self
         }
     }
@@ -2482,8 +2500,11 @@ pub enum SceneContactPhase {
 /// handle at the drain and carries no body-to-user-data map, so the body path
 /// stores nothing here and `a`/`b` alone name its sides. Filling them needs the
 /// manifold's two sub-shape ids and a struck-part resolution the body callback
-/// does not make today; P3.15c (Q153c), which wires the dispatch layer to this
-/// ring, reads them. The zero and side B's drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
+/// does not make today; P3.15e (Q153e), which wires the dispatch layer to this
+/// ring, reads them and records what the zero costs: a body-vs-body report names
+/// no struck part, so [`SceneContactReport::dispatch_form`] carries child id 0
+/// for one and the dispatch's prim branch tells nobody. The zero and side B's
+/// drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneContactReport {
     /// The scene handle of `body1`, or 0.
@@ -2520,11 +2541,74 @@ pub struct SceneContactReport {
     pub child_user_b: u32,
 }
 
+impl SceneContactReport {
+    /// The report in the form [`crate::ActorSets::dispatch`] reads, which is
+    /// `JoltScene.cs` 3351–3362 at Pin9 reading `ContactReport`
+    /// (`IPhysicsBackend.cs` 393 at both pins, where `BodyId.IsValid` is at 53)
+    /// off the ring: `BodyA.IsValid` is `Value != 0`, the two user-data pairs
+    /// are the struck part and the body's own id, and together they are how the
+    /// dispatch tells an avatar from a prim and one avatar from another.
+    ///
+    /// **`body_a` and `body_b` read the handle, and zero is the invalid value —
+    /// not [`INVALID_BODY`].** This type's `a` and `b` are the scene's body
+    /// handles, which [`RegionScene::handle_of`] answers with 0 for a body the
+    /// scene no longer holds and with 0 for an avatar's side, because this
+    /// port's `push_character_body_contact` (`native/avatar.rs`) stores
+    /// [`INVALID_BODY`] there and no handle table holds that id — the pin's
+    /// `PushCharacterBodyContact` (`JoltPhysicsBackend.cs` 3204, Pin9) writes
+    /// `BodyId.Invalid`, whose `Value` is 0, and the two sentinels mean the one
+    /// thing: no body on that side. A real handle is never 0:
+    /// [`HandleSlots::add`] packs a generation of at least one into the high
+    /// eight bits, so slot zero still answers `1 << INDEX_BITS`. Comparing
+    /// against [`INVALID_BODY`] instead would make every side of every report a
+    /// body, which is what the first run of this door did: the avatar branch at
+    /// `JoltScene.cs` 3351 (Pin9; 3509 at Pin10) needs `!BodyA.IsValid`, so no
+    /// avatar was ever told and every plane came back
+    /// [`crate::collision::UNIT_W`].
+    ///
+    /// `impulse` has no counterpart. `ContactPoint` (`PhysicsActor.cs` 73–98,
+    /// the same at both pins) carries position, surface normal, penetration
+    /// depth, relative speed and the `CharacterFeet` flag the plane's lowest-Z
+    /// test reads, and the dispatch writes penetration 0 on both of its paths
+    /// (3353 and 3361, Pin9) while setting `CharacterFeet` from the normal's Z;
+    /// the impulse this port stores is the estimator's sum and reaches no
+    /// reader here.
+    ///
+    /// A body-vs-body report carries no user word (see the type's doc), so this
+    /// gives child id 0 on both sides and the dispatch resolves neither to a
+    /// prim. That is the [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
+    /// divergence read at the dispatch, and it costs the prim branch of
+    /// `DispatchContacts` only: an avatar's own report names both of its sides.
+    #[must_use]
+    pub(crate) fn dispatch_form(&self) -> crate::ContactReport {
+        crate::ContactReport {
+            phase: match self.phase {
+                SceneContactPhase::Begin => crate::ContactPhase::Begin,
+                SceneContactPhase::Persist => crate::ContactPhase::Persist,
+                SceneContactPhase::End => crate::ContactPhase::End,
+            },
+            child_a: self.child_user_a,
+            user_a: self.user_a,
+            child_b: self.child_user_b,
+            user_b: self.user_b,
+            body_a: self.a != 0,
+            body_b: self.b != 0,
+            point: self.point,
+            normal: self.normal,
+            relative_speed: self.relative_speed,
+        }
+    }
+}
+
 /// The backend contact ring: `MaxContactConstraints * 2` reports
 /// (`JoltPhysicsBackend.cs` 1060, Pin9: the listener is created with
 /// `_settings.MaxContactConstraints * 2`). A report past the cap is dropped
 /// and counted, as the ring's `Push` does.
-const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
+///
+/// Q153e reads it as the dispatch's admission capacity: it is the outside bound
+/// on how many reports one drain can return, so a production frame admits all of
+/// them and `physics.contacts` counts only what the ring itself dropped.
+pub(crate) const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
 
 /// One report held in the scene's ring. The bodies are Jolt ids; the drain
 /// resolves the scene handles and, for a character report whose side B is a
@@ -8475,6 +8559,56 @@ impl RegionScene {
                     user_b,
                     child_user_b,
                 }
+            })
+            .collect()
+    }
+
+    /// `JoltScene._frameAvatars` (`JoltScene.cs` 3285–3293, Pin9) as the
+    /// dispatch's actor list: one [`crate::Actor`] per character this scene
+    /// holds, keyed by the local id its descriptor carried, which is the id
+    /// `PushCharacterBodyContact` writes on both of an avatar's user words
+    /// (`JoltPhysicsBackend.cs` 3206 and 3208, Pin9) and therefore the id a
+    /// contact report names the avatar by. Every `JoltScene.cs` and
+    /// `JoltPhysicsBackend.cs` line in this doc is at Pin9
+    /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`; `ScenePresence.cs` is named
+    /// at both pins where it moves.
+    ///
+    /// `subscribed` is true for every one. The pin builds the same map from
+    /// `a.SubscribedEvents()`, and `ScenePresence.AddToPhysicalScene` subscribes
+    /// every root avatar it adds (`pa.SubscribeEvents(100)` straight after
+    /// `AddAvatar`: `ScenePresence.cs` 5547 at Pin9, 5557 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), so a character the scene
+    /// holds is in it; Ferroan's frame creates a character for a stepping
+    /// presence and nothing unsubscribes one. `physical` and `awake` follow the
+    /// same reading: a `CharacterVirtual` is a solver body and is never asleep,
+    /// and the two fields reach no decision here because `hold_asleep` and the
+    /// score publication both skip an avatar (3370–3382, 3409–3415, Pin9).
+    ///
+    /// **The list carries no prim, and that is the whole of the ring's
+    /// capability and not a shortcut.** The pin's `_framePrims` resolves a
+    /// struck part by its local id, which only `BuildContact`'s four user words
+    /// carry (`JoltPhysicsBackend.cs` 1688–1706, Pin9), and this port's ring stores
+    /// none of them on a body-vs-body report — see [`SceneContactReport`]. So a
+    /// prim's contact arrives naming child id 0 on both sides, `IsSubscribedPrim`
+    /// resolves nothing for it, and the dispatch's prim branch tells nobody
+    /// however long the list is. The three things a prim actor would still
+    /// change are all inert for the same reason or are discarded: `hold_asleep`
+    /// skips an id `is_subscribed_prim` refuses, the score publication skips an
+    /// avatar and reaches no reader until P3.18a wires the delivery, and
+    /// `IsVolumeDetectPrim` suppression of the *other* side is the one real
+    /// gap — a character touching a volume detector is told where the pin would
+    /// not tell it. docs/found/Q153e.md records that.
+    #[must_use]
+    pub(crate) fn frame_avatars(&self) -> Vec<crate::Actor> {
+        self.characters
+            .iter()
+            .map(|entry| crate::Actor {
+                id: entry.user_data,
+                subscribed: true,
+                physical: true,
+                awake: true,
+                volume_detect: false,
+                avatar: true,
             })
             .collect()
     }
@@ -28940,6 +29074,151 @@ mod tests {
         });
     }
 
+    /// The brief's child part, and the repository's first plane measured over
+    /// one: an avatar standing on a welded compound's child is told a plane whose
+    /// W is the child's own top face, and the collider it is told about is named
+    /// by the compound's root and not by the child its feet are on.
+    ///
+    /// The geometry is
+    /// [`an_avatar_on_a_welded_linkset_reports_the_struck_child`]'s, and the
+    /// reason to re-use it is that reason's too: a single box has no struck
+    /// child, so `ResolveStruckPart` (1599-1603 at Pin9) falls back to the body's
+    /// own id and the two words of side B agree. Here they do not — `user_b` is
+    /// the root 9601 and `child_user_b` the child 9602 — and the two words reach
+    /// two different branches of the dispatch.
+    ///
+    /// What each branch does with them is the pin's own, at `JoltScene.cs`
+    /// 3351-3362 (Pin9 `41f18f983b`; 3509-3519 at Pin10). The avatar branch tells
+    /// the avatar and names what it touched by `user_b`, the body's own user data,
+    /// which for a compound is the root (`PushCharacterBodyContact` 3206-3207);
+    /// the struck child goes on `child_b` (3209) and only the prim branch reads
+    /// that, through `IsSubscribedPrim`. So the plane a welded child answers is
+    /// the plane a single box at the same height answers — `collision_plane`
+    /// reads the contact's normal, its position and the feet flag, and nothing
+    /// else — and the difference the child makes is in who is told, not in what
+    /// the avatar carries.
+    ///
+    /// The actor list is [`RegionScene::frame_avatars`], which carries the avatar
+    /// and no prim, so the prim branch tells nobody here: that is what Q153e's
+    /// caller hands the dispatch, and the delivery below is read off the output
+    /// rather than assumed. The subscription flag is the production one —
+    /// `SUBSCRIBED_MS` is the pin's 100 (`ScenePresence.cs` 5557 at Pin10) — so
+    /// the gate at 3199-3201 forwards `Persist` as well as `Begin`.
+    ///
+    /// The expectation is the child's own top face and the pin's own tolerance:
+    /// the box is centred at 26.5 with a 0.5 half extent so its top is 27.0, and
+    /// the capsule's feet are `stand_half` (0.825 + 0.225) below its centre at
+    /// 28.05. The tolerance is `POSITION_SMALLTOLERANCE`, 0.05 m
+    /// (`ScenePresence.cs` 4117-4119 at Pin10), the number the terse threshold
+    /// already reads a plane's position components at; the solver leaves the
+    /// character a few microns inside the surface it rests on.
+    #[test]
+    fn the_plane_under_an_avatar_on_a_welded_child_names_the_root() {
+        const CHILD_TOP: f32 = 27.0;
+        const W_TOLERANCE: f32 = 0.05;
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        force_test_box(9601, 9601, [64.0, 64.0, 25.5], true),
+                        force_test_box(9602, 9601, [64.0, 64.0, 26.5], true),
+                    ],
+                ),
+                2
+            );
+            assert!(scene.link_prim(9602, 9601), "the link was refused");
+            scene.drain_dirty_links();
+            scene
+                .update((1.0 / HEARTBEAT_HZ) as f32, 6)
+                .expect("the weld beat");
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 28.05], 7, true))
+                .expect("character");
+
+            // The production caller's own three steps, one heartbeat at a time:
+            // drain the ring, map every report through `dispatch_form`, and hand
+            // the scene's avatars and those reports to one `ActorSets`.
+            // `thread.rs`'s `dispatch_avatar_planes` is the same three steps on
+            // the worker's `Engine`; this runs them over a `RegionScene` directly
+            // so the welded compound is the only support in the frame.
+            let mut sets = crate::ActorSets::new();
+            let mut planes: Vec<(u32, [f32; 4])> = Vec::new();
+            let mut sends = Vec::new();
+            let mut time = 0.0;
+            for _ in 0..8 {
+                scene.update((1.0 / HEARTBEAT_HZ) as f32, 6).expect("step");
+                let contacts: Vec<crate::ContactReport> = scene
+                    .drain_contacts()
+                    .iter()
+                    .map(crate::SceneContactReport::dispatch_form)
+                    .collect();
+                time += 1.0 / HEARTBEAT_HZ;
+                let frame = crate::FrameInput {
+                    time,
+                    merge_substeps: true,
+                    overflow: false,
+                    capacity: CONTACT_RING_CAP,
+                    actors: scene.frame_avatars(),
+                    contacts,
+                };
+                let out = sets.dispatch(&frame);
+                planes.extend(out.planes);
+                sends.extend(out.sends);
+            }
+
+            assert!(
+                !planes.is_empty(),
+                "the dispatch answered no plane in eight frames"
+            );
+            for (id, plane) in [
+                *planes.first().expect("a plane was answered"),
+                *planes.last().expect("a plane was answered"),
+            ] {
+                assert_eq!(id, 7, "the plane is not the avatar's: {planes:?}");
+                assert!(
+                    plane[2] > crate::AVATAR_FEET_NORMAL_Z,
+                    "the plane over the welded child is not above the feet \
+                     threshold: {plane:?}"
+                );
+                assert!(
+                    plane[0].abs() < W_TOLERANCE && plane[1].abs() < W_TOLERANCE,
+                    "the plane over a level child is not vertical: {plane:?}"
+                );
+                assert!(
+                    (plane[3] - CHILD_TOP).abs() < W_TOLERANCE,
+                    "the plane's W is not the child's top face {CHILD_TOP}: \
+                     {plane:?}"
+                );
+            }
+
+            let named: Vec<u32> = sends
+                .iter()
+                .filter(|send| send.prim == 7)
+                .flat_map(|send| send.colliders.iter().map(|(other, _)| *other))
+                .collect();
+            // `Delivery` carries no `Debug`, so the failure message names the
+            // prims the sends went to and not the sends themselves.
+            let told: Vec<u32> = sends.iter().map(|send| send.prim).collect();
+            assert!(
+                !named.is_empty(),
+                "the avatar 7 was told nothing: the {} sends answer {:?}",
+                told.len(),
+                told
+            );
+            for other in &named {
+                assert_eq!(
+                    *other, 9601,
+                    "the avatar was told about the child and not the root: \
+                     {named:?}"
+                );
+            }
+            Ok(())
+        });
+    }
+
     /// The report ring counts what the cap drops, as the backend ring does:
     /// the held reports stop at `MaxContactConstraints * 2` and every report
     /// past the cap increments the drop count instead.
@@ -35054,6 +35333,12 @@ mod tests {
         push: Option<AvatarPush>,
 
         walk_target: Option<[f32; 3]>,
+        /// Q174 (P3.26): the constant force the attachment sets once, after the
+        /// create and before any step, or `None` for a scenario that sets none.
+        force: Option<AvatarForce>,
+        /// Q174 (P3.26): the hover the attachment arms, walks under and cancels,
+        /// or `None` for a scenario with no hover.
+        hover: Option<AvatarHover>,
     }
 
     /// One avatar push channel's request (Q149).
@@ -35088,6 +35373,50 @@ mod tests {
         /// The force in newtons, which the backend divides by the avatar's
         /// mass (`Harness.cs` 1292).
         Newtons([f32; 3]),
+    }
+
+    /// Q174 (P3.26): the constant force a worn attachment's `llSetForce` leaves
+    /// on its wearer. The scenario hands `SetConstantForce` the avatar's own mass
+    /// times an acceleration in the region axes (`local: false`,
+    /// `AvatarForceScenarios.cs` 127), and `PushConstantForce`
+    /// (`JoltCharacter.cs` 491-497) divides that force by the actor's mass before
+    /// the backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459). The
+    /// pin forms that quotient as one reciprocal multiplied into every lane, not
+    /// lane by lane, so — as the push's asked speed is not the speed — the driver
+    /// forms the product and divides it back through `vehicle_math::div_scalar`,
+    /// the port of that operator, and not through Rust's `/`.
+    #[derive(Clone, Copy)]
+    struct AvatarForce {
+        /// The newtons per kilogram the attachment asks for, in the region axes:
+        /// east `ForceAcross` (2 m/s²) for `avatar-force-across`, up the avatar's
+        /// own weight (`9.80665` m/s²) for `avatar-force-weight`.
+        per_mass: [f32; 3],
+    }
+
+    /// Q174 (P3.26): the hover an attachment arms, walks under and cancels
+    /// (`AvatarForceScenarios.cs` 76-105). Each transition fires once, on the
+    /// harness's `r.Now = k * r.Dt` clock the push hook reads, before the
+    /// heartbeat the recording stepped (Harness.cs 1908-1916). The scenario sets
+    /// the four hover properties in order at `HoverAt`; only the last push, with
+    /// `PIDHoverActive` true, forwards a height, so the driver makes that one
+    /// call and the earlier off-pushes leave the state they found.
+    #[derive(Clone, Copy)]
+    struct AvatarHover {
+        /// The height above the base the attachment sets (`HoverHeight`, 3 m).
+        height: f32,
+        /// The spring's timescale (`HoverTau`, 0.5 s).
+        tau: f32,
+        /// The base the height reads (`PIDHoverType.Ground`).
+        kind: crate::HoverKind,
+        /// The arm time in seconds (`HoverAt`, 0.5).
+        arm: f64,
+        /// The walk time in seconds (`HoverWalkAt`, 4).
+        walk_at: f64,
+        /// The stop time in seconds (`HoverStopAt`, 16).
+        stop_at: f64,
+        /// The target velocity the walk asks for in ScenePresence's request
+        /// units: east `WalkRequest` (4.096) on level ground, north up the ramp.
+        walk_target: [f32; 3],
     }
 
     /// What the replay measured on the Rust side.
@@ -35300,6 +35629,35 @@ mod tests {
         physics
             .set_scene_character_buoyancy(handle, spec.buoyancy)
             .expect("buoyancy");
+        // Q174 (P3.26): the attachment's constant force, set once after the create
+        // and before any step, as the scenario's Setup does
+        // (`AvatarForceScenarios.cs` 126-127). The force is the avatar's mass
+        // times an acceleration in the region axes; `PushConstantForce`
+        // (`JoltCharacter.cs` 491-497) divides it by the actor's own mass and the
+        // backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459), so the
+        // driver forms the product and divides it back rather than passing the
+        // acceleration, and divides it through `vehicle_math::div_scalar` — the
+        // port of OpenMetaverse's `Vector3 / float`, the operator the pin's own
+        // quotient is formed with — and not through Rust's `/`, a different
+        // operator that happens to answer the same bits here. At this
+        // descriptor's mass both give the asked acceleration back exactly, for
+        // each of the two, so the channel closes either way and the shared path
+        // is what keeps it closing if the mass or a constant moves. The
+        // recording holds no quotient of its own, so nothing compares the two.
+        if let Some(force) = spec.force {
+            let mass = desc.mass;
+            let acceleration = crate::vehicle_math::div_scalar(
+                [
+                    mass * force.per_mass[0],
+                    mass * force.per_mass[1],
+                    mass * force.per_mass[2],
+                ],
+                mass,
+            );
+            physics
+                .set_scene_character_constant_force(handle, acceleration)
+                .expect("constant force");
+        }
         let factors = crate::SpeedFactors {
             walk: jolt.avatar_walk_speed_factor,
             run: jolt.avatar_run_speed_factor,
@@ -35332,6 +35690,19 @@ mod tests {
         let walk_desired = spec.walk_target.map(|target| {
             crate::desired_velocity(crate::Intent {
                 target,
+                flying: false,
+                always_run: false,
+                factors,
+            })
+        });
+        // Q174 (P3.26): the target the hover's walk asks for, scaled the way the
+        // fly-off's is. The hover scenario sets `TargetVelocity` to `WalkRequest`
+        // directly with no speed modifier (`AvatarForceScenarios.cs` 97), so the
+        // request is the scenario's own and the factor scales it as ScenePresence
+        // would.
+        let hover_walk_desired = spec.hover.map(|hover| {
+            crate::desired_velocity(crate::Intent {
+                target: hover.walk_target,
                 flying: false,
                 always_run: false,
                 factors,
@@ -35401,6 +35772,10 @@ mod tests {
         let mut velocities = Vec::with_capacity(rec.frames);
         // The scenario's own `Released` flag: a push it makes once is made once.
         let mut pushed = false;
+        // Q174 (P3.26): the hover scenario's stage. It steps 0 -> 1 -> 2 -> 3 as
+        // the arm, walk and stop transitions fire (`AvatarForceScenarios.cs`
+        // 87-105), each on the first heartbeat at or after its time and only once.
+        let mut hover_stage = 0;
 
         let mut times = Vec::with_capacity(rec.frames);
         for beat in 0..rec.frames {
@@ -35454,6 +35829,56 @@ mod tests {
                         .add_scene_character_impulse(handle, impulse)
                         .expect("push");
                     pushed = true;
+                }
+            }
+            if let Some(hover) = spec.hover {
+                // Q174 (P3.26): the harness's Input fires the scenario's stages
+                // before each heartbeat on `r.Now = k * r.Dt` (Harness.cs
+                // 1908-1916), and the scenario reads `r.Now >= <time> - 1e-9`
+                // (`AvatarForceScenarios.cs` 87, 95, 100): arm the hover, walk
+                // under it, then stop the hover and the walk with it. The clock
+                // is the push's and the epsilon is the scenario's own, so the
+                // beats land where the pin's do. The four hover properties are
+                // set in order at the arm; only the last push, with
+                // `PIDHoverActive` true, forwards a height
+                // (`JoltCharacter.cs` 522-562), so the driver makes that one call.
+                let now = (beat as f64) * (1.0 / HEARTBEAT_HZ);
+                if hover_stage == 0 && now >= hover.arm - 1e-9 {
+                    physics
+                        .set_scene_character_hover(
+                            handle,
+                            Some(crate::HoverRequest {
+                                height: crate::clamp_hover_height(hover.height),
+                                kind: hover.kind,
+                            }),
+                            hover.tau,
+                        )
+                        .expect("hover arm");
+                    hover_stage = 1;
+                }
+                if hover_stage == 1 && now >= hover.walk_at - 1e-9 {
+                    physics
+                        .set_scene_character_movement(
+                            handle,
+                            hover_walk_desired.expect("the hover walk has its request"),
+                            false,
+                            false,
+                        )
+                        .expect("hover walk");
+                    hover_stage = 2;
+                }
+                if hover_stage == 2 && now >= hover.stop_at - 1e-9 {
+                    // `llStopHover` ends the hover and the walk with it
+                    // (`AvatarForceScenarios.cs` 102-104): the height delegate
+                    // goes null at the stored tau and the target back to the
+                    // stand's zero, and the avatar falls from where it was held.
+                    physics
+                        .set_scene_character_hover(handle, None, hover.tau)
+                        .expect("hover stop");
+                    physics
+                        .set_scene_character_movement(handle, desired, false, false)
+                        .expect("hover stop movement");
+                    hover_stage = 3;
                 }
             }
 
@@ -35606,6 +36031,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35627,6 +36054,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35648,6 +36077,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35715,6 +36146,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35745,6 +36178,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35877,6 +36312,412 @@ mod tests {
             travel > 1.0,
             "the flood moved the avatar {travel} m, which is nothing"
         );
+    }
+
+    /// Q174 (P3.26): the constant-force scenarios' own numbers
+    /// (`AvatarForceScenarios.cs` 111-141). Both put the avatar over level
+    /// ground at (60, 60), not flying; `ForceAcross` is the east acceleration in
+    /// m/s² and the weight force is the avatar's mass times standard gravity up,
+    /// so it reads the actor's own mass (`9.80665`).
+    const FORCE_X: f32 = 60.0;
+    const FORCE_Y: f32 = 60.0;
+    const FORCE_ACROSS_HEIGHT: f32 = 100.0;
+    const FORCE_WEIGHT_HEIGHT: f32 = 20.0;
+    const FORCE_ACROSS: f32 = 2.0;
+    const FORCE_WEIGHT: f32 = 9.80665;
+
+    /// Q174 (P3.26): the hover scenario's numbers (`AvatarForceScenarios.cs`
+    /// 38, 76-105) — a 3 m ground hover with tau 0.5 s, armed at 0.5 s, walked
+    /// from 4 s and stopped at 16 s.
+    const HOVER_HEIGHT: f32 = 3.0;
+    const HOVER_TAU: f32 = 0.5;
+    const HOVER_ARM: f64 = 0.5;
+    const HOVER_WALK_AT: f64 = 4.0;
+    const HOVER_STOP_AT: f64 = 16.0;
+
+    /// Q174 (P3.26): the harness's `avatar-force-across`
+    /// (`AvatarForceScenarios.cs` 137-139) — an avatar put 100 m over level
+    /// ground at (60, 60), not flying, whose attachment's `llSetForce` pushes it
+    /// east with its own mass times [`FORCE_ACROSS`] in the region axes
+    /// (`local: false`, 127), and which falls for 4 s.
+    fn force_across_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-force-across",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-force-across.txt"),
+            spawn: Some(FORCE_ACROSS_HEIGHT + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: FORCE_X,
+            y: FORCE_Y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: Some(AvatarForce {
+                per_mass: [FORCE_ACROSS, 0.0, 0.0],
+            }),
+            hover: None,
+        }
+    }
+
+    /// Q174 (P3.26): the harness's `avatar-force-weight` (132-136) — the same
+    /// avatar put 20 m up, its attachment pushing it up with its own weight
+    /// (`mass x 9.80665 N`, region axes) for 12 s, so the run hangs.
+    fn force_weight_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-force-weight",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-force-weight.txt"),
+            spawn: Some(FORCE_WEIGHT_HEIGHT + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: FORCE_X,
+            y: FORCE_Y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: Some(AvatarForce {
+                per_mass: [0.0, 0.0, FORCE_WEIGHT],
+            }),
+            hover: None,
+        }
+    }
+
+    /// Q174 (P3.26): the harness's `avatar-hover` on level ground
+    /// (`AvatarForceScenarios.cs` 76-105). The scenario declares two slopes; the
+    /// bare name takes the first, level, where the avatar stands at (60, 60) and
+    /// walks east.
+    fn hover_spec() -> AvatarSpec<'static> {
+        hover_fixture_spec(
+            "avatar-hover",
+            include_str!("../../../fixtures/jolt-record/avatar-hover.txt"),
+            60.0,
+            60.0,
+            [WALK_REQUEST, 0.0, 0.0],
+        )
+    }
+
+    /// Q174 (P3.26): the same hover on the 15 degree slope, the scenario's
+    /// second slope, where the avatar stands at (128, 24) and walks north up the
+    /// ramp.
+    fn hover_slope_spec() -> AvatarSpec<'static> {
+        hover_fixture_spec(
+            "avatar-hover",
+            include_str!("../../../fixtures/jolt-record/avatar-hover-15.txt"),
+            128.0,
+            24.0,
+            [0.0, WALK_REQUEST, 0.0],
+        )
+    }
+
+    /// The hover scenario at one of its two slopes: the avatar on the ground by
+    /// the harness's own rule, the attachment arming a [`HOVER_HEIGHT`] m ground
+    /// hover at [`HOVER_ARM`] s, walking the given target from [`HOVER_WALK_AT`]
+    /// s and stopping the hover and the walk at [`HOVER_STOP_AT`] s.
+    fn hover_fixture_spec(
+        name: &'static str,
+        fixture: &'static str,
+        x: f32,
+        y: f32,
+        walk_target: [f32; 3],
+    ) -> AvatarSpec<'static> {
+        AvatarSpec {
+            name,
+            fixture,
+            spawn: None,
+            x,
+            y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: None,
+            hover: Some(AvatarHover {
+                height: HOVER_HEIGHT,
+                tau: HOVER_TAU,
+                kind: crate::HoverKind::Ground,
+                arm: HOVER_ARM,
+                walk_at: HOVER_WALK_AT,
+                stop_at: HOVER_STOP_AT,
+                walk_target,
+            }),
+        }
+    }
+
+    /// Q174 (P3.26): the across force. Every state line and every sample of the
+    /// harness's `avatar-force-across` run — the east push, the fall under
+    /// gravity and the projectile the two together make — closes bit for bit,
+    /// which is what proves the force reached the record, `PushConstantForce`
+    /// divided it by the actor's mass, `StepCharacter` added its part to gravity
+    /// and the carry folded it into the step. As on the push channel the compare
+    /// is the detector: an implementation that dropped the force, passed the
+    /// acceleration without forming the mass product, or applied it in the wrong
+    /// axes would still match a recording of a run with no force. So the
+    /// replay's own eastward travel and its fall are asserted as a backstop — a
+    /// statement of what the run is, not the thing that reddens on a wrong port.
+    #[test]
+    fn avatar_force_across_matches_the_recording() {
+        let replay = run_avatar_channel(force_across_spec());
+        let last = replay.positions.len() - 1;
+        let east = replay.positions[last][0] - replay.positions[0][0];
+        assert!(
+            east > 1.0,
+            "the across force moved the avatar {east} m east, which is nothing"
+        );
+        let fell = replay.positions[0][2] - replay.positions[last][2];
+        assert!(
+            fell > 1.0,
+            "gravity still fell the avatar {fell} m under the east push"
+        );
+    }
+
+    /// Q174 (P3.26): the weight force. The attachment pushes up with the
+    /// avatar's own weight, so the run hangs: every state and sample closes bit
+    /// for bit against a recording of an avatar that never leaves its seat. The
+    /// compare is the detector, and the backstop says the hang is the avatar's
+    /// own — an implementation that dropped the upward force would fall and one
+    /// that doubled it would rise, and neither matches a recording of a hang.
+    #[test]
+    fn avatar_force_weight_matches_the_recording() {
+        let replay = run_avatar_channel(force_weight_spec());
+        let seat = replay.positions[0][2];
+        let highest = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        let lowest = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MAX, f32::min);
+        assert!(
+            (highest - seat).abs() < 0.01 && (seat - lowest).abs() < 0.01,
+            "the weight force was meant to hang the avatar, which moved {} m up and {} m down",
+            highest - seat,
+            seat - lowest
+        );
+    }
+
+    /// Q174 (P3.26): the hover on level ground. Every state and sample of the
+    /// harness's `avatar-hover` run — the lift to three metres over the terrain,
+    /// the hold, the east walk under it and the fall `llStopHover` ends it with
+    /// — closes bit for bit, which is what proves the height delegate resolved
+    /// against the terrain each step and the spring reached the held height over
+    /// `tau`. The compare is the detector; the lift, the walk and the fall-back
+    /// are a backstop, for an implementation that never armed the hover, armed it
+    /// at the wrong height or never stopped it would still match a recording of
+    /// a run with no hover only if it also never moved, which these three rules
+    /// out.
+    #[test]
+    fn avatar_hover_matches_the_recording() {
+        let replay = run_avatar_channel(hover_spec());
+        let seat = replay.positions[0][2];
+        let peak = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            peak > seat + 1.0,
+            "the hover lifted the avatar {peak} against its {seat} seat"
+        );
+        let east = replay
+            .positions
+            .iter()
+            .map(|position| position[0])
+            .fold(f32::MIN, f32::max)
+            - replay.positions[0][0];
+        assert!(
+            east > 1.0,
+            "the hover walk moved the avatar {east} m east, which is nothing"
+        );
+        let last = replay.positions.len() - 1;
+        assert!(
+            replay.positions[last][2] < peak - 1.0,
+            "the avatar fell back after the hover stopped: {} against its {peak} hold",
+            replay.positions[last][2]
+        );
+    }
+
+    /// Q174 (P3.26): the hover on the 15 degree slope, where the height
+    /// delegate reads the rising terrain and the walk goes north up the ramp.
+    /// The same three backstops as the level hover, on the axis this slope
+    /// walks.
+    #[test]
+    fn avatar_hover_slope_matches_the_recording() {
+        let replay = run_avatar_channel(hover_slope_spec());
+        let seat = replay.positions[0][2];
+        let peak = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            peak > seat + 1.0,
+            "the hover lifted the avatar {peak} against its {seat} seat on the ramp"
+        );
+        let north = replay
+            .positions
+            .iter()
+            .map(|position| position[1])
+            .fold(f32::MIN, f32::max)
+            - replay.positions[0][1];
+        assert!(
+            north > 1.0,
+            "the hover walk moved the avatar {north} m north up the ramp"
+        );
+        let last = replay.positions.len() - 1;
+        assert!(
+            replay.positions[last][2] < peak - 1.0,
+            "the avatar fell back down the ramp after the hover stopped: {} against its {peak} hold",
+            replay.positions[last][2]
+        );
+    }
+
+    /// Q174 (P3.26): the two attachment-force refusals the backend counts,
+    /// driven where no recording can reach them. `SetCharacterConstantForce`
+    /// checks the acceleration finite and counts a refused one
+    /// (`JoltPhysicsBackend.cs` 4453-4459, `CountRejectedNonFinite` at 4455)
+    /// and `SetCharacterHover` checks the tau the same way (4436-4451, 4438);
+    /// this port answers both with `Bounds`, leaves the entry's record and
+    /// moves the counter as the pin's backend does. The pin's actor layer
+    /// refuses a non-finite force and tau earlier still (`JoltCharacter.cs`
+    /// 485 and 526), so the pin's own harness never forwards one: the record
+    /// channels above carry finite forces and a half-second tau, and the
+    /// config oracle's NaN force case is refused at the actor before the
+    /// backend is called, which is what leaves the stored force at the
+    /// cancelled zero that case's own line records. Two mutations turn this
+    /// red: the guard storing the value instead of refusing it, and the
+    /// counter not moving.
+    #[test]
+    fn a_refused_attachment_force_leaves_the_record_and_counts() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.9,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 4246,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            // A finite force and a live hover first, so each refusal has a
+            // record it must leave alone rather than a default it happens to
+            // match.
+            scene
+                .set_character_constant_force(handle, [2.0, -3.5, 0.25])
+                .expect("constant force");
+            scene
+                .set_character_hover(
+                    handle,
+                    Some(crate::HoverRequest {
+                        height: 3.0,
+                        kind: crate::HoverKind::Ground,
+                    }),
+                    0.5,
+                )
+                .expect("hover");
+            let record = |scene: &RegionScene| {
+                let entry = scene
+                    .characters
+                    .iter()
+                    .find(|entry| entry.handle == handle)
+                    .expect("the character");
+                (
+                    entry.force_acceleration,
+                    entry.hover,
+                    entry.hover_tau,
+                    entry.hover_carry,
+                    entry.hover_rise,
+                )
+            };
+            let before = record(scene);
+            assert_eq!(
+                before.0,
+                [2.0, -3.5, 0.25],
+                "the finite acceleration was not stored"
+            );
+            assert_eq!(
+                before.1.as_ref().map(|r| r.height),
+                Some(3.0),
+                "the hover request was not stored"
+            );
+            assert_eq!(before.2, 0.5, "the finite tau was not stored");
+
+            // A non-finite acceleration in each lane is refused, counted once
+            // and leaves the stored acceleration alone.
+            let mut counted = scene.rejected_non_finite();
+            for bad in [
+                [f32::NAN, 0.0, 0.0],
+                [0.0, f32::INFINITY, 0.0],
+                [0.0, 0.0, f32::NEG_INFINITY],
+            ] {
+                assert_eq!(
+                    scene.set_character_constant_force(handle, bad),
+                    Err(crate::NativeError::Bounds),
+                    "a non-finite acceleration {bad:?} was accepted"
+                );
+                assert_eq!(
+                    scene.rejected_non_finite(),
+                    counted + 1,
+                    "the refused acceleration {bad:?} did not count where the pin counts"
+                );
+                counted = scene.rejected_non_finite();
+                assert_eq!(
+                    record(scene).0,
+                    before.0,
+                    "a refused acceleration {bad:?} moved the stored force"
+                );
+            }
+
+            // The same for the hover's tau, and the refusal must not clear the
+            // hover either: a null request is what ends a hover, and a refused
+            // tau is not one.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    scene.set_character_hover(handle, None, bad),
+                    Err(crate::NativeError::Bounds),
+                    "a non-finite tau {bad} was accepted"
+                );
+                assert_eq!(
+                    scene.rejected_non_finite(),
+                    counted + 1,
+                    "the refused tau {bad} did not count where the pin counts"
+                );
+                counted = scene.rejected_non_finite();
+                assert_eq!(
+                    record(scene),
+                    before,
+                    "a refused tau {bad} moved the hover record"
+                );
+            }
+            Ok(())
+        });
     }
 
     /// Q149 (P3.14c): the run channel at the modifier-4 point D188 left to this
@@ -36456,6 +37297,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -36610,6 +37453,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37258,6 +38103,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37355,6 +38202,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         };
         // The pin's two runs differ in the recorded buoyancy and nowhere else.
         let with: Vec<&str> = WITH.lines().collect();
@@ -37441,6 +38290,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37466,6 +38317,8 @@ mod tests {
             steady_path: false,
             vertical: true,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37491,6 +38344,8 @@ mod tests {
             steady_path: false,
             vertical: true,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37516,6 +38371,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: Some([WALK_REQUEST, 0.0, 0.0]),
+            force: None,
+            hover: None,
         }
     }
 
@@ -39695,6 +40552,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -39749,6 +40608,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -39819,6 +40680,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -39939,6 +40802,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 

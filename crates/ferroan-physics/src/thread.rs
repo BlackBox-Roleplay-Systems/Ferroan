@@ -48,6 +48,7 @@ use crate::camera_ray::{
     CAMERA_RAY_BACKLOG, CameraRay, CameraReply, CastLimits, PendingRay, queue_miss,
 };
 
+use crate::character::HoverRequest;
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
@@ -435,9 +436,24 @@ pub struct CharacterAnswer {
     pub refused: Vec<CharacterRefusal>,
     /// The states the step produced, drained after the body drain and before
     /// the pose reply, which is where `JoltScene.ReportStep` runs it
-    /// (`JoltScene.cs` 3203-3215, called from `Simulate` at 3300). Empty when
-    /// the scene refused the drain.
+    /// (`JoltScene.cs` 3203-3215 at Pin10, called from `Simulate` at 3300).
+    /// Empty when the scene refused the drain.
     pub states: Vec<crate::SceneCharacterState>,
+    /// The collision plane each avatar this heartbeat told now carries, as
+    /// `(local_id, plane)` pairs sorted by local id (Q153e).
+    ///
+    /// This is [`crate::FrameOutput::planes`], and it rides the same post as the
+    /// states because it comes from the same place in the pin:
+    /// `DispatchContacts` runs inside `ReportStep` (`JoltScene.cs` 3219 at
+    /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and
+    /// `ScenePresence.PhysicsCollisionUpdate` reads the set it built for one
+    /// avatar (`ScenePresence.cs` 5718-5743 at Pin10, 5708-5733 at Pin9
+    /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`), so the plane and the
+    /// character state of one heartbeat are one answer and not two waits. An
+    /// avatar the frame did not tell is absent and keeps the plane it had; an
+    /// avatar the frame told with an empty set is present with
+    /// [`crate::UNIT_W`].
+    pub planes: Vec<(u32, [f32; 4])>,
 }
 
 /// The work a heartbeat carries and the channel its answer goes back on.
@@ -727,6 +743,22 @@ struct Engine {
     /// (`JoltPhysicsBackend.RayCasts.cs` 183–187). `BeginRayCastBudget` starts
     /// them again at the top of every simulate (`JoltScene.cs` 2794).
     budgets: crate::ray_budget::RayBudgets,
+    /// `JoltScene._collisions`, the [`crate::ActorSets`] the dispatch accumulates
+    /// into and ends frames from (Q153e). One per worker and not per heartbeat:
+    /// the pin's tracker holds `Current` and `Previous` across calls
+    /// (`CollisionFrameTracker.cs` 22–36, with the swap of the two at 104–105;
+    /// that file is identical at both pins), and an avatar with no contact this
+    /// heartbeat and none last frame is in neither list, so it is not told and
+    /// keeps the plane it had — which only a stateful tracker can answer.
+    sets: crate::collision::ActorSets,
+    /// Seconds of physics simulated since the worker started, which is what the
+    /// dispatch reads as `now`. The pin's tracker reads `JoltScene.SimTime` for
+    /// the 0.13 s repeat window (`CollisionFrameTracker.cs` 45, opened and
+    /// stamped by `ShouldDeliverToPart` at 58–67); only the prim path opens that
+    /// window and the prim path tells nobody here
+    /// (`RegionScene::frame_avatars`), so the accumulate is the frame's own
+    /// `frame_seconds` and not a wall clock.
+    simulate_time: f64,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -1662,6 +1694,48 @@ impl Physics {
         self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
     }
 
+    /// `SetCharacterConstantForce` (4453-4459): an attachment's `llSetForce`
+    /// acceleration on its wearer, in region axes. `StepCharacter` reads it each
+    /// step and adds its vertical part to gravity while walking or in the air
+    /// (4130-4135), carrying its velocity as a push's is. A non-finite
+    /// acceleration is counted and refused, as the pin's non-finite guard counts
+    /// it; the stored acceleration stays.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is
+    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 483-497), reached
+    /// from an attachment's `llSetForce`, which Ferroan's script layer (Phase 4)
+    /// has not ported. Q174 (P3.26) wires the backend and leaves this seam for
+    /// that caller.
+    pub fn set_scene_character_constant_force(
+        &self,
+        handle: u32,
+        acceleration: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_constant_force(handle, acceleration))
+    }
+
+    /// `SetCharacterHover` (4436-4451): where a worn attachment's hover holds
+    /// the capsule centre, as the height and base the pin's `HoverAt` delegate
+    /// closes over, and the spring's timescale. A closure cannot cross the thread
+    /// seam, so the delegate is kept as a [`HoverRequest`] and the height is
+    /// computed from the terrain, the water and the avatar's stand half each
+    /// step. A non-finite tau is counted and refused; on a hover and no-hover
+    /// transition the spring's carry and rise are cleared, as they are there.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is `JoltCharacter.PushHover`
+    /// (`JoltCharacter.cs` 556-562), reached from an attachment's
+    /// `llSetHoverHeight` and the hover properties, which Ferroan's script layer
+    /// (Phase 4) has not ported. Q174 (P3.26) wires the backend and leaves this
+    /// seam for that caller.
+    pub fn set_scene_character_hover(
+        &self,
+        handle: u32,
+        request: Option<HoverRequest>,
+        tau: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_hover(handle, request, tau))
+    }
+
     /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the
     /// Persist gate. Q814 (P3.14c2) lands its reader,
     /// `PushCharacterBodyContact` (3195-3216), which forwards a `Persist` only
@@ -2276,8 +2350,18 @@ impl Physics {
     /// avatar and carries no body, so `SceneContactReport::a` reads 0 there —
     /// `BodyId.Invalid` — and the four user-data fields name the two sides the
     /// way `JoltScene.cs` 3351–3362 reads them. What a report is *for* (the
-    /// collision plane, the feet, the script collision events) is P3.15c
-    /// (Q153c), which consumes this door; nothing in this crate does.
+    /// collision plane, the feet, the script collision events) is P3.15e
+    /// (Q153e).
+    ///
+    /// Q153e gives the ring its first production reader, but not through this
+    /// door: the plane is written by the worker's own heartbeat, so the
+    /// `Job::Heartbeat` arm drains the ring on the worker thread and hands it
+    /// to [`dispatch_avatar_planes`] there, and this method stays the test and
+    /// oracle door onto the same ring. The two drains compete, so a heartbeat
+    /// that asked for the characters empties the ring before a caller outside
+    /// gets to it; a test that wants both the reports and the planes has to run
+    /// the frames that carry no characters first, which is the order the crate's
+    /// own contact tests already use.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_scene(|scene| Ok(scene.drain_contacts()))
     }
@@ -2519,6 +2603,10 @@ impl Engine {
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
                         // angular request to (`JoltPrim.cs` 1771).
                         .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
+                        // `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs`
+                        // 154–155): the speed cap a constant force on an
+                        // avatar is limited to (`JoltPhysicsBackend.cs` 4472).
+                        .with_body_max_linear_speed(loaded.config.body_max_linear_speed)
                         // `[Jolt] KeyframedMotionCarriesRiders`
                         // (`JoltConfig.cs` 141): the hint arm of
                         // `KinematicWanted` (`JoltPrim.Kinematic.cs`
@@ -2539,6 +2627,8 @@ impl Engine {
             ray_limits: CastLimits::from_config(&loaded.config),
             clock: clock.unwrap_or_else(|| Arc::new(crate::ray_budget::SystemClock::new())),
             budgets: crate::ray_budget::RayBudgets::new(),
+            sets: crate::collision::ActorSets::new(),
+            simulate_time: 0.0,
             owner: {
                 let mut owner = crate::body_flags::StepOwner::new(
                     [0.0, 0.0, loaded.config.gravity],
@@ -3070,6 +3160,73 @@ fn worker_cast(
     )
 }
 
+/// One `DispatchContacts` call over the reports the ring holds since the last
+/// heartbeat, and the collision planes it answers for the avatars it told
+/// (Q153e).
+///
+/// Every `JoltScene.cs` and `ScenePresence.cs` line in this doc is at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, which is where the numbers move;
+/// `CollisionFrameTracker.cs` is identical at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`
+/// and so carries no pin of its own.
+///
+/// The pin runs `DispatchContacts` from inside `ReportStep` (`JoltScene.cs`
+/// 3219), which `Simulate` calls once per heartbeat after the step and the two
+/// drains (`3203-3215`), and `ScenePresence.PhysicsCollisionUpdate` then reads
+/// the set the dispatch built for one avatar to choose its plane
+/// (`ScenePresence.cs` 5718-5743). This is the same order on the same thread:
+/// the step has run, the characters are drained and the contacts the step pushed
+/// are in the ring.
+///
+/// **The reports are drained once per heartbeat and not once per substep, and
+/// `merge_substeps` is true because of that.** `Simulate`'s substepping path
+/// accumulates `contactCount` over its steps, ORs their overflow flags and
+/// passes `mergeSubsteps: true` (`JoltScene.cs` 3290-3300), so the buffer holds
+/// every step's reports and a pair several steps reported is deduplicated by its
+/// two child ids and counted once (`3455-3462`). Ferroan's ring is drained the
+/// same way, so the same flag is the faithful one; the single-step path passes
+/// `false` (3034), and deduplicating one step's reports changes nothing, since a
+/// pair appears once per step.
+///
+/// `overflow` is false, and that is a recorded divergence and not an oversight.
+/// The pin passes `r.ContactBufferOverflowed`, and on an overflowed frame
+/// `EndFrame` ends nobody (`CollisionFrameTracker.cs` 189-201), so no avatar's
+/// plane is reset. Ferroan's step result carries no such flag — `Step` holds the
+/// count, the totals and the dilation and nothing else — and its ring counts a
+/// drop as `physics.contacts` instead of telling the caller. docs/found/Q153e.md
+/// records it.
+///
+/// `capacity` is [`CONTACT_RING_CAP`], the ring's own cap and therefore the
+/// outside bound on what one drain can return: a production frame admits every
+/// report it is given, and the dispatch's `physics.contacts` count can only fire
+/// if the ring ever holds more than its cap, which it cannot. The actors are the
+/// scene's avatars and no prim, for the reason [`RegionScene::frame_avatars`]
+/// gives.
+fn dispatch_avatar_planes(engine: &mut Engine, frame_seconds: f64) -> Vec<(u32, [f32; 4])> {
+    let (actors, contacts) = match engine.scene.as_mut() {
+        Some(scene) => {
+            let contacts: Vec<crate::ContactReport> = scene
+                .drain_contacts()
+                .iter()
+                .map(crate::SceneContactReport::dispatch_form)
+                .collect();
+            (scene.frame_avatars(), contacts)
+        }
+        // A worker that holds no region scene pushed no contact, so there is
+        // nothing to dispatch and no avatar to tell.
+        None => return Vec::new(),
+    };
+    engine.simulate_time += frame_seconds.max(0.0);
+    let frame = crate::FrameInput {
+        time: engine.simulate_time,
+        merge_substeps: true,
+        overflow: false,
+        capacity: super::native::CONTACT_RING_CAP,
+        actors,
+        contacts,
+    };
+    engine.sets.dispatch(&frame).planes
+}
+
 fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
     match job {
         Job::Heartbeat {
@@ -3204,6 +3361,13 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                     Some(scene) => scene.drain_characters().unwrap_or_default(),
                     None => Vec::new(),
                 };
+                // `DispatchContacts` (Q153e), which is where an avatar's collision
+                // plane comes from: it runs after the step and the two drains and
+                // before the frame reads the answer, so the plane rides this one
+                // post with the states and the frame still waits once. See
+                // [`dispatch_avatar_planes`] for the pin's order and for the two
+                // divergences it records.
+                character_answer.planes = dispatch_avatar_planes(engine, frame_seconds);
                 let _ = job.answer.send(character_answer);
             }
             reply.answer(result.map(|()| step));
@@ -4191,7 +4355,10 @@ mod tests {
                     orientation: [0.0, 0.0, 0.0, 1.0],
                     size: crate::DEFAULT_AVATAR_SIZE,
                     jump_speed: 6.0,
-                    subscribed_ms: 0,
+                    // The window the frame's reconcile carries at construction
+                    // (Q153e), so the descriptor wants contact events and the
+                    // character's `Persist` reports reach the ring.
+                    subscribed_ms: 100,
                     user_data,
                 }),
                 desired: [0.0, 0.0, 0.0],
@@ -4324,7 +4491,9 @@ mod tests {
                     orientation: [0.0, 0.0, 0.0, 1.0],
                     size: crate::DEFAULT_AVATAR_SIZE,
                     jump_speed: 4.0,
-                    subscribed_ms: 0,
+                    // The window the frame's reconcile carries at construction
+                    // (Q153e).
+                    subscribed_ms: 100,
                     user_data,
                 }),
                 desired,
@@ -4845,6 +5014,395 @@ mod tests {
         line.split_whitespace()
             .find_map(|word| word.strip_prefix(&prefix))
             .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    /// Q153e: what the frame's subscription window is for, measured on a real
+    /// worker.
+    ///
+    /// The frame's reconcile raises `SUBSCRIBED_MS` from zero to the pin's 100
+    /// (`pa.SubscribeEvents(100)` straight after `AddAvatar`:
+    /// `ScenePresence.cs` 5547 at Pin9, 5557 at Pin10), and
+    /// [`crate::marker_descriptor`] reads it as
+    /// `wants_contact_events`. The backend then gates the report on that window:
+    /// `push_character_body_contact` (`native/avatar.rs`) drops a `Persist` when
+    /// neither side wants events, and lets a `Begin` and an `End` through. The
+    /// recorded fixture is the same difference —
+    /// `fixtures/jolt-record/avatar-contacts.txt`'s `standing` case runs
+    /// `wants 0` and answers one `begin` on beat 0 and nothing on beats 1-11,
+    /// while `stepping` runs `wants 1` and a `persist` every beat.
+    ///
+    /// Two characters on one worker at two X, one at each window, so the
+    /// difference is measured and not argued. What the run shows is three things
+    /// and the test pins all three: the create frame tells both (Jolt reports a
+    /// `Begin` for a character that is already at rest, and a `Begin` is not
+    /// gated); the frame after it ends the zero-window avatar and answers
+    /// [`crate::UNIT_W`] for it while the windowed one keeps its plane; and from
+    /// then on the zero-window avatar is told nothing at all, because
+    /// [`crate::collision::ActorSets::end_frame`] only ends an id it still holds
+    /// in `collided_last` and that frame removed it. So a zero window does not
+    /// leave an avatar with no plane, it leaves one with a plane frozen at the
+    /// last frame it was told — which is why the pin subscribes every root
+    /// avatar and why Q153e raises the window.
+    #[test]
+    fn a_window_of_zero_freezes_the_plane_one_frame_after_the_create() {
+        const TERRAIN: f32 = 25.0;
+        /// How far the plane's W may sit from the ground it was measured on. The
+        /// contact points are at 25.000013 and the capsule rests a little above
+        /// the heightmap, so this is the same tolerance the scene side uses.
+        const PLANE_W_TOLERANCE: f32 = 0.05;
+        const SUBSEQUENT: u32 = 12;
+
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![TERRAIN; cells])
+            .expect("the terrain");
+
+        /// One character at rest on the terrain, as the frame's reconcile builds
+        /// it. The window is the only thing the two differ in.
+        fn at_rest(user_data: u32, x: f32, window: i32) -> CharacterCreate {
+            CharacterCreate {
+                desc: crate::marker_descriptor(crate::MarkerRequest {
+                    position: [
+                        x,
+                        60.0,
+                        TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE),
+                    ],
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: 6.0,
+                    subscribed_ms: window,
+                    user_data,
+                }),
+                desired: [0.0, 0.0, 0.0],
+                jump: false,
+                flying: false,
+            }
+        }
+
+        /// The plane the dispatch answered for `local_id`, or `None` when it
+        /// answered none. An avatar the frame did not tell is absent and keeps
+        /// the plane it had, which is the whole of the third assertion below.
+        fn plane_of(planes: &[(u32, [f32; 4])], local_id: u32) -> Option<[f32; 4]> {
+            planes
+                .iter()
+                .find(|(id, _)| *id == local_id)
+                .map(|(_, p)| *p)
+        }
+
+        let (windowed, blind) = (11u32, 22u32);
+        let (_pose, created) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![at_rest(windowed, 100.0, 100), at_rest(blind, 120.0, 0)],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the create post");
+        assert!(
+            created.refused.is_empty(),
+            "a character the scene refused proves nothing: {:?}",
+            created.refused
+        );
+        assert_eq!(
+            created.created.len(),
+            2,
+            "the create answered fewer than both: {:?}",
+            created.created
+        );
+        // The loop below asserts once per plane, so an empty answer would run none
+        // of them and frame two's comparison would then match None against None.
+        assert_eq!(
+            created.planes.len(),
+            2,
+            "the create frame answered {} planes and not both avatars'",
+            created.planes.len()
+        );
+        for local_id in [windowed, blind] {
+            assert!(
+                plane_of(&created.planes, local_id).is_some(),
+                "avatar {local_id} was not told on the frame it landed: {:?}",
+                created.planes
+            );
+        }
+
+        // Frame one of the run: both avatars are at rest on the terrain, Jolt
+        // reports a `Begin` for each, and a `Begin` is not gated by the window,
+        // so both are told and both are told the ground under them.
+        for (local_id, plane) in &created.planes {
+            assert!(
+                *plane != crate::UNIT_W,
+                "avatar {local_id} was told nothing on the frame it landed: {plane:?}"
+            );
+            assert!(
+                plane[2] > crate::AVATAR_FEET_NORMAL_Z,
+                "the feet contact on avatar {local_id} did not qualify: {plane:?}"
+            );
+            assert!(
+                (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                "avatar {local_id}'s plane is not the terrain it rests on: {plane:?}"
+            );
+        }
+
+        // Frame two: the windowed avatar is still in contact and still told; the
+        // zero-window one has no `Persist` report to show, so `end_frame` ends it
+        // and the dispatch answers unit W for it.
+        let (_pose, ended) = physics
+            .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+            .expect("the first heartbeat");
+        assert_eq!(
+            plane_of(&ended.planes, windowed),
+            plane_of(&created.planes, windowed),
+            "the windowed avatar's plane moved between two frames at rest"
+        );
+        assert_eq!(
+            plane_of(&ended.planes, blind),
+            Some(crate::UNIT_W),
+            "a zero window kept the create frame's plane: {:?}",
+            ended.planes
+        );
+
+        // And from then on the zero-window avatar is not told at all: it left
+        // `collided_last` on the frame above, so `end_frame` has nothing to end
+        // and the dispatch names neither avatar it stopped telling. The frame
+        // reads an absent avatar as "keeps the plane it had", and the plane it
+        // had is the unit W it was just told.
+        for frame in 0..SUBSEQUENT {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("a heartbeat");
+            let windowed_plane = plane_of(&answer.planes, windowed)
+                .unwrap_or_else(|| panic!("frame {frame}: the windowed avatar went untold"));
+            assert!(
+                windowed_plane != crate::UNIT_W,
+                "frame {frame}: the windowed avatar lost its plane: {:?}",
+                answer.planes
+            );
+            assert!(
+                (windowed_plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                "frame {frame}: the windowed avatar's plane left the terrain: {windowed_plane:?}"
+            );
+            assert_eq!(
+                plane_of(&answer.planes, blind),
+                None,
+                "frame {frame}: a zero-window avatar was told again: {:?}",
+                answer.planes
+            );
+        }
+    }
+
+    /// Q153e's jump case on a real worker, and the brief's "a jump".
+    ///
+    /// The plane is the contact's and not the avatar's, so a jump takes it away
+    /// and the landing brings it back. While the character is in the air the
+    /// backend reports no contact, the dispatch has an empty set for it and
+    /// `EndFrame` ends it, and an empty set is unit W
+    /// (`ScenePresence.cs` 5708-5709 at Pin9, 5718-5719 at Pin10) — the same
+    /// reading the constant carries when nothing ever qualified.
+    ///
+    /// The jump is the production post and not a teleport. `CharacterMovement::jump`
+    /// is `_jumpLatched` sent as it stands (`JoltCharacter.cs` 245), the backend
+    /// turns it into `vz = jump_speed` while the character is on walkable ground
+    /// (`native/avatar.rs`'s `jump_requested && on_walkable`), and the drained
+    /// state's own `position` and `ground_state` say the character really left the
+    /// ground rather than the plane merely flickering. `ground_state` is
+    /// `JPH_GroundState`: 0 OnGround, 1 OnSteepGround, 2 NotSupported, 3 InAir.
+    #[test]
+    fn a_jump_takes_the_plane_away_and_the_landing_brings_it_back() {
+        const TERRAIN: f32 = 25.0;
+        const JUMP_SPEED: f32 = 6.0;
+        /// The plane's W may sit from the ground it was measured on by no more than
+        /// the penetration the solver leaves, which is the tolerance the scene side
+        /// uses for the same reading.
+        const PLANE_W_TOLERANCE: f32 = 0.05;
+        /// How far above its resting seat the jump has to carry the character for
+        /// the test to call it a jump. `jump_speed` is 6 m/s against the region's
+        /// gravity, so the rise is far above this; the figure is here to refuse a
+        /// run that only ever hopped.
+        const MIN_RISE: f32 = 0.5;
+
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![TERRAIN; cells])
+            .expect("the terrain");
+
+        let local_id = 31u32;
+        let (_pose, created) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![CharacterCreate {
+                        desc: crate::marker_descriptor(crate::MarkerRequest {
+                            position: [
+                                100.0,
+                                60.0,
+                                TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE),
+                            ],
+                            orientation: [0.0, 0.0, 0.0, 1.0],
+                            size: crate::DEFAULT_AVATAR_SIZE,
+                            jump_speed: JUMP_SPEED,
+                            // The window the frame carries at construction
+                            // (Q153e), so the character answers a plane every frame
+                            // it is in contact and not only its first.
+                            subscribed_ms: 100,
+                            user_data: local_id,
+                        }),
+                        desired: [0.0, 0.0, 0.0],
+                        jump: false,
+                        flying: false,
+                    }],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the create post");
+        assert!(created.refused.is_empty(), "refused: {:?}", created.refused);
+        assert_eq!(
+            created.created.len(),
+            1,
+            "the create answered neither one handle nor two: {:?}",
+            created.created
+        );
+        let (id, handle) = created.created[0];
+        assert_eq!(id, local_id, "the answer carries the wrong id");
+        assert_ne!(handle, 0, "the answer carries no handle");
+
+        /// The plane this post answered for `local_id`, or `None` when it answered
+        /// none, and the state that came with it.
+        fn answered<'a>(
+            planes: &'a [(u32, [f32; 4])],
+            states: &'a [crate::SceneCharacterState],
+            local_id: u32,
+        ) -> (Option<[f32; 4]>, Option<&'a crate::SceneCharacterState>) {
+            (
+                planes
+                    .iter()
+                    .find(|(id, _)| *id == local_id)
+                    .map(|(_, p)| *p),
+                states.iter().find(|state| state.user_data == local_id),
+            )
+        }
+
+        // Settle first. The character is at rest on the terrain, so it is supported
+        // and told the ground under it.
+        let mut rest_z = 0.0f32;
+        for frame in 0..5u32 {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("a settling heartbeat");
+            let (plane, state) = answered(&answer.planes, &answer.states, local_id);
+            let plane = plane.unwrap_or_else(|| panic!("frame {frame}: no plane at rest"));
+            assert_ne!(plane, crate::UNIT_W, "frame {frame}: {plane:?}");
+            assert!(
+                (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                "frame {frame}: the plane's W is {:?} and the terrain is {TERRAIN}",
+                plane[3]
+            );
+            let state = state.expect("the state of a character the frame owns");
+            assert!(state.supported, "frame {frame}: not supported at rest");
+            rest_z = state.position[2];
+        }
+
+        // The jump: one post carrying `_jumpLatched`.
+        let (_pose, _) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    movement: vec![CharacterMovement {
+                        handle,
+                        desired: [0.0, 0.0, 0.0],
+                        jump: true,
+                        flying: false,
+                    }],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the jump post");
+
+        // Airborne: the plane goes, and the character is above its seat and off the
+        // ground. Both halves, because a plane that went while the character never
+        // left would prove nothing about the jump. The whole rise is walked and not
+        // one frame of it, so the peak and the ground state are read off the arc:
+        // no frame of the rise may answer a plane. The walk stops past the apex,
+        // where the fall begins and the landing check below owns the plane again.
+        let mut gone = None;
+        let mut rise = 0.0f32;
+        let mut off_ground = false;
+        let mut last_z = rest_z;
+        for frame in 0..40u32 {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("an airborne heartbeat");
+            let (plane, state) = answered(&answer.planes, &answer.states, local_id);
+            let rising = match state {
+                Some(state) => {
+                    let z = state.position[2];
+                    rise = rise.max(z - rest_z);
+                    off_ground |= state.ground_state != 0;
+                    let rising = z > last_z;
+                    last_z = z;
+                    rising
+                }
+                None => true,
+            };
+            match plane {
+                Some(plane) if plane != crate::UNIT_W && rising => panic!(
+                    "frame {frame}: the character is off the ground and still told \
+                     a plane: {plane:?}"
+                ),
+                _ => {
+                    gone.get_or_insert(frame);
+                }
+            }
+            if gone.is_some() && !rising {
+                break;
+            }
+        }
+        let gone =
+            gone.unwrap_or_else(|| panic!("the jump never took the plane away; rise {rise}"));
+        assert!(
+            rise > MIN_RISE,
+            "the character rose {rise} m, which is not a jump off {JUMP_SPEED} m/s"
+        );
+        assert!(
+            off_ground,
+            "the plane went on frame {gone} and the character's ground state never \
+             left OnGround"
+        );
+
+        // And the landing: the plane comes back, on the terrain, with the character
+        // supported again.
+        let mut landed = None;
+        for frame in 0..120u32 {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("a falling heartbeat");
+            let (plane, state) = answered(&answer.planes, &answer.states, local_id);
+            if let (Some(plane), Some(state)) = (plane, state)
+                && plane != crate::UNIT_W
+                && state.supported
+            {
+                assert!(
+                    (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                    "the landing's plane's W is {:?} and the terrain is {TERRAIN}",
+                    plane[3]
+                );
+                landed.get_or_insert(frame);
+                break;
+            }
+        }
+        assert!(
+            landed.is_some(),
+            "the character never came back to the ground it jumped from"
+        );
     }
 
     fn drop_bits(line: &str, key: &str) -> u32 {

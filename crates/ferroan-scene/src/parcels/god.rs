@@ -100,10 +100,11 @@ pub const GOD_MARK_FLAGS: u32 = flags::ALLOW_FLY
     | flags::ALLOW_OTHER_SCRIPTS
     | flags::ALLOW_VOICE_CHAT;
 
-/// The three `[LandManagement]` keys the god mark reads (140-142). Every other
-/// key that section carries belongs to a row that has not landed: the layer
-/// update distance and view distance (138-139) are the parcel overlay's, and
-/// the three ban keys (143-148) are P5.4c's.
+/// The three `[LandManagement]` keys the god mark reads (140-142). Of the
+/// section's other keys, the layer update distance and view distance
+/// (138-139) still belong to rows that have not landed, the parcel overlay's;
+/// the three ban keys (143-148) are read into `ferroan_scene::BanLines`
+/// (Q704, P5.12d), beside this one on the config side.
 ///
 /// The region parses the section once and installs the result on the frame, so
 /// the two halves of the mark read one copy. A malformed UUID refuses the

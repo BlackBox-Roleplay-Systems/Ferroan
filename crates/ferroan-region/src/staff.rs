@@ -761,19 +761,23 @@ impl StaffGate {
         self.allow_grid_gods && level.is_some_and(|value| value >= GOD_USER_LEVEL)
     }
 
-    /// Whether this agent needs an account level for the viewer-god flag.
-    /// C# fetches the account for every presence, estate staff included
+    /// Whether this agent needs an account level. Two readers need it, and
+    /// both read the shared cache: the viewer-god flag, and the level the
+    /// region installs as `GodController.UserLevel` for the freeze's gate
+    /// (`LandManagementModule.cs` 2562), which is the account level alone and
+    /// so has to be there on a region that allows no grid gods either. C#
+    /// fetches the account for every presence, estate staff included
     /// (`ScenePresence.cs` 1208–1218), and `CalcRightsGodLevel` applies that
     /// level to every agent (`GodController.cs` 138): the estate identities
     /// fill only the implicit paths, so a grid god who is estate staff keeps
-    /// the grid level and the viewer-god flag. The gate therefore admits
-    /// every non-nil candidate while grid gods are allowed, and the shared
-    /// cache keeps the lookup cheap. Unlike the admission lookup
-    /// ([`Self::needs_account_level`]) this does not need the permissions
-    /// module: `GodController` reads the config keys directly
-    /// (`GodController.cs` 74–99).
+    /// the grid level and the viewer-god flag. The gate therefore admits every
+    /// non-nil candidate, as Q386's fetch fix left it and as the pin's own
+    /// unconditional construction does, and the shared cache keeps the lookup
+    /// cheap. Unlike the admission lookup ([`Self::needs_account_level`]) this
+    /// does not need the permissions module: `GodController` reads the config
+    /// keys directly (`GodController.cs` 74–99).
     pub fn needs_god_level(&self, agent: Uuid) -> bool {
-        self.allow_grid_gods && !agent.is_nil()
+        !agent.is_nil()
     }
 
     /// `GodController.CalcRightsGodLevel` (`GodController.cs` 135–152). The
@@ -862,10 +866,13 @@ impl StaffGate {
             && self.rights_god_level(agent, level) >= GOD_USER_LEVEL
     }
 
-    /// One account level for the viewer-god flag. The admission lookup shares
-    /// this cache. A failed lookup reads as no level, as `GetUserAccount`
-    /// null does at the GodController construction (`ScenePresence.cs`
-    /// 1208–1218).
+    /// One account level, fetched and cached for every non-nil agent. The
+    /// viewer-god flag reads it at attach, the admission lookup and the two
+    /// folded rules share the cache, and the region installs it as
+    /// `GodController.UserLevel` for the freeze's gate (`LandManagementModule.cs`
+    /// 2562), which is the account level with no config in front of it. A
+    /// failed lookup reads as no level, as `GetUserAccount` null does at the
+    /// GodController construction (`ScenePresence.cs` 1208–1218).
     pub async fn god_level(&self, agent: Uuid) -> Option<i32> {
         if !self.needs_god_level(agent) {
             return None;
@@ -2043,10 +2050,11 @@ mod tests {
         let mut auto_owner = owner_gate.clone();
         auto_owner.automatic_gods = true;
         assert!(auto_owner.viewer_ui_god(owner, None));
-        // The gate is the config flag and the nil agent only: C# fetches the
-        // account for every presence, estate staff included, so the estate
-        // owner and manager are looked up too, and a region under bypass still
-        // looks a grid god up.
+        // The gate is the nil agent only: C# fetches the account for every
+        // presence, estate staff included, so the estate owner and manager are
+        // looked up too, a region under bypass still looks a grid god up, and
+        // a region that allows no grid gods still looks one up, because the
+        // freeze's gate reads the level on every region.
         assert!(gate.needs_god_level(stranger));
         assert!(gate.needs_god_level(owner));
         assert!(gate.needs_god_level(Uuid::from_u128(2)));
@@ -2055,7 +2063,8 @@ mod tests {
         bypassed.permissions = StaffPermissions::Bypass;
         assert!(bypassed.needs_god_level(stranger));
         let closed = sample(false, false, false, false);
-        assert!(!closed.needs_god_level(stranger));
+        assert!(closed.needs_god_level(stranger));
+        assert!(!closed.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
     }
 
     /// `ScenePresence.IsGod` at the `GodController`'s construction
@@ -2165,9 +2174,11 @@ mod tests {
         let mut implicit = auto.clone();
         implicit.implicit_gods = true;
         assert!(!implicit.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
-        // With grid gods off no level is fetched and the flag stays off.
+        // With grid gods off the level is still fetched, for the freeze's gate
+        // to read, and the viewer flag still stays off: `rights_god_level`
+        // ignores the level when the flag is off.
         let closed = sample(false, false, false, false);
-        assert!(!closed.needs_god_level(owner));
+        assert!(closed.needs_god_level(owner));
         assert!(!closed.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
     }
 
