@@ -17844,7 +17844,18 @@ impl Scene {
             .as_ref()
             .and_then(|map| map.by_local_id(local_id).cloned());
         if let Some(next) = map.as_ref().and_then(|map| map.replaced(local_id, stored)) {
+            // Q702: `UpdateLandSold`'s store half. 766's `UpdateLandObject`
+            // runs inside 1817's call and therefore before the object move at
+            // 768 and the wrapper's two sends, so the write is queued here and
+            // the sale stays behind it — the same order the divide's two stores
+            // keep (Q224) and the same door the parcel edit's went through
+            // (Q648). The pin's event is `TriggerLandObjectUpdated` (274) into
+            // `Scene.cs` 953's `StoreLandObject`.
+            let queued = Self::stored_land_write(&next, local_id);
             self.parcels = Some(Arc::new(next));
+            if let Some(land) = queued {
+                self.queue_land_write(land);
+            }
         }
         // 767-768 first: `SellLandObjects` runs inside `UpdateLandSold`, which
         // 1817 calls before the wrapper's two sends, so the object move precedes
@@ -18576,9 +18587,12 @@ impl Scene {
     /// `CanEditParcelProperties` (716-717), and `UpdateAccessList` (719) on
     /// the parcel. The pin's `UpdateLandObject` (721-723) swaps the
     /// in-memory `LandData` — the map replace below — and triggers the
-    /// land-object-updated event; its store write is the P2.0e4.w1 writer
-    /// this row defers to, so a stored list lives in memory only, as a
-    /// region without the swap does.
+    /// land-object-updated event, whose handler `Scene.cs` 953 wires to
+    /// `StoreLandObject`. Q702 queues that write beside the replace, so the
+    /// stored list survives a reopen the way the parcel edit's does (Q648);
+    /// 721-722's own comment is why the store is there. The experience
+    /// entries the flags ask for (8 and `0x10`, 708-711, Q662) ride the same
+    /// list and the same write.
     #[allow(clippy::too_many_arguments)]
     fn apply_access_list_update(
         &mut self,
@@ -18655,8 +18669,24 @@ impl Scene {
         if !outcome.stored {
             return;
         }
-        if let Some(next) = map.replaced(local_id, updated) {
-            self.parcels = Some(Arc::new(next));
+        let Some(next) = map.replaced(local_id, updated) else {
+            return;
+        };
+        // Q702: the pin's store half, in the pin's place — 723's
+        // `UpdateLandObject` after 719's `UpdateAccessList`, before nothing
+        // else, because the handler ends there. `UpdateLandObject` (252-275)
+        // swaps `land.LandData` at 265 and fires
+        // `TriggerLandObjectUpdated` at 274, which `EventManager.cs`
+        // 2057-2060 turns into `TriggerLandObjectAdded` and `Scene.cs` 953
+        // wires to `StoreLandObject`. The queue is the same door the parcel
+        // edit's store went through (Q648) and the divide's two (Q224), so the
+        // frame thread still runs no SQL (D6) and a region stop still waits for
+        // this with `STOP_BOUND`, in
+        // `crates/ferroan-region/src/region_stop.rs`.
+        let queued = Self::stored_land_write(&next, local_id);
+        self.parcels = Some(Arc::new(next));
+        if let Some(land) = queued {
+            self.queue_land_write(land);
         }
     }
 
@@ -65420,6 +65450,746 @@ mod tests {
         assert_eq!(after.name, "West");
         assert!(take_queued(&mut scene).is_none());
     }
+
+    /// Q702's "an access-list update … the viewer sees … the same lists". The
+    /// pin's handler ends at `UpdateLandObject` (LandManagementModule.cs 723),
+    /// which swaps `land.LandData` at 265 and fires `TriggerLandObjectUpdated`
+    /// at 274; `EventManager.cs` 2057-2060 turns that into
+    /// `TriggerLandObjectAdded` and `Scene.cs` 953 wires it to
+    /// `StoreLandObject`. So the payload carries the list the update just
+    /// stored and not the one the parcel held before it.
+    ///
+    /// The packet asks both words (flags 3), which is also the case the
+    /// first-packet clear (1126-1139) runs on: West's three stored rows all
+    /// touch the mask and go with it, so the list below is the packet's two.
+    /// Each keeps its own expiry (1158) and takes the packet's masked flags
+    /// (1161), and 1168-1171 turns both Use bits on.
+    #[tokio::test]
+    async fn an_access_list_update_queues_the_store_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = west_owner();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: owner,
+                flags: 3,
+                transaction_id: Uuid::from_u128(0x7e1),
+                local_id: 1,
+                entries: vec![(agent_a, 0), (agent_b, 1_700_000_600)],
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the update queued a land write");
+        assert!(queued.batch.save.is_empty() && queued.batch.delete.is_empty());
+        assert!(!queued.finish);
+        assert!(
+            queued.removals.is_empty(),
+            "an access update stores a row and removes none"
+        );
+        let land = queued.land.expect("a land write, not an object batch");
+        assert_eq!(land.parcel.id, current.id);
+        assert_eq!(land.parcel.local_id, 1);
+        assert_eq!(land.parcel.name, "West", "the rest of the row is stored");
+        assert_eq!(
+            land.parcel.flags,
+            current.flags
+                | crate::parcels::edit::flags::USE_ACCESS_LIST
+                | crate::parcels::edit::flags::USE_BAN_LIST,
+            "1168-1171 turns both Use bits on for flags 3; West's LandFlags \
+             2147516420 held neither"
+        );
+        let access: Vec<(Uuid, i32, u32)> = land
+            .parcel
+            .access
+            .iter()
+            .map(|entry| (entry.agent, entry.expires, entry.flags))
+            .collect();
+        assert_eq!(
+            access,
+            vec![(agent_a, 0, 3), (agent_b, 1_700_000_600, 3)],
+            "the payload carries the stored list, and the clear took West's \
+             three rows with it"
+        );
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some([0x82u8, 0x01].as_slice()),
+            "the write returns the Bitmap bytes the row arrived with"
+        );
+        assert!(take_queued(&mut scene).is_none(), "one update, one message");
+    }
+
+    /// The experience words P5.4b (Q662) stores: 8 and `0x10`, which the mask
+    /// at 1117 admits and 708-711 asks `LandManageAllowed` and
+    /// `LandManageBanned` of the gate. They ride the same `UpdateLandObject`
+    /// as the access and ban words, so they queue the same write — and neither
+    /// turns a Use bit on, because 1168-1171 tests only `Access` and `Ban`.
+    ///
+    /// The clear at 1132-1139 spares West's access and ban rows for the same
+    /// reason: neither touches 24, so the stored list is the parcel's three
+    /// rows and then the packet's two, each under the packet's flags.
+    #[tokio::test]
+    async fn an_experience_update_stores_its_rows_under_the_packet_s_flags() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = west_owner();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        const FLAGS: u32 =
+            crate::parcels::access::EXPERIENCE_ALLOW | crate::parcels::access::EXPERIENCE_BLOCK;
+        assert_eq!(FLAGS, 24, "8 and 0x10, both inside the 0x1B mask");
+
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: owner,
+                flags: FLAGS,
+                transaction_id: Uuid::from_u128(0x7e2),
+                local_id: 1,
+                entries: vec![(agent_a, 0), (agent_b, 1_700_000_600)],
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the experience update queued a land write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.local_id, 1);
+        assert_eq!(
+            land.parcel.flags, current.flags,
+            "no Use bit moves for the experience words (1168-1171)"
+        );
+        let access: Vec<(Uuid, u32)> = land
+            .parcel
+            .access
+            .iter()
+            .map(|entry| (entry.agent, entry.flags))
+            .collect();
+        assert_eq!(
+            access,
+            vec![
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 1),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000012"), 2),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 2),
+                (agent_a, FLAGS),
+                (agent_b, FLAGS),
+            ],
+            "the clear spares the access and ban rows and the two new ones \
+             carry the packet's flags (1161)"
+        );
+        let tail: Vec<(Uuid, i32, u32)> = land.parcel.access[3..]
+            .iter()
+            .map(|entry| (entry.agent, entry.expires, entry.flags))
+            .collect();
+        assert_eq!(
+            tail,
+            vec![(agent_a, 0, FLAGS), (agent_b, 1_700_000_600, FLAGS)]
+        );
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some([0x82u8, 0x01].as_slice()),
+            "the write returns the Bitmap bytes the row arrived with"
+        );
+        assert!(take_queued(&mut scene).is_none(), "one update, one message");
+    }
+
+    /// Q702's "a buy … call[s] this writer". `UpdateLandSold` (748-770) stores
+    /// through `UpdateLandObject` at 766, inside `EventManagerOnLandBuy`'s call
+    /// at 1817 and therefore before the object move at 768 and the wrapper's
+    /// two sends at 1818-1819, so the queued payload is the sold row: the
+    /// buyer as owner, the sale cleared and the claim price the buy paid.
+    ///
+    /// The claim date is compared against the parcel the buy acts on and not
+    /// against zero: the regionstore fixture's own `ClaimDate` is positive, so
+    /// a `> 0` assertion holds with no stamp at 756 at all. The reopened row is
+    /// then required to carry the date the payload stamped.
+    #[tokio::test]
+    async fn a_parcel_buy_queues_the_store_write() {
+        let parcels = for_sale_parcels(500).await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let buyer = Uuid::from_u128(31);
+        let _ = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "the setup queues nothing, so the buy's message is the first"
+        );
+
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the buy queued a land write");
+        assert!(queued.batch.save.is_empty() && queued.batch.delete.is_empty());
+        assert!(
+            queued.removals.is_empty(),
+            "a buy stores a row and removes none"
+        );
+        let land = queued.land.as_ref().expect("a land write");
+        let id = land.parcel.id;
+        let stamped = land.parcel.claim_date;
+        let before = parcels.by_local_id(local_id).cloned().unwrap().claim_date;
+        assert_eq!(land.parcel.local_id, local_id);
+        assert_eq!(land.parcel.owner, buyer, "the parcel changed hands");
+        assert_eq!(land.parcel.sale_price, 0, "the sale price clears (758)");
+        assert_eq!(
+            land.parcel.claim_price, 500,
+            "the claim price is the buy (757)"
+        );
+        assert!(
+            stamped > before,
+            "the claim date moved off the parcel's own {} (756)",
+            before
+        );
+        assert_eq!(
+            land.parcel.flags & SALE_BITS,
+            0,
+            "the four sale bits clear (760)"
+        );
+        a_generated_parcel_stores_only_its_own_cells(land);
+        let stored = reopened_parcel(&stored_and_reopened(&queued).await, id);
+        assert_eq!(
+            stored.claim_date, stamped,
+            "the store carries the claim date the handler stamped"
+        );
+        assert!(take_queued(&mut scene).is_none(), "one buy, one message");
+    }
+
+    /// Q702's "a deed of a second parcel … call[s] this writer".
+    /// `ClientOnParcelDeedToGroup` (1884-1901) checks the group at 1894, runs
+    /// the gate at 1896 and calls `LandObject.DeedToGroup` at 1898, which
+    /// stores at 782 — before the wrapper's two sends at 1899-1900. The deed
+    /// itself is P5.6's row (Q746); this is its reopen.
+    ///
+    /// The gate is `PermissionsModule.CanDeedParcel` (1173-1196) under
+    /// enforcement, so the parcel must name a group, the agent must be its
+    /// owner, must have a presence (1187-1191) and must hold `LandDeed` in
+    /// that group through the viewer's own cache (1192-1193) — the
+    /// `login_groups` the group buy reads above.
+    #[tokio::test]
+    async fn a_deed_of_a_parcel_queues_the_store_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = west_owner();
+        let group = uuid::uuid!("00000000-0000-0000-0000-000000000003");
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        assert_eq!(current.group, group, "the fixture's West names a group");
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_DEED);
+        apply(
+            Inbound::DeleteRights {
+                agent: owner,
+                rights,
+            },
+            &mut scene,
+        );
+        arrive_in(&mut scene, owner, [6.0, 2.0, 25.0]);
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "the setup queues nothing, so the deed's message is the first"
+        );
+
+        apply(
+            Inbound::ParcelDeedToGroup {
+                agent: owner,
+                local_id: 1,
+                group_id: group,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the deed queued a land write");
+        assert!(queued.removals.is_empty(), "a deed stores and removes none");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, current.id);
+        assert_eq!(land.parcel.local_id, 1);
+        assert_eq!(land.parcel.owner, group, "775 makes the group the owner");
+        assert_eq!(land.parcel.group, group);
+        assert!(land.parcel.group_owned, "777 marks the parcel group-owned");
+        assert_eq!(
+            land.parcel.flags & SALE_BITS,
+            0,
+            "780 takes the four sale bits off"
+        );
+        assert_eq!(
+            land.parcel.sale_price, current.sale_price,
+            "`DeedToGroup` (772-784) writes no sale field, so 41 stays"
+        );
+        assert_eq!(land.parcel.claim_price, current.claim_price);
+        assert_eq!(land.parcel.claim_date, current.claim_date);
+        assert_eq!(land.parcel.name, "West", "the rest of the row is stored");
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some([0x82u8, 0x01].as_slice()),
+            "the write returns the Bitmap bytes the row arrived with"
+        );
+        assert!(take_queued(&mut scene).is_none(), "one deed, one message");
+    }
+
+    /// "…and the reverse" for ownership: the abandon (1750-1772) and the
+    /// reclaim (1774-1799) each store through `UpdateLandObject` at 1768 and
+    /// 1795, ahead of their two sends at 1769-1770 and 1796-1797. P5.6 (Q746)
+    /// assigns both reopens — "the parcel reopen is P5.4d for a second
+    /// parcel" — and the pin gates neither on which parcel is stored.
+    ///
+    /// The reclaim runs on the parcel the abandon just made and by the owner
+    /// the abandon gave it, the pin's own order (1761 then 1785). Its claim
+    /// time is `Util.UnixTimeSinceEpoch` (1786) read off the frame's wall
+    /// clock, so the assertion is a direction against the fixture's 2023
+    /// instant and not a value.
+    #[tokio::test]
+    async fn an_abandon_and_a_reclaim_queue_the_store_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = west_owner();
+        let estate = default_parcel_owner();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        assert_eq!(current.owner, owner, "the fixture's West");
+
+        apply(
+            Inbound::ParcelRelease {
+                agent: owner,
+                local_id: 1,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the abandon queued a land write");
+        assert!(
+            queued.removals.is_empty(),
+            "an abandon stores a row and removes none"
+        );
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, current.id);
+        assert_eq!(land.parcel.local_id, 1);
+        assert_eq!(
+            land.parcel.owner, estate,
+            "1761 returns the parcel to the estate owner"
+        );
+        assert_eq!(land.parcel.group, Uuid::nil(), "1762 takes the group");
+        assert!(!land.parcel.group_owned, "1762 takes group ownership");
+        assert_eq!(land.parcel.sale_price, 0, "1763-1765 clear the sale");
+        assert_eq!(land.parcel.auth_buyer, Uuid::nil(), "1764 clears the buyer");
+        assert_eq!(
+            land.parcel.flags & SALE_BITS,
+            0,
+            "1766 takes the four sale bits off"
+        );
+        assert_eq!(land.parcel.name, "West", "the rest of the row is stored");
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some([0x82u8, 0x01].as_slice()),
+            "the write returns the Bitmap bytes the row arrived with"
+        );
+
+        apply(
+            Inbound::ParcelReclaim {
+                agent: estate,
+                local_id: 1,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the reclaim queued a land write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.owner, estate, "1785 again");
+        assert!(
+            land.parcel.claim_date > current.claim_date,
+            "1786 stamps the claim time: {} against the fixture's {}",
+            land.parcel.claim_date,
+            current.claim_date
+        );
+        assert!(
+            land.parcel.see_avs && land.parcel.any_av_sounds && land.parcel.group_av_sounds,
+            "1791-1793 put the three avatar fields back on"
+        );
+        assert_eq!(land.parcel.group, Uuid::nil());
+        assert_eq!(land.parcel.sale_price, 0);
+        assert_eq!(land.parcel.flags & SALE_BITS, 0);
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some([0x82u8, 0x01].as_slice()),
+            "the write returns the Bitmap bytes the row arrived with"
+        );
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "one abandon and one reclaim, two messages"
+        );
+    }
+
+    /// The instant the regionstore fixture's map is read at, which is also the
+    /// instant a reopen in
+    /// [`a_path_write_lands_in_the_store_and_reads_back_on_a_reopen`] reads at.
+    const FIXTURE_NOW: i32 = 1_795_674_348;
+
+    /// One queued write, stored and reopened: a private copy of the
+    /// regionstore fixture with `parcels.sql` applied — the copy the frame
+    /// tests above read — the write run on it by the store's own
+    /// `store_land_object`, and the map a region reopens at [`FIXTURE_NOW`].
+    /// The removals run first, in the order the writer's land phase keeps.
+    ///
+    /// Every write upserts the row it names, so each path takes a copy of its
+    /// own and the last one does not answer for the others.
+    async fn stored_and_reopened(
+        queued: &crate::persist::QueuedBackup,
+    ) -> crate::parcels::ParcelMap {
+        let copy = crate::test_store::CopiedStore::new("regionstore/objects.db");
+        let pool = ferroan_db::Pool::open(
+            ferroan_db::Backend::Sqlite,
+            &copy.connection(),
+            &["RegionStore"],
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../../../fixtures/regionstore/parcels.sql"))
+            .execute(pool.sqlite().unwrap())
+            .await
+            .unwrap();
+        let region = uuid::uuid!("11111111-1111-1111-1111-111111111111");
+        for parcel in &queued.removals {
+            crate::persist::remove_land_object(&pool, *parcel)
+                .await
+                .expect("the store takes the removal");
+        }
+        let land = queued.land.as_ref().expect("the path queued a land write");
+        crate::persist::store_land_object(&pool, region, land)
+            .await
+            .expect("the store takes the queued row");
+        pool.close().await;
+        crate::parcels::open_stored_parcels_at(
+            Some(&copy.connection()),
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            default_parcel_owner(),
+            FIXTURE_NOW,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The reopened parcel a stored row answers for, found by its UUID and not
+    /// by a local id: the load renumbers, so the id the payload carried is the
+    /// payload's and not necessarily the reopened map's.
+    fn reopened_parcel(map: &crate::parcels::ParcelMap, id: Uuid) -> crate::parcels::Parcel {
+        map.parcels()
+            .iter()
+            .find(|parcel| parcel.id == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("the reopened map holds no parcel {id}"))
+    }
+
+    /// A stored row's access list as `(agent, expires, flags)`, in the order
+    /// the store answered it.
+    fn access_rows(parcel: &crate::parcels::Parcel) -> Vec<(Uuid, i32, u32)> {
+        parcel
+            .access
+            .iter()
+            .map(|entry| (entry.agent, entry.expires, entry.flags))
+            .collect()
+    }
+
+    /// The five paths' writes past the queued row: each one is a row the store
+    /// takes and a reopen answers with that path's own change in it, and not
+    /// with the fixture's row under it. The tests above stop at the
+    /// payload; this runs every payload through the store's own write and
+    /// reopens, which is what catches a field a handler sets that
+    /// `store_land_object` does not carry, and a list it rewrites.
+    ///
+    /// What this does not witness is the writer task's message loop. That is
+    /// Q648's and Q224's, and `ferroan-region`'s
+    /// `a_viewer_edit_of_the_default_parcel_is_stored_by_the_writer` runs it
+    /// end to end for the same `QueuedBackup` slot; what is new here is the
+    /// five payloads and their arrival in a store.
+    ///
+    /// The access list comes back without its expiries: SQLite's schema has no
+    /// `Expires` column and its load reads zero, which is the loss Q224
+    /// records and the pin's own SQLite arm makes. MySQL is the arm that
+    /// answers one.
+    #[tokio::test]
+    async fn a_path_write_lands_in_the_store_and_reads_back_on_a_reopen() {
+        let west = west_owner();
+        let estate = default_parcel_owner();
+        let group = uuid::uuid!("00000000-0000-0000-0000-000000000003");
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        let parcels = loaded_region_parcels().await;
+        let current = parcels.by_local_id(1).cloned().unwrap();
+
+        // The access-list update: the packet's two rows take the fixture's
+        // three with them, and 1168-1171's two Use bits are in the stored row.
+        let mut scene = scene_with(&parcels);
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: west,
+                flags: 3,
+                transaction_id: Uuid::from_u128(0x7e1),
+                local_id: 1,
+                entries: vec![(agent_a, 0), (agent_b, 1_700_000_600)],
+            },
+            &mut scene,
+        );
+        let queued = take_queued(&mut scene).expect("the update queued a land write");
+        let id = queued.land.as_ref().unwrap().parcel.id;
+        let map = stored_and_reopened(&queued).await;
+        let stored = reopened_parcel(&map, id);
+        assert_eq!(stored.name, "West", "the access path stores the row");
+        assert_eq!(
+            stored.flags,
+            current.flags
+                | crate::parcels::edit::flags::USE_ACCESS_LIST
+                | crate::parcels::edit::flags::USE_BAN_LIST,
+            "the access path: both Use bits survive the store"
+        );
+        assert_eq!(
+            access_rows(&stored),
+            vec![(agent_a, 0, 3), (agent_b, 0, 3)],
+            "the access path: the packet's two rows are the stored list"
+        );
+        assert_eq!(
+            map.stored_bitmap(stored.local_id).map(<[u8]>::to_vec),
+            Some(vec![0x82u8, 0x01]),
+            "the access path: the row's own bytes come back"
+        );
+
+        // The experience words on the same door: no Use bit moves, and the
+        // fixture's three rows survive beside the packet's two.
+        let mut scene = scene_with(&parcels);
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: west,
+                flags: crate::parcels::access::EXPERIENCE_ALLOW
+                    | crate::parcels::access::EXPERIENCE_BLOCK,
+                transaction_id: Uuid::from_u128(0x7e2),
+                local_id: 1,
+                entries: vec![(agent_a, 0), (agent_b, 1_700_000_600)],
+            },
+            &mut scene,
+        );
+        let queued = take_queued(&mut scene).expect("the experience update queued a write");
+        let stored = reopened_parcel(
+            &stored_and_reopened(&queued).await,
+            queued.land.as_ref().unwrap().parcel.id,
+        );
+        assert_eq!(
+            stored.flags, current.flags,
+            "the experience path: no Use bit moves (1168-1171)"
+        );
+        assert_eq!(
+            access_rows(&stored),
+            vec![
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 0, 1),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000012"), 0, 2),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 0, 2),
+                (agent_a, 0, 24),
+                (agent_b, 0, 24),
+            ],
+            "the experience path: the clear spares the three stored rows and \
+             the two new ones carry the packet's flags"
+        );
+
+        // The buy: the generated default parcel the sale was on, stored for the
+        // first time, with the buyer as its owner.
+        let sale = for_sale_parcels(500).await;
+        let buyer = Uuid::from_u128(31);
+        let mut scene = scene_with(&sale);
+        let local_id = sale.at_metres(128.0, 128.0).unwrap().local_id;
+        let _ = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "the buy's setup queues nothing"
+        );
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+        let queued = take_queued(&mut scene).expect("the buy queued a land write");
+        let id = queued.land.as_ref().unwrap().parcel.id;
+        let cells = queued.land.as_ref().unwrap().bitmap.clone();
+        let stamped = queued.land.as_ref().unwrap().parcel.claim_date;
+        let before = sale.by_local_id(local_id).cloned().unwrap().claim_date;
+        let map = stored_and_reopened(&queued).await;
+        let stored = reopened_parcel(&map, id);
+        assert_eq!(
+            stored.owner, buyer,
+            "the buy path: the parcel changed hands"
+        );
+        assert_eq!(stored.sale_price, 0, "the buy path: the sale cleared (758)");
+        assert_eq!(
+            stored.claim_price, 500,
+            "the buy path: the price paid (757)"
+        );
+        assert!(
+            stamped > before,
+            "the buy path: the claim date moved off the parcel's own (756)"
+        );
+        assert_eq!(
+            stored.claim_date, stamped,
+            "the buy path: the store carries the claim date the handler stamped"
+        );
+        assert_eq!(
+            stored.flags & SALE_BITS,
+            0,
+            "the buy path: the four sale bits clear (760)"
+        );
+        assert_eq!(
+            map.stored_bitmap(stored.local_id).map(<[u8]>::to_vec),
+            cells,
+            "the buy path: the generated parcel's own cells are stored, not the \
+             writer's whole-region fallback"
+        );
+
+        // The deed: the group as owner, and the three sale fields
+        // `DeedToGroup` leaves alone still holding the fixture's values.
+        let mut scene = scene_with(&parcels);
+        let _ = open_viewer_flags(&mut scene, west, true, 1 << 7);
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_DEED);
+        apply(
+            Inbound::DeleteRights {
+                agent: west,
+                rights,
+            },
+            &mut scene,
+        );
+        arrive_in(&mut scene, west, [6.0, 2.0, 25.0]);
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "the deed's setup queues nothing"
+        );
+        apply(
+            Inbound::ParcelDeedToGroup {
+                agent: west,
+                local_id: 1,
+                group_id: group,
+            },
+            &mut scene,
+        );
+        let queued = take_queued(&mut scene).expect("the deed queued a land write");
+        let stored = reopened_parcel(
+            &stored_and_reopened(&queued).await,
+            queued.land.as_ref().unwrap().parcel.id,
+        );
+        assert_eq!(
+            stored.owner, group,
+            "the deed path: 775 makes the group the owner"
+        );
+        assert!(
+            stored.group_owned,
+            "the deed path: 777 marks it group-owned"
+        );
+        assert_eq!(
+            stored.flags & SALE_BITS,
+            0,
+            "the deed path: 780 takes the four sale bits off"
+        );
+        assert_eq!(
+            stored.sale_price, current.sale_price,
+            "the deed path: 41 stays, `DeedToGroup` (772-784) writes no sale field"
+        );
+        assert_eq!(
+            stored.claim_price, current.claim_price,
+            "the deed path: the claim price stays"
+        );
+        assert_eq!(
+            stored.claim_date, current.claim_date,
+            "the deed path: the claim date stays"
+        );
+
+        // The abandon and the reclaim, each in a store of its own because the
+        // reclaim's row is the abandon's row with the claim time and the three
+        // avatar fields changed under it.
+        let mut scene = scene_with(&parcels);
+        apply(
+            Inbound::ParcelRelease {
+                agent: west,
+                local_id: 1,
+            },
+            &mut scene,
+        );
+        let queued = take_queued(&mut scene).expect("the abandon queued a land write");
+        let stored = reopened_parcel(
+            &stored_and_reopened(&queued).await,
+            queued.land.as_ref().unwrap().parcel.id,
+        );
+        assert_eq!(
+            stored.owner, estate,
+            "the abandon path: 1761 returns the parcel to the estate owner"
+        );
+        assert_eq!(
+            stored.group,
+            Uuid::nil(),
+            "the abandon path: 1762 takes the group"
+        );
+        assert!(
+            !stored.group_owned,
+            "the abandon path: 1762 takes group ownership"
+        );
+        assert_eq!(
+            stored.auth_buyer,
+            Uuid::nil(),
+            "the abandon path: 1764 clears the buyer"
+        );
+        assert_eq!(
+            stored.sale_price, 0,
+            "the abandon path: 1763-1765 clear the sale"
+        );
+
+        let mut scene = scene_with(&parcels);
+        apply(
+            Inbound::ParcelRelease {
+                agent: west,
+                local_id: 1,
+            },
+            &mut scene,
+        );
+        let _abandon = take_queued(&mut scene).expect("the abandon queued a land write");
+        apply(
+            Inbound::ParcelReclaim {
+                agent: estate,
+                local_id: 1,
+            },
+            &mut scene,
+        );
+        let queued = take_queued(&mut scene).expect("the reclaim queued a land write");
+        let stored = reopened_parcel(
+            &stored_and_reopened(&queued).await,
+            queued.land.as_ref().unwrap().parcel.id,
+        );
+        assert_eq!(stored.owner, estate, "the reclaim path: 1785 again");
+        assert!(
+            stored.claim_date > current.claim_date,
+            "the reclaim path: 1786 stamps the claim time"
+        );
+        assert!(
+            stored.see_avs && stored.any_av_sounds && stored.group_av_sounds,
+            "the reclaim path: 1791-1793 put the three avatar fields back on"
+        );
+        assert_eq!(stored.group, Uuid::nil(), "the reclaim path: no group");
+        assert!(take_queued(&mut scene).is_none(), "six paths, six messages");
+    }
+
+    /// The four sale bits `sale_bits_off` (ownership.rs 95-101) clears for the
+    /// abandon, the reclaim and the deed alike: 761, 1766 and 780.
+    const SALE_BITS: u32 = crate::parcels::edit::flags::FOR_SALE
+        | crate::parcels::edit::flags::FOR_SALE_OBJECTS
+        | crate::parcels::edit::flags::SELL_PARCEL_OBJECTS
+        | crate::parcels::edit::flags::SHOW_DIRECTORY;
 
     /// A full writer channel keeps the write pending for the next flush —
     /// the heartbeat and `ForcedBackup` both flush — because the latest edit
