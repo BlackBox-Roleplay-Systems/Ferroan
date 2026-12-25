@@ -2678,6 +2678,13 @@ impl ContactSink {
     }
 }
 
+/// A region's wind module as this crate holds one: the shape
+/// `JoltScene.m_wind` (`JoltScene.cs` 109-111) has over `IWindModule`, the wind
+/// at a floored, clamped cell. It has to answer without taking a lock and
+/// without allocating, because `JoltScene.SampleWind` (129-138) is called from
+/// inside the engine's collision steps, which may run on a worker.
+type WindModule = std::sync::Arc<dyn Fn(i32, i32, i32) -> [f32; 3] + Send + Sync>;
+
 /// The region scene the harness drop steps.
 ///
 /// Create, cook, body and step run on the physics thread. The value is not
@@ -2718,6 +2725,20 @@ pub(crate) struct RegionScene {
     /// The backend's `_waterHeight`: the region water plane in metres, stored by
     /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
     water_height: f32,
+    /// The region's wind module (`JoltScene.m_wind`, `JoltScene.cs` 109-111):
+    /// what a vehicle carrying `REACT_TO_WIND` or `REACT_TO_CURRENTS` asks for
+    /// the wind at its position under `VehicleBehaviour = InWorldz`
+    /// (`VehicleController.SimulateWind`, 3011-3038, through
+    /// `VehicleStepProvider.TryGetWind` 178 and `JoltScene.SampleWind`
+    /// 129-138). `None` is a region with no wind module, and the air is still
+    /// for it.
+    ///
+    /// Q170 (P3.23d) ported the law and the host's own field for it
+    /// (`vehicle_body.rs`'s `VehicleStepHost::wind`) and left this holder out,
+    /// its native step passing `None` for the wind. Q197 (P3.77) fills it in,
+    /// because the sailboat's own recording is the first case in the vehicle
+    /// channel whose only horizontal driver is the wind.
+    wind_module: Option<WindModule>,
     /// The backend's `_rejectedNonFinite` (`JoltPhysicsBackend.cs` 496, moved by
     /// `CountRejectedNonFinite` 2044-2045): the non-finite values the backend
     /// refused — the water heights `SetWaterHeight`, the speeds
@@ -2949,6 +2970,7 @@ impl RegionScene {
             terrain_field: std::sync::Arc::new(Vec::new()),
             terrain_field_m: 0,
             water_height: 0.0,
+            wind_module: None,
             rejected_non_finite: 0,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
@@ -15402,6 +15424,13 @@ struct VehicleStepFacts {
     axis: [f32; 4],
     /// The prim's gravity modifier (`JoltPrim.GravModifier`), read at Arm.
     gravity_multiplier: f32,
+    /// The region's wind module, taken at Arm the way C#'s
+    /// `VehicleStepProvider.Arm` takes `_module.WindModule`
+    /// (`VehicleStepProvider.cs` 75) and every collision step then samples
+    /// through it (178). `None` is a region with no wind module. Cloning the
+    /// facts clones one `Arc`, which allocates nothing, as the terrain field
+    /// above does.
+    wind: Option<WindModule>,
 }
 
 /// A vehicle's step force provider as the engine's step listener runs it
@@ -15470,6 +15499,7 @@ impl VehicleStepForceProvider {
                 gravity: [0.0, 0.0, gravity_z],
                 axis: [0.0, 0.0, 0.0, 1.0],
                 gravity_multiplier: 1.0,
+                wind: None,
             },
             armed: false,
             mass: 0.0,
@@ -15521,16 +15551,18 @@ impl VehicleStepForceProvider {
         let prim_orientation = move |rotation: [f32; 4]| {
             crate::physical_limits::quaternion_mul(conjugate(axis), rotation)
         };
+        // C# takes the region's wind module at Arm (75) and samples it per step
+        // (178), so the module the Arm snapshot holds is what this step reads.
+        // A region with no wind module holds none and the air is still, which is
+        // the state every recording before Q197 ran in.
+        let wind = facts.wind.as_ref().map(|module| module.as_ref());
         let host = crate::vehicle_body::VehicleStepHost {
             gravity: facts.gravity,
             terrain_height: &terrain_height,
             water_level: &water_level,
             prim_orientation: &prim_orientation,
             gravity_multiplier: facts.gravity_multiplier,
-            // C# takes the region's wind module at Arm (75) and samples it per
-            // step (178). Phase 3 has no wind module, so the air is still and
-            // the controller's wind terms read nothing.
-            wind: None,
+            wind: wind.map(|module| module as &dyn Fn(i32, i32, i32) -> [f32; 3]),
         };
         let mut view = NativeStepView { body };
         let mut provider = crate::vehicle_body::VehicleStepProvider::new(&host);
@@ -15643,6 +15675,9 @@ impl<'a> NativeVehicleBody<'a> {
         let water = scene.water_height;
         let gravity_z = scene.settings.gravity_z;
         let gravity_multiplier = scene.prim_gravity_multiplier(local);
+        // Taken here with the rest, before the body below moves the scene
+        // borrow.
+        let wind = scene.wind_module.clone();
         Some((
             Self {
                 scene,
@@ -15665,6 +15700,7 @@ impl<'a> NativeVehicleBody<'a> {
                 gravity: [0.0, 0.0, gravity_z],
                 axis,
                 gravity_multiplier,
+                wind,
             },
         ))
     }
@@ -15828,9 +15864,21 @@ impl crate::vehicle_body::VehicleBody for NativeVehicleBody<'_> {
         self.scene
             .cast_ray_nearest_ignoring(self.body, origin, direction, max_distance)
     }
-    /// `TryGetWind` (142): phase 3 has no wind module, so the air is still.
-    fn try_get_wind(&self, _position: [f32; 3]) -> Option<[f32; 3]> {
-        None
+    /// `TryGetWind` (`JoltVehicleBody.cs` 142), which forwards to
+    /// `JoltScene.TryGetWind` (120) and so to `JoltScene.SampleWind` (129-138):
+    /// the region's wind at the position asked for, and `None` where the region
+    /// has no wind module. This is the Update-rate answer off the scene's own
+    /// holder; the push the law makes is read inside a collision step off the
+    /// Arm snapshot (`VehicleStepForceProvider::on_step`), from the same holder,
+    /// so the two paths cannot disagree about which module the region has.
+    fn try_get_wind(&self, position: [f32; 3]) -> Option<[f32; 3]> {
+        crate::vehicle_body::sample_wind(
+            self.scene
+                .wind_module
+                .as_ref()
+                .map(|module| module.as_ref() as &dyn Fn(i32, i32, i32) -> [f32; 3]),
+            position,
+        )
     }
 }
 
@@ -15880,6 +15928,27 @@ impl RegionScene {
     /// records with its probe.
     pub(crate) fn set_vehicle_ticks(&mut self, ticks: i64) {
         self.vehicle_ticks.store(ticks, Ordering::Relaxed);
+    }
+
+    /// Test and harness only: gives the scene a wind module without a region,
+    /// the seam the pin's own internal `JoltScene.UseWindModule`
+    /// (`JoltScene.cs` 113-114) is, whose comment names those two callers. A
+    /// region's module is found when the region loads (`JoltScene.cs` 580) and
+    /// Ferroan has no region wind module yet, so nothing outside a test feeds
+    /// this; [`Self::wind_module`] stays `None` for every region scene a
+    /// production build makes and the air is still for it, as it was before
+    /// Q197 (P3.77).
+    ///
+    /// The module answers with the wind at a region's floored, clamped x, y and
+    /// z (`JoltScene.SampleWind` 129-138 does the clamp and the floor before
+    /// the call) and must not take a lock: it is read inside the engine's
+    /// collision steps, which can run on a worker
+    /// (`JoltScene.cs` 125-128, `VehicleStepProvider.cs` 178). The scene takes
+    /// no lock here either; it stores the `Arc` and every heartbeat's Arm
+    /// snapshot clones it, so a module is immutable for the life of a run.
+    #[cfg(test)]
+    pub(crate) fn set_wind_module(&mut self, wind: Option<WindModule>) {
+        self.wind_module = wind;
     }
 
     /// What the region's scene knows about one vehicle after the Update that ran
@@ -62490,6 +62559,1775 @@ mod tests {
         // What the channel witnesses is the slide the landing does not touch:
         // the stored friction on the body, and the speed and distance inside
         // the envelope above.
+    }
+
+    // Q197 (P3.77): the sailboat and the wind. Two recordings over one
+    // implementation and one question, and the row's own question: the sailboat
+    // preset "with an injected wind sample and without one". `sailboat.txt` is
+    // InWorldz's `VEHICLE_TYPE_SAILBOAT` (10001, `VehicleConstants.cs` 94-98)
+    // under the shipped presets with a wind module injected into the live scene;
+    // `sailboat-calm.txt` is the same box, the same water, the same 24 s and the
+    // same 264 heartbeats with the scene holding no module at all, as every
+    // recording in this channel held before this one.
+    //
+    // The sailboat is the one legacy preset that carries a wind efficiency
+    // (`VehicleController.cs` 3948-3949, against the boat's none at
+    // 3990-3991), so with no motor held the wind is the only horizontal thing
+    // acting on the hull: 10 m/s along x - the pin's own `Blowing(10f)`,
+    // `VehicleWindTests.cs` 58 - pushes it at 0.02 x 10 = 0.2 m/s^2 and pitches
+    // it about local y at 0.1 x 10. The calm arm is the control and it does not
+    // move. Both arms end at the same height, 0.039976 m below the hover target
+    // `HoverWaterOnly` picks from the water surface (`VehicleController.cs`
+    // 2361-2364, 2379) and inside the hover law's own 0.05 x 0.8 = 0.04 m butter
+    // zone (`HalcyonVehicleLaws.cs` 516-517, 538-539), so the wind carries the hull
+    // along x and pitches it without lifting it: 47.646 m of travel and a 0.73
+    // degree tilt against the calm arm's zero and its 0.361 m/s of settling.
+    //
+    // The replay's own addition is the seam. A region finds its wind module when
+    // the region loads (`JoltScene.cs` 580) and the pin's harness never goes
+    // through that path, so the recorder gives the live scene a module through
+    // the pin's own internal `UseWindModule` (113-114), the seam its own host
+    // test uses (`VehicleWindHostTests.cs` 64-65); this replay gives its scene
+    // the same module through `RegionScene::wind_module`, the holder Q170 left
+    // for a row to fill. Both arms then run the pin's own loop (`Harness.cs`
+    // 1885-1946) over the pin's own clock, water and terrain, and the wind is
+    // read in every one of the six collision steps of every heartbeat - 1584
+    // asks over 264 heartbeats, which the recording carries and the probe holds
+    // per heartbeat.
+    //
+    // The mode is the stock InWorldz one both recordings carry:
+    // `VehicleBehaviour = InWorldz` with `[Jolt] VehiclePresets` unset, so the
+    // legacy preset values. The row's secondary case,
+    // `VehiclePresetDriveTests.SecondLife()`, is not recorded: under Second
+    // Life's behaviour `SimulateWind` returns at 3014 before it reads anything
+    // and the preset's buoyancy is 1 rather than 0 (3957), so the two arms would
+    // not be two arms of one question.
+    //
+    // The envelope is the plan's vehicle-integrals row, which names P3.77
+    // (`docs/plans/PHASE3-PHYSICS.md` section 3): at most 2 percent on the
+    // steady linear speed and 3 percent on distance, with that section's
+    // dimensional floor of 0.02 m/s on a near-zero channel - which the calm arm
+    // is, its recorded steady speed being the recorded zero.
+
+    /// One heartbeat's sample of a sailboat recording, as the balloon channel's
+    /// is: the pose, the two velocities, the rotation and the two words the
+    /// harness's own read computes from it (`Harness.cs` 2007-2018).
+    #[derive(Clone, Copy, Debug)]
+    struct SailboatSample {
+        position: [f32; 3],
+        velocity: [f32; 3],
+        angular: [f32; 3],
+        rotation: [f32; 4],
+        tilt: f32,
+        /// The centre's height above the ground under it: the recorded word on
+        /// the recording's samples (`Harness.cs` 2014), and the replay's own
+        /// read off the placed body's Z on its.
+        height: f32,
+        touching: bool,
+        awake: bool,
+    }
+
+    /// The `sail` line's figures, by the recorder's own definitions
+    /// (`SailboatOracle.cs`'s `SailLine`): the largest speed and its time, the
+    /// end's speed, the horizontal distance the run covered from its first
+    /// sample to its last, the largest tilt and the largest pitch and yaw rates,
+    /// the end's height and position, and the two state words at the end.
+    #[derive(Clone, Copy, Debug)]
+    struct SailboatSail {
+        peak_speed: f32,
+        peak_t: f64,
+        end_speed: f32,
+        distance: f32,
+        max_tilt: f32,
+        max_pitch_rate: f32,
+        max_yaw_rate: f32,
+        end_height: f32,
+        end: [f32; 3],
+        touching_at_end: bool,
+        awake_at_end: bool,
+    }
+
+    /// The sailboat recording's readout: the run's inputs, the scene's own
+    /// gravity, the scenario's effective parameter set, the wind this arm ran,
+    /// the pin's own summary figures, the `sail` figures and one sample per
+    /// heartbeat (`fixtures/jolt-record/sailboat.txt` and
+    /// `sailboat-calm.txt`, written by `tools/jolt-config-oracle/SailboatOracle.cs`).
+    #[derive(Clone)]
+    struct SailboatRun {
+        scenario: String,
+        vehicle_type: i32,
+        behaviour: String,
+        presets: String,
+        gravity: [f32; 3],
+        rate_hz: i32,
+        physics_rate_hz: i32,
+        collision_steps: i32,
+        heartbeat: f32,
+        duration: f32,
+        warm_up: bool,
+        stop_at_rest: bool,
+        release_at: f32,
+        water: f32,
+        terrain_level: f32,
+        terrain_rows: usize,
+        terrain_sha256: String,
+        box_size: [f32; 3],
+        box_position: [f32; 3],
+        box_rotation: [f32; 4],
+        density: f32,
+        friction: f32,
+        restitution: f32,
+        gravity_modifier: f32,
+        buoyancy: f32,
+        floats: Vec<(String, f32)>,
+        vecs: Vec<(String, [f32; 3])>,
+        flags: u32,
+        /// Whether this arm's scene held a wind module. The one word the two
+        /// recordings were built to differ in, beside the figures the wind moves.
+        injected: bool,
+        wind_speed: Option<[f32; 3]>,
+        wind_reads: u64,
+        wind_cell_first: Option<[i32; 3]>,
+        wind_sample: [f32; 3],
+        sample_count: usize,
+        frames: usize,
+        top_speed: f32,
+        release_t: f64,
+        release_speed: f32,
+        steady_speed: f32,
+        steady_horizontal: f32,
+        distance_before_release: f32,
+        distance_after_release: f32,
+        time_to_rest: f64,
+        end: [f32; 3],
+        sleep_after: f64,
+        active_at_end: bool,
+        steps: u64,
+        non_finite: u64,
+        sail: SailboatSail,
+        samples: Vec<SailboatSample>,
+    }
+
+    /// One `key=value` figure of a sailboat recording's summary or sail line.
+    fn sailboat_figure<'a>(words: &'a [&str], key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        words
+            .iter()
+            .find_map(|word| word.strip_prefix(prefix.as_str()))
+            .unwrap_or_else(|| panic!("the sailboat recording has no {key}"))
+    }
+
+    /// Two figures equal: bit for bit, or both NaN - the recording's NaN words
+    /// are the pin's own `float.NaN` and `double.NaN`, whose bits this side's
+    /// canonical NaN does not carry. The same compare `balloon_fig_eq` is, under
+    /// this channel's name.
+    fn sailboat_fig_eq(got: f32, want: f32) -> bool {
+        (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits()
+    }
+
+    fn sailboat_fig_eq64(got: f64, want: f64) -> bool {
+        (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits()
+    }
+
+    fn parse_sailboat(text: &str) -> SailboatRun {
+        let bits = |key: &str| hex_f32(fixture_word(text, key));
+        let triple = |key: &str| {
+            let mut words = fixture_word(text, key)
+                .split_whitespace()
+                .map(hex_f32)
+                .collect::<Vec<_>>();
+            [words.remove(0), words.remove(0), words.remove(0)]
+        };
+        let quad = |key: &str| {
+            let mut words = fixture_word(text, key)
+                .split_whitespace()
+                .map(hex_f32)
+                .collect::<Vec<_>>();
+            [
+                words.remove(0),
+                words.remove(0),
+                words.remove(0),
+                words.remove(0),
+            ]
+        };
+        // The effective parameter set: `name=hex` pairs for the floats, one
+        // dash-joined triple per vector, in the order the pin's own enums
+        // declare them.
+        let floats = fixture_word(text, "vehicle_floats")
+            .split_whitespace()
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').expect("a float pair");
+                (name.to_owned(), hex_f32(value))
+            })
+            .collect();
+        let vecs = fixture_word(text, "vehicle_vecs")
+            .split_whitespace()
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').expect("a vector pair");
+                let mut parts = value.split('-');
+                (
+                    name.to_owned(),
+                    [
+                        hex_f32(parts.next().expect("the x")),
+                        hex_f32(parts.next().expect("the y")),
+                        hex_f32(parts.next().expect("the z")),
+                    ],
+                )
+            })
+            .collect();
+        let summary: Vec<&str> = fixture_word(text, "summary").split_whitespace().collect();
+        let end_index = summary
+            .iter()
+            .position(|word| word.starts_with("end="))
+            .expect("the summary has an end");
+        let end = [
+            hex_f32(sailboat_figure(&summary, "end")),
+            hex_f32(summary[end_index + 1]),
+            hex_f32(summary[end_index + 2]),
+        ];
+        // The channel's own line, after the summary. Its `end=` carries three
+        // words as the summary's does, so its index is located the same way.
+        let sail_words: Vec<&str> = fixture_word(text, "sail").split_whitespace().collect();
+        let sail_end = sail_words
+            .iter()
+            .position(|word| word.starts_with("end="))
+            .expect("the sail line has an end");
+        let sail = SailboatSail {
+            peak_speed: hex_f32(sailboat_figure(&sail_words, "peak_speed")),
+            peak_t: sailboat_figure(&sail_words, "peak_t")
+                .parse()
+                .expect("the peak time"),
+            end_speed: hex_f32(sailboat_figure(&sail_words, "end_speed")),
+            distance: hex_f32(sailboat_figure(&sail_words, "distance")),
+            max_tilt: hex_f32(sailboat_figure(&sail_words, "max_tilt")),
+            max_pitch_rate: hex_f32(sailboat_figure(&sail_words, "max_pitch_rate")),
+            max_yaw_rate: hex_f32(sailboat_figure(&sail_words, "max_yaw_rate")),
+            end_height: hex_f32(sailboat_figure(&sail_words, "end_height")),
+            end: [
+                hex_f32(sailboat_figure(&sail_words, "end")),
+                hex_f32(sail_words[sail_end + 1]),
+                hex_f32(sail_words[sail_end + 2]),
+            ],
+            touching_at_end: sailboat_figure(&sail_words, "touching_at_end") == "1",
+            awake_at_end: sailboat_figure(&sail_words, "awake_at_end") == "1",
+        };
+        // The five wind words. `wind_speed` and `wind_cell_first` read `none` on
+        // the arm whose scene held no module; `wind_sample` is always three
+        // words, zero on that arm.
+        let wind_speed = if fixture_word(text, "wind_speed") == "none" {
+            None
+        } else {
+            Some(triple("wind_speed"))
+        };
+        let wind_cell_first = if fixture_word(text, "wind_cell_first") == "none" {
+            None
+        } else {
+            let mut parts = fixture_word(text, "wind_cell_first").split('-');
+            Some([
+                parts
+                    .next()
+                    .expect("the cell x")
+                    .parse()
+                    .expect("the cell x"),
+                parts
+                    .next()
+                    .expect("the cell y")
+                    .parse()
+                    .expect("the cell y"),
+                parts
+                    .next()
+                    .expect("the cell z")
+                    .parse()
+                    .expect("the cell z"),
+            ])
+        };
+        let samples = text
+            .lines()
+            .filter(|line| line.starts_with("i="))
+            .map(|line| {
+                let mut sample = SailboatSample {
+                    position: [0.0; 3],
+                    velocity: [0.0; 3],
+                    angular: [0.0; 3],
+                    rotation: [0.0; 4],
+                    tilt: 0.0,
+                    height: 0.0,
+                    touching: false,
+                    awake: false,
+                };
+                for token in line.split_whitespace().skip(1) {
+                    let Some((name, value)) = token.split_once('=') else {
+                        continue;
+                    };
+                    // The last byte of an `x`, `y`, `z` or `w` field names its
+                    // axis, as in `parse_balloon`.
+                    let axis = match name.as_bytes().last().copied() {
+                        Some(b'x') => 0,
+                        Some(b'y') => 1,
+                        Some(b'w') => 3,
+                        _ => 2,
+                    };
+                    match name {
+                        "px" | "py" | "pz" => sample.position[axis] = hex_f32(value),
+                        "vx" | "vy" | "vz" => sample.velocity[axis] = hex_f32(value),
+                        "wx" | "wy" | "wz" => sample.angular[axis] = hex_f32(value),
+                        "qx" | "qy" | "qz" | "qw" => sample.rotation[axis] = hex_f32(value),
+                        "tilt" => sample.tilt = hex_f32(value),
+                        "height" => sample.height = hex_f32(value),
+                        "touching" => sample.touching = value == "1",
+                        "awake_bodies" => sample.awake = value != "0",
+                        _ => {}
+                    }
+                }
+                sample
+            })
+            .collect();
+        SailboatRun {
+            scenario: fixture_word(text, "scenario").to_owned(),
+            vehicle_type: fixture_word(text, "vehicle_type")
+                .parse()
+                .expect("the type"),
+            behaviour: fixture_word(text, "behaviour").to_owned(),
+            presets: fixture_word(text, "presets").to_owned(),
+            gravity: triple("gravity"),
+            rate_hz: fixture_word(text, "rate_hz").parse().expect("the rate"),
+            physics_rate_hz: fixture_word(text, "physics_rate_hz")
+                .parse()
+                .expect("the physics rate"),
+            collision_steps: fixture_word(text, "collision_steps")
+                .parse()
+                .expect("the collision steps"),
+            heartbeat: bits("heartbeat"),
+            duration: bits("duration"),
+            warm_up: fixture_word(text, "warm_up") == "1",
+            stop_at_rest: fixture_word(text, "stop_at_rest") == "1",
+            release_at: bits("release_at"),
+            water: bits("water"),
+            terrain_level: bits("terrain_level"),
+            terrain_rows: fixture_word(text, "terrain_rows")
+                .parse()
+                .expect("the rows"),
+            terrain_sha256: fixture_word(text, "terrain_sha256").to_owned(),
+            box_size: triple("box_size"),
+            box_position: triple("box_position"),
+            box_rotation: quad("box_rotation"),
+            density: bits("box_density"),
+            friction: bits("box_friction"),
+            restitution: bits("box_restitution"),
+            gravity_modifier: bits("box_gravity_modifier"),
+            buoyancy: bits("box_buoyancy"),
+            floats,
+            vecs,
+            flags: u32::from_str_radix(fixture_word(text, "vehicle_flags"), 16)
+                .expect("the flag word"),
+            injected: fixture_word(text, "wind_module") == "injected",
+            wind_speed,
+            wind_reads: fixture_word(text, "wind_reads")
+                .parse()
+                .expect("the wind reads"),
+            wind_cell_first,
+            wind_sample: triple("wind_sample"),
+            sample_count: fixture_word(text, "sample_count")
+                .parse()
+                .expect("the sample count"),
+            frames: fixture_word(text, "frames").parse().expect("the frames"),
+            top_speed: hex_f32(sailboat_figure(&summary, "top_speed")),
+            release_t: sailboat_figure(&summary, "release_t")
+                .parse()
+                .expect("the release time"),
+            release_speed: hex_f32(sailboat_figure(&summary, "release_speed")),
+            steady_speed: hex_f32(sailboat_figure(&summary, "steady_speed")),
+            steady_horizontal: hex_f32(sailboat_figure(&summary, "steady_horizontal")),
+            distance_before_release: hex_f32(sailboat_figure(&summary, "distance_before_release")),
+            distance_after_release: hex_f32(sailboat_figure(&summary, "distance_after_release")),
+            time_to_rest: sailboat_figure(&summary, "time_to_rest")
+                .parse()
+                .expect("the time to rest"),
+            end,
+            sleep_after: sailboat_figure(&summary, "sleep_after")
+                .parse()
+                .expect("the sleep time"),
+            active_at_end: sailboat_figure(&summary, "active_at_end") == "1",
+            steps: sailboat_figure(&summary, "steps")
+                .parse()
+                .expect("the steps"),
+            non_finite: sailboat_figure(&summary, "non_finite")
+                .parse()
+                .expect("non-finite"),
+            sail,
+            samples,
+        }
+    }
+
+    /// The store slot of each recorded float param. The whole of `VehFloatParam`
+    /// in the pin's own declaration order (`VehicleProperties.cs` 82-104) and
+    /// this crate's own `F_*` constants - the map `MOTORCYCLE_FLOAT_CODES`
+    /// carries, aliased rather than transcribed a fourth time, as
+    /// `BALLOON_FLOAT_CODES` aliases the attract channel's.
+    const SAILBOAT_FLOAT_CODES: [(&str, usize); 19] = MOTORCYCLE_FLOAT_CODES;
+
+    /// As `SAILBOAT_FLOAT_CODES`, for the vectors (`VehicleProperties.cs`
+    /// 111-125 and the `V_*` constants). The sailboat's two wind efficiencies are
+    /// in it, at `V_LIN_WIND` and `V_ANG_WIND`.
+    const SAILBOAT_VEC_CODES: [(&str, usize); 11] = MOTORCYCLE_VEC_CODES;
+
+    /// The recording's box as a placed prim, as `balloon_prim` places the
+    /// balloon's: the analytic box at the recorded half extents and the recorded
+    /// dynamics. The actor's own buoyancy field is the material's zero here; the
+    /// vehicle's buoyancy is the controller's param, compared below.
+    fn sailboat_prim(run: &SailboatRun, local: u32) -> ScenePrim {
+        ScenePrim {
+            local,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [
+                    run.box_size[0] / 2.0,
+                    run.box_size[1] / 2.0,
+                    run.box_size[2] / 2.0,
+                ],
+            }),
+            position: run.box_position,
+            rotation: run.box_rotation,
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(PrimDynamics {
+                density: run.density,
+                gravity_modifier: run.gravity_modifier,
+                buoyancy: run.buoyancy,
+            }),
+            link_root: local,
+            friction: run.friction,
+            restitution: run.restitution,
+            rotation_axis_locks: 0,
+        }
+    }
+
+    /// The placed vehicle's controller, as it sits on the host between updates.
+    fn sailboat_controller(
+        scene: &RegionScene,
+        local: u32,
+    ) -> &crate::vehicle_step::VehicleController {
+        &scene
+            .vehicles
+            .iter()
+            .find(|host| host.local == local)
+            .and_then(|host| host.detached.as_ref())
+            .expect("the vehicle host holds its controller between updates")
+            .controller
+    }
+
+    /// The pin's `Setup` for the sailboat scenario (`SailboatOracle.cs`): the
+    /// wind module the arm injects, the checks that tie the run to the
+    /// recording's own mode words, to the known gravity and to the shipped
+    /// configuration, then the box placed and registered as the recording's
+    /// vehicle type, then the check that the controller's effective parameter
+    /// set is the recording's - the row's "controller outputs under the float
+    /// rule", held word for word.
+    ///
+    /// The scenario issues no override of its own: `ApplyVehicleOverrides`
+    /// (`Harness.cs` 736-745) walks the options' parameter and flag lists and
+    /// this run passes neither, so what the controller holds after the type call
+    /// is the type's presets under the InWorldz behaviour and nothing else. The
+    /// crate's own preset table is the producer of those words, never the
+    /// reference for them: the comparison is against the recording.
+    fn sailboat_configure(
+        scene: &mut RegionScene,
+        run: &SailboatRun,
+        local: u32,
+        wind: Option<WindModule>,
+    ) -> Result<(), NativeError> {
+        // The wind module, given the way the recorder's `Setup` gives it - the
+        // first thing it does, before the box is placed. The pin's own internal
+        // `JoltScene.UseWindModule` (`JoltScene.cs` 113-114) is the seam, and on
+        // the calm arm this is `None`, which is what the scene held before Q197
+        // and what every other recording in this channel ran under.
+        scene.set_wind_module(wind);
+        let config = crate::jolt_config::JoltConfig::default();
+        let settings = crate::vehicle_laws::VehicleSettings::from_config(&config);
+        assert_eq!(
+            run.behaviour,
+            crate::jolt_config_oracle::behaviour_name(settings.behaviour),
+            "the recording's behaviour against this crate's `[Jolt] VehicleBehaviour`"
+        );
+        assert_eq!(
+            run.presets,
+            crate::jolt_config_oracle::preset_name(settings.presets),
+            "the recording's preset set against this crate's effective `[Jolt] VehiclePresets`"
+        );
+        // The row's mode, named on both sides.
+        assert_eq!(run.behaviour, "InWorldz", "the row's vehicle behaviour");
+        assert_eq!(run.presets, "Legacy", "the row's preset set");
+        assert_eq!(
+            settings.behaviour,
+            crate::jolt_config::VehicleBehaviour::InWorldz,
+            "the shipped `[Jolt] VehicleBehaviour` the recording names"
+        );
+        assert_eq!(
+            settings.presets,
+            crate::jolt_config::VehiclePresetSet::Legacy,
+            "the effective preset set: `[Jolt] VehiclePresets` unset under InWorldz"
+        );
+        // The type code is InWorldz's own `VEHICLE_TYPE_SAILBOAT`
+        // (`VehicleConstants.cs` 94-98), which `VehicleController.cs` 4126 maps
+        // the enum member to and the recorder refuses to record any other.
+        assert_eq!(run.vehicle_type, 10_001, "the sailboat's type code");
+        // One backend step per heartbeat, as the run's `PhysicsRateHz = 0` says,
+        // and the heartbeat then carries the whole of it.
+        assert_eq!(
+            run.physics_rate_hz, 0,
+            "the run steps the backend once per heartbeat"
+        );
+        assert_eq!(
+            run.collision_steps, config.collision_steps,
+            "the recording's collision steps against this crate's `[Jolt] CollisionSteps`"
+        );
+        // The row's known gravity, as `balloon_configure` holds it.
+        assert_eq!(
+            run.gravity[2].to_bits(),
+            GRAVITY_Z.to_bits(),
+            "the recording's gravity against this crate's `[Jolt] Gravity`"
+        );
+        assert_eq!(
+            run.gravity[0].to_bits(),
+            0f32.to_bits(),
+            "the recording's gravity has no X"
+        );
+        assert_eq!(
+            run.gravity[1].to_bits(),
+            0f32.to_bits(),
+            "the recording's gravity has no Y"
+        );
+        // The shipped ini's explicit vehicle keys that reach a sailboat's hover
+        // and its wind, the same list the attract and balloon channels hold.
+        for (name, got, want) in [
+            ("VehicleMaxLinearSpeed", settings.max_linear_speed, 200.0f32),
+            ("VehicleReferenceSpeed", settings.reference_speed, 30.0),
+            (
+                "VehicleMaxAngularSpeed",
+                settings.max_angular_speed,
+                12.566371,
+            ),
+            (
+                "VehicleAngularLimiterFloor",
+                settings.angular_limiter_floor,
+                0.1,
+            ),
+            ("VehicleMinTimescale", settings.min_timescale, 0.0156),
+            ("VehicleMaxTimescale", settings.max_timescale, 1000.0),
+            (
+                "VehicleMaxHoverTimescale",
+                settings.max_hover_timescale,
+                300.0,
+            ),
+            ("VehicleMaxMotorOffset", settings.max_motor_offset, 100.0),
+            ("VehicleMinHoverHeight", settings.min_hover_height, -128.0),
+            ("VehicleMaxHoverHeight", settings.max_hover_height, 10000.0),
+            ("VehicleRestSpeed", settings.rest_speed, 0.1),
+        ] {
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-6,
+                "{name}: the replay's vehicle settings carry {got}, the shipped ini's {want}"
+            );
+        }
+        let prim = sailboat_prim(run, local);
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(&prim)),
+            1,
+            "the recording's box is placed"
+        );
+        assert!(
+            scene.set_prim_vehicle_type(local, run.vehicle_type),
+            "the box is registered as the recording's vehicle type"
+        );
+        assert!(
+            scene.vehicle_status(local).is_some(),
+            "the box is hosted as a vehicle"
+        );
+        // The effective set is the recording's, word for word: every documented
+        // float and vector param and the engine's flag word, as the controller
+        // holds them after the type's presets.
+        assert_eq!(
+            run.floats.len(),
+            SAILBOAT_FLOAT_CODES.len(),
+            "the recording's float set is the documented one"
+        );
+        for (name, slot) in SAILBOAT_FLOAT_CODES {
+            let (_, want) = run
+                .floats
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = sailboat_controller(scene, local).get_float_param(slot);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "{name}: the replay's effective float is {got}, the recording's {want}"
+            );
+        }
+        assert_eq!(
+            run.vecs.len(),
+            SAILBOAT_VEC_CODES.len(),
+            "the recording's vector set is the documented one"
+        );
+        for (name, slot) in SAILBOAT_VEC_CODES {
+            let (_, want) = run
+                .vecs
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = sailboat_controller(scene, local).get_vec_param(slot);
+            assert_eq!(
+                got.map(f32::to_bits),
+                want.map(f32::to_bits),
+                "{name}: the replay's effective vector is {got:?}, the recording's {want:?}"
+            );
+        }
+        assert_eq!(
+            sailboat_controller(scene, local).flags() as u32,
+            run.flags,
+            "the engine's flag word: the InWorldz sailboat's seven"
+        );
+        // The two words that tell this type's preset from the boat's, read off
+        // the replay's own controller: the sailboat carries a linear wind
+        // efficiency where the boat's preset carries none at all
+        // (`VehicleController.cs` 3948 against 3990-3991), and under InWorldz it
+        // carries no buoyancy (3957), so the hover alone holds the hull at the
+        // water surface.
+        let wind_efficiency =
+            sailboat_controller(scene, local).get_vec_param(crate::vehicle_params::V_LIN_WIND);
+        assert!(
+            wind_efficiency != [0.0; 3],
+            "the sailboat's linear wind efficiency is {wind_efficiency:?}; the boat's preset is \
+             the one that carries none (3990-3991)"
+        );
+        assert_eq!(
+            sailboat_controller(scene, local)
+                .get_float_param(crate::vehicle_params::F_BUOY)
+                .to_bits(),
+            0f32.to_bits(),
+            "under InWorldz the sailboat's preset gives it no buoyancy (3957), so the hover holds \
+             the hull at the water surface and the wind is what moves it"
+        );
+        Ok(())
+    }
+
+    /// The placed prim's body state, read as the harness read its sample, with
+    /// the tilt and the height the harness's own read computes from it
+    /// (`Harness.cs` 2011-2014).
+    fn sailboat_sample(
+        scene: &RegionScene,
+        local: u32,
+        terrain: f32,
+    ) -> Result<SailboatSample, NativeError> {
+        let states = scene.read_prims()?;
+        let (_, state, active) = states
+            .iter()
+            .find(|(found, _, _)| *found == local)
+            .copied()
+            .expect("the placed prim");
+        let up = crate::vehicle_math::mul_quat(crate::vehicle_math::UNIT_Z, state.rotation);
+        let tilt = (f32::acos(crate::vehicle_math::clamp(up[2], -1.0, 1.0)) * 180.0)
+            / std::f32::consts::PI;
+        Ok(SailboatSample {
+            position: state.position,
+            velocity: state.velocity,
+            angular: state.angular,
+            rotation: state.rotation,
+            tilt,
+            height: state.position[2] - terrain,
+            touching: scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == local)
+                .is_some_and(|host| host.is_colliding),
+            awake: active,
+        })
+    }
+
+    /// The wind module's own counters: how many times it was asked, and the cell
+    /// it was first asked at. Atomics and not a mutex, for the reason the
+    /// module's own type states: it is read inside the engine's collision
+    /// steps, which can run on a worker.
+    #[derive(Default)]
+    struct SailboatWindCount {
+        reads: std::sync::atomic::AtomicU64,
+        taken: std::sync::atomic::AtomicBool,
+        x: std::sync::atomic::AtomicI32,
+        y: std::sync::atomic::AtomicI32,
+        z: std::sync::atomic::AtomicI32,
+    }
+
+    /// The wind the sailboat arm injects: uniform, the same at every cell, at
+    /// the speed the recording carries - the 10 m/s the pin's own sailboat test
+    /// blows (`VehicleWindTests.cs` 58, through `Blowing` at 42).
+    fn sailboat_wind(speed: [f32; 3], count: std::sync::Arc<SailboatWindCount>) -> WindModule {
+        std::sync::Arc::new(move |x: i32, y: i32, z: i32| {
+            count
+                .reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if !count.taken.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                count.x.store(x, std::sync::atomic::Ordering::Relaxed);
+                count.y.store(y, std::sync::atomic::Ordering::Relaxed);
+                count.z.store(z, std::sync::atomic::Ordering::Relaxed);
+            }
+            speed
+        })
+    }
+
+    /// The harness's loop over the recording (`Harness.cs` 1885-1946) with the
+    /// scenario's one input - none: the sailboat scenario sets no `Input`
+    /// delegate, so `Harness.Run` calls the empty default every heartbeat
+    /// (`Harness.cs` 762 and 1916) - the warm-up step at the clock it held then
+    /// and before `Setup` placed anything, `Setup` and the wind module with it,
+    /// then per heartbeat the clock, the empty input and the step at the
+    /// heartbeat's time, one Update of the recording's collision steps and the
+    /// sample read, with `probe` over the scene after it.
+    fn sailboat_steps(
+        run: SailboatRun,
+        local: u32,
+        heartbeats: usize,
+        settings: SceneSettings,
+        wind: Option<WindModule>,
+        mut probe: impl FnMut(&mut RegionScene, usize, f32) + Send + 'static,
+    ) -> Vec<SailboatSample> {
+        let map = level_map(run.terrain_level);
+        let heartbeat = run.heartbeat;
+        let steps = run.collision_steps;
+        let beat = 1.0 / f64::from(run.rate_hz);
+        run_scene_with(settings, move |scene| {
+            // The world, as `InitialiseWithoutScene` makes it (1876), and the
+            // clock the vehicle drive reads (1872) - both ahead of the warm-up.
+            let config = crate::jolt_config::JoltConfig::default();
+            scene.with_vehicle_settings(
+                crate::vehicle_laws::VehicleSettings::from_config(&config),
+                config.vehicle_ground_gravity_factor,
+            );
+            scene.set_height_map(&map)?;
+            scene.set_water_height(run.water)?;
+            scene.set_vehicle_ticks(harness_ticks(-beat * 0.5));
+            // The warm-up step (1885-1896), with no body in the scene: `Setup`
+            // has not run, so nothing falls during it.
+            scene.update(heartbeat, steps)?;
+            // `Setup` (1897): the wind module, the box and its vehicle type.
+            sailboat_configure(scene, &run, local, wind)?;
+            let mut out = Vec::with_capacity(heartbeats);
+            for index in 0..heartbeats {
+                let now = index as f64 * beat;
+                // The input lands half a heartbeat before the step and the step
+                // runs at the heartbeat's time (1910-1918). This scenario has no
+                // input to land.
+                scene.set_vehicle_ticks(harness_ticks(now - beat * 0.5));
+                scene.set_vehicle_ticks(harness_ticks(now));
+                // `DrainPendingActivation` runs ahead of `StepVehicles`, so the
+                // placed body enters the step already awake, as in the balloon
+                // and attract channels.
+                scene.activate_more();
+                scene.update(heartbeat, steps)?;
+                out.push(sailboat_sample(scene, local, run.terrain_level)?);
+                probe(scene, index, heartbeat);
+            }
+            Ok(out)
+        })
+    }
+
+    /// The pin's own straight-line horizontal distance, as `MotorcycleHorizontal`
+    /// and `Harness.Horizontal` (2094-2095) compute it.
+    fn sailboat_horizontal(a: [f32; 3], b: [f32; 3]) -> f32 {
+        crate::vehicle_math::len([a[0] - b[0], a[1] - b[1], 0.0])
+    }
+
+    /// The `sail` figures, by the recorder's own definitions over a run's
+    /// samples: the largest speed and the time of the first sample that carried
+    /// it, the end's speed, the horizontal distance from the first sample to the
+    /// last, the largest tilt and the largest pitch and yaw rates, the end's
+    /// height and position, and the two state words at the end. The beat is the
+    /// run's own, so the peak's time is the harness's `Sample.T`
+    /// (`Harness.cs` 1921, `(k + 1) * r.Dt`).
+    fn sailboat_sail(samples: &[SailboatSample], beat: f64) -> SailboatSail {
+        let speed_of = |sample: &SailboatSample| crate::vehicle_math::len(sample.velocity);
+        let mut peak = f32::NAN;
+        let mut peak_t = f64::NAN;
+        let mut max_tilt = 0.0f32;
+        let mut max_pitch = 0.0f32;
+        let mut max_yaw = 0.0f32;
+        for (index, sample) in samples.iter().enumerate() {
+            let speed = speed_of(sample);
+            if peak.is_nan() || speed > peak {
+                peak = speed;
+                peak_t = (index as f64 + 1.0) * beat;
+            }
+            max_tilt = max_tilt.max(sample.tilt);
+            max_pitch = max_pitch.max(sample.angular[1].abs());
+            max_yaw = max_yaw.max(sample.angular[2].abs());
+        }
+        let last = *samples.last().expect("a sample");
+        SailboatSail {
+            peak_speed: peak,
+            peak_t,
+            end_speed: speed_of(&last),
+            distance: sailboat_horizontal(samples[0].position, last.position),
+            max_tilt,
+            max_pitch_rate: max_pitch,
+            max_yaw_rate: max_yaw,
+            end_height: last.height,
+            end: last.position,
+            touching_at_end: last.touching,
+            awake_at_end: last.awake,
+        }
+    }
+
+    /// One sample's recorded fields as their bits, the shape the linux-x64 bit
+    /// compare takes; the contact flag is not among them, as in `balloon_bits`.
+    fn sailboat_bits(sample: &SailboatSample) -> ([u32; 3], [u32; 3], [u32; 3], [u32; 4], u32) {
+        (
+            sample.position.map(f32::to_bits),
+            sample.velocity.map(f32::to_bits),
+            sample.angular.map(f32::to_bits),
+            sample.rotation.map(f32::to_bits),
+            sample.tilt.to_bits(),
+        )
+    }
+
+    /// What one arm's replay measured, for the pair's own check to hold against
+    /// the pair's recordings: the `sail` figures, the wind's reads and the first
+    /// cell its module was asked at.
+    struct SailboatReplay {
+        sail: SailboatSail,
+        wind_reads: u64,
+        wind_cell_first: Option<[i32; 3]>,
+    }
+
+    /// What every sailboat recording must carry before it is replayed: the
+    /// scenario's own words, the run's shape, and the figures that say nothing
+    /// was released. Both arms are held to it, because both are the same run.
+    fn sailboat_recording(run: &SailboatRun) {
+        assert_eq!(
+            run.samples.len() as u64,
+            run.steps,
+            "the recording's samples are its steps"
+        );
+        assert_eq!(
+            run.sample_count,
+            run.samples.len(),
+            "the recording's sample count is its samples"
+        );
+        assert_eq!(
+            run.frames,
+            run.samples.len(),
+            "the run carried every heartbeat of its window: a run cut short by leaving the region \
+             would carry fewer"
+        );
+        assert_eq!(run.non_finite, 0, "the recording is finite throughout");
+        assert_eq!(run.terrain_rows, 256 * 256, "the recording's field");
+        assert!(run.warm_up, "the harness warms the scene up");
+        assert!(
+            !run.stop_at_rest,
+            "the scenario holds no motor and sets no stop rule"
+        );
+        assert!(
+            (f64::from(run.heartbeat) - 1.0 / f64::from(run.rate_hz)).abs() < 1e-7,
+            "the heartbeat is one period of the rate"
+        );
+        assert!(
+            (f64::from(run.duration) - run.samples.len() as f64 * (1.0 / f64::from(run.rate_hz)))
+                .abs()
+                < 1e-9,
+            "the run's window is its samples' length at the rate: the steady window below is read \
+             off that product"
+        );
+        // The scenario holds no motor, so nothing releases: the release figures
+        // are the pin's own NaN and the two distance spans are what a run with no
+        // release carries.
+        assert!(
+            run.release_at.is_nan() && run.release_t.is_nan(),
+            "the scenario holds no motor, so nothing releases: {} at {}",
+            run.release_at,
+            run.release_t
+        );
+        assert!(
+            run.release_speed.is_nan() && run.distance_after_release.is_nan(),
+            "a run with no release carries no release speed and no span after one"
+        );
+        assert!(
+            run.time_to_rest.is_nan(),
+            "the rest rule needs a release and this run has none: {}",
+            run.time_to_rest
+        );
+        assert!(
+            run.sleep_after.is_nan(),
+            "the box is awake at the end, so no sleep time follows the (nonexistent) release: {}",
+            run.sleep_after
+        );
+        // The replay's terrain is the recording's field: a flat 256 x 256 of the
+        // recorded level, whose digest the recording carries.
+        let map = level_map(run.terrain_level);
+        assert_eq!(
+            terrain_digest(&map),
+            run.terrain_sha256,
+            "the replay's field is the recording's"
+        );
+    }
+
+    /// One arm's replay against its own recording, and every check that arm
+    /// carries: the world and the run's controller, the wind's own count and the
+    /// cell its module was first asked at, every sample inside the plan's
+    /// vehicle envelope read per sample, the `sail` figures recomputed from the
+    /// replay's own samples and held to the recording's words, the summary's
+    /// figures, and - on the platform the recording was taken on - every field of
+    /// every sample and every figure bit for bit.
+    fn sailboat_envelope(run: &SailboatRun) -> SailboatReplay {
+        let local = 1u32;
+        let steps = run.collision_steps as u64;
+        let count = std::sync::Arc::new(SailboatWindCount::default());
+        let wind: Option<WindModule> = if run.injected {
+            let speed = run
+                .wind_speed
+                .expect("the wind arm carries the wind it injected");
+            Some(sailboat_wind(speed, count.clone()))
+        } else {
+            assert!(
+                run.wind_speed.is_none() && run.wind_cell_first.is_none() && run.wind_reads == 0,
+                "the calm arm carries no wind, and this one says it does"
+            );
+            None
+        };
+        let injected = run.injected;
+        let probe_count = count.clone();
+        let samples = sailboat_steps(
+            run.clone(),
+            local,
+            run.samples.len(),
+            SceneSettings::SHIPPED,
+            wind,
+            move |scene, index, _| {
+                // The drive per heartbeat, as the balloon channel's probe: the
+                // provider ran once per collision step of this heartbeat, and not
+                // once per heartbeat. The recordings carry the body awake at all
+                // 264 samples, so this run's drive never takes the rest branch
+                // and a rested heartbeat is a divergence.
+                let status = scene.vehicle_status(local).expect("the box is a vehicle");
+                assert!(
+                    status.attached,
+                    "heartbeat {index}: the provider is attached to its body"
+                );
+                assert!(
+                    !status.armed,
+                    "heartbeat {index}: the last collision step disarmed the provider"
+                );
+                match status.drive.branch {
+                    VehicleBranch::Stepped => assert_eq!(
+                        status.steps_run, steps,
+                        "heartbeat {index}: the drive ran the collision steps and no more"
+                    ),
+                    branch => panic!(
+                        "heartbeat {index}: the drive ran {branch:?}, and a sailboat whose hover \
+                         is on never rests"
+                    ),
+                }
+                // The wind is read in every collision step and nowhere else:
+                // `SimulateWind` runs once per step (`VehicleController.cs` 1225),
+                // each step sampling the module `Arm` captured once before the
+                // Update (75; its field at 48 says `OnStep` never looks it up,
+                // 178 is the sample). The calm arm's scene holds no module.
+                let asked = probe_count.reads.load(std::sync::atomic::Ordering::Relaxed);
+                let expected = if injected {
+                    (index as u64 + 1) * steps
+                } else {
+                    0
+                };
+                assert_eq!(
+                    asked,
+                    expected,
+                    "heartbeat {index}: the wind module had been asked {asked} times, one ask per \
+                     collision step of every heartbeat so far, and the run's own scene holds {} a \
+                     module",
+                    if injected { "exactly one" } else { "no" }
+                );
+            },
+        );
+        assert_eq!(samples.len(), run.samples.len());
+
+        // The wind's own words: the recording's count and the cell it was first
+        // asked at, against what this replay's module saw.
+        let wind_reads = count.reads.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            wind_reads, run.wind_reads,
+            "the wind module was asked {} times, the recording's {}",
+            wind_reads, run.wind_reads
+        );
+        let wind_cell_first = count
+            .taken
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .then(|| {
+                [
+                    count.x.load(std::sync::atomic::Ordering::Relaxed),
+                    count.y.load(std::sync::atomic::Ordering::Relaxed),
+                    count.z.load(std::sync::atomic::Ordering::Relaxed),
+                ]
+            });
+        assert_eq!(
+            wind_cell_first, run.wind_cell_first,
+            "the module was first asked at the floor of where the hull started: the box was placed \
+             there and no step had run when `Setup` gave the scene its module"
+        );
+
+        // The row's envelope, per sample. The bands are the moving channels'
+        // (`the_motorcycle_drive_stays_inside_the_vehicle_envelope`): 3 percent
+        // of the distance the recording has travelled from the start over a
+        // quarter of a metre, the plan's 2 percent on the steady speed over its
+        // own dimensional floor of 0.02 m/s on a near-zero channel - which the
+        // calm arm is - and 2 percent of the recording's largest per-sample
+        // angular magnitude plus 3 percent of the recorded one. Every band's
+        // scale is read off the capture and none off the replay.
+        let speed_room = (0.02 * run.steady_speed).max(0.02);
+        let spin_rate = run
+            .samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len(sample.angular))
+            .fold(0.0f32, f32::max);
+        // A recorded zero gets this channel's own floor rather than a band of
+        // exactly zero: the calm hull has nothing to rotate it, so the floor
+        // exists only so a host's last bit is not the witness. The bit compare in
+        // the gate at the end of the test is what holds the calm arm's zero to
+        // the zero.
+        let angular_room = (0.02 * spin_rate).max(0.001);
+        let max_tilt = run
+            .samples
+            .iter()
+            .map(|sample| sample.tilt)
+            .fold(0.0f32, f32::max);
+        let mut travelled = 0.0f32;
+        let mut worst_p = 0.0f32;
+        let mut worst_v = 0.0f32;
+        let mut worst_w = 0.0f32;
+        let mut worst_t = 0.0f32;
+        let widest = |a: [f32; 3], b: [f32; 3]| {
+            (0..3)
+                .map(|axis| (a[axis] - b[axis]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+            if index > 0 {
+                travelled += crate::vehicle_math::len(crate::vehicle_math::sub(
+                    want.position,
+                    run.samples[index - 1].position,
+                ));
+            }
+            let room = 0.03 * travelled + 0.25;
+            for axis in 0..3 {
+                assert!(
+                    (got.position[axis] - want.position[axis]).abs() <= room,
+                    "sample {index}: position axis {axis} was {} recorded {} (the band allows \
+                     {room:.3})",
+                    got.position[axis],
+                    want.position[axis]
+                );
+            }
+            assert!(
+                (got.height - want.height).abs() <= room,
+                "sample {index}: the height above the ground was {} recorded {} (the band allows \
+                 {room:.3}), over the ground {} the replay reads under the actor",
+                got.height,
+                want.height,
+                run.terrain_level
+            );
+            let speed = speed_room + 0.03 * crate::vehicle_math::len(want.velocity);
+            for axis in 0..3 {
+                assert!(
+                    (got.velocity[axis] - want.velocity[axis]).abs() <= speed,
+                    "sample {index}: velocity axis {axis} was {} recorded {} (the band allows \
+                     {speed:.3})",
+                    got.velocity[axis],
+                    want.velocity[axis]
+                );
+            }
+            let spin = angular_room + 0.03 * crate::vehicle_math::len(want.angular);
+            for axis in 0..3 {
+                assert!(
+                    (got.angular[axis] - want.angular[axis]).abs() <= spin,
+                    "sample {index}: angular axis {axis} was {} recorded {} (the band allows \
+                     {spin:.3})",
+                    got.angular[axis],
+                    want.angular[axis]
+                );
+            }
+            assert!(
+                (got.tilt - want.tilt).abs() <= 0.02 * max_tilt + 0.01,
+                "sample {index}: the tilt was {} recorded {} (the band allows {:.3})",
+                got.tilt,
+                want.tilt,
+                0.02 * max_tilt + 0.01
+            );
+            assert_eq!(
+                got.awake, want.awake,
+                "sample {index}: the body's awake state"
+            );
+            assert_eq!(
+                got.touching, want.touching,
+                "sample {index}: the ground check's word against the recording's `touching`"
+            );
+            worst_p = worst_p.max(widest(got.position, want.position));
+            worst_v = worst_v.max(widest(got.velocity, want.velocity));
+            worst_w = worst_w.max(widest(got.angular, want.angular));
+            worst_t = worst_t.max((got.tilt - want.tilt).abs());
+        }
+        assert!(
+            worst_p < 1.5 && worst_v < 0.35 && worst_w < 0.35 && worst_t < 2.0,
+            "the widest per-sample deviation is {worst_p} m, {worst_v} m/s, {worst_w} rad/s and \
+             {worst_t} deg"
+        );
+
+        // The channel's own line, recomputed from the replay's samples and held
+        // to the recording's words. These figures come out of the integrated
+        // samples, which the per-sample envelope above lets deviate off the
+        // platform the recording was taken on, so D150 pins their bit compare to
+        // linux-x64 in the gate at the end of the function, as the balloon,
+        // carturn and motorcycle channels' are. Every host holds them here to
+        // bands whose scale is read off the capture and none off the replay: the
+        // envelope's own velocity, angular and tilt scales, the plan's 3 percent
+        // on the distance over the position band's floor, the share of the end
+        // height the summary's end window uses, and one heartbeat either side on
+        // the peak's time, whose argmax a drifting host can move a sample. The
+        // two state words below are discrete and exact on every host, as the
+        // balloon channel's ground check is.
+        let beat = 1.0 / f64::from(run.rate_hz);
+        let trace = sailboat_sail(&samples, beat);
+        for (what, got, want, room) in [
+            (
+                "the peak speed",
+                trace.peak_speed,
+                run.sail.peak_speed,
+                speed_room + 0.03 * run.sail.peak_speed.abs(),
+            ),
+            (
+                "the end's speed",
+                trace.end_speed,
+                run.sail.end_speed,
+                speed_room + 0.03 * run.sail.end_speed.abs(),
+            ),
+            (
+                "the distance",
+                trace.distance,
+                run.sail.distance,
+                0.03 * run.sail.distance.abs() + 0.25,
+            ),
+            (
+                "the largest tilt",
+                trace.max_tilt,
+                run.sail.max_tilt,
+                0.02 * run.sail.max_tilt.abs() + 0.01,
+            ),
+            (
+                "the largest pitch rate",
+                trace.max_pitch_rate,
+                run.sail.max_pitch_rate,
+                angular_room + 0.03 * run.sail.max_pitch_rate.abs(),
+            ),
+            (
+                "the largest yaw rate",
+                trace.max_yaw_rate,
+                run.sail.max_yaw_rate,
+                angular_room + 0.03 * run.sail.max_yaw_rate.abs(),
+            ),
+        ] {
+            assert!(
+                (got - want).abs() <= room,
+                "{what}: the replay's figure is the recording's (got {got}, recorded {want}, the \
+                 band allows {room:.3})"
+            );
+        }
+        assert!(
+            (trace.peak_t - run.sail.peak_t).abs() <= beat,
+            "the peak's time: got {peak} recorded {want}, one heartbeat either side",
+            peak = trace.peak_t,
+            want = run.sail.peak_t
+        );
+        for axis in 0..3 {
+            let room = 0.05 * run.box_size[axis % 3] + 1e-6;
+            assert!(
+                (trace.end[axis] - run.sail.end[axis]).abs() <= room,
+                "the sail line's end axis {axis}: the replay's figure is the recording's (got \
+                 {:?}, recorded {:?}, the band allows {room:.3})",
+                trace.end,
+                run.sail.end
+            );
+        }
+        assert!(
+            (trace.end_height - run.sail.end_height).abs() <= 0.05 * run.box_size[2] + 1e-6,
+            "the end's height: the replay's figure is the recording's (got {}, recorded {})",
+            trace.end_height,
+            run.sail.end_height
+        );
+        assert_eq!(
+            trace.touching_at_end, run.sail.touching_at_end,
+            "the ground check at the end of the run"
+        );
+        assert_eq!(
+            trace.awake_at_end, run.sail.awake_at_end,
+            "the body's state at the end of the run"
+        );
+
+        // The pin's own summary figures, by the pin's own definitions. The top
+        // speed is the largest speed any sample carries; the steady speed is the
+        // mean over the scenario's steady window, this channel's own last second
+        // (`SailboatOracle.cs`'s `Steady`, against the harness scenarios' two
+        // seconds at `Harness.cs` 1002), which at 11 Hz over 264 samples is the
+        // last 11 of them.
+        let speed_of = |sample: &SailboatSample| crate::vehicle_math::len(sample.velocity);
+        let flat_of = |sample: &SailboatSample| {
+            crate::vehicle_math::len([sample.velocity[0], sample.velocity[1], 0.0])
+        };
+        let trace_speed = samples.iter().map(speed_of).fold(0.0f32, f32::max);
+        let steady_from = run.samples.len() - (1.0 * f64::from(run.rate_hz)) as usize;
+        let mean = |list: &[f32]| list.iter().sum::<f32>() / list.len() as f32;
+        let recorded_steady = mean(
+            &run.samples[steady_from..]
+                .iter()
+                .map(speed_of)
+                .collect::<Vec<f32>>(),
+        );
+        let replay_steady = mean(
+            &samples[steady_from..]
+                .iter()
+                .map(speed_of)
+                .collect::<Vec<f32>>(),
+        );
+        // The summary word is the pin's own mean of its own samples and differs
+        // from a re-walk of those samples in the last bits of a float32
+        // accumulation, so both compares carry a band and neither is in the bit
+        // list below.
+        assert!(
+            (recorded_steady - run.steady_speed).abs() <= 1e-6,
+            "the steady window's mean of the recording's own samples is {recorded_steady}, its \
+             summary word is {}",
+            run.steady_speed
+        );
+        assert!(
+            (replay_steady - run.steady_speed).abs() <= 0.02 * run.steady_speed.abs() + 1e-6,
+            "the steady speed: got {replay_steady} recorded {}",
+            run.steady_speed
+        );
+        assert!(
+            (replay_steady - recorded_steady).abs() <= 1e-6,
+            "the replay's steady-window mean is {replay_steady} against the recording's own \
+             {recorded_steady}"
+        );
+        let recorded_flat = mean(
+            &run.samples[steady_from..]
+                .iter()
+                .map(flat_of)
+                .collect::<Vec<f32>>(),
+        );
+        let replay_flat = mean(
+            &samples[steady_from..]
+                .iter()
+                .map(flat_of)
+                .collect::<Vec<f32>>(),
+        );
+        assert!(
+            (recorded_flat - run.steady_horizontal).abs() <= 1e-6,
+            "the steady window's mean horizontal speed of the recording's own samples is \
+             {recorded_flat}, its summary word is {}",
+            run.steady_horizontal
+        );
+        assert!(
+            (replay_flat - run.steady_horizontal).abs()
+                <= 0.02 * run.steady_horizontal.abs() + 1e-6,
+            "the steady horizontal speed: got {replay_flat} recorded {}",
+            run.steady_horizontal
+        );
+        // The span before the (nonexistent) release is the pin's own
+        // `Horizontal(last.Position, start)` with no release (`Harness.cs` 2147),
+        // which is this channel's `distance` measured the other way round.
+        let recorded_span = sailboat_horizontal(
+            run.samples[0].position,
+            run.samples.last().expect("a sample").position,
+        );
+        assert!(
+            (recorded_span - run.distance_before_release).abs() <= 1e-6,
+            "the span from the recording's first sample to its last is {recorded_span}, its \
+             summary word for the span before the release is {}",
+            run.distance_before_release
+        );
+        assert!(
+            (trace.distance - run.distance_before_release).abs()
+                <= 0.03 * run.distance_before_release.abs() + 1e-6,
+            "the distance: got {} recorded {}",
+            trace.distance,
+            run.distance_before_release
+        );
+        let speed_band = 0.001 + 0.03 * run.top_speed.abs();
+        assert!(
+            (trace_speed - run.top_speed).abs() <= speed_band,
+            "the top speed: got {trace_speed} recorded {} (the band allows {speed_band:.3})",
+            run.top_speed
+        );
+        for axis in 0..3 {
+            let last = *samples.last().expect("a sample");
+            assert!(
+                (last.position[axis] - run.end[axis]).abs() <= 0.05 * run.box_size[axis % 3] + 1e-6,
+                "the end position: got {:?} recorded {:?}",
+                last.position,
+                run.end
+            );
+        }
+        assert_eq!(
+            run.active_at_end,
+            samples.last().expect("a sample").awake,
+            "the box's state at the end of the run"
+        );
+
+        // D150 pins the bit compare to linux-x64, as the family's channels do.
+        // The replay is the pin's own loop over the pin's own scenario, with the
+        // pin's own clock, water, terrain and wind, so on the platform the
+        // recording was taken on every field of every sample the replay reads the
+        // recording's own bits, and every aggregate figure the run produces - the
+        // `sail` line's own and the summary's - is bit-compared here and nowhere
+        // else: off this gate the row sets the per-sample envelope, the bands and
+        // the widest deviation.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+                assert_eq!(
+                    sailboat_bits(got),
+                    sailboat_bits(want),
+                    "sample {index}: the pose is the recording's, bit for bit"
+                );
+            }
+            for (what, got, want) in [
+                ("the peak speed", trace.peak_speed, run.sail.peak_speed),
+                ("the end's speed", trace.end_speed, run.sail.end_speed),
+                ("the distance", trace.distance, run.sail.distance),
+                ("the largest tilt", trace.max_tilt, run.sail.max_tilt),
+                (
+                    "the largest pitch rate",
+                    trace.max_pitch_rate,
+                    run.sail.max_pitch_rate,
+                ),
+                (
+                    "the largest yaw rate",
+                    trace.max_yaw_rate,
+                    run.sail.max_yaw_rate,
+                ),
+                ("the end's height", trace.end_height, run.sail.end_height),
+                ("the top speed", trace_speed, run.top_speed),
+                (
+                    "the span before the release",
+                    trace.distance,
+                    run.distance_before_release,
+                ),
+            ] {
+                assert!(
+                    sailboat_fig_eq(got, want),
+                    "{what}: the replay's figure is the recording's, bit for bit (got {got}, \
+                     recorded {want})"
+                );
+            }
+            assert!(
+                sailboat_fig_eq64(trace.peak_t, run.sail.peak_t),
+                "the peak's time: the replay's figure is the recording's, bit for bit (got {}, \
+                 recorded {})",
+                trace.peak_t,
+                run.sail.peak_t
+            );
+            for axis in 0..3 {
+                assert_eq!(
+                    trace.end[axis].to_bits(),
+                    run.sail.end[axis].to_bits(),
+                    "the sail line's end axis {axis}: the replay's figure is the recording's, bit \
+                     for bit"
+                );
+            }
+            assert_eq!(
+                samples.last().expect("a sample").position.map(f32::to_bits),
+                run.end.map(f32::to_bits),
+                "the end position is the recording's, bit for bit"
+            );
+        }
+        SailboatReplay {
+            sail: trace,
+            wind_reads,
+            wind_cell_first,
+        }
+    }
+
+    /// Q197's close, the channel and its control: the InWorldz sailboat on the
+    /// harness's own water, held by its hover with no motor, over the recording's
+    /// 24 s and 264 heartbeats of six collision steps, once with a wind module
+    /// injected into the scene and once without. The wind is the only horizontal
+    /// thing acting on the hull in either arm, and the two recordings differ in
+    /// the wind and in the figures the wind moves and in nothing else.
+    ///
+    /// The mode proven is `VehicleBehaviour = InWorldz` with `[Jolt]
+    /// VehiclePresets` unset, the stock combination both recordings carry, and
+    /// the row's own: "closes on the sailboat preset with an injected wind sample
+    /// and without one, controller outputs under the float rule, against the
+    /// stock recording in the vehicle channel". The float rule is the effective
+    /// parameter set, held word for word against the recording in
+    /// `sailboat_configure`; the envelope is the plan's vehicle-integrals row,
+    /// which names P3.77.
+    #[test]
+    fn the_sailboat_sail_stays_inside_the_vehicle_envelope() {
+        let _hold = hold_jolt();
+        let wind_run = parse_sailboat(
+            &std::fs::read_to_string(fixture("jolt-record/sailboat.txt"))
+                .expect("the sailboat recording"),
+        );
+        let calm_run = parse_sailboat(
+            &std::fs::read_to_string(fixture("jolt-record/sailboat-calm.txt"))
+                .expect("the sailboat-calm recording"),
+        );
+        assert_eq!(
+            wind_run.scenario, "sailboat",
+            "the recording is the scenario under test"
+        );
+        assert_eq!(
+            calm_run.scenario, "sailboat-calm",
+            "the control is the same run with no wind module"
+        );
+        sailboat_recording(&wind_run);
+        sailboat_recording(&calm_run);
+        // The two recordings are one run twice. Every word but the scenario's
+        // name, the five wind words, the summary, the sail line and the samples
+        // is the same in both, because the only thing the two runs were built to
+        // differ in is the wind. The recorder holds that line by line
+        // (`SailboatOracle.cs`'s `SailboatPair.Confirm`, which refuses a pair
+        // whose texts differ anywhere else); this holds the mode words, the
+        // configuration and the box on the two files as they stand, so a pair
+        // that stopped being one run twice reddens here too.
+        macro_rules! same {
+            ($what:literal, $left:expr, $right:expr) => {
+                assert_eq!($left, $right, "the two arms differ in {}", $what)
+            };
+        }
+        same!("behaviour", wind_run.behaviour, calm_run.behaviour);
+        same!("preset set", wind_run.presets, calm_run.presets);
+        same!("vehicle type", wind_run.vehicle_type, calm_run.vehicle_type);
+        same!("gravity", wind_run.gravity, calm_run.gravity);
+        same!("box size", wind_run.box_size, calm_run.box_size);
+        same!("box position", wind_run.box_position, calm_run.box_position);
+        same!("box rotation", wind_run.box_rotation, calm_run.box_rotation);
+        same!("actor buoyancy", wind_run.buoyancy, calm_run.buoyancy);
+        same!("box density", wind_run.density, calm_run.density);
+        same!("box friction", wind_run.friction, calm_run.friction);
+        same!(
+            "box restitution",
+            wind_run.restitution,
+            calm_run.restitution
+        );
+        same!(
+            "box gravity modifier",
+            wind_run.gravity_modifier,
+            calm_run.gravity_modifier
+        );
+        same!("water level", wind_run.water, calm_run.water);
+        same!(
+            "terrain level",
+            wind_run.terrain_level,
+            calm_run.terrain_level
+        );
+        same!("terrain rows", wind_run.terrain_rows, calm_run.terrain_rows);
+        same!(
+            "terrain digest",
+            wind_run.terrain_sha256,
+            calm_run.terrain_sha256
+        );
+        same!("heartbeat rate", wind_run.rate_hz, calm_run.rate_hz);
+        same!(
+            "physics rate",
+            wind_run.physics_rate_hz,
+            calm_run.physics_rate_hz
+        );
+        same!(
+            "collision steps",
+            wind_run.collision_steps,
+            calm_run.collision_steps
+        );
+        same!("heartbeat", wind_run.heartbeat, calm_run.heartbeat);
+        same!("window", wind_run.duration, calm_run.duration);
+        same!("warm-up", wind_run.warm_up, calm_run.warm_up);
+        same!("stop at rest", wind_run.stop_at_rest, calm_run.stop_at_rest);
+        // The release time is the pin's own NaN on both arms, and `assert_eq!`
+        // on a NaN is false, so the pair's own compare is the NaN word.
+        assert!(
+            wind_run.release_at.is_nan() && calm_run.release_at.is_nan(),
+            "the two arms differ in the release time: {} against {}",
+            wind_run.release_at,
+            calm_run.release_at
+        );
+        same!("flag word", wind_run.flags, calm_run.flags);
+        same!("sample count", wind_run.sample_count, calm_run.sample_count);
+        same!("frames", wind_run.frames, calm_run.frames);
+        // The parameter sets are the same word in both: the wind moves the hull,
+        // it does not re-preset it.
+        same!("float set", wind_run.floats, calm_run.floats);
+        same!("vector set", wind_run.vecs, calm_run.vecs);
+        // And the wind words are the pair's own: one arm injected, one not.
+        assert!(wind_run.injected, "the wind arm's scene held a module");
+        assert!(!calm_run.injected, "the calm arm's scene held none");
+        assert_eq!(
+            wind_run.wind_speed,
+            Some([10.0, 0.0, 0.0]),
+            "the wind the pin's own host test blows (VehicleWindTests.cs 58)"
+        );
+        assert_eq!(
+            wind_run.wind_reads,
+            (wind_run.collision_steps as u64) * (wind_run.samples.len() as u64),
+            "the wind is read in every collision step of every heartbeat"
+        );
+        assert_eq!(
+            calm_run.wind_reads, 0,
+            "the calm arm's scene holds no module"
+        );
+        assert_eq!(
+            calm_run.wind_sample,
+            [0.0, 0.0, 0.0],
+            "the calm arm read no wind, so the controller kept none"
+        );
+        assert_eq!(
+            wind_run.wind_sample,
+            [10.0, 0.0, 0.0],
+            "the controller kept the wind's own x and y and zeroed the z (VehicleController.cs \
+             3020-3022)"
+        );
+
+        let wind_replay = sailboat_envelope(&wind_run);
+        let calm_replay = sailboat_envelope(&calm_run);
+        assert_eq!(
+            wind_replay.wind_reads, wind_run.wind_reads,
+            "the wind arm's replay asked the module as often as the recording did"
+        );
+        assert_eq!(
+            calm_replay.wind_reads, 0,
+            "the calm arm's replay had no module to ask"
+        );
+        assert_eq!(
+            wind_replay.wind_cell_first,
+            Some([
+                wind_run.box_position[0].floor() as i32,
+                wind_run.box_position[1].floor() as i32,
+                wind_run.box_position[2].floor() as i32,
+            ]),
+            "the module was first asked at the floor of the cell the hull was placed in"
+        );
+
+        // The pair's own figures, and the row's question answered on them: with
+        // the wind the hull sails 47.646 m and pitches to 0.73 degrees (the pin's
+        // own unit, `Harness.cs` 2013), and without it the hull does not move.
+        assert!(
+            wind_replay.sail.distance > 1.0,
+            "the wind arm sailed {} m, and a channel that carries no wind has nothing to prove",
+            wind_replay.sail.distance
+        );
+        // The wind arm's speed is an order of magnitude above the calm arm's, and
+        // the comparison that carries is the difference and not a multiple: the
+        // calm hull never leaves the vertical (`vx`, `vy` 0.0 in all 264 samples)
+        // and falls the 0.5 m the scenario places the box by, topping out at
+        // 0.36138517 m/s on the ninth heartbeat (`peak_t` 0.8181818181818182 =
+        // 9 x 1/11), rebounding after it and at rest only from i = 39.
+        assert!(
+            wind_replay.sail.peak_speed - calm_replay.sail.peak_speed > 3.0,
+            "the wind arm's peak speed {} against the calm arm's {}",
+            wind_replay.sail.peak_speed,
+            calm_replay.sail.peak_speed
+        );
+        // The recording's own calm words, which say nothing was released or
+        // reached: the calm hull never moved, so its summary carries no steady
+        // speed and no steady horizontal speed. These are the capture's words and
+        // not the replay's, so they are exact on every host.
+        assert_eq!(
+            calm_run.steady_speed.to_bits(),
+            0f32.to_bits(),
+            "the calm hull never reached a steady speed, because it never moved"
+        );
+        assert_eq!(
+            calm_run.steady_horizontal.to_bits(),
+            0f32.to_bits(),
+            "nor a steady horizontal speed"
+        );
+        assert!(
+            wind_replay.sail.max_tilt > 0.5,
+            "the wind arm's largest tilt was {} degrees, which is the pin's own \
+             unit (`Harness.cs` 2013)",
+            wind_replay.sail.max_tilt
+        );
+        // The calm arm's zeros, the wind arm's zero yaw and the two arms' shared
+        // end height are bit compares on the platform the recording was taken on.
+        // Off it the samples may deviate, so they are not bit compares there:
+        // `sailboat_envelope` has held each arm's own figures to the envelope's
+        // bands against that arm's recording, and those recordings' `sail` lines
+        // carry the zeros these words name - the calm arm's "did not move
+        // horizontally", "at rest at the end", "never tilted" and "never pitched",
+        // and the wind arm's "never yawed", the wind being along x and the preset's
+        // angular wind efficiency carrying nothing about z (3949) - so all of them
+        // stand on every host through those bands. What no
+        // per-arm band carries is the two arms being equal to each other
+        // vertically, so that is held here as well: to the bits on the recording's
+        // platform, and off it to twice the share each arm's own end-height band
+        // allows, which the wind arm's 47 m of sail is orders above.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(
+                calm_replay.sail.distance.to_bits(),
+                0f32.to_bits(),
+                "the calm arm did not move horizontally"
+            );
+            assert_eq!(
+                calm_replay.sail.end_speed.to_bits(),
+                0f32.to_bits(),
+                "the calm hull is at rest at the end of its run"
+            );
+            assert_eq!(
+                calm_replay.sail.max_tilt.to_bits(),
+                0f32.to_bits(),
+                "the calm hull never tilted"
+            );
+            assert_eq!(
+                calm_replay.sail.max_pitch_rate.to_bits(),
+                0f32.to_bits(),
+                "the calm hull never pitched"
+            );
+            assert_eq!(
+                wind_replay.sail.max_yaw_rate.to_bits(),
+                0f32.to_bits(),
+                "the wind arm never yawed, and the preset's angular wind efficiency has no z"
+            );
+            assert_eq!(
+                wind_replay.sail.end_height.to_bits(),
+                calm_replay.sail.end_height.to_bits(),
+                "the wind arm ended at a different height from the calm arm's, so something other \
+                 than the wind moved it vertically"
+            );
+            assert_eq!(
+                wind_replay.sail.end[2].to_bits(),
+                calm_replay.sail.end[2].to_bits(),
+                "the two arms ended at different heights"
+            );
+        } else {
+            let end_band = 2.0 * (0.05 * wind_run.box_size[2] + 1e-6);
+            assert!(
+                (wind_replay.sail.end_height - calm_replay.sail.end_height).abs() <= end_band,
+                "the wind arm ended {} m from the calm arm's height and the two arms' own end \
+                 bands allow {} m between them, so something other than the wind moved it \
+                 vertically",
+                wind_replay.sail.end_height - calm_replay.sail.end_height,
+                end_band
+            );
+            assert!(
+                (wind_replay.sail.end[2] - calm_replay.sail.end[2]).abs() <= end_band,
+                "the two arms ended {} m apart in height",
+                wind_replay.sail.end[2] - calm_replay.sail.end[2]
+            );
+        }
+        // And the wind changes nothing vertically: both arms come to rest at the
+        // same height, inside the hover law's own butter zone, which is why the
+        // push shows up along x and about y and nowhere else.
+        let hover_height = wind_run
+            .floats
+            .iter()
+            .find(|(name, _)| name == "HoverHeight")
+            .map(|(_, value)| *value)
+            .expect("the recording's hover height");
+        let efficiency = wind_run
+            .floats
+            .iter()
+            .find(|(name, _)| name == "HoverEfficiency")
+            .map(|(_, value)| *value)
+            .expect("the recording's hover efficiency");
+        let butter = crate::vehicle_laws::AT_HOVER_HEIGHT_TOLERANCE * efficiency;
+        let target = wind_run.water + hover_height;
+        // The hull this reads is the recording's own and not the replay's, and
+        // the two do not meet off the recording's platform: `sailboat_envelope`
+        // bands the replay's `end[2]` to `0.05 * box_size[2] + 1e-6`, 0.025001 m
+        // at this preset's 0.5 m box, while the capture sits inside the butter
+        // zone by 2.388283610343933e-05 m alone - butter 0.04000000283122063
+        // against a sag of 0.03997611999511719. Both operands of that sag are
+        // read at magnitude 20, so both are whole multiples of 2^-19 and their
+        // difference is exact, which counts the margin at 12 quanta and the band
+        // at 13107: a claim twelve quanta deep cannot ride a band a thousand
+        // times wider, or a host whose settled height drifted anywhere inside
+        // the envelope's own allowance would redden here for a reason that is
+        // not a defect in the port. Nothing is lost on the recording's platform
+        // by reading the capture, because the D150 gate in `sailboat_envelope`
+        // pins the replay's `end[2]` to this one bit for bit, so the port's rest
+        // position inside the zone follows from this claim plus that gate. What
+        // the claim witnesses on every host is the hover law's own constant
+        // against the pinned C# hull, and the fixture carries no recorded butter
+        // figure the way the balloon channel's `lift.butter` does, so this is
+        // the channel's only witness of `AT_HOVER_HEIGHT_TOLERANCE`.
+        let sag = target - wind_run.sail.end[2];
+        assert!(
+            sag > 0.0 && sag <= butter,
+            "the recorded hull came to rest {sag} m below the {} m target `HoverWaterOnly` picks \
+             from the water surface, and the hover law's butter zone at this preset's {} \
+             efficiency is {butter} m (HalcyonVehicleLaws.cs 516-517, 538-539): outside it the \
+             hover still pushes, and this channel's end height would be a step on the way to a \
+             tighter one",
+            target,
+            efficiency
+        );
+    }
+
+    /// Q197: `NativeVehicleBody::try_get_wind` (`JoltVehicleBody.cs` 142) is the
+    /// Update-rate answer off the scene's own holder. The pair does not reach it:
+    /// its drive is the attached one, where a collision step reads the wind the
+    /// Arm snapshot holds through `VehicleStepProvider` (`vehicle_body.rs` 477,
+    /// whose `wind` is built at 15565 from `VehicleStepFacts.wind` and the
+    /// holder at 15680), so the pair's 1584 reads witness that snapshot and say
+    /// nothing here: reverted to the constant `None` the trait's default gives
+    /// (`vehicle_body.rs` 152-155) it would leave the pair green. A drive with no
+    /// attachment does reach it - 16919 steps the body itself and `simulate_wind`
+    /// samples at the body handed to it (`vehicle_step.rs` 1281, 3122), which no
+    /// test drives. This test asks the method directly.
+    ///
+    /// The clamp and the finite check are not repeated here. Both live in
+    /// `sample_wind` (`vehicle_body.rs` 489-499), which this method forwards to,
+    /// and the wind family in `vehicle_step.rs` already witnesses them through
+    /// the same function: `wind_sampled` (4803) for the sample and
+    /// `wind_nonfinite` (4847) for the answer at a position that is not finite.
+    #[test]
+    fn the_update_rate_wind_answer_reads_the_scene_holder() {
+        use crate::vehicle_body::VehicleBody as _;
+        let _hold = hold_jolt();
+        // The family's own recorder over the wind the pin's own sailboat test
+        // blows (VehicleWindTests.cs 58), so the probe asks the holder through
+        // the same module the pair injects and records the cell it was asked
+        // at. One ask, so `taken`'s first-cell semantics are the whole of it.
+        let count = Arc::new(SailboatWindCount::default());
+        let wind = sailboat_wind([10.0, 0.0, 0.0], Arc::clone(&count));
+        // Fractional in all three axes, so the floor is witnessed and not
+        // assumed. The cell it floors to is the one the recording's own first
+        // ask names: `wind_cell_first` 60-128-20, off `box_position` 60, 128,
+        // 20.5.
+        let placed = [60.7, 128.2, 20.9];
+        let local = 1u32;
+        run_scene_with(SceneSettings::SHIPPED, move |scene| {
+            scene.set_wind_module(Some(wind));
+            let body = NativeVehicleBody::without_body(scene, local);
+            assert_eq!(
+                body.try_get_wind(placed),
+                Some([10.0, 0.0, 0.0]),
+                "the Update-rate answer is the wind the region's holder answers, as \
+                 JoltVehicleBody.TryGetWind (142) forwards to JoltScene.TryGetWind (120)",
+            );
+            assert_eq!(
+                count.reads.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "the holder was asked exactly once, so the answer came off it and not off \
+                 the trait's default",
+            );
+            assert_eq!(
+                (
+                    count.x.load(std::sync::atomic::Ordering::Relaxed),
+                    count.y.load(std::sync::atomic::Ordering::Relaxed),
+                    count.z.load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                (60, 128, 20),
+                "the position asked for is the position forwarded, floored to its cell as \
+                 JoltScene.SampleWind (129-138) floors it",
+            );
+            Ok(())
+        });
     }
 
     /// Q162: the body params the vehicle type puts on and takes off -

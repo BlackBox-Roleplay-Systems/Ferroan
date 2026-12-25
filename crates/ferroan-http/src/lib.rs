@@ -22,7 +22,8 @@ mod xml;
 pub mod xmlrpc;
 
 pub use client::{
-    FormOptions, FormStatusPolicy, post_form, post_form_with, post_form_with_client, post_llsd_xml,
+    FormOptions, FormStatusPolicy, post_form, post_form_with, post_form_with_client,
+    post_form_with_client_text, post_llsd_xml,
 };
 pub use error::HttpError;
 pub use llsd_http::{LlsdBody, llsd_from_http_body, llsd_response, llsd_response_status};
