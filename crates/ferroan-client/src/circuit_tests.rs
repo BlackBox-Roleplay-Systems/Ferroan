@@ -8924,9 +8924,10 @@ async fn estate_owner_message_terrain_bake_posts_the_call() {
 /// that event at 2352 and runs `HandleTerrainRequest` (1858-1891), whose
 /// save, registration and `InitiateDownload` are the scene's, so what this
 /// witness carries is the post and the name on it. The gate at 11236 is the
-/// region's, so this posts for any client whose AgentData matches. The case's
-/// other parameter words post nothing here: `bake` is Q739's own call above
-/// and `upload filename` is Q738's, which has not landed.
+/// region's, so this posts for any client whose AgentData matches. No other
+/// parameter word of the case posts a download: `upload filename` is Q738's,
+/// which has not landed, and `bake` is the case's other arm, which the list
+/// below posts as a bake and nothing of this — the two arms stay disjoint.
 #[tokio::test]
 async fn estate_owner_message_terrain_download_posts_the_call() {
     let expect = identity(Uuid::from_u128(1));
@@ -9017,9 +9018,11 @@ async fn estate_owner_message_terrain_download_posts_the_call() {
         )
         .await
         .unwrap();
-    // The switch compares the decoded first block exactly (11243-11257): the
-    // case's other parameter words, a doubled NUL, another case and a prefix
-    // are all the `default`'s nothing.
+    // The switch compares the decoded first block exactly (11243-11257): a
+    // doubled NUL, another case, a name of another case and a prefix are all
+    // the `default`'s nothing. The one word in the list that is not nothing
+    // is `bake`, the case's other arm: it posts Q739's call and no download,
+    // which is what keeps the two arms apart.
     for word in [
         b"bake".as_slice(),
         b"upload filename".as_slice(),
@@ -9088,13 +9091,23 @@ async fn estate_owner_message_terrain_download_posts_the_call() {
         .await
         .unwrap();
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(seen.len(), 3, "only the three matching packets post");
-    for call in &seen {
-        let SceneCall::RequestTerrain(name) = call else {
-            panic!("a call that is not the terrain download posted");
-        };
-        assert_eq!(name, "my terrain", "the post carries the viewer's name");
+    assert_eq!(
+        seen.len(),
+        4,
+        "the three matching packets post the download, and the word list's one `bake` posts Q739's call"
+    );
+    let mut downloads = 0;
+    for call in seen.iter() {
+        match call {
+            SceneCall::RequestTerrain(name) => {
+                downloads += 1;
+                assert_eq!(name, "my terrain", "the post carries the viewer's name");
+            }
+            SceneCall::BakeTerrain => {}
+            other => panic!("a call this case does not have posted: {other:?}"),
+        }
     }
+    assert_eq!(downloads, 3, "each matching packet posts the download once");
 }
 
 /// The 260 `estatechangecovenantid` packet posts the converted covenant ids.
