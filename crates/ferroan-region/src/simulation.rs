@@ -5630,6 +5630,199 @@ mod tests {
         assert!(after > before);
     }
 
+    /// Q571i's bound, read the same way in the pure parse and on the wire:
+    /// `attach_objects` is bounded at `MAX_CROSS_ATTACHMENTS` before the
+    /// first element is decoded (`Unpack` 892–908 iterates the array, and
+    /// Ferroan bounds the array's own length ahead of it), 151 and 152 ride
+    /// on as attachments and 153 is refused with the structured
+    /// `region.cross-attachments` readout while the arrival still completes
+    /// with no attachments — rather than waiting on a flag nothing reads at
+    /// the pin. The bound counts the array's length, so a scalar element
+    /// counts against it and is skipped at the decode, and an element without
+    /// its `sog` is refused alone.
+    ///
+    /// One test drives every refusal of the id, so the process-wide counter's
+    /// deltas are exact without a guard; the lib binary runs its `#[test]` fns
+    /// in parallel, and a second driver here would read the other's hit.
+    #[tokio::test]
+    async fn the_crossing_bound_reads_the_same_way_in_parse_and_on_the_wire() {
+        let bound = ferroan_scene::attachments::MAX_CROSS_ATTACHMENTS;
+        assert_eq!(bound, 152, "the row's own number");
+        let crossing_entries = |count: usize| -> Value {
+            Value::Array(
+                (0..count)
+                    .map(|index| {
+                        json!({
+                            "sog": format!("<sog-{index} />"),
+                            "extra": "<ExtraFromItemID />",
+                            "modified": false,
+                            "state": "",
+                        })
+                    })
+                    .collect(),
+            )
+        };
+
+        // The pure parse, the way the PUT arm calls it.
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS);
+        assert_eq!(
+            parse_cross_attachments(Some(&crossing_entries(bound - 1))).len(),
+            bound - 1,
+            "151 elements ride on"
+        );
+        assert_eq!(
+            parse_cross_attachments(Some(&crossing_entries(bound))).len(),
+            bound,
+            "the bound's own count rides on"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before,
+            "the admitted counts report nothing"
+        );
+        assert!(
+            parse_cross_attachments(Some(&crossing_entries(bound + 1))).is_empty(),
+            "153 elements are refused whole"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 1,
+            "the refusal reports the id"
+        );
+
+        // The bound is the array's own length, as `Unpack`'s loop reads it:
+        // one scalar among the maps counts against it and is skipped at the
+        // decode, so 152 elements with one scalar are the bound's count and
+        // 153 are past it.
+        let mixed = {
+            let mut entries = crossing_entries(bound - 1);
+            entries.as_array_mut().unwrap().push(json!(42));
+            entries
+        };
+        assert_eq!(
+            parse_cross_attachments(Some(&mixed)).len(),
+            bound - 1,
+            "the scalar counted against the bound and was skipped"
+        );
+        let over = {
+            let mut entries = crossing_entries(bound);
+            entries.as_array_mut().unwrap().push(json!(42));
+            entries
+        };
+        assert!(parse_cross_attachments(Some(&over)).is_empty());
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 2,
+            "the length is what the bound reads"
+        );
+
+        // An element without its `sog` is refused alone: 893–897's `info["sog"]`
+        // on a missing key throws at the pin and takes the whole `Unpack` with
+        // it, and the row records the divergence.
+        let holey = {
+            let mut entries = crossing_entries(3);
+            entries.as_array_mut().unwrap()[1] = json!({"extra": "no sog here"});
+            entries
+        };
+        let parsed = parse_cross_attachments(Some(&holey));
+        assert_eq!(parsed.len(), 2, "the two whole elements ride");
+        assert!(parsed[0].sog.contains("sog-0"));
+        assert!(parsed[1].sog.contains("sog-2"));
+        // An absent key and a non-array both ride on as no attachments, as
+        // the hop's own empty dress does.
+        assert!(parse_cross_attachments(None).is_empty());
+        assert!(parse_cross_attachments(Some(&json!({"not": "an array"}))).is_empty());
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 2,
+            "the skipped elements report nothing"
+        );
+
+        // And on the wire: a child's returning PUT whose `attach_objects` sit
+        // past the bound complete the arrival with no attachments, and one at
+        // the bound store every element the slot holds.
+        let region = Uuid::from_u128(571);
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        let mut state = SimulationState::new(
+            &test_config("http://127.0.0.1:9", region),
+            caps,
+            sender,
+        );
+        state.admission_open.store(true, Ordering::Release);
+        state.root_limit = 1;
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let login = synthetic_agent();
+        let agent = login.agent_id;
+        let session = login.session_id;
+        state.accept(login.clone()).unwrap();
+        let accepted = receiver.recv().await.unwrap();
+        accepted.mark_root();
+        let response = handle(
+            State(state.clone()),
+            ConnectInfo(peer),
+            child_request(&login, region, "cross-seed"),
+        )
+        .await;
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["success"], true);
+        assert!(accepted.return_slot.is_child());
+
+        let refused = put_agent(
+            &state,
+            peer,
+            &json!({
+                "message_type": "AgentData",
+                "agent_uuid": agent.to_string(),
+                "session_uuid": session.to_string(),
+                "region_id": region.to_string(),
+                "position": "<40, 40, 40>",
+                "at_axis": "<0, 1, 0>",
+                "wait_for_root": false,
+                "attach_objects": crossing_entries(bound + 1),
+            }),
+        )
+        .await;
+        assert_eq!(refused, "True", "the payload rides on, the way a bare one does");
+        assert!(
+            accepted.return_slot.pose().attachments.is_empty(),
+            "the refused array lands nothing"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 3,
+            "the wire's refusal reports the same id"
+        );
+
+        let admitted = put_agent(
+            &state,
+            peer,
+            &json!({
+                "message_type": "AgentData",
+                "agent_uuid": agent.to_string(),
+                "session_uuid": session.to_string(),
+                "region_id": region.to_string(),
+                "position": "<40, 40, 40>",
+                "at_axis": "<0, 1, 0>",
+                "wait_for_root": false,
+                "attach_objects": crossing_entries(bound),
+            }),
+        )
+        .await;
+        assert_eq!(admitted, "True");
+        assert_eq!(
+            accepted.return_slot.pose().attachments.len(),
+            bound,
+            "the bound's own count stores whole"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 3,
+            "and reports nothing"
+        );
+    }
+
     async fn watch(
         frame: &ferroan_scene::TerrainFrame,
         agent: Uuid,

@@ -2458,6 +2458,103 @@ mod tests {
         assert!((updated["context"]["InboundVersion"].as_f64().unwrap() - 0.8).abs() < 1e-5);
     }
 
+    /// The attachment leg of `ChildAgentDataUpdate.Pack` 574–598: one map per
+    /// worn group with the pin's four keys — `sog`, `extra`, `modified`,
+    /// `state` — in the array written after `cb_uri` and before `parent_part`,
+    /// the nil `parent_part` itself dropping off the wire as the captures show.
+    /// The two defaults the wire drops (`modified:false`, `state:""`) are what
+    /// the pinned OpenMetaverse serializer writes: probed against the pin's own
+    /// `OpenMetaverse.StructuredData.dll`, an entry map carrying them serializes
+    /// to `sog` and `extra` alone, and the pin's `Unpack` (895–905) reads the
+    /// omitted keys back through an indexer that answers the default. The
+    /// oracle's crossing fixture witnesses the same leg against the compiled
+    /// neighbour.
+    #[test]
+    fn the_worn_dress_packs_with_the_pins_four_keys() {
+        let region = sample_region();
+        let mut data = agent_blank();
+        data.callback = Some("/callback/571i".to_string());
+        data.attach_objects = vec![
+            ferroan_client::CrossAttachment {
+                sog: "<SceneObjectGroup><SceneObject uuid=\"571f0000-0000-4000-8000-0000000000a1\" /></SceneObjectGroup>".to_string(),
+                extra: "<ExtraFromItemID>571f0000-0000-4000-8000-0000000000b1</ExtraFromItemID>".to_string(),
+                modified: true,
+                state: "a peer's script state".to_string(),
+            },
+            ferroan_client::CrossAttachment {
+                sog: "<SceneObjectGroup />".to_string(),
+                extra: "<ExtraFromItemID />".to_string(),
+                modified: false,
+                state: String::new(),
+            },
+        ];
+        let packed = pack_update(&region, &data, &TransferContext::negotiated());
+        let keys: Vec<&str> = packed
+            .as_object()
+            .expect("the body is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let cb = keys.iter().position(|key| *key == "cb_uri").expect("cb_uri");
+        let att = keys
+            .iter()
+            .position(|key| *key == "attach_objects")
+            .expect("attach_objects");
+        let sit = keys
+            .iter()
+            .position(|key| *key == "sit_offset")
+            .expect("sit_offset");
+        assert!(
+            cb < att && att < sit,
+            "the array sits in the pin's slot: cb_uri {cb}, attach_objects {att}, sit_offset {sit}"
+        );
+        assert!(
+            !keys.contains(&"parent_part"),
+            "the nil parent_part drops, as the captures show"
+        );
+
+        let entries = packed["attach_objects"].as_array().expect("the array");
+        assert_eq!(entries.len(), 2, "one map per worn group");
+        let first = entries[0].as_object().expect("the first entry");
+        let first_keys: Vec<&str> = first.keys().map(String::as_str).collect();
+        assert_eq!(
+            first_keys,
+            ["sog", "extra", "modified", "state"],
+            "the pin's four keys in its order"
+        );
+        assert_eq!(first["sog"], data.attach_objects[0].sog);
+        assert_eq!(first["extra"], data.attach_objects[0].extra);
+        assert_eq!(first["modified"], true);
+        assert_eq!(first["state"], "a peer's script state");
+        let second = entries[1].as_object().expect("the second entry");
+        let second_keys: Vec<&str> = second.keys().map(String::as_str).collect();
+        assert_eq!(
+            second_keys,
+            ["sog", "extra"],
+            "the defaults drop, as the pinned serializer writes them"
+        );
+
+        let back = agent_from(&packed);
+        assert_eq!(
+            back.attach_objects, data.attach_objects,
+            "Unpack's leg reads the same values back, omitted keys as defaults"
+        );
+    }
+
+    /// The pin's null-list figure: `Pack` 576 writes the array only while
+    /// `AttachmentObjects != null`, and the sender's own `CopyAttachments` 315
+    /// allocates the list only when something is worn — so an unworn dress
+    /// packs no key, which is also what the captures show.
+    #[test]
+    fn an_unworn_dress_packs_no_key() {
+        let region = sample_region();
+        let data = agent_blank();
+        let packed = pack_update(&region, &data, &TransferContext::negotiated());
+        assert!(packed.get("attach_objects").is_none());
+        let back = agent_from(&packed);
+        assert!(back.attach_objects.is_empty());
+    }
+
     #[test]
     fn captured_hop_bodies_repack_to_the_same_keys() {
         for bytes in [HOME_CAP, NEIGHBOUR_CAP] {

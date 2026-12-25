@@ -1717,6 +1717,47 @@ mod tests {
         assert_eq!(data.throttles, captured[0]);
     }
 
+    /// `agent_update`'s attachment leg (Q571i): the request's worn dress goes
+    /// into `AgentData.attach_objects` verbatim, and `pack_update` puts it on
+    /// the wire as `attach_objects`. The scene's `Departure` arm already
+    /// copied the snapshot into the request (`circuit.rs`'s `begin_hop_for`),
+    /// so this is the region's only move of the value.
+    #[test]
+    fn the_departure_attachments_ride_the_returning_update() {
+        let session = session();
+        let attachments = vec![
+            ferroan_client::CrossAttachment {
+                sog: "<SceneObjectGroup><SceneObject uuid=\"571f0000-0000-4000-8000-0000000000a1\" /></SceneObjectGroup>".to_string(),
+                extra: "<ExtraFromItemID>571f0000-0000-4000-8000-0000000000b1</ExtraFromItemID>".to_string(),
+                modified: false,
+                state: String::new(),
+            },
+            ferroan_client::CrossAttachment {
+                sog: "<SceneObjectGroup />".to_string(),
+                extra: "<ExtraFromItemID />".to_string(),
+                modified: true,
+                state: "a peer's script state".to_string(),
+            },
+        ];
+        let request = ferroan_client::HopRequest {
+            agent_id: session.agent_id,
+            session_id: session.session_id,
+            region_handle: HANDLE,
+            position: [128.0, 128.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags: ferroan_client::VIA_LOCATION,
+            client_ip: "127.0.0.1".into(),
+            pose: ferroan_client::HopPose::default(),
+            throttle: ferroan_client::ThrottleShare::default(),
+            attachments: attachments.clone(),
+        };
+        let data = super::agent_update(&session, &request, request.position, None);
+        assert_eq!(
+            data.attach_objects, attachments,
+            "the dress rides the returning update verbatim"
+        );
+    }
+
     fn viewer_throttle_bits() -> [u8; 28] {
         let kbps = [600.0f32, 400.0, 80.0, 80.0, 2_050.0, 2_050.0, 740.0];
         let mut blob = [0u8; 28];
