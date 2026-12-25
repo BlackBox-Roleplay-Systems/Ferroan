@@ -334,6 +334,7 @@ impl TerrainFrame {
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
+        let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
@@ -510,6 +511,7 @@ impl TerrainFrame {
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             delete_tx: Some(delete_tx),
+            attachment_save_tx: Some(attachment_save_tx),
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
@@ -596,6 +598,7 @@ impl TerrainFrame {
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             item_delete_rx: Mutex::new(Some(delete_rx)),
+            attachment_save_rx: Mutex::new(Some(attachment_save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
@@ -772,6 +775,20 @@ impl TerrainFrame {
     /// already taken.
     pub fn item_delete_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<ItemDelete>> {
         self.item_delete_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's save worker takes this once and drains the inventory saves
+    /// of worn attachments the logout derez and the inventory detach posted
+    /// (`UpdateKnownItem`, `AttachmentsModule.cs` 1028 at Pin10, reached from
+    /// 546 and 916; the moved-away delete at 576 writes nothing, Q571h).
+    /// `None` when it was already taken.
+    pub fn attachment_save_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>> {
+        self.attachment_save_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
