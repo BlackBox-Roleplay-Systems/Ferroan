@@ -177,11 +177,12 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchFailure> {
 
 /// Whether `text` is an absolute URL, read by the `LoadHeightmap` helper's
 /// `Uri.IsWellFormedUriString(file, UriKind.Absolute)` gate (`RemoteAdminPlugin.cs`
-/// 2679). The two grammars diverge at the edges: .NET accepts any scheme —
-/// `file:` included — while this parser answers `http`, `https`, `ws` and
-/// `wss` only, so a `file:` name the pin would fetch (and its `HttpClient`
-/// would then refuse) reads here as a path and takes the file branch's texts.
-/// `docs/found/Q734.md` records the reading.
+/// 2679). The two grammars diverge at the edges: .NET's gate answers any
+/// well-formed absolute URI, and this parser answers any scheme the `url`
+/// crate parses — `file:` included — so a `file:` name takes the URL branch
+/// here as it does at the pin, and both then refuse it: the pin inside its
+/// `HttpClient`, this side inside the bounded fetch, which reports the
+/// transport failure. `docs/found/Q734.md` records the reading.
 pub fn is_absolute_url(text: &str) -> bool {
     reqwest::Url::parse(text).is_ok()
 }
