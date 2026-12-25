@@ -42,13 +42,18 @@
 //! [docs/found/Q569e.md](../../../../../docs/found/Q569e.md) records it.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+use super::*;
+
+use crate::EnvironmentModule;
+use crate::environment_door::SharedEnvironment;
 use crate::light_share::{VIEWER_ADV_ENV, ViewerCapsState, viewer_caps_word};
 use crate::viewer_environment::TWO_PI;
 use crate::viewer_time::{
-    GATE_SECONDS, PI, SEC_PER_DAY, SEC_PER_YEAR, SUN_ANG_VELOCITY, SUN_DIRECTION,
+    GATE_SECONDS, PI, SEC_PER_DAY, SEC_PER_YEAR, SUN_ANG_VELOCITY, SUN_DIRECTION, ViewerDelivery,
     advanced_sun_phase, gate_clock, legacy_sun_phase, viewer_time_message,
 };
 
@@ -1298,4 +1303,502 @@ fn a_region_load_resets_the_gate_and_fires_the_delivery_on_the_spot() {
         now - 0.0 >= GATE_SECONDS,
         "a reset's `now - 0` is past 934's literal"
     );
+}
+
+// ------------------------------------------------ the production doors, run
+//
+// The twelve tests above compare the recording against the port's arithmetic.
+// These three run the port's own doors over a hand-built scene, so that deleting
+// 934's comparison, the hoist at 943-944, a filter at 948 or the estate test at
+// 921 turns something red. What they witness is *reach and refusal*, not bytes:
+// the packet's content is already witnessed against the recording above, and
+// re-deriving it here would only add a second copy of the same expectation.
+
+/// A region the rig pinned, as the `Uuid` the scene keys its viewers by.
+fn region_uuid() -> Uuid {
+    Uuid::parse_str(REGION_ID).unwrap_or_else(|error| panic!("the recording's region id: {error}"))
+}
+
+/// One agent id off the recording, by rig and viewer name. The ids are the rig's
+/// own, so a test that seats a viewer seats the one whose packets were recorded.
+fn agent_of(fixture: &Value, rig_name: &str, viewer: &str) -> Uuid {
+    let where_ = format!("rig {rig_name} viewer {viewer}");
+    let recorded = text(spec_of(rig(fixture, rig_name), viewer), "agent", &where_);
+    Uuid::parse_str(recorded)
+        .unwrap_or_else(|error| panic!("{where_}: the recorded agent id {recorded}: {error}"))
+}
+
+/// A viewer row's position, in metres, as the pose `arrive_in` stores.
+fn position_of(spec: &Value, where_: &str) -> [f32; 3] {
+    let recorded = array(spec, "position", where_);
+    assert_eq!(
+        recorded.len(),
+        3,
+        "{where_}: a rig viewer is seated by three"
+    );
+    let mut position = [0.0f32; 3];
+    for (slot, axis) in position.iter_mut().zip(recorded) {
+        *slot = axis
+            .as_f64()
+            .unwrap_or_else(|| panic!("{where_}: a position axis is not a number"))
+            as f32;
+    }
+    position
+}
+
+/// The queue 928's call records into. Its type is spelled once here because it
+/// is long enough to be worth naming.
+type Queue = Arc<Mutex<Vec<(Uuid, i32)>>>;
+
+fn queue() -> Queue {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+/// The wiring the region installs beside the module: `caps` answers the
+/// no-registration state every rig in the recording installs, since the oracle
+/// registers no caps for a test viewer and `GetViewerCaps` (924, 957) then reads
+/// the handshake flags over the rig's viewer-cache setting and nothing else, and
+/// `event_sink` records the `(agent, interpolate)` 928's call carries and answers
+/// what a queue that took it answers.
+fn delivery(queued: Queue) -> ViewerDelivery {
+    ViewerDelivery {
+        caps: Arc::new(|_agent| ViewerCapsState::none()),
+        event_sink: Arc::new(move |agent, interpolate| {
+            queued
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((agent, interpolate));
+            true
+        }),
+    }
+}
+
+/// Install the wiring the way the region does, through the request the arm at
+/// `frame.rs` 11852 answers: 208-209's two subscriptions are what make a scene
+/// hold wiring at all, and [`TerrainFrame::set_viewer_delivery`] posts this
+/// request and waits on it. A hand-built scene has no frame thread to post to,
+/// so the arm is answered inline and the install is the one production runs.
+fn install_delivery(scene: &mut Scene, queued: Queue) {
+    let (reply, _answer) = oneshot::channel();
+    assert!(answer(
+        Request::ViewerDelivery {
+            delivery: delivery(queued),
+            reply,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+}
+
+/// A module on the frame's side of Q803's door, with its gate clock at `framets`.
+/// `EnvironmentModule::new` leaves the region's own and default environments
+/// unset, which is the pin's pre-`RegionLoaded` state: `get_environment_at`
+/// answers `None` for a position with no cell of its own, and 1006-1010 has
+/// nothing to fall through to.
+fn installed_module(framets: f64, name: &str) -> SharedEnvironment {
+    let module = Arc::new(tokio::sync::Mutex::new(EnvironmentModule::new(
+        region_uuid(),
+        name,
+    )));
+    module.blocking_lock().set_framets(framets);
+    module
+}
+
+/// One parcel over the whole 256 m region, its cell carrying `environment` or
+/// not. `test_parcel_cover` fills every cell with the parcel's local id, so
+/// 987-994's lookup reaches it from any position in the region; the `None` case
+/// is the pin's empty `LandData`, which leaves the answer to 1006-1010.
+fn covered(environment: Option<&str>) -> Arc<crate::parcels::ParcelMap> {
+    let mut map = crate::parcels::test_parcel_cover(region_uuid(), 0);
+    if let Some(environment) = environment {
+        let mut parcel = map.parcels()[0].clone();
+        parcel.environment = Some(environment.to_owned());
+        map = map
+            .replaced(parcel.local_id, parcel)
+            .expect("the parcel `test_parcel_cover` seeded");
+        map.update_geometry(None);
+    }
+    Arc::new(map)
+}
+
+/// The viewer-time packets a feed holds, draining the rest of its queue. A
+/// packet carries no agent id, so a count per feed is what reach can be
+/// witnessed by; the content belongs to the tests above.
+fn viewer_time_packets(feed: &ViewerFeed) -> usize {
+    feed.take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter(|packet| matches!(packet, AvatarPacket::ViewerTime(_)))
+        .count()
+}
+
+/// A frozen wall clock, so 1016's quotient does not move between two readings
+/// inside one test. `gate_clock` is deliberately not overridden - it reads the
+/// epoch directly and the code under test calls it - so the fraction and the
+/// gate are on two different clocks here, as they are in the pin.
+const WALL_NANOS: i64 = 1_700_000_000 * 1_000_000_000;
+
+/// A delta an opening step writes: three seconds, past 934's literal, and the
+/// value the recording's own opening steps carry.
+const OPENING_DELTA: f64 = 3.0;
+
+/// One parcel environment cell, the shape `frame/tests/environment_replay.rs`
+/// already parses: 987-994's `LandData` answer. Its day length is not the rig's
+/// frozen `i32::MAX`, because what these tests assert is who the walk reaches.
+const CELL: &str = r#"{"day_length":3600,"day_offset":7200}"#;
+
+/// The ten steps of the fifteen that carry a `framets_delta` and run no handler,
+/// so 934's gate is the only thing between them and the wire. The other five are
+/// the two `entry` steps, which raise 916-929 and never reach 934, and the three
+/// the rig left a null delta on: `branches/gate-again`, whose `framets_before`
+/// equals its `framets_after` because 936 returned without writing, and `reset`'s
+/// two, which sit either side of the 205 write.
+const GATE_STEPS: usize = 10;
+
+/// The four presences the `entry` rig names, in the order the walk reaches them,
+/// and the two of them a test can seat as viewers. The other two are refused at
+/// 918's own-environment half and 950's `IsNPC`, and this port can read neither,
+/// so here they are refused at 924-925's circuit door for having no viewer at
+/// all - the same answer by a different route, which
+/// [docs/found/Q569e.md](../../../../../docs/found/Q569e.md) records as a gap and
+/// not as a reproduction.
+const ENTRY_VIEWERS: [&str; 4] = ["legacy", "advanced", "npc", "own"];
+const SEATABLE: [&str; 2] = ["legacy", "advanced"];
+
+/// 934's comparison and 938's write, run: every step of the recording that left
+/// a delta on the pin's clock is fed to `advance_framets` here, and the answer
+/// each one gives is the step's own - the delta the rig wrote and the packets the
+/// pin put on the wire. That is the comparison
+/// [`the_two_and_a_half_second_gate_opens_only_past_its_own_literal`] makes from
+/// the outside, with the port's function in place of the rig's arithmetic, and it
+/// witnesses both halves of the boundary: 2.4 refuses, 2.6 opens.
+///
+/// The clock's own state is asserted too, because the gate is the only thing in
+/// this row that writes `m_framets` from the tick, and 936's refusal is what
+/// makes `gate-again` and `reset/after-reset` read as closed on the pin.
+#[test]
+fn the_gate_is_run_and_answers_every_clock_the_recording_left() {
+    let fixture = fixture();
+    let now = 1_000_000.0;
+    let mut ran = 0;
+    for rig_name in RIG_NAMES {
+        for candidate in array(rig(&fixture, rig_name), "steps", rig_name) {
+            let where_ = format!("{rig_name}/{}", text(candidate, "name", "a step"));
+            if text(candidate, "raised", &where_) == "parcel-entry" {
+                continue;
+            }
+            let Some(delta) = candidate["framets_delta"].as_f64() else {
+                continue;
+            };
+            let mut module = EnvironmentModule::new(region_uuid(), "gate");
+            module.set_framets(now - delta);
+            let opened = module.advance_framets(now);
+            ran += 1;
+            assert_eq!(
+                opened,
+                delta >= GATE_SECONDS,
+                "{where_}: 934 compares `now - m_framets` against the literal, and \
+                 the rig left {delta} on it"
+            );
+            assert_eq!(
+                module.framets(),
+                if opened { now } else { now - delta },
+                "{where_}: 938 writes `now` only past the gate, so a refusal leaves \
+                 the clock for the next frame to compare again"
+            );
+            assert_eq!(
+                sent_bits(candidate).is_empty(),
+                !opened,
+                "{where_}: the packets the pin sent and the gate's answer disagree"
+            );
+        }
+    }
+    assert_eq!(ran, GATE_STEPS, "the census at the head of this file");
+
+    // The property both resets need, and the one `gate-again` and
+    // `reset/after-reset` read as null for: 205 and 241 write 0, and `gate_clock`
+    // reads the epoch rather than the process's uptime, so `now - 0` is about
+    // 1.8 × 10⁹ and the next call fires on the spot. A clock that started with
+    // the process would turn both resets into "fire 2.5 s from now".
+    let mut reset = EnvironmentModule::new(region_uuid(), "reset");
+    reset.set_framets(0.0);
+    assert!(
+        reset.advance_framets(gate_clock()),
+        "205 wrote 0, so 934 opens on the very next call"
+    );
+    assert!(
+        !reset.advance_framets(gate_clock()),
+        "938's write is what the next frame compares against, and a second call \
+         microseconds later is under the gate"
+    );
+}
+
+/// `Scene::update_env_time`, run over a hand-built scene: the hoist at 943-944,
+/// the two no-wiring returns at 945-947, the gate at 934-936 as the tick reads
+/// it, the lookup's null at 987-1004, and one delivery at 948-982.
+///
+/// Every case sets its clock to a value the gate would act on, so a return that
+/// should have happened first and one that should not have happened at all are
+/// both witnessed by the clock the module ends holding rather than by a count of
+/// packets alone. The pin's 931-939 runs the gate before it looks at the scene,
+/// which is the one divergence the hoist makes;
+/// [docs/found/Q569e.md](../../../../../docs/found/Q569e.md) records it.
+#[test]
+fn the_tick_returns_where_the_pin_returns_and_sends_where_it_sends() {
+    let fixture = fixture();
+    let legacy = agent_of(&fixture, "entry", "legacy");
+    let advanced = agent_of(&fixture, "entry", "advanced");
+
+    // 943-944: no viewer, so no guard, no subtraction and no write. The clock is
+    // set an opening delta back, which is the reading that makes this a witness
+    // rather than a tautology - a hoist that stopped hoisting would write it.
+    let opening = gate_clock() - OPENING_DELTA;
+    let idle = installed_module(opening, "hoist");
+    let mut empty = bare_scene();
+    empty.environment = Some(Arc::clone(&idle));
+    install_delivery(&mut empty, queue());
+    empty.update_env_time();
+    assert_eq!(
+        idle.blocking_lock().framets(),
+        opening,
+        "the hoist returns before the guard, so an unpopulated region costs the \
+         frame no lock, no comparison and no write"
+    );
+
+    // 945: a module and a viewer but no wiring. The pin has no counterpart - its
+    // two subscribers do not exist before `RegionLoaded` attaches them at
+    // 208-209 - so the clock must not move.
+    let unwired_clock = gate_clock() - OPENING_DELTA;
+    let unwired = installed_module(unwired_clock, "no-wiring");
+    let mut scene = bare_scene();
+    scene.environment = Some(Arc::clone(&unwired));
+    scene.parcels = Some(covered(Some(CELL)));
+    let (feed, _open) = open_viewer_flags(&mut scene, legacy, true, 0);
+    arrive_in(&mut scene, legacy, [128.0, 128.0, 25.0]);
+    scene.update_env_time();
+    assert_eq!(
+        unwired.blocking_lock().framets(),
+        unwired_clock,
+        "945 answers no wiring before the gate is read"
+    );
+    assert_eq!(viewer_time_packets(&feed), 0, "and no packet leaves");
+
+    // 947: a viewer and wiring but no module. Same shape, the other half.
+    let mut no_module = bare_scene();
+    no_module.parcels = Some(covered(Some(CELL)));
+    let (feed, _open) = open_viewer_flags(&mut no_module, legacy, true, 0);
+    arrive_in(&mut no_module, legacy, [128.0, 128.0, 25.0]);
+    install_delivery(&mut no_module, queue());
+    no_module.update_env_time();
+    assert_eq!(
+        viewer_time_packets(&feed),
+        0,
+        "947 answers no module, so there is no gate to run and nothing to send"
+    );
+
+    // Three viewers 948's filters separate. `legacy` is on the rig's handshake of
+    // 0 and an open circuit, so it is the one the walk reaches. `advanced` is on
+    // the rig's 0x8000 with its circuit closed, which is 924's null client:
+    // seating the closed one on the advanced flags is what makes its silence a
+    // witness of the circuit and not of the form, since had `is_open` been
+    // dropped it would have taken 964-968's branch instead. `child` is seated on
+    // a presence the body marks a child, which is 948's `is_root` and the filter
+    // `SceneGraph.cs` 1454-1455 runs before its delegate - the `skips` rig's own
+    // `child`, and the one presence of the four that skips this port can hold
+    // state for.
+    let mut scene = bare_scene();
+    *scene.wall_override.lock().unwrap() = Some(WALL_NANOS);
+    scene.parcels = Some(covered(Some(CELL)));
+    let (open_feed, _open) = open_viewer_flags(&mut scene, legacy, true, 0);
+    let (shut_feed, shut) = open_viewer_flags(&mut scene, advanced, true, 0);
+    shut.store(false, Ordering::Release);
+    let entry = rig(&fixture, "entry");
+    let legacy_spec = spec_of(entry, "legacy");
+    let advanced_spec = spec_of(entry, "advanced");
+    let child = agent_of(&fixture, "skips", "child");
+    let child_spec = spec_of(rig(&fixture, "skips"), "child");
+    let (child_feed, _child_open) = open_viewer_flags(&mut scene, child, true, 0);
+    arrive_in(
+        &mut scene,
+        legacy,
+        position_of(legacy_spec, "rig entry viewer legacy"),
+    );
+    arrive_in(
+        &mut scene,
+        advanced,
+        position_of(advanced_spec, "rig entry viewer advanced"),
+    );
+    arrive_in(
+        &mut scene,
+        child,
+        position_of(child_spec, "rig skips viewer child"),
+    );
+    scene
+        .presences
+        .get_mut(&child)
+        .expect("the arrival above")
+        .body
+        .set_child(true);
+    let handshake = integer(advanced_spec, "handshake", "rig entry viewer advanced");
+    shut_feed.set_handshake_flags(
+        u32::try_from(handshake).expect("the rig's handshake flags are a u32"),
+    );
+    scene.viewer_delivery = Some(delivery(queue()));
+
+    // 934-936, closed: a second back, so the comparison is under the literal and
+    // 938 does not run. The recording's own closed steps are the three that left
+    // a delta of 0 or a null, and [`the_gate_is_run_and_answers_every_clock_the_recording_left`]
+    // feeds them all to the function.
+    let closed = gate_clock() - 1.0;
+    scene.environment = Some(installed_module(closed, "closed"));
+    scene.update_env_time();
+    assert_eq!(
+        scene
+            .environment
+            .as_ref()
+            .expect("the module installed above")
+            .blocking_lock()
+            .framets(),
+        closed,
+        "934's comparison is under 2.5, so 938's write does not run"
+    );
+    assert_eq!(
+        (
+            viewer_time_packets(&open_feed),
+            viewer_time_packets(&shut_feed),
+            viewer_time_packets(&child_feed)
+        ),
+        (0, 0, 0),
+        "a closed gate sends to nobody"
+    );
+
+    // 934-936 open over a module that has not loaded: the gate moves the clock
+    // and 987-1004 answers the pin's null, because the parcel holds no cell and
+    // neither the region's nor the default environment is set. 987-989 skips the
+    // viewer, so the delivery is silent with the gate open.
+    let unloaded = gate_clock() - OPENING_DELTA;
+    let module = installed_module(unloaded, "no-cell");
+    scene.parcels = Some(covered(None));
+    scene.environment = Some(Arc::clone(&module));
+    scene.update_env_time();
+    assert_ne!(
+        module.blocking_lock().framets(),
+        unloaded,
+        "the gate opened, so 938 wrote the reading it compared against"
+    );
+    assert_eq!(
+        (
+            viewer_time_packets(&open_feed),
+            viewer_time_packets(&shut_feed),
+            viewer_time_packets(&child_feed)
+        ),
+        (0, 0, 0),
+        "an unloaded module answers the pin's null, so the walk skips"
+    );
+
+    // The same gate, open, over a cell that carries an environment: 987-994's
+    // land answer, 1016's fraction, 961-964's word and 970-982's legacy form.
+    // The packet reaches the open viewer and not the closed one.
+    let delivered = gate_clock() - OPENING_DELTA;
+    let module = installed_module(delivered, "cell");
+    scene.parcels = Some(covered(Some(CELL)));
+    scene.environment = Some(Arc::clone(&module));
+    scene.update_env_time();
+    assert_eq!(
+        viewer_time_packets(&open_feed),
+        1,
+        "one open viewer, one packet: 948's filters and 987-994's land answer"
+    );
+    assert_eq!(
+        viewer_time_packets(&shut_feed),
+        0,
+        "advanced's circuit is closed, so 924 keeps it out of the walk"
+    );
+    assert_eq!(
+        viewer_time_packets(&child_feed),
+        0,
+        "the child presence is refused by `is_root`, which is 948's filter and \
+         `SceneGraph.cs` 1454-1455's"
+    );
+    assert_ne!(
+        module.blocking_lock().framets(),
+        delivered,
+        "the gate wrote the clock before the walk ran"
+    );
+}
+
+/// 916-929, run: the parcel entry the region raises when a viewer crosses a
+/// parcel line, against the `entry` rig's two recorded steps and the
+/// `(agent, interpolate)` pairs their `refresh` lists carry. The handler is
+/// called for all four presences the rig names; the two it can seat as viewers
+/// are seated with the rig's own handshake flags, and the other two are not.
+///
+/// What this witnesses is 921's estate gate and 926's advanced-form refusal, the
+/// two conditions this port can read. The recording answers the other two -
+/// `own`, refused by 918's own-environment half, and `npc`, refused by 950's
+/// `IsNPC` - and here both are refused at 924-925's circuit door for having no
+/// viewer at all. The answer is the same and the route is not, which
+/// [docs/found/Q569e.md](../../../../../docs/found/Q569e.md) records as the gap.
+#[test]
+fn the_parcel_entry_handler_queues_the_event_the_entry_rig_recorded() {
+    let fixture = fixture();
+    let entry = rig(&fixture, "entry");
+    for step_name in ["estate-off", "estate-on"] {
+        let step = step(&fixture, "entry", step_name);
+        let where_ = format!("entry/{step_name}");
+        let queued = queue();
+        let mut scene = bare_scene();
+        // 921 reads the estate row, and the rig's two steps disagree on it, so
+        // each step installs its own value rather than the rig's default.
+        scene.region_info.estate.allow_environment_override =
+            flag(step, "estate_override", &where_);
+        install_delivery(&mut scene, Arc::clone(&queued));
+        for name in SEATABLE {
+            let agent = agent_of(&fixture, "entry", name);
+            let spec = spec_of(entry, name);
+            let (feed, _open) = open_viewer_flags(&mut scene, agent, true, 0);
+            let handshake = integer(spec, "handshake", &format!("rig entry viewer {name}"));
+            feed.set_handshake_flags(
+                u32::try_from(handshake).expect("the rig's handshake flags are a u32"),
+            );
+            arrive_in(
+                &mut scene,
+                agent,
+                position_of(spec, &format!("rig entry viewer {name}")),
+            );
+        }
+        for name in ENTRY_VIEWERS {
+            scene.avatar_entering_new_parcel(agent_of(&fixture, "entry", name));
+        }
+
+        // The expectation is the step's own `refresh` list, read as the pairs
+        // 928's call carries: the agent id and the interpolate flag, in the
+        // order the pin's walk queued them.
+        let want: Vec<(Uuid, i32)> = array(step, "refresh", &where_)
+            .into_iter()
+            .map(|row| {
+                let recorded = text(row, "agent", &where_);
+                let agent = Uuid::parse_str(recorded).unwrap_or_else(|error| {
+                    panic!("{where_}: the recorded agent id {recorded}: {error}")
+                });
+                let interpolate = integer(row, "interpolate", &where_);
+                (
+                    agent,
+                    i32::try_from(interpolate).expect("the rig's interpolate flag"),
+                )
+            })
+            .collect();
+        let got = queued
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(
+            got, want,
+            "{where_}: 921's estate test and 926's advanced-form refusal decide \
+             which of the rig's four presences the handler queues"
+        );
+    }
 }
