@@ -28,7 +28,7 @@
 //   Source/OpenSim.Services.Connectors/Avatar/AvatarServicesConnector.cs (GetAvatar)
 //   Source/OpenSim.Services.Interfaces/IAvatarService.cs (ToAvatarAppearance)
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
-//   KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
