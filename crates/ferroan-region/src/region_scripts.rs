@@ -155,7 +155,7 @@
 //! [`AssetClient`], and the frame refuses an oversize source before it is
 //! copied. No thread is spawned per item.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
@@ -574,19 +574,30 @@ pub async fn start_loaded_scripts(
     chat: &mut StartChat,
 ) -> Vec<RegionStartRecord> {
     let mut records = Vec::new();
+    // Q802: every LSL item id the stored groups hold, collected as the walk
+    // passes over them and handed to the store's prune after it (or, on the
+    // disabled path, in place of it): an entry for an item the region no
+    // longer holds does not outlive the restart that passed over it.
+    // Stopped, fetch-failed and missing-asset items stay in the set —
+    // their entries wait for the restart that can read them.
+    let mut keep: HashSet<Uuid> = HashSet::new();
     if scripts_disabled {
-        let count = frame
-            .stored_groups()
-            .iter()
-            .flat_map(|group| group.parts.iter())
-            .flat_map(|part| part.items.iter())
-            .filter(|item| item.inv_type == INV_TYPE_LSL)
-            .count();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                for item in &part.items {
+                    if item.inv_type == INV_TYPE_LSL {
+                        keep.insert(item.item_id);
+                    }
+                }
+            }
+        }
+        let count = keep.len();
         if count > 0 {
             tracing::info!(
                 "ferroan-region: region start: scripts disabled by region settings; {count} LSL items not started"
             );
         }
+        prune_saved_scripts(frame, &keep).await;
         return records;
     }
     for group in frame.stored_groups().iter() {
@@ -595,6 +606,7 @@ pub async fn start_loaded_scripts(
                 if item.inv_type != INV_TYPE_LSL {
                     continue;
                 }
+                keep.insert(item.item_id);
                 let offer = RegionScriptItem {
                     item_id: item.item_id,
                     part_id: part.uuid,
@@ -623,18 +635,64 @@ pub async fn start_loaded_scripts(
                     // The service answered that the asset is absent,
                     // empty or nil: the pin's `StoreScriptError` skip.
                     Ok(None) => RegionScriptOutcome::MissingAsset,
-                    Ok(Some(asset)) => match frame.start_region_script(
-                        offer,
-                        &asset.data,
-                        true,
-                        chat.sink(part.uuid, item.item_id),
-                        engines.clone(),
-                    ) {
-                        Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
-                            RegionScriptOutcome::Refused(error.to_string())
-                        }),
-                        Err(error) => RegionScriptOutcome::Refused(error.to_string()),
-                    },
+                    Ok(Some(asset)) => {
+                        // Q802: the entry the stop's save left for this
+                        // item, if any. Taking removes it, so an item
+                        // never restores twice; an entry the store holds
+                        // none of — no save ran, the save crossed its
+                        // bound, or an earlier walk consumed it — begins
+                        // the item fresh. The pin's `LoadState` discards a
+                        // row saved under another asset
+                        // (`StateManager.cs` 518-530): the item changed
+                        // while the region was down, and the script starts
+                        // fresh with one line about it.
+                        let saved = match frame.take_saved_script(item.item_id) {
+                            Ok(pending) => pending.wait().await.ok().flatten(),
+                            Err(error) => {
+                                tracing::warn!(
+                                    "ferroan-region: region start: the saved-script read failed for item {}: {error}; the script starts fresh",
+                                    item.item_id
+                                );
+                                None
+                            }
+                        };
+                        let state = match saved {
+                            Some(entry) if entry.asset == item.asset_id => Some(entry.state),
+                            Some(entry) => {
+                                tracing::warn!(
+                                    "ferroan-region: region start: item {}'s saved state was written under asset {}, which the stored item no longer carries; the script starts fresh",
+                                    item.item_id,
+                                    entry.asset
+                                );
+                                None
+                            }
+                            None => None,
+                        };
+                        let sink = chat.sink(part.uuid, item.item_id);
+                        let started = match state {
+                            Some(state) => frame.restore_region_script(
+                                offer,
+                                &asset.data,
+                                &state,
+                                true,
+                                sink,
+                                engines.clone(),
+                            ),
+                            None => frame.start_region_script(
+                                offer,
+                                &asset.data,
+                                true,
+                                sink,
+                                engines.clone(),
+                            ),
+                        };
+                        match started {
+                            Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
+                                RegionScriptOutcome::Refused(error.to_string())
+                            }),
+                            Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+                        }
+                    }
                 };
                 records.push(RegionStartRecord {
                     part_id: part.uuid,
@@ -645,7 +703,38 @@ pub async fn start_loaded_scripts(
             }
         }
     }
+    prune_saved_scripts(frame, &keep).await;
     records
+}
+
+/// Q802: hand the walk's keep set to the frame's saved-script store and log
+/// what went. A frame that installed no store answers 0 for every item, and
+/// a request the frame refuses leaves the entries standing for the next
+/// restart — the walk's records are already answered by then, so the prune
+/// is the walk's last word and its failure is one line, not a refusal.
+async fn prune_saved_scripts(frame: &TerrainFrame, keep: &HashSet<Uuid>) {
+    let dropped = match frame.prune_saved_scripts(keep.clone()) {
+        Ok(pending) => match pending.wait().await {
+            Ok(dropped) => dropped,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: region start: the saved-script prune failed: {error}; the entries stand for the next restart"
+                );
+                return;
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: region start: the saved-script prune failed: {error}; the entries stand for the next restart"
+            );
+            return;
+        }
+    };
+    if dropped > 0 {
+        tracing::info!(
+            "ferroan-region: region start: dropped {dropped} saved script state(s) for items the region no longer holds"
+        );
+    }
 }
 
 /// Route one drive's says through the object-say path, carrying the source
@@ -763,6 +852,7 @@ fn chat_places(
 /// the service failed instead, so the two never read alike.
 pub fn log_summary(records: &[RegionStartRecord]) {
     let mut started = 0usize;
+    let mut restored = 0usize;
     let mut paused = 0usize;
     let mut stopped = 0usize;
     let mut missing = 0usize;
@@ -791,6 +881,24 @@ pub fn log_summary(records: &[RegionStartRecord]) {
                     record.item_id,
                     says.len(),
                     if *says_truncated { " (truncated)" } else { "" },
+                    if *finished {
+                        String::new()
+                    } else {
+                        format!(" (parked; engine holds {sleep}s)")
+                    },
+                );
+            }
+            // Q802: the item came back from the stop's save instead of a
+            // fresh start. Nothing ran at the restore — the payload carries
+            // the engine's state, not the run's readouts — so the line
+            // carries no `state_entry`/`changed`/says fields the fresh
+            // start's does; the parked detail is the same read as the
+            // Started arm's.
+            RegionScriptOutcome::Restored { sleep, finished } => {
+                restored += 1;
+                tracing::debug!(
+                    "ferroan-region: region start: item {} restored from the stop's save{}",
+                    record.item_id,
                     if *finished {
                         String::new()
                     } else {
@@ -846,8 +954,9 @@ pub fn log_summary(records: &[RegionStartRecord]) {
     }
     if !records.is_empty() {
         tracing::info!(
-            "ferroan-region: region start: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile",
+            "ferroan-region: region start: {} started, {} restored, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile",
             started,
+            restored,
             paused,
             stopped,
             missing,
@@ -1262,6 +1371,299 @@ mod tests {
             }
         ));
         wait_built(&chat, 2).await;
+    }
+
+    /// Q802: the walk's asset rule. The store holds the stop's entry for a
+    /// running item, but written under another asset — the item changed while
+    /// the region was down. The walk takes the entry (taking removes it, so an
+    /// item never restores twice), finds the asset does not match the stored
+    /// item, drops it and starts the script fresh, as the pin's `LoadState`
+    /// discards a row saved under another asset (`StateManager.cs` 518-530).
+    #[tokio::test]
+    async fn a_saved_entry_written_under_another_asset_starts_the_item_fresh() {
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let asset = Uuid::from_u128(201);
+        let old_asset = Uuid::from_u128(202);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let item_id = Uuid::from_u128(205);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(203);
+        part.owner_id = Uuid::from_u128(204);
+        part.items.push(lsl_item(item_id, asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        store.save(vec![ferroan_scripting::SavedScript {
+            item: item_id,
+            asset: old_asset,
+            state: b"the payload the stop wrote under the old asset".to_vec(),
+        }]);
+        frame
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let mut chat = StartChat::new(&frame);
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
+        server.abort();
+
+        // The item starts fresh, and the entry left the store with the walk.
+        assert!(
+            matches!(records[0].outcome, RegionScriptOutcome::Started { .. }),
+            "the item did not start fresh: {:?}",
+            records[0].outcome
+        );
+        assert_eq!(store.len(), 0, "the mismatched entry was not taken");
+        wait_built(&chat, 1).await;
+    }
+
+    /// Q802: the walk's prune. The store holds entries for two items the
+    /// region no longer starts — one gone from the stored groups, one never
+    /// held — beside the one running item the walk starts fresh. The walk's
+    /// keep set is the running item's id, so the prune drops both foreign
+    /// entries and the store ends empty.
+    #[tokio::test]
+    async fn a_saved_entry_for_an_item_the_region_no_longer_holds_is_pruned() {
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let asset = Uuid::from_u128(211);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let live_item = Uuid::from_u128(215);
+        let gone_item = Uuid::from_u128(216);
+        let foreign_item = Uuid::from_u128(217);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(213);
+        part.owner_id = Uuid::from_u128(214);
+        part.items.push(lsl_item(live_item, asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        store.save(vec![
+            ferroan_scripting::SavedScript {
+                item: gone_item,
+                asset,
+                state: b"gone".to_vec(),
+            },
+            ferroan_scripting::SavedScript {
+                item: foreign_item,
+                asset,
+                state: b"foreign".to_vec(),
+            },
+        ]);
+        frame
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let mut chat = StartChat::new(&frame);
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
+        server.abort();
+
+        // The live item starts fresh (the store held no entry for it), and
+        // the prune dropped both foreign entries.
+        assert!(
+            matches!(records[0].outcome, RegionScriptOutcome::Started { .. }),
+            "the live item did not start: {:?}",
+            records[0].outcome
+        );
+        assert_eq!(store.len(), 0, "the foreign entries were not pruned");
+        wait_built(&chat, 1).await;
+    }
+
+    /// Q802: a stopped item's entry stands. The walk records a stopped item
+    /// `Stopped` without a fetch, so it takes no entry, and the item is in the
+    /// keep set, so the prune keeps its entry. The payload waits for the
+    /// restart that can read it.
+    #[tokio::test]
+    async fn a_stopped_items_saved_entry_stands_for_the_restart_that_can_read_it() {
+        let stopped_item = Uuid::from_u128(301);
+        let asset = Uuid::from_u128(304);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(302);
+        part.owner_id = Uuid::from_u128(303);
+        part.items.push(lsl_item(stopped_item, asset, false));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        store.save(vec![ferroan_scripting::SavedScript {
+            item: stopped_item,
+            asset,
+            state: b"the payload the stop left for the stopped item".to_vec(),
+        }]);
+        frame
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // No asset service: a stopped item is not fetched either way.
+        let mut chat = StartChat::new(&frame);
+        let records =
+            start_loaded_scripts(&frame, None, false, &shipped_engines(), &mut chat).await;
+
+        assert_eq!(records[0].outcome, RegionScriptOutcome::Stopped);
+        // The entry was neither taken nor pruned: it stands for the next
+        // restart.
+        assert_eq!(store.len(), 1, "the stopped item's entry did not stand");
+    }
+
+    /// Q802's end-to-end witness, the row's own evidence shape: a region runs
+    /// a script that sleeps, the frame drops — its `Drop` sends `Request::Stop`,
+    /// the run loop breaks and the exit hook writes the held session's payload
+    /// into the store — and a second region over the same groups and the same
+    /// store restores the session. The record says `Restored` with the sleep
+    /// kept, the entry left the store (the item never restores twice), and the
+    /// say the sleeping script makes after it wakes arrives in the second
+    /// region's chat: the count goes on across the restart. The save hook runs
+    /// on the dropped frame's worker thread, so the test waits for the store's
+    /// entry rather than for a call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_region_restart_restores_a_sleeping_scripts_state_and_its_later_say() {
+        let source =
+            b"default { state_entry() { llSay(0, \"first\"); llSleep(3.0); llSay(0, \"second\"); } }";
+        let asset = Uuid::from_u128(401);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let item_id = Uuid::from_u128(404);
+        let part_id = Uuid::from_u128(402);
+        let owner_id = Uuid::from_u128(403);
+        // The same groups twice: the second region sees the same part, item
+        // and asset, so the store's entry — keyed by the item id — answers it.
+        let groups = || {
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = part_id;
+            part.owner_id = owner_id;
+            part.items.push(lsl_item(item_id, asset, true));
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }])
+        };
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let engines = shipped_engines();
+
+        // The first region: the walk starts the item, which parks in its
+        // sleep, and the frame's store is installed.
+        let frame1 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame1
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat1 = StartChat::new(&frame1);
+        let records =
+            start_loaded_scripts(&frame1, Some(&assets), false, &engines, &mut chat1).await;
+        assert!(
+            matches!(
+                records[0].outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the script must still be asleep when the region stops: {:?}",
+            records[0].outcome
+        );
+
+        // The stop: dropping the frame ends its run loop, whose exit hook
+        // writes the held session's payload into the store. StartChat holds
+        // the frame weakly, so neither the chat nor its delivery thread keeps
+        // the frame alive.
+        drop(frame1);
+        drop(chat1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while store.len() == 0 {
+            assert!(
+                std::time::Instant::now() < until,
+                "the stop's save wrote no entry into the store"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // The restart: a second region over the same groups and the same
+        // store. The walk takes the entry, the asset matches, and the session
+        // is restored.
+        let frame2 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame2
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat2 = StartChat::new(&frame2);
+        let records =
+            start_loaded_scripts(&frame2, Some(&assets), false, &engines, &mut chat2).await;
+        server.abort();
+
+        match &records[0].outcome {
+            RegionScriptOutcome::Restored { sleep, finished } => {
+                assert!(*sleep > 0.0, "the restored script keeps the sleep: {sleep}");
+                assert!(!finished, "the restored session resumes mid-handler");
+            }
+            other => panic!("the restarted item did not restore: {other:?}"),
+        }
+        // The entry was taken: the item never restores twice.
+        assert_eq!(store.len(), 0, "the restored entry did not leave the store");
+        // The count goes on: the restored session wakes inside its sleep and
+        // says "second" into the second region's chat — and only that say, the
+        // restore resuming the session where the payload left it rather than
+        // re-running state_entry.
+        wait_built(&chat2, 1).await;
     }
 
     /// A viewer seated while a started item sleeps hears what the item says

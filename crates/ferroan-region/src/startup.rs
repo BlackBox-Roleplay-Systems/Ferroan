@@ -69,11 +69,23 @@ pub(super) fn start_config(load: &RegionLoad) -> Result<RegionConfig, RunError> 
 /// during the restart takes effect. The pin passes its process-level `Config`
 /// to `SetupScene` instead (`OpenSimBase.cs` 452) and does not re-read the ini,
 /// and `docs/found/Q819.md` records the divergence.
-pub(super) async fn start_region(load: &RegionLoad) -> Result<RegionEnd, RunError> {
-    serve(start_config(load)?).await
+///
+/// `store` is the region's saved-script store (Q802): the binary's `run`
+/// creates one per process and the loop clones it into every generation, so
+/// a stop's save writes the entries into it and the next start's walk reads
+/// them back. [`stage_environment`] installs it in the frame before the walk
+/// starts an item.
+pub(super) async fn start_region(
+    load: &RegionLoad,
+    store: Arc<ferroan_scene::script_store::ScriptStore>,
+) -> Result<RegionEnd, RunError> {
+    serve(start_config(load)?, store).await
 }
 
-pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunError> {
+pub(super) async fn serve(
+    mut config: RegionConfig,
+    store: Arc<ferroan_scene::script_store::ScriptStore>,
+) -> Result<RegionEnd, RunError> {
     // Q819: this start's restart request, armed before the first stage so a
     // request that arrives while the region is still starting is answered by
     // this start rather than left for the next one. `serve` is called again by
@@ -88,7 +100,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
     // with it, and an abandoned lane worker's upgrade then answers the pin's
     // missing-store returns (D240).
     let (scripts_disabled, mut start_chat, mut object_backup, environment_module, _services) =
-        stage_environment(&mut config, &terrain, &region_settings).await?;
+        stage_environment(&mut config, &terrain, &region_settings, store).await?;
     let (
         mut shutdown,
         meters,
@@ -359,6 +371,7 @@ async fn stage_environment(
     config: &mut RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
+    store: Arc<ferroan_scene::script_store::ScriptStore>,
 ) -> Result<
     (
         bool,
@@ -448,6 +461,23 @@ async fn stage_environment(
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: the service source was not installed: {error}");
+            }
+        }
+        // Q802: the region's saved-script store, installed beside the
+        // service source and before the walk for the same reason — a
+        // stop's save writes the entries into it and the next start's walk
+        // reads them back through the frame. An install failure warns as
+        // the others do, and the region starts with no store: the run
+        // loop's exit hook saves nowhere and the walk restores nothing,
+        // every item beginning fresh.
+        match frame.set_script_store(store) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the saved-script store was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the saved-script store was not installed: {error}");
             }
         }
     }

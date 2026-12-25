@@ -405,6 +405,16 @@ async fn start_rez_scripts(
                     },
                 );
             }
+            // The rez drive starts the rezzed object's scripts fresh and
+            // never sends the restore (Q802), so this cannot fire; the
+            // arm keeps the match exhaustive and the warn witnesses the
+            // day it does.
+            RegionScriptOutcome::Restored { .. } => {
+                tracing::warn!(
+                    "ferroan-region: rez: item {} answered a restore outcome, which the rez drive cannot produce",
+                    seed.item_id,
+                );
+            }
             RegionScriptOutcome::Paused {
                 queued_state_entry,
                 queued_changed,
