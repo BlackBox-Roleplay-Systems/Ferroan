@@ -14062,15 +14062,18 @@ seen = 1
     /// The three vectors are distinct component by component, so a slot that
     /// lands in its neighbour, a count that stops at the two the block held
     /// before Q511a, or an order the decode reverses each reddens an
-    /// assertion here. Two mutations prove it, both measured:
+    /// assertion here. The mutations that prove it are measured:
     /// `decode_scene_args` reading `.get(..vector_count.min(2))` reddens the
-    /// three-vector assertion holding two vectors, and dropping
+    /// three-vector assertion holding two vectors, dropping
     /// `args.vector_count != counts.3` from [`scene_arm`]'s count check
     /// reddens the refusal half with `Ok(Void)` where the internal status
-    /// stands. What no mutation in this file can reach is `scene_vector`'s
-    /// slot guard in the shim: no trampoline fills slot 2 yet, so the guard's
-    /// three is witnessed by the two mirrors' layout asserts and by nothing
-    /// at run time until the binding lands (docs/found/Q511a.md).
+    /// stands, and of the comparison's four one-sided forms `<` answers the
+    /// pre-Q511a tuple's call Ok, `>` answers the short block's Ok, and `>=`
+    /// and `<=` alike redden the positive call at the top. What no mutation in
+    /// this file can reach is `scene_vector`'s slot guard in the shim: no
+    /// trampoline fills slot 2 yet, so the guard's three is witnessed by the
+    /// two mirrors' layout asserts and by nothing at run time until the
+    /// binding lands (docs/found/Q511a.md).
     #[test]
     fn three_vectors_cross_the_argument_block_intact_and_in_order() {
         /// The bridge that records every call the decode handed it.
@@ -14145,12 +14148,12 @@ seen = 1
             assert!(call.args.lists.is_empty());
         }
 
-        // The arity check keeps its behaviour over the widened position: this
-        // same block against a marker whose tuple names two vectors — the
-        // shape every marker shipped before Q511a reads — is refused with the
-        // count refusal's own text and never reaches the bridge.
+        // The arity check keeps its behaviour over the widened position, and
+        // both of its directions are run, because a check written one-sided
+        // answers only one of them. The first is the block short of the
+        // marker: a three-vector tuple against a block that filled two slots.
         args.vector_count = 2;
-        let status = scene_arm(
+        let short_block = scene_arm(
             &args,
             SceneOwner::Part(Uuid::nil()),
             SessionId::Item(Uuid::nil()),
@@ -14163,13 +14166,46 @@ seen = 1
             err.len(),
         );
         assert_eq!(
-            status,
+            short_block,
             Err(SCENE_INTERNAL),
-            "the two-vector block was not refused as a count mismatch"
+            "the block short of the marker's vectors was not refused as a count mismatch"
         );
         // SAFETY: `write_err` NUL-terminated the refusal's text within the
         // buffer's capacity, this test thread owns the buffer, and nothing
         // else reaches it for the whole read.
+        let refusal = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(refusal, "scene call argument count");
+
+        // The second is the shape every marker shipped before Q511a reads — a
+        // two-vector tuple — against the block this widening filled to three.
+        // The two refusal calls are what tie the comparison to `!=` rather
+        // than to a direction: measured, `<` answers this call Ok and reddens
+        // its assertion, `>` answers the one above Ok and reddens its, and
+        // `>=` and `<=` alike redden the positive call at the top of the test.
+        args.vector_count = 3;
+        let old_marker = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 2, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(
+            old_marker,
+            Err(SCENE_INTERNAL),
+            "a pre-Q511a two-vector tuple did not refuse the widened block"
+        );
+        // SAFETY: as above — the second refusal wrote this buffer's text
+        // within its capacity, and this thread holds it for the whole read.
         let refusal = unsafe {
             std::ffi::CStr::from_ptr(err.as_ptr())
                 .to_str()
