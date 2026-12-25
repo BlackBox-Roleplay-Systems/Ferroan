@@ -31,8 +31,8 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The remote-admin XML-RPC listener, its auth (P5.74, Q688) and the five
-//! method bodies of P5.75b (Q691).
+//! The remote-admin XML-RPC listener, its auth (P5.74, Q688) and the method
+//! bodies the inventory below names.
 //!
 //! Everything here follows `RemoteAdminPlugin.cs` at Pin10 `7dbaf74dd6`: the
 //! configuration read (91–121 and 170), the name table (124–167 and 177), the
@@ -66,14 +66,16 @@
 //! P5.76's (Q693, 2145–2263); `admin_reset_land` is P5.76b's (Q696), which
 //! [`RemoteAdmin::reset_land`] ports; `admin_delete_region`,
 //! `admin_close_region`, `admin_modify_region` and `admin_region_query` are
-//! P5.75a's (Q690), each body citing its own `RemoteAdminPlugin.cs` range; and
+//! P5.75a's (Q690), each body citing its own `RemoteAdminPlugin.cs` range;
 //! `admin_exists_user` is P5.76a1's (Q694a), which [`RemoteAdmin::user_exists`]
-//! ports over the two region clients this surface already had. Every other name
-//! in [`METHOD_NAMES`] belongs to a later row: P5.76a2 to a5 manage the rest of
-//! the users, P5.77 loads and saves an OAR, P5.77b reads the access list and
-//! runs a console command, and P5.77a does the XML and the heightmap. A
-//! registered name whose body has not landed
-//! answers what the pin answers when a method throws —
+//! ports over the two region clients this surface already had; and
+//! `admin_shutdown` and `admin_restart` are P5.75c's (Q692), which schedule one
+//! pending end through [`crate::region_lifecycle`] and take no request lock.
+//! Every other name in [`METHOD_NAMES`] belongs to a later row: P5.76a2 to a5
+//! manage the rest of the users, P5.77 loads and saves an OAR, P5.77b reads
+//! the access list and runs a console command, and P5.77a does the XML and the
+//! heightmap. A registered name whose body has not landed answers what the pin
+//! answers when a method throws —
 //! `InvokeXmlRpcMethod`'s catch at 232–239, so `success` false and a
 //! message. The message is Ferroan's own and is recorded in
 //! [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the
