@@ -71,14 +71,22 @@ pub enum TerrainError {
     /// file was not there (Q734).
     #[error("terrain file was not found")]
     FileMissing,
-    /// An open or write failure the pin's catches let through with .NET's own
-    /// message: `UnauthorizedAccessException("Access to the path '{0}' is
-    /// denied.")` and `DirectoryNotFoundException("Could not find a part of
-    /// the path '{0}'.")` on the load and save paths, and the `strerror` text
-    /// of any other `IOException`. The payload is the finished message, with
-    /// the filename already interpolated and Rust's ` (os error N)` suffix
-    /// already cut, because the pin interpolates neither — the bodies throw
-    /// it as the reply's `error` verbatim (Q734).
+    /// An open or write failure the pin lets through with .NET's own message.
+    /// On the **load** path this carries all three shapes — the
+    /// `UnauthorizedAccessException` of "Access to the path '{0}' is denied.",
+    /// the `DirectoryNotFoundException` of "Could not find a part of the path
+    /// '{0}'.", and the `strerror` text of any other `IOException` — because
+    /// `LoadFromFile`'s three catches (377, 382, 387) are typed and take none
+    /// of them, so each reaches the body and is thrown as the reply's `error`.
+    /// On the **save** path it carries only the `UnauthorizedAccessException`:
+    /// `SaveToFile`'s `catch (IOException)` (420-423) takes the
+    /// `DirectoryNotFoundException` and every other `IOException`, which ride
+    /// [`FileSave::Io`](crate::terrain_formats::FileSave::Io) instead — logged
+    /// at 422, fallen through to 425-426 and answered `success` true all the
+    /// same (TB436) — so the body throws none of those texts as a reply's
+    /// `error`. The payload is the finished message, with the filename already
+    /// interpolated and Rust's ` (os error N)` suffix already cut, because the
+    /// pin interpolates neither (Q734).
     #[error("{0}")]
     IoText(String),
     /// The body decoded as no format the pin's Skia carries a codec for. The
