@@ -288,6 +288,7 @@ impl TerrainFrame {
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
         let (environment_store_tx, environment_store_rx) =
             crate::environment_door::environment_store_channel();
+        let oar_wires = oar_objects::oar_objects_wires();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
@@ -412,6 +413,11 @@ impl TerrainFrame {
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
+            oar_objects: oar_objects::OarObjectDriver::new(
+                oar_wires.jobs_tx,
+                oar_wires.events_rx,
+                Arc::clone(&oar_wires.state),
+            ),
             script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -452,6 +458,7 @@ impl TerrainFrame {
             name_waiters: Arc::clone(&name_waiters),
             name_entered: Arc::clone(&name_entered),
             name_queue: std::collections::VecDeque::new(),
+            open_agent_requests: HashMap::new(),
             notecard_asset_tx,
             _notecard_asset_hold: None,
             landmark_tx,
@@ -543,6 +550,9 @@ impl TerrainFrame {
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
             environment_store_rx: Mutex::new(Some(environment_store_rx)),
+            oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
+            oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
+            oar_state: oar_wires.state,
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
