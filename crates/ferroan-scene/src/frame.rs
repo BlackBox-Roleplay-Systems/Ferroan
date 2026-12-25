@@ -65322,7 +65322,8 @@ mod tests {
     }
 
     /// The instant the regionstore fixture's map is read at, which is also the
-    /// instant a reopen in [`a_path_write_lands_in_the_store`] reads at.
+    /// instant a reopen in
+    /// [`a_path_write_lands_in_the_store_and_reads_back_on_a_reopen`] reads at.
     const FIXTURE_NOW: i32 = 1_795_674_348;
 
     /// One queued write, stored and reopened: a private copy of the
