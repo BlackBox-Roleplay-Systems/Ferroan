@@ -223,9 +223,9 @@ pub struct AdminRegion {
 const STOP_NOT_ATTACHED: &str = "the region has no runtime stop attached";
 
 /// `XmlRpcShutdownMethod` 568: `int timeout = 2000;`, the wait a shutdown takes
-/// when the request does not name one. The constant is also 578's divisor, which
-/// is what turns a member the pin reads in milliseconds into the seconds its
-/// message quotes.
+/// when the request does not name one. It is **not** 578's divisor, which is 1000:
+/// the two sit four lines apart in one body, and reading the wait as that divisor
+/// announced half the seconds a delayed shutdown told every avatar about.
 const SHUTDOWN_WAIT_MS: i32 = 2_000;
 
 /// 583: the message the pin announces when the request does not ask for the
@@ -3802,8 +3802,8 @@ fn shutdown_wait(members: &[(String, Value)]) -> Result<(i32, String), String> {
         Some(timeout) => {
             // 578: `timeout / 1000`, C#'s integer division, which truncates
             // toward zero and so answers a negative wait with a negative or zero
-            // count of seconds.
-            let seconds = timeout / SHUTDOWN_WAIT_MS;
+            // count of seconds. The divisor is 578's thousand, not 568's 2000.
+            let seconds = timeout / 1000;
             Ok((
                 timeout,
                 format!(
@@ -3941,7 +3941,7 @@ fn restart_wait(members: &[(String, Value)]) -> Result<RestartWait, String> {
         if milliseconds == -1 {
             return Ok(RestartWait::Cancel);
         }
-        // 320: `milliseconds / 1000`, C#'s integer division.
+        // 326: `milliseconds / 1000`, C#'s integer division; 320 logs the cancel.
         return Ok(RestartWait::Seconds(i64::from(milliseconds / 1000)));
     }
     // 294: the wait the pin starts with.
@@ -6732,6 +6732,53 @@ mod p575c_rules {
         );
 
         stopped(worker).await;
+    }
+
+    /// 577–579's message over 578's division, read as the pin reads it: the
+    /// divisor is 1000 and not the 2000 the body starts with at 568, so a 60000 ms
+    /// wait announces sixty seconds and a 2000 ms wait announces two.
+    ///
+    /// The expectations are the pin's own arithmetic written out and not a
+    /// constant the code divides by, for the reason
+    /// [`the_wait_each_body_starts_with_is_the_pins_default`] gives: a test that
+    /// uses the divisor the code uses moves both sides and stays green whatever
+    /// the divisor says. The waits are the ones the two numbers disagree about —
+    /// 2000 is where 568's default lands, 60000 is a wait a viewer is actually
+    /// given, 1500 is the truncation the restart's 326 already witnesses at 999,
+    /// and -5000 is the negative 578 announces before 614's timer refuses it.
+    ///
+    /// This is the text the pin hands 595 and 608, so it is the text every avatar
+    /// reads: `shutdown_walk` passes it on unchanged to the dialog and the alert.
+    #[test]
+    fn the_delayed_notice_divides_by_a_thousand_and_not_by_the_default_wait() {
+        for (text, ms, message) in [
+            (
+                "60000",
+                60_000_i32,
+                "Region is going down in 60 second(s). Please save what you are doing and log out.",
+            ),
+            (
+                "2000",
+                2_000_i32,
+                "Region is going down in 2 second(s). Please save what you are doing and log out.",
+            ),
+            (
+                "1500",
+                1_500_i32,
+                "Region is going down in 1 second(s). Please save what you are doing and log out.",
+            ),
+            (
+                "-5000",
+                -5_000_i32,
+                "Region is going down in -5 second(s). Please save what you are doing and log out.",
+            ),
+        ] {
+            let (wait, quoted) =
+                shutdown_wait(&members(&[("shutdown", "delayed"), ("milliseconds", text)]))
+                    .expect("571-573 admit the delayed branch");
+            assert_eq!(wait, ms, "568's wait is the request's own, in {text} ms");
+            assert_eq!(quoted, message, "578's divisor is 1000, for {text} ms");
+        }
     }
 
     /// A negative wait is refused by the body and not by the timer: 578's
