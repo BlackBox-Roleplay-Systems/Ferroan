@@ -470,6 +470,14 @@ mod scene_detach;
 // field, the two public doors beside `object_drop`, the two `Inbound` apply
 // arms and the two call sites in `moved_away` and the `Request::Remove` arm.
 mod scene_attachment_save;
+// Q478's (P4.G9.4) own module, not a Q795 move: the row adds no banner group
+// to this file, so the two attach forms, the detach's gates, the worn point's
+// read and the three list reads live in their own `impl Scene` from the
+// start, and this file carries only the declaration and the seven dispatch
+// arms below. The attach rides Q571c's door and the one call site the row
+// adds is in `scene_attachments.rs`; the detach's inventory form is Q571h's
+// module above, landed by this merge for the row's call.
+mod scene_script_attach;
 // Q484a's own module, not a Q795 move and not a Q495 extension: the three
 // names the frame can answer — `llKey2Name`, `llGetUsername` and
 // `llGetDisplayName` — read the frame's own name facts, so their bodies live
@@ -20812,6 +20820,18 @@ impl Scene {
             // bodies are in the child module `scene_permissions`.
             SCENE_REQUEST_PERMISSIONS => self.scene_request_permissions(call),
             SCENE_GET_PERMISSIONS => self.scene_get_permissions(call),
+            // Q478's attach and detach: the two attach forms over Q571c's
+            // door, the detach's gates, the worn point's read and the three
+            // list reads, in their own module `scene_script_attach`.
+            SCENE_ATTACH_TO_AVATAR => self.scene_attach_to_avatar(call),
+            SCENE_ATTACH_TO_AVATAR_TEMP => self.scene_attach_to_avatar_temp(call),
+            SCENE_DETACH_FROM_AVATAR => self.scene_detach_from_avatar(call),
+            SCENE_GET_ATTACHED => self.scene_get_attached(call),
+            SCENE_GET_ATTACHED_LIST => self.scene_get_attached_list(call),
+            SCENE_GET_ATTACHED_LIST_FILTERED => self.scene_get_attached_list_filtered(call),
+            SCENE_GET_ATTACHED_LIST_FILTERED_LIST => {
+                self.scene_get_attached_list_filtered_list(call)
+            }
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -35114,6 +35134,8 @@ mod tests {
     mod agent_rot_replay;
     mod animation_replay;
     mod attach;
+    mod attach_gates;
+    mod attach_replay;
     mod attachment_save;
     mod attachments;
     mod ban_enforcement;
