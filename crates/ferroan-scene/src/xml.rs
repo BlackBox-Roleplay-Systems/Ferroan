@@ -136,6 +136,7 @@ use crate::payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, MediaFace, ObjectAnimation, PhysicsInertia,
     RenderMaterials, Vehicle,
 };
+use crate::shape_floats::ShapeFloats;
 pub(crate) use xml_float::format_f32;
 use xml_float::format_f64;
 
@@ -1268,6 +1269,33 @@ pub(crate) fn extra_sculpt(data: &[u8]) -> Option<u8> {
         parse_extras(&mut extras, data);
     }
     extras.sculpt.then_some(extras.sculpt_type)
+}
+
+/// The fifteen values the decoded entry holds. A script write does not go
+/// through here: it keeps the values it computed beside the blob, because the
+/// blob quantises eight of the floats, keeps two bits of the softness and drops
+/// the lot when its entry goes away
+/// ([`ShapeFloats`](crate::shape_floats::ShapeFloats) explains which).
+fn shape_floats_of(extras: &Extras) -> ShapeFloats {
+    ShapeFloats {
+        softness: extras.softness,
+        tension: extras.tension,
+        drag: extras.drag,
+        gravity: extras.gravity,
+        wind: extras.wind,
+        force: extras.force,
+        light: extras.light,
+        intensity: extras.intensity,
+        radius: extras.radius,
+        cutoff: extras.cutoff,
+        falloff: extras.falloff,
+    }
+}
+
+/// The fifteen a stored blob carries, at the precision the blob holds them. An
+/// absent or empty blob gives the fifteen the pin's field initialisers give.
+pub(crate) fn decode_shape_floats(data: &[u8]) -> ShapeFloats {
+    shape_floats_of(&decode_extras(data))
 }
 
 /// `ReadInUpdateExtraParam`, then `ExtraParamsToBytes`. A short probe or

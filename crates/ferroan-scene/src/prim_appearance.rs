@@ -1057,6 +1057,7 @@ fn too_big(id: &'static str, limit: usize, got: usize) -> WireError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shape_floats::ShapeFloats;
 
     fn box_shape() -> ObjectShape {
         ObjectShape {
@@ -1085,6 +1086,7 @@ mod tests {
             last_attach_point: 0,
             texture: Vec::new(),
             extra_params: vec![0],
+            shape_floats: ShapeFloats::default(),
             media_entries: None,
             materials: None,
         }

@@ -79,7 +79,7 @@
 
 use uuid::Uuid;
 
-use crate::objects::{ObjectShape, default_box};
+use crate::objects::ObjectShape;
 use crate::prim_appearance::{
     PATH_CURVE1, PATH_CURVE2, PATH_FLEXIBLE, PATH_STRAIGHT, PROFILE_CIRCLE, PROFILE_EQUILATERAL,
     PROFILE_HALF, PROFILE_SQUARE, ShapeFields, apply_shape,
@@ -579,6 +579,7 @@ pub(crate) fn set_primitive_shape_params_sculpt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objects::default_box;
     use crate::prim_appearance::shape_fields;
 
     fn shape() -> ObjectShape {

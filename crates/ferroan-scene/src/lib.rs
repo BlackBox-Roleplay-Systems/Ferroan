@@ -185,6 +185,7 @@ pub mod script_rez;
 pub mod server_teleport;
 pub mod set_appearance;
 mod settings;
+pub mod shape_floats;
 mod sim_stats;
 pub mod simulator_data;
 pub mod sit;
