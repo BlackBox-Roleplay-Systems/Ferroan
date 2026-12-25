@@ -195,7 +195,7 @@ pub fn can_deed(ctx: &OwnershipContext<'_>, parcel: &Parcel) -> bool {
     // here. The pin reads the client's connect-time map through
     // `GetGroupPowers`; the one fold reads the same powers the region pushed
     // at arrival, and `LandDeed` is a single bit, so the any-bit spelling at
-    // 1192 and the every-bit spelling of `HasGroupPowers` (1877-1882) answer
+    // 1192 and the every-bit spelling of `HasGroupPowers` (1878-1882) answer
     // alike here.
     super::edit::has_group_powers(ctx.memberships, parcel.group, powers::LAND_DEED)
 }

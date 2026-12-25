@@ -682,7 +682,7 @@ pub fn can_terraform_land(
 /// belongs to `group` holding **every** one of `wanted`.
 ///
 /// Two predicates in the pin ask this question, and they are the same
-/// predicate. `LandManagementModule.HasGroupPowers` (1877-1882) is the first
+/// predicate. `LandManagementModule.HasGroupPowers` (1878-1882) is the first
 /// form, and the group buy's (1851):
 ///
 /// ```csharp
@@ -718,7 +718,7 @@ pub fn can_terraform_land(
 /// whose held mask is 0.
 ///
 /// Every asked bit, not any of them, is what the pin's own recording shows.
-/// [`super::access::required_powers`] (703-711) asks the union of
+/// [`super::access::required_powers`] (`LandManagementModule.cs` 703-711) asks the union of
 /// `LandManageAllowed` and `LandManageBanned` when the packet sets both flags,
 /// and `fixtures/access-list/observations.json` records the pair:
 /// `experience-mixed-18-allowed-only-refused`, a member holding
@@ -1685,7 +1685,7 @@ mod tests {
     /// Groups V2 service (P2.6a3a): East's owners role answers `GroupPowers`
     /// `18446744073709551615`, every one of the 64 bits, which is
     /// `GroupRules.AllPowers` (`GroupRules.cs` 42, `ulong.MaxValue`) and what
-    /// `GroupRules.PowersOf` (161-176) returns for the owners role at 169. The
+    /// `GroupRules.PowersOf` (161-175) returns for the owners role at 169. The
     /// same folder's `member.xml` carries the contrast, the ordinary member of
     /// that group holding `33554440` — bits 3 and 25, and no land bit at all.
     ///
