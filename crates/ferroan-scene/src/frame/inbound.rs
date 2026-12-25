@@ -862,24 +862,6 @@ pub(super) struct Avatar {
     /// the avatar sits on a prim's sit target (Q198a). `None` stands, or sits
     /// on the ground (`Body::seated`), which is not an object seat.
     pub(super) seat: Option<crate::sit::ObjectSeat>,
-    /// `ScenePresence.PhysicsActor` (`ScenePresence.cs` at Pin10): the
-    /// avatar's physics actor, which `llPushObject` reads to guard the push
-    /// (`LSLSystemAPI.cs` 6605: a null actor returns) and to deliver it (6687:
-    /// `pa.AddForce(appliedImpulse, true)`), and which `ScenePresence.PushForce`
-    /// (6298-6301) reaches for an attachment's `llApplyImpulse` on its wearer.
-    /// Ferroan's counterpart is the handle of the avatar's Jolt character — the
-    /// actor the push lands on — and `None` stands for the pin's null actor.
-    ///
-    /// No production writer yet, and P3.15c (Q153c) is not the one that
-    /// supplies it: that row has landed and puts a walking avatar on a Jolt
-    /// character when the region's ini says `[Startup] physics = Jolt`, but it
-    /// holds the seat in the scene's own character map keyed by the agent id
-    /// and never stores the handle here, so a running region's avatars still
-    /// carry `None` and `llPushObject` refuses them at the pin's own branch.
-    /// Joining the two is a row of its own. Q468 (P4.G8.5) is the reader — the
-    /// frame's push handler (`scene_push.rs`) — and the push replays write the
-    /// handle the worker answered.
-    pub(super) character: Option<u32>,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
     pub(super) attachments: AttachmentList,
@@ -1415,7 +1397,6 @@ impl Avatar {
             interest,
             owner: Uuid::nil(),
             seat: None,
-            character: None,
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,

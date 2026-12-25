@@ -3179,10 +3179,8 @@ impl RegionScene {
     ///
     /// Q468 (P4.G8.5) is the caller: the frame's `llPushObject` handler
     /// (`crates/ferroan-scene/src/frame/scene_push.rs`) reaches an avatar's
-    /// handle through `Avatar::character`, which no production writer stores.
-    /// P3.15c (Q153c) has landed and does put a walking avatar on a Jolt
-    /// character under the region's ini, but it holds that seat in the scene's
-    /// own character map and not in that field.
+    /// handle through the scene's character seat map, which P3.15c (Q153c)
+    /// writes for a walking avatar under the region's ini.
     pub(crate) fn add_character_force(
         &mut self,
         handle: u32,

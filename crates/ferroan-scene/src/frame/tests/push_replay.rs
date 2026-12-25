@@ -21,15 +21,13 @@
 //! the thirty-two `fixtures/script-oracle/push-*.lsl` inputs, so the call this
 //! file drives is the one the recorded script posted.
 //!
-//! The scene is a direct one and the worker a test-started one, for a reason no
-//! production route can answer: nothing writes [`Avatar::character`]. P3.15c
-//! (Q153c) has landed and does put a walking avatar on a Jolt character under
-//! the region's ini, but it holds that seat in the scene's own character map
-//! keyed by the agent id and not in that field, so a `TerrainFrame`-owned scene
-//! carries `None` on every presence and the pin's 6605 branch would refuse
-//! every avatar push. The replay writes the handle the worker answered — which
-//! is the read this row's handler makes — and the two motion tests at the end
-//! take a delivered push from there into a real heartbeat.
+//! The scene is a direct one and the worker a test-started one. The handler
+//! reads an avatar's handle from the scene's character seat map,
+//! [`Scene::characters`], which P3.15c (Q153c) writes in production for a
+//! walking avatar under `[Startup] physics = Jolt`; a `TerrainFrame`-owned test
+//! scene builds no such seats, so the replay writes the handle the worker
+//! answered — which is the read this row's handler makes — and the two motion
+//! tests at the end take a delivered push from there into a real heartbeat.
 //!
 //! The pin's `PhySleep()` (`LSLSystemAPI.cs` 6694) is not modelled, so nothing
 //! here reads or writes a sleep state. docs/found/Q468.md carries that finding
@@ -47,6 +45,7 @@ use ferroan_physics::{
 };
 use ferroan_scripting::SceneArgs;
 
+use crate::frame::character::CharacterSeat;
 use crate::frame::run::sync_prim_bodies;
 use crate::frame::scene_push::PushTarget;
 use crate::prim_flags::{PHANTOM, PHYSICS};
@@ -851,10 +850,10 @@ fn resolved_target_uuid(target: PushTarget, rig: &PushRig) -> Uuid {
     match target {
         PushTarget::Avatar(handle) => rig
             .scene
-            .presences
+            .characters
             .iter()
-            .find_map(|(agent, avatar)| (avatar.character == Some(handle)).then_some(*agent))
-            .unwrap_or_else(|| panic!("the frame forwarded a push to a handle no presence holds")),
+            .find_map(|(agent, seat)| (seat.handle == handle).then_some(*agent))
+            .unwrap_or_else(|| panic!("the frame forwarded a push to a handle no seat holds")),
         PushTarget::Prim(root) => *rig.root_uuids.get(&root).unwrap_or_else(|| {
             panic!("the frame forwarded a push to root {root}, which no group holds")
         }),
@@ -862,16 +861,25 @@ fn resolved_target_uuid(target: PushTarget, rig: &PushRig) -> Uuid {
 }
 
 fn push_rig(case: &PushCase) -> PushRig {
+    push_rig_with(case, &[])
+}
+
+/// [`push_rig`] over a case that also puts groups in the scene. The pin's
+/// `ParentPart` is any part in the region and not one the recording names, so
+/// the seated-push test seats its pushee on a part of its own; the recording
+/// carries no row for it and the rig builds the extra group the same way it
+/// builds the recording's.
+fn push_rig_with(case: &PushCase, extra: &[PushEntity]) -> PushRig {
     let mut group_uuids = vec![case.host.uuid];
-    let host_group = push_group(&case.host);
-    let target_group = case.target.prim().map(|entity| {
+    let mut groups = vec![push_group(&case.host)];
+    for entity in extra {
         group_uuids.push(entity.uuid);
-        push_group(entity)
-    });
-    let groups = match target_group {
-        Some(group) => vec![host_group, group],
-        None => vec![host_group],
-    };
+        groups.push(push_group(entity));
+    }
+    if let Some(entity) = case.target.prim() {
+        group_uuids.push(entity.uuid);
+        groups.push(push_group(entity));
+    }
     let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
 
     // The presences the recording names: the pushee when it is an avatar, and
@@ -899,24 +907,24 @@ fn push_rig(case: &PushCase) -> PushRig {
         .expect("the terrain");
     sync_prim_bodies(&physics, &mut scene, true);
 
-    // The characters, which is what `Avatar::character` carries and what the
-    // pin's 6605 guard reads. A Jolt character is a controller, so it is
-    // created standing on the terrain rather than at the row's `z`: the pin's
-    // recorder actor holds the position the case gave it, and the handler reads
-    // the scene's pose and not the actor's, so the stand half between the two is
-    // read by nobody.
+    // The characters, which is what the handler reads and what the pin's 6605
+    // guard reads. A Jolt character is a controller, so it is created standing
+    // on the terrain rather than at the row's `z`: the pin's recorder actor holds
+    // the position the case gave it, and the handler reads the scene's pose and
+    // not the actor's, so the stand half between the two is read by nobody.
     let mut handles = HashMap::new();
     for (agent, entity) in &rows {
         if !entity.actor {
             continue;
         }
+        let centre = [
+            entity.position[0],
+            entity.position[1],
+            TERRAIN + stand_half_for(DEFAULT_AVATAR_SIZE) + 0.01,
+        ];
         let handle = physics
             .add_scene_character(marker_descriptor(MarkerRequest {
-                position: [
-                    entity.position[0],
-                    entity.position[1],
-                    TERRAIN + stand_half_for(DEFAULT_AVATAR_SIZE) + 0.01,
-                ],
+                position: centre,
                 orientation: entity.rotation,
                 size: DEFAULT_AVATAR_SIZE,
                 jump_speed: 0.0,
@@ -924,11 +932,14 @@ fn push_rig(case: &PushCase) -> PushRig {
                 user_data: PUSH_CHARACTER_USER_DATA,
             }))
             .expect("the worker took the character");
-        scene
-            .presences
-            .get_mut(agent)
-            .expect("the presence this rig just created")
-            .character = Some(handle);
+        // The seat the worker answered. A seat's `local_id` is the descriptor's
+        // user data, which this rig posts as [`PUSH_CHARACTER_USER_DATA`], and
+        // its handle is what `CreateAvatar` returned — so the pair is the placed
+        // seat `placed_character` reads, where `CharacterSeat::asked` on its own
+        // would be the create still unpaid and refuse at 6605.
+        let mut seat = CharacterSeat::asked(PUSH_CHARACTER_USER_DATA, centre);
+        seat.handle = handle;
+        scene.characters.insert(*agent, seat);
         handles.insert(*agent, handle);
     }
 
@@ -1251,6 +1262,17 @@ const PUSH_TURN_Z90: [f32; 4] = [
     std::f32::consts::FRAC_1_SQRT_2,
 ];
 
+/// The bits [`crate::obb::rotate_vec`] makes of (3, 0, 0) under
+/// [`PUSH_TURN_Z90`] — the matrix form of `Vector3 * Quaternion`, its own
+/// residue and rounding included, so both turn tests below compare against them
+/// rather than against a band. `1 - 2s²` is not exactly zero at `s = √2/2` in
+/// `f32`, which leaves 0x34400000 (1.7881393e-07) on X, and Y rounds one ULP
+/// under 3.0 to 0x403fffff. The polynomial rewrite
+/// [`crate::motion::rotate_by_quat`] answers `[0x0, 0x40400000, 0x0]` for the
+/// same input: the same direction to within an ULP and different bits, which is
+/// what separates the two forms and what the pin's operator is.
+const PUSH_TURN_Z90_BITS: [u32; 3] = [0x3440_0000, 0x403f_ffff, 0x0000_0000];
+
 /// The `local` turn is by the target's rotation and not by its inverse, which
 /// the recording cannot witness on its own. All four of its `local 1` cases turn
 /// by (0, 1, 0, 0), a rotation that is its own inverse — the `ax-av-local` target
@@ -1265,11 +1287,12 @@ const PUSH_TURN_Z90: [f32; 4] = [
 /// The expectation is the pin's own operator applied by hand: `appliedImpulse
 /// *= pusheeAv.GetWorldRotation()` at 6686 for the avatar and `impulse *=
 /// GetWorldRotation()` at 2235 for the part, each rotating the vector by the
-/// target's world rotation, so (3, 0, 0) under a Z90 becomes (0, 3, 0) where
-/// the inverse would make it (0, -3, 0). The attenuation is 1 at this case's
-/// distance, which is why `ax-av-region` delivers the impulse's own 3.0 and
-/// `ax-av-local` delivers the turned -3.0 as the entry records, so the
-/// delivered force here is the turned impulse and nothing else.
+/// target's world rotation. So (3, 0, 0) under a Z90 becomes what
+/// [`PUSH_TURN_Z90_BITS`] holds — not (0, 3, 0) exactly, and not (0, -3, 0) as
+/// the inverse would make it. The attenuation is 1 at this case's distance,
+/// which is why `ax-av-region` delivers the impulse's own 3.0 and `ax-av-local`
+/// delivers the turned impulse as the entry records, so the delivered force here
+/// is the turned impulse and nothing else.
 #[test]
 fn the_local_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
     let mut case = push_case("ax-av-local");
@@ -1303,30 +1326,19 @@ fn the_local_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
         case.key,
         forwarded.len()
     );
-    // The witness is the direction, not the last bit. The turn is the
-    // polynomial form of the rotation over √2/2 rather than a matrix, so the
-    // turned component lands one ULP under 3.0 and the comparison the rest of
-    // this file makes by bits would fail on a handler that is right. The
-    // inverse puts the same mass in -Y, which is what the band below
-    // separates, and the two axes a Z90 leaves alone stay on zero.
-    //
-    // The band is ±1e-6, about four ULP at 3.0: wide enough for the rounding
-    // above and a millionth of the posted impulse, narrow enough that the
-    // inverse's -3.0 fails it and so would any force that lost a sign or an
-    // axis.
+    // The witness is the pin's own operator to the bit, over the bits
+    // [`PUSH_TURN_Z90`] makes. The inverse answers -Y, a conjugate answers -Y,
+    // and the polynomial rewrite answers Y one ULP over with nothing on X, so
+    // each of the three wrong turns this site can take fails here and the band
+    // this test used to ask of fails none of them honestly.
     let force = forwarded[0].force;
-    assert!(
-        force[1] > 3.0 - 1.0e-6 && force[1] < 3.0 + 1.0e-6,
-        "{}: a Z90 target turned the (3, 0, 0) it was posted to {force:?}, so \
-         the handler did not apply the rotation the pin reads at 6686 — its Y \
-         is not +3, and the inverse would answer -3",
-        case.key
-    );
-    assert!(
-        force[0].abs() < 1.0e-6 && force[2].abs() < 1.0e-6,
-        "{}: the turned force {force:?} carries mass on an axis a Z90 about Y \
-         does not move",
-        case.key
+    let turned = [force[0].to_bits(), force[1].to_bits(), force[2].to_bits()];
+    assert_eq!(
+        turned, PUSH_TURN_Z90_BITS,
+        "{}: a Z90 target turned the (3, 0, 0) it was posted to {force:?}, whose \
+         bits are {turned:x?} and not the {:x?} `Vector3 * Quaternion` makes at \
+         6686",
+        case.key, PUSH_TURN_Z90_BITS
     );
     drop(rig);
 }
@@ -1344,13 +1356,13 @@ fn the_local_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
 /// by (0, 1, 0, 0), and a half turn about Y is its own inverse rotation, so a
 /// conjugate at this site delivers the same bits in both and passes all
 /// thirty-two cases and both motion tests below. This case turns a placed prim
-/// by the same Z90 the avatar twin uses and asks the same ±1e-6 band: the
-/// inverse puts the mass in -Y here as it does there.
+/// by the same Z90 the avatar twin uses and asks the same bits: the inverse puts
+/// the mass in -Y here as it does there.
 ///
 /// What the handler forwards is the turned impulse and nothing else. Two metres
 /// apart the attenuation is 1, and the placed body's mass division happens in
-/// the worker behind the seam, not in this number — which is why the band is
-/// the impulse's own 3.0 and not a mass-scaled ask.
+/// the worker behind the seam, not in this number — which is why the expectation
+/// is the impulse's own turned bits and not a mass-scaled ask.
 #[test]
 fn the_placed_prim_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
     let mut case = push_case("ax-obj-local");
@@ -1397,27 +1409,284 @@ fn the_placed_prim_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
          cannot witness",
         case.key
     );
-    // The same direction band as the avatar twin, for the same reason: the turn
-    // is the polynomial form over √2/2 and not a matrix, so the turned
-    // component lands one ULP under 3.0 and a bit comparison would fail on a
-    // handler that is right. The inverse answers -3.0, and ±1e-6 is about four
-    // ULP at 3.0 — wide enough for the rounding, narrow enough that the inverse
-    // and any lost sign or axis fail.
+    // The same bits as the avatar twin, over the same operator: 2235 is
+    // `impulse *= GetWorldRotation()`, the same `Vector3 * Quaternion`.
     let force = forwarded[0].force;
-    assert!(
-        force[1] > 3.0 - 1.0e-6 && force[1] < 3.0 + 1.0e-6,
-        "{}: a Z90 target turned the (3, 0, 0) it was posted to {force:?}, so \
-         the handler did not apply the rotation the pin reads at 2235 — its Y \
-         is not +3, and the inverse would answer -3",
+    let turned = [force[0].to_bits(), force[1].to_bits(), force[2].to_bits()];
+    assert_eq!(
+        turned, PUSH_TURN_Z90_BITS,
+        "{}: a Z90 target turned the (3, 0, 0) it was posted to {force:?}, whose \
+         bits are {turned:x?} and not the {:x?} `Vector3 * Quaternion` makes at \
+         2235",
+        case.key, PUSH_TURN_Z90_BITS
+    );
+    drop(rig);
+}
+
+/// The bits the seated turn makes: [`PUSH_TURN_Z90`] composed with itself, then
+/// (3, 0, 0) turned by the product. `quat_mul` of the two is (0, 0, 0x3f7fffff,
+/// 0) — `s²` rounds to 0x3effffff, so the sum is one ULP under 1 — and
+/// `rotate_vec` under it answers 0xc03ffffd, one ULP over -3. Neither factor
+/// alone answers this: a handler that read no seat, or the seat alone, answers
+/// [`PUSH_TURN_Z90_BITS`].
+const PUSH_SEATED_TURN_BITS: [u32; 3] = [0xc03f_fffd, 0x0, 0x0];
+
+/// Post the case's own call at `impulse` over the rig's worker, and answer.
+fn push_post(rig: &mut PushRig, case: &PushCase, impulse: [f32; 3]) -> SceneAnswer {
+    let host_root = *rig
+        .roots
+        .get(&case.host.uuid)
+        .unwrap_or_else(|| panic!("{}: no group for the host", case.key));
+    let call = push_call(case, host_root, impulse);
+    rig.scene.scene_call(&call, None, Some(&rig.physics))
+}
+
+/// A part to seat a pushee on, standing in for the pin's `ParentPart`, which
+/// (`ScenePresence.cs` 1066) is any part in the region and not one the
+/// recording names. It sits at the pushee's own position, so 6610-6612's
+/// `AbsolutePosition` is the number the unseated case reads and the attenuation
+/// stays 1, and it carries whatever rotation the test gives it. The uuid is the
+/// test's own and cannot collide with a recorded one.
+fn push_seat(pushee: &PushEntity, rotation: [f32; 4]) -> PushEntity {
+    PushEntity {
+        uuid: Uuid::from_u128(u128::from_be_bytes(*b"ferroan-seats-01")),
+        position: pushee.position,
+        rotation,
+        owner: pushee.owner,
+        actor: false,
+        attachment: false,
+        worn: None,
+        god: false,
+        phantom: false,
+    }
+}
+
+/// 6685-6686's seat composition, which no recorded case can carry: all
+/// thirty-two stand their pushee up, so `ParentPart` is null in every one and
+/// the product `ScenePresence.GetWorldRotation` (1062-1073) takes is never
+/// formed. The handler reads the seat the stand reads — [`Scene::seated_stand_seat`],
+/// over both of Ferroan's doors — and turns by the seat part's `GetWorldRotation`
+/// times the presence's own, and this is the arrangement in which the three
+/// readings answer differently.
+///
+/// Both rotations are the same Z90, so the product is a half turn about Z and
+/// [`PUSH_SEATED_TURN_BITS`] holds its bits. Reading no seat or the seat alone
+/// answers [`PUSH_TURN_Z90_BITS`], which is the unseated twin's witness.
+///
+/// The arrangement is the one the pin can reach with a seat and an actor
+/// together: an avatar carried in as a root agent, which `MakeRootAgent`
+/// (`ScenePresence.cs` 1470-1471) parents and then adds to the physical scene.
+/// The ordinary sit path cannot get here — `HandleAgentSit` nulls the actor at
+/// 3738 and `StandUp` clears the parent at 3358-3359 before it re-adds one — and
+/// a seated presence does not step, so [`Body::steps`] leaves it without a seat
+/// in the first place.
+#[test]
+fn a_seated_avatar_turns_by_the_seat_part_s_rotation_times_its_own() {
+    let mut case = push_case("ax-av-local");
+    let pushee = match &mut case.target {
+        PushPushee::Avatar(entity) => {
+            entity.rotation = PUSH_TURN_Z90;
+            entity.clone()
+        }
+        other => panic!("the case this test seats is not an avatar target: {other:?}"),
+    };
+    let seat = push_seat(&pushee, PUSH_TURN_Z90);
+    let mut rig = push_rig_with(&case, &[seat.clone()]);
+
+    // The viewer's door, `avatar.seat`, the one `clear_seat` releases; the body's
+    // `set_sit` door reads the same `seated_stand_seat` and answers the same way.
+    let seat_root = *rig
+        .roots
+        .get(&seat.uuid)
+        .unwrap_or_else(|| panic!("the rig holds no group for the seat"));
+    rig.scene
+        .presences
+        .get_mut(&pushee.uuid)
+        .unwrap_or_else(|| panic!("{}: no presence for the pushee", case.key))
+        .seat = Some(crate::sit::ObjectSeat {
+        part: seat.uuid,
+        root_local: seat_root,
+        offset: [0.0; 3],
+    });
+    let handle = *rig
+        .handles
+        .get(&pushee.uuid)
+        .unwrap_or_else(|| panic!("{}: the pushee holds no character", case.key));
+
+    let answer = push_post(&mut rig, &case, [3.0, 0.0, 0.0]);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
         case.key
     );
-    assert!(
-        force[0].abs() < 1.0e-6 && force[2].abs() < 1.0e-6,
-        "{}: the turned force {force:?} carries mass off +Y, and a quarter turn \
-         about Z moves (3, 0, 0) onto +Y and leaves nothing on X or Z",
+    let forwarded = rig.scene.push_forwarded.clone();
+    assert_eq!(
+        forwarded.len(),
+        1,
+        "{}: one push and the frame forwarded {}",
+        case.key,
+        forwarded.len()
+    );
+    assert_eq!(
+        forwarded[0].target,
+        PushTarget::Avatar(handle),
+        "{}: the push went to the pushee's own character",
+        case.key
+    );
+    let force = forwarded[0].force;
+    let turned = [force[0].to_bits(), force[1].to_bits(), force[2].to_bits()];
+    assert_eq!(
+        turned, PUSH_SEATED_TURN_BITS,
+        "{}: a pushee seated on a Z90 part and turned Z90 itself posted (3, 0, \
+         0) and the frame forwarded {force:?}, whose bits are {turned:x?} and \
+         not the {:x?} the seat's rotation times its own makes at 6686",
+        case.key, PUSH_SEATED_TURN_BITS
+    );
+    drop(rig);
+}
+
+/// 6605's null actor, read where the frame thread holds it. The handler takes
+/// the handle from [`Scene::characters`] and asks whether the worker placed the
+/// seat; a create the worker has not answered carries the unplaced sentinel,
+/// which is
+/// the pin's `PhysicsActor == null`, and the push must not be delivered. A
+/// handler that read the seat's handle without asking would forward `0` to
+/// `add_scene_character_force`, and the worker would refuse it as an unknown
+/// handle — but the test record takes the pair whether the seam accepted it or
+/// not, so the record is what separates the two readings. The control is the
+/// same rig before the seat is unpaid: it delivers, so the refusal below is the
+/// seat's state and not the arrangement.
+#[test]
+fn an_avatar_whose_character_is_not_placed_takes_no_push() {
+    let case = push_case("ax-av-local");
+    let pushee = match &case.target {
+        PushPushee::Avatar(entity) => entity.uuid,
+        other => panic!("the case this test unplaces is not an avatar target: {other:?}"),
+    };
+    let mut rig = push_rig(&case);
+    let impulse = [3.0, 0.0, 0.0];
+
+    let answer = push_post(&mut rig, &case, impulse);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
+        case.key
+    );
+    assert_eq!(
+        rig.scene.push_forwarded.len(),
+        1,
+        "{}: the control push did not reach the frame's record, so the refusal \
+         below would witness nothing",
+        case.key
+    );
+
+    // Unplace the seat the rig just answered: the create still unpaid, which is
+    // what a refused or unanswered post leaves behind for `forget_unplaced` to
+    // drop on the next frame.
+    let position = pushee_position(&rig, pushee);
+    let centre = [
+        position[0],
+        position[1],
+        TERRAIN + stand_half_for(DEFAULT_AVATAR_SIZE) + 0.01,
+    ];
+    *rig.scene
+        .characters
+        .get_mut(&pushee)
+        .unwrap_or_else(|| panic!("{}: the pushee holds no seat", case.key)) =
+        CharacterSeat::asked(PUSH_CHARACTER_USER_DATA, centre);
+
+    let answer = push_post(&mut rig, &case, impulse);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
+        case.key
+    );
+    let forwarded = rig.scene.push_forwarded.clone();
+    assert_eq!(
+        forwarded.len(),
+        1,
+        "{}: an avatar whose character is not placed was pushed anyway — the \
+         frame forwarded {forwarded:?} past the control's one, so the handler \
+         read the seat's handle without asking whether the worker placed it",
         case.key
     );
     drop(rig);
+}
+
+/// 2231-2232, `ApplyImpulse`'s in-transit guard, which no recorded case can
+/// carry: every prim case in the recording rests in its region. A crossing
+/// marks every local id of the group and leaves the parts in the scene, and the
+/// body is not taken for it, so 6618's placement guard still passes and this is
+/// the one that drops the push — ahead of the turn at 2234-2235 and of
+/// `applyImpulse` at 2237. The control is the same group before it crosses, so
+/// the refusal below is the mark and not the arrangement.
+#[test]
+fn a_group_in_transit_takes_no_push() {
+    let case = push_case("ax-obj-local");
+    let mut rig = push_rig(&case);
+    let root = *rig
+        .roots
+        .get(&case.call.target)
+        .unwrap_or_else(|| panic!("{}: no group for the target", case.key));
+    let impulse = [3.0, 0.0, 0.0];
+
+    let answer = push_post(&mut rig, &case, impulse);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
+        case.key
+    );
+    assert_eq!(
+        rig.scene.push_forwarded.len(),
+        1,
+        "{}: the control push did not reach the frame's record, so the refusal \
+         below would witness nothing",
+        case.key
+    );
+
+    rig.scene.objects.begin_crossing(root).unwrap_or_else(|| {
+        panic!(
+            "{}: the group would not cross, so this witnesses nothing",
+            case.key
+        )
+    });
+    assert!(
+        rig.scene.objects.in_transit(root),
+        "{}: the crossing did not mark the root",
+        case.key
+    );
+
+    let answer = push_post(&mut rig, &case, impulse);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
+        case.key
+    );
+    let forwarded = rig.scene.push_forwarded.clone();
+    assert_eq!(
+        forwarded.len(),
+        1,
+        "{}: a group in transit was pushed anyway — the frame forwarded \
+         {forwarded:?} past the control's one, so the handler did not read \
+         2231-2232",
+        case.key
+    );
+    drop(rig);
+}
+
+/// The pushee's pose position, out of the rig's own scene.
+fn pushee_position(rig: &PushRig, agent: Uuid) -> [f32; 3] {
+    rig.scene
+        .presences
+        .get(&agent)
+        .unwrap_or_else(|| panic!("the rig holds no presence for {agent}"))
+        .pose
+        .position
 }
 
 /// 6620, the rule of the who-may-push family the recording cannot carry: a prim

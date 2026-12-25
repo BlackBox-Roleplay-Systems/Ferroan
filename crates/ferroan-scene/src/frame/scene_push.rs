@@ -27,12 +27,17 @@
 //! `local` is set (6685-6686 on the avatar; 2234-2235 of
 //! `SceneObjectPart.ApplyImpulse` on the prim) and delivers: `AddForce` with
 //! the push form on an avatar (6687), `ApplyImpulse(applied, local != 0)` on
-//! a prim (6690-6693).
+//! a prim (6690-6693). Both turns are `Vector3 * Quaternion`, the matrix form
+//! [`crate::obb::rotate_vec`] transcribes and the polynomial rewrite
+//! [`crate::motion::rotate_by_quat`] only approximates.
 //!
 //! The delivery chain past those two lines is the pin's own: a prim's
-//! `ApplyImpulse` (`SceneObjectPart.cs` 2229-2238) turns the impulse by the
-//! addressed part's `GetWorldRotation` when `local` is set and hands it to
-//! the group; the group's `applyImpulse` (`SceneObjectGroup.cs` 3626-3642)
+//! `ApplyImpulse` (`SceneObjectPart.cs` 2229-2238) returns for a group that is
+//! in transit (2231-2232) — the port of `SceneObjectGroup.inTransit`, which
+//! [`crate::stored_scene::StoredScene::in_transit`] answers over the ids a
+//! crossing marked — and otherwise turns the impulse by the addressed part's
+//! `GetWorldRotation` when `local` is set and hands it to the group; the
+//! group's `applyImpulse` (`SceneObjectGroup.cs` 3626-3642)
 //! forwards an attachment to its wearer's `ScenePresence.PushForce`
 //! (`ScenePresence.cs` 6298-6301, `PhysicsActor?.AddForce(impulse, true)`)
 //! and anything else to the root's actor as `AddForce(impulse, false)`,
@@ -62,8 +67,14 @@
 //! The last line of the body, `PhySleep()` (6694, "Halcyon's, once a push is
 //! allowed"), is not modelled: the physics row's sleep bookkeeping is D147's,
 //! and the frame's step consumes a pending push on its own schedule. The
-//! divergence docs/found/Q468.md records, with the seated-rotation
-//! composition, the root-owner host id and the one-frame placement window.
+//! divergence docs/found/Q468.md records, with the root-owner host id and the
+//! one-frame placement window.
+//!
+//! The avatar's handle is the frame thread's own: 6605's `PhysicsActor` and
+//! 6618's are read from [`Scene::characters`], Q153c's seat map, and the seat's
+//! world rotation comes from [`Scene::seated_stand_seat`] over both of
+//! Ferroan's sit doors, as `ScenePresence.GetWorldRotation` (1062-1073) reads
+//! the pin's one `ParentPart`.
 
 use super::*;
 
@@ -187,18 +198,19 @@ impl Scene {
         // 6593: the region's setting, read once before the branches.
         let push_restricted = self.region_info.settings.restrict_pushing;
         // 6601: the avatar branch first, as the pin's presence lookup is.
-        if let Some((character, seat, position, rotation)) =
-            self.presences.get(&target).map(|avatar| {
-                (
-                    avatar.character,
-                    avatar.seat.clone(),
-                    avatar.pose.position,
-                    avatar.pose.rotation,
-                )
-            })
+        if let Some((position, rotation)) = self
+            .presences
+            .get(&target)
+            .map(|avatar| (avatar.pose.position, avatar.pose.rotation))
         {
-            // 6605: the avatar without its physics actor takes no push.
-            let Some(handle) = character else {
+            // 6605: the avatar without its physics actor takes no push. The
+            // actor's counterpart here is the Jolt character the frame thread
+            // holds for this presence — Q153c's seat map, the frame half of
+            // `JoltScene._avatars` (`JoltScene.cs` 1196-1197), keyed by the
+            // agent id — and a seat the worker has not answered is that null
+            // actor: there is nothing to push. A region the stand-in owns holds
+            // no seats and refuses here too, as D38's default leaves it.
+            let Some(handle) = self.placed_character(target) else {
                 return refused();
             };
             // 6606: a god is pushed by no one but itself — the host's own
@@ -206,17 +218,22 @@ impl Scene {
             if self.viewer_is_god(target) && host.owner_id != target {
                 return refused();
             }
+            // The pin has one seat, `ParentPart`, and Ferroan writes it on two
+            // doors; [`Scene::seated_stand_seat`] is the read the stand takes
+            // over both, and 6610-6612's position and 6686's rotation read the
+            // same part. [`crate::stored_scene::PartPose`] carries both reads of
+            // it: `world_position` is `AbsolutePosition` (1367) and
+            // `world_rotation` is `GetWorldRotation` (2760-2765).
+            let seat_pose = self
+                .seated_stand_seat(target)
+                .and_then(|(part, _)| self.objects.local_id_of_uuid(part))
+                .and_then(|part_local| self.objects.part_pose(part_local));
             // 6610-6612: the seat part's `AbsolutePosition` when seated,
             // the avatar's own otherwise; Ferroan's sit path stores the
             // seated world position on the pose as well
             // (`physics_sit.rs` 488), so an unresolvable seat part falls
             // back to the same number the pin's second arm reads.
-            let pushee_pos = seat
-                .as_ref()
-                .and_then(|seat| self.objects.local_id_of_uuid(seat.part))
-                .and_then(|part_local| self.objects.part_pose(part_local))
-                .map(|pose| pose.world_position)
-                .unwrap_or(position);
+            let pushee_pos = seat_pose.map_or(position, |pose| pose.world_position);
             // 6623-6659: the rules, and 6661 their answer. The restricted
             // branch's null-land return (6636) and the `!pushAllowed`
             // return are the same observable refusal, so the helper
@@ -226,12 +243,22 @@ impl Scene {
             }
             let applied = push_attenuated(impulse, pushee_pos, host_pose.world_position);
             // 6685-6686: `local` turns the impulse by the avatar's
-            // `GetWorldRotation` (`ScenePresence.cs` 1062-1073); Ferroan's
-            // sit path composes the seated body rotation onto the pose
-            // (`physics_sit.rs` 492-493), so the pose's rotation is the
-            // port's read.
+            // `GetWorldRotation`, which (`ScenePresence.cs` 1062-1073) is the
+            // seat part's `GetWorldRotation` **times** the presence's own while
+            // it sits on an object, and the presence's own otherwise. The pose
+            // keeps the latter on both sit doors — `physics_sit.rs` stores the
+            // pre-root composition and `frame.rs` the sit target's — so the
+            // handler composes the product, the read Q528's `osNpcGetRot`
+            // already takes.
             let applied = if local != 0 {
-                crate::motion::rotate_by_quat(applied, rotation)
+                let world = seat_pose.map_or(rotation, |pose| {
+                    crate::obb::quat_mul(pose.world_rotation, rotation)
+                });
+                // 2234-2235 turns with `Vector3 * Quaternion`, the matrix form
+                // [`crate::obb::rotate_vec`] transcribes; the polynomial rewrite
+                // [`crate::motion::rotate_by_quat`] makes rounds differently
+                // and is not the pin's bits.
+                crate::obb::rotate_vec(applied, world)
             } else {
                 applied
             };
@@ -275,12 +302,23 @@ impl Scene {
             pushee_pose.world_position,
             host_pose.world_position,
         );
+        // 2231-2232: `ApplyImpulse` returns for a group that is in transit,
+        // ahead of its own turn and of `applyImpulse` at 2237. A crossing marks
+        // every local id of the group and leaves the parts in the scene, and
+        // the physics body is not taken for the crossing, so the part above
+        // still reads placed and this is the guard that drops the push.
+        if self.objects.in_transit(facts.root_local_id) {
+            return refused();
+        }
         // 2234-2235: `ApplyImpulse`'s own turn, by the addressed part's
         // `GetWorldRotation` — a root's own, a child's the root's times its
         // own, which [`crate::stored_scene::PartPose::world_rotation`]
-        // already composes.
+        // already composes. The pin's operator is `Vector3 * Quaternion`, the
+        // matrix form [`crate::obb::rotate_vec`] transcribes; the polynomial
+        // rewrite [`crate::motion::rotate_by_quat`] makes rounds differently
+        // and is not the pin's bits.
         let applied = if local != 0 {
-            crate::motion::rotate_by_quat(applied, pushee_pose.world_rotation)
+            crate::obb::rotate_vec(applied, pushee_pose.world_rotation)
         } else {
             applied
         };
@@ -288,9 +326,10 @@ impl Scene {
             // 3630-3631: the group forwards to its wearer's presence, whose
             // `PushForce` (6298-6301) is null-conditional twice over — no
             // wearer and no actor each take the push in silence, as the
-            // pin's `?.` do.
+            // pin's `?.` do. The actor is the wearer's character seat, read
+            // the same way 6605 reads it.
             if let Some(wearer) = self.wearer_of(facts.root_local_id)
-                && let Some(handle) = self.presences.get(&wearer).and_then(|a| a.character)
+                && let Some(handle) = self.placed_character(wearer)
             {
                 self.send_push(physics, PushTarget::Avatar(handle), applied);
             }
@@ -361,6 +400,23 @@ impl Scene {
         host_owner == land_owner
             || self.region_info.estate.owner == host_owner
             || self.region_info.estate.managers.contains(&host_owner)
+    }
+
+    /// The Jolt character handle 6605 and 6618 read, through the pin's
+    /// `PhysicsActor`.
+    ///
+    /// The actor is the character the frame thread holds for this presence:
+    /// [`Scene::characters`] is keyed by the agent id, as `JoltScene._avatars`
+    /// is (`JoltScene.cs` 1196-1197), and the seat's handle is what
+    /// [`super::character::CharacterSeat::placed`] says the worker returned. A presence with no
+    /// seat, or one whose create the worker has not answered, has a null actor
+    /// and refuses here — the same reading [`Body::steps`] gives the seat map,
+    /// so a presence the worker is not stepping has nothing to push.
+    fn placed_character(&self, agent: Uuid) -> Option<u32> {
+        self.characters
+            .get(&agent)
+            .filter(|seat| seat.placed())
+            .map(|seat| seat.handle)
     }
 
     /// The delivery, in [`Scene::forward_vehicle`]'s shape: the direct-call

@@ -1675,13 +1675,12 @@ impl Physics {
     ///
     /// Q468 (P4.G8.5) is the caller: the frame's `llPushObject` handler
     /// (`crates/ferroan-scene/src/frame/scene_push.rs`) reaches an avatar's
-    /// handle through `Avatar::character`. No production writer stores one.
-    /// P3.15c (Q153c) has landed and puts a walking avatar on a Jolt character
-    /// when the region's ini says `[Startup] physics = Jolt`, but it holds that
-    /// seat in the scene's own character map and never in the presence's field,
-    /// which is the number the scene's push handler reads. The handler therefore
-    /// finds `None` on a running region and refuses it, as the pin refuses a
-    /// null physics actor, and joining the two is a row of its own.
+    /// handle through the scene's character seat map, `Scene::characters`, which
+    /// Q153c (P3.15c) writes for a walking avatar under `[Startup] physics =
+    /// Jolt` and which a seated or non-stepping presence leaves empty. The
+    /// handler reads the placed seat as the pin's `PhysicsActor` and refuses a
+    /// presence with none, as the pin refuses a null actor at `LSLSystemAPI.cs`
+    /// 6605, so a region the stand-in owns pushes nothing.
     pub fn add_scene_character_force(
         &self,
         handle: u32,
