@@ -17697,16 +17697,68 @@ impl RegionScene {
         let span = if self.terrain_field.is_empty() {
             crate::terrain::GroundSpan::flat()
         } else {
-            crate::terrain::GroundSpan::from_field(
+            match crate::terrain::GroundSpan::from_field(
                 self.terrain_field_m,
                 std::sync::Arc::clone(&self.terrain_field),
-            )
-            .unwrap_or_else(|_| crate::terrain::GroundSpan::flat())
+            ) {
+                Ok(span) => span,
+                // The fallback stays: flat ground keeps every component of the
+                // body finite, which the pin's own bilinear read over a
+                // non-finite sample does not. What changes is that it no longer
+                // says nothing — the refusal reports as `physics.hover-ground`
+                // first, so a hover that stops aiming at the region's terrain
+                // leaves a readout instead of a silent constant. The report is
+                // one per field replacement rather than one per prim per
+                // Update, because the cache below keys on the field's identity
+                // and a refused field is cached like an accepted one.
+                Err(error) => {
+                    self.report_ground_refusal(error);
+                    crate::terrain::GroundSpan::flat()
+                }
+            }
         };
         self.terrain_span = span.clone();
         self.terrain_span_field = std::sync::Arc::clone(&self.terrain_field);
         self.terrain_span_m = self.terrain_field_m;
         span
+    }
+
+    /// The readout [`Self::ground_span`] leaves when the retained field cannot
+    /// supply hover heights, as `physics.hover-ground`. It is a rule rather
+    /// than a capacity, so the configured value is what the field has to carry
+    /// and the observed is what it carries or what broke: a stride whose square
+    /// is not the sample count reports the square the stride implies against
+    /// the count the field holds, the shape `physics.scene-heights` reads for a
+    /// short map, and a sample that is not finite reports every sample measured
+    /// against the number that is not, the reading `physics.prim-finite` and
+    /// `add_box`'s descriptor count give. The count runs on the refusal path
+    /// only, over the samples the field already holds, so the accepted path
+    /// pays nothing for it and the walk stays as cheap as the cache above
+    /// exists to make it.
+    fn report_ground_refusal(&self, error: crate::terrain::GroundMapError) {
+        let as_u64 = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        let (configured, observed) = match error {
+            crate::terrain::GroundMapError::InvalidField => (
+                as_u64(self.terrain_field_m.saturating_mul(self.terrain_field_m)),
+                as_u64(self.terrain_field.len()),
+            ),
+            crate::terrain::GroundMapError::NonFiniteHeight => (
+                as_u64(self.terrain_field.len()),
+                as_u64(
+                    self.terrain_field
+                        .iter()
+                        .filter(|sample| !sample.is_finite())
+                        .count(),
+                ),
+            ),
+        };
+        ferroan_diag::refuse(
+            ferroan_diag::PHYSICS_HOVER_GROUND,
+            ferroan_diag::Kind::Hard,
+            configured,
+            observed,
+            "physics.hover-ground",
+        );
     }
 
     /// One prim's share of [`Self::step_targets`]: the guards
@@ -49090,21 +49142,30 @@ mod tests {
         });
     }
 
-    /// The retained field's finiteness, witnessed where the walk reads it: a
-    /// heightmap a script wrote can carry a non-finite sample —
-    /// [`Self::set_height_map`] pads and retains whatever it is given and
-    /// checks only the length (2987-2993) — and the walk's span refuses it and
-    /// falls back to flat ground rather than carrying the NaN into the spring.
-    /// The hill under the middle of the region is 60 m up
-    /// (`tests_maps::hill`), so a hover that reads it aims far above one that
-    /// reads flat ground, and the two are far enough apart for a walk over
-    /// either to separate them. The retained field is written directly so the
-    /// witness is the span's own fallback and not the engine's reaction to
-    /// cooking a NaN heightfield; the field it writes is the one
-    /// [`Self::set_height_map`] would have retained, padded by the same call.
+    /// The retained field's finiteness, witnessed where the walk reads it, and
+    /// the readout its refusal leaves: [`Self::set_height_map`] pads and retains
+    /// whatever it is given and checks only the length (3142-3145), so the walk's
+    /// span is the last place a non-finite sample is refused, and it falls back
+    /// to flat ground rather than carrying the NaN into the spring. The hill
+    /// under the middle of the region is 60 m up (`tests_maps::hill`), so a
+    /// hover that reads it aims far above one that reads flat ground, and the
+    /// two are far enough apart for a walk over either to separate them.
+    ///
+    /// The fallback is not the whole of the witness. `physics.hover-ground` is
+    /// what makes it observable, so each arm is asserted as a counter delta
+    /// under the crate-wide lock every test counting a shared id takes: the
+    /// refused field moves it by one, the accepted field and the sixty-step walk
+    /// over it move it by no more than that one, and the shape arm — a stride
+    /// that does not square to the sample count, a state the scene cannot
+    /// produce because `set_height_map` checks the two together — moves it by
+    /// one as well. The retained field is written directly so the witness is
+    /// the span's own fallback and not the engine's reaction to cooking a NaN
+    /// heightfield; the field it writes is the one [`Self::set_height_map`]
+    /// would have retained, padded by the same call.
     #[test]
     fn a_non_finite_retained_field_reads_flat_ground_and_keeps_the_body_finite() {
         let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
         let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
         run_scene(move |scene| {
             let hill = crate::terrain::tests_maps::hill();
@@ -49112,8 +49173,32 @@ mod tests {
                 .expect("pad");
             let edge = REGION_METRES + 1;
             assert_eq!(padded.len(), edge * edge, "the padded square");
-            scene.terrain_field = std::sync::Arc::new(padded.clone());
-            scene.terrain_field_m = edge;
+            let hits = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_HOVER_GROUND);
+            let retain = |scene: &mut RegionScene, field: Vec<f32>, stride: usize| {
+                scene.terrain_field = std::sync::Arc::new(field);
+                scene.terrain_field_m = stride;
+            };
+
+            // The shape arm first, at the span the walk builds rather than at a
+            // full walk: a stride whose square is not the sample count.
+            let before = hits();
+            retain(scene, padded.clone(), edge + 1);
+            let _ = scene.ground_span();
+            assert_eq!(
+                hits(),
+                before + 1,
+                "an ill-shaped retained field drew no report from physics.hover-ground"
+            );
+            // Restored before anything reads the field through the stride, and
+            // the accepted field then draws nothing: the control on the arm.
+            retain(scene, padded.clone(), edge);
+            let _ = scene.ground_span();
+            assert_eq!(
+                hits(),
+                before + 1,
+                "an accepted retained field reported physics.hover-ground"
+            );
+
             target_box(scene, 7701);
             assert_eq!(
                 scene.set_prim_hover(7701, 5.0, 0, 1.5, false, true),
@@ -49133,11 +49218,21 @@ mod tests {
             // heightmap a script wrote arrives.
             let mut poisoned = padded;
             poisoned[128 * edge + 128] = f32::NAN;
-            scene.terrain_field = std::sync::Arc::new(poisoned);
+            let before = hits();
+            retain(scene, poisoned, edge);
             for _ in 0..60 {
                 scene.activate_more();
                 scene.update(heartbeat, 6).expect("step");
             }
+            // One report for the replacement, not one per hosted prim per step:
+            // the span caches the refusal over the field's identity like an
+            // accepted span, which is what bounds the readout.
+            assert_eq!(
+                hits(),
+                before + 1,
+                "the refused field did not report physics.hover-ground exactly once \
+                 over sixty steps"
+            );
             let flat = scene
                 .prim_body_state(7701)
                 .expect("the prim over flat ground");

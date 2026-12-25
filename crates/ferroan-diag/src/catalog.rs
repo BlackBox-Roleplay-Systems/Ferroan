@@ -1036,6 +1036,17 @@ pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
 pub const PHYSICS_SCENE_CHARACTERS: &str = "physics.scene-characters";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
+/// The region heightmap the hover's ground span is built over, which has to be
+/// a finite `(N+1)`-square field before it can supply ground heights. A rule
+/// rather than a capacity, in the family of [`PHYSICS_PRIM_FINITE`]: when the
+/// walk's span refuses the retained field it reads flat ground instead of the
+/// terrain, and this id is the readout that refusal leaves, so a hover that
+/// stops aiming at the region says why. The pin refuses nothing here —
+/// `TerrainHeightAt` bilinearly samples whatever `_terrainField` holds
+/// (`JoltScene.cs` 197-209 at Pin9) and carries a non-finite sample into the
+/// spring — so the divergence and the fallback it takes are recorded in the
+/// id's own row.
+pub const PHYSICS_HOVER_GROUND: &str = "physics.hover-ground";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
