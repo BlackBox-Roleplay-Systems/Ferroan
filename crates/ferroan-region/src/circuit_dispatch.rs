@@ -137,9 +137,14 @@ pub(super) async fn dispatch_circuits(
         // id the handler holds beside it.
         let region_id = config.id;
         // Q374a: the login-scene closure reads the owner viewer's circuit address
-        // off the circuit at the arrival seat, so it holds a handle of its own;
-        // `circuit` itself moves into the dispatch context below.
-        let scene_circuit = circuit.clone();
+        // at the arrival seat, so it holds a handle on the address board and not
+        // on the server. The closure is stored on `CircuitInner`, so one that
+        // captured the server would hold an `Arc<CircuitInner>` from inside the
+        // field that owns it: the count would never reach zero, `CircuitInner`'s
+        // `Drop` would never abort the reader or stop the map's workers, and a
+        // region stop would leave the UDP socket bound. `circuit` itself moves
+        // into the dispatch context below.
+        let scene_addresses = circuit.viewer_addresses();
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -275,13 +280,19 @@ pub(super) async fn dispatch_circuits(
                 return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
             }
             // Q374a: only the arrival seat reads the address, so an `Arrive`
-            // consults the circuit and rides into `scene_call_with_address`,
-            // which carries it onto the presence the frame seats. Every other
-            // call takes the plain path. The pin reads the address off the owner's
+            // consults the board and rides into `scene_call_with_address`, which
+            // carries it onto the presence the frame seats. Every other call
+            // takes the plain path. The pin reads the address off the owner's
             // `ControllingClient` (`LSLSystemAPI.cs` 15387), never off a
-            // forwarded-for header.
+            // forwarded-for header. The board cannot be empty here for want of
+            // a publish: `UseCircuitCode` publishes before any other packet is
+            // read, and `State::handle` drops every packet that is not one while
+            // the serve has no peer, so the arrival — dispatched from
+            // `send_arrival`, which the serve loop reaches only with a peer set —
+            // always reads a peer this serve opened, and the latest one where a
+            // child re-opened the circuit from another endpoint.
             if matches!(call, SceneCall::Arrive(..)) {
-                let viewer_address = scene_circuit.peer_address(agent);
+                let viewer_address = scene_addresses.address(agent);
                 return scene_call_with_address(&frame, agent, call, viewer_address);
             }
             scene_call(&frame, agent, call)
