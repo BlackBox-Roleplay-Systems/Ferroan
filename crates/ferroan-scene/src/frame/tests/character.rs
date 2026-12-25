@@ -377,9 +377,16 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
 /// the pin with `--physics jolt` logs `Complete movement of Test User into
 /// Ferroan Test <128, 128, 0>` at entry and puts `26.059999465942383` on the
 /// wire.
+///
+/// The pose posted here is 30.0 and not the centre, and the test measures that
+/// choice through `arrival_centre_for` before it relies on it: the lift never
+/// lowers, so a posted centre and a lifted seat answer the same 26.06 and the
+/// assertion could not tell the pose the arm lifts, the record's, from the pose
+/// it discards.
 #[test]
 fn an_arrival_over_a_seated_record_answers_the_centre() {
     use crate::frame::Request;
+    use crate::frame::character::arrival_centre_for;
 
     let agent = Uuid::from_u128(23);
     let owner = Uuid::from_u128(24);
@@ -387,6 +394,22 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
     let map = flat_map(REGION_SIZE[0] as i32, 25.0);
     let seat = [128.0, 128.0, 0.0];
     let centre = [128.0, 128.0, 26.06];
+    // Above the centre and so above the centre's own seat, which makes the lift
+    // the identity over it: `arrival_centre` never lowers. The pose posted here
+    // was the centre until this line, and then the two poses a frame could lift
+    // — the seat the record keeps and this one — answered the same 26.06, so
+    // nothing below could tell the arm's own arithmetic from one that ran over
+    // the pose it discards. The assertion states the premise through the same
+    // function the arm calls, so a centre that grew past 30.0 reddens here
+    // rather than leaving the answer below unable to fail.
+    let posted = [128.0, 128.0, 30.0];
+    assert_eq!(
+        arrival_centre_for(Some(&map), posted),
+        posted,
+        "the premise: the posted pose is not below the terrain seat, so its lift \
+         answers it back and the only route to `centre` below runs over the pose \
+         the record keeps"
+    );
 
     let (pose_reply, mut seated) = tokio::sync::oneshot::channel();
     assert!(answer(
@@ -416,7 +439,7 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
     assert!(answer(
         Request::Arrive {
             agent,
-            pose: pose_at(centre),
+            pose: pose_at(posted),
             look_at: EAST,
             reply,
         },
@@ -434,7 +457,10 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
             .position,
         centre,
         "the record keeps its seat and the answer carries the centre the \
-         character is created at, so the packet and the `GridUser` row are one number"
+         character is created at, so the packet and the `GridUser` row are one \
+         number. The posted pose is 30.0 and the assertion above measured its \
+         lift as the identity, so a frame that lifted the pose the region posted \
+         would answer 30.0 here and redden"
     );
     assert_eq!(
         scene.presences[&agent].pose.position, seat,
