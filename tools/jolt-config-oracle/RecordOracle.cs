@@ -482,6 +482,9 @@ static partial class RecordOracle
         // one" names, and the only pair in this channel checked against itself.
         manifest.Append("sailboat").Append('\n');
         manifest.Append("sailboat-calm").Append('\n');
+        // Q199c (P3.79c): the wide-top landing sample — an avatar seated at the
+        // recorded wide-top offset, its rest position sampled before and after.
+        manifest.Append("avatar-sit-wide-top").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -840,6 +843,14 @@ static partial class RecordOracle
         File.WriteAllText(Path.Combine(directory, "sailboat.txt"), sailboat.Wind.Text);
         RejectMachinePaths(sailboat.Calm.Text, reference);
         File.WriteAllText(Path.Combine(directory, "sailboat-calm.txt"), sailboat.Calm.Text);
+        // Q199c (P3.79c): the wide-top landing sample. The pin's harness has no
+        // seated-avatar scenario that keeps the avatar in physics — `avatar-sit`
+        // removes it — so the recorder assembles one from the pin's own Scenario
+        // and Run API over the sit-ray recording's wide-top seat, and samples the
+        // avatar's rest position before and after the landing.
+        string avatarSitWideTop = AvatarSitWideTopText();
+        RejectMachinePaths(avatarSitWideTop, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-sit-wide-top.txt"), avatarSitWideTop);
     }
 
 
