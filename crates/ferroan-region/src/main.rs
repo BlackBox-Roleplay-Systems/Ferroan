@@ -856,7 +856,11 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         }
     };
     let objects = load_stored_objects(config).await?;
-    let frame = TerrainFrame::with_object_settings(
+    // Q153c: the region's own ini, so `[Startup] physics = Jolt` selects the Jolt
+    // characters as an avatar's position writer. Every other door keeps D38's
+    // stand-in whatever config it is handed, because the rigs' default config
+    // already carries the production default for that key.
+    let frame = TerrainFrame::with_region_ini(
         map,
         parcels,
         objects,
@@ -1847,8 +1851,9 @@ fn estate_access_delta(
         |send| {
             if send.is_drop() {
                 // The pin's drop: the outer gate, the owner drop, or no bit
-                // this region routes — Q618 added the ban bits and Q619 the
-                // allow bits to the routed set. No alert, no list, no change.
+                // this region routes — Q618 added the ban bits, Q619 the allow
+                // bits and Q620 the group bits to the routed set. No alert, no
+                // list, no change.
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {

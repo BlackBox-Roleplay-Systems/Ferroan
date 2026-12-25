@@ -90,8 +90,8 @@ use uuid::Uuid;
 
 use crate::config::{RegionConfig, StaffPermissions};
 use ferroan_scene::{
-    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateManagersReply,
-    MAX_ESTATE_MANAGERS,
+    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateGroupsDelta,
+    EstateManagersReply, MAX_ESTATE_MANAGERS,
 };
 use tokio::time::{Duration, Instant};
 
@@ -111,7 +111,9 @@ const PERMISSIONS_ALERT: &str = "Method EstateAccess Failed, you don't have perm
 const MANAGERS_FULL_ALERT: &str = "Estate Managers list is full";
 
 /// The manager bits of the estate access type: add (1212) and remove
-/// (1244). The group bits belong to their own row.
+/// (1244). The allow bits (4 and 8) belong to Q619 and the group bits (16 and
+/// 32) to Q620, both routed below; a request carrying a bit none of the three
+/// rows claims still drops here.
 const MANAGER_ADD: i32 = 256;
 const MANAGER_REMOVE: i32 = 512;
 
@@ -124,10 +126,24 @@ const MANAGER_REMOVE: i32 = 512;
 const ALLOW_ADD: i32 = 4;
 const ALLOW_REMOVE: i32 = 8;
 
+/// The group bits of the estate access type (Q620): add (1015) and remove
+/// (1047), the two branches the pin's worker runs third of the six — after
+/// the allow pair and before the ban pair. Like the allow branches neither
+/// reads a permission of the target's, so the gate answers nothing for them
+/// beyond the actor's own standing, and the cap, `AddEstateGroup`'s two skips
+/// and `RemoveEstateGroup` belong to the frame's live estate model. What they
+/// do not share with the allow branches is the reply: 1043 and 1063 write
+/// `sendGroups` unconditionally inside the not-full `else` and the remove's
+/// body, so [`NO_REPLY`] gates nothing on this path and the payload carries no
+/// `need_reply` field at all.
+const GROUP_ADD: i32 = 16;
+const GROUP_REMOVE: i32 = 32;
+
 /// The ban bits of the estate access type (Q618): add (1067) and remove
-/// (1159), and the no-reply bit the flush honours on this path (919,
-/// `needReply`). The group bits (16 and 32) belong to Q620; a request
-/// carrying only those still drops here.
+/// (1159), and the no-reply bit the flush honours on the allow and ban paths
+/// (919, `needReply`). The group bits route too (Q620), but their branch
+/// writes its reply whatever the bit holds, so on that path 1024 changes
+/// nothing.
 const BAN_ADD: i32 = 64;
 const BAN_REMOVE: i32 = 128;
 const NO_REPLY: i32 = 1024;
@@ -390,11 +406,13 @@ impl StaffGate {
     /// silent drop stands in for both doors, and its alert text is the
     /// owner-only gate's (1208, the same string the recheck sends at 931).
     ///
-    /// A request without the manager, ban or allow bits carries only the
-    /// group bits (16 and 32, Q620's) or nothing at all, and belongs to no
-    /// row this gate serves: the pin processes those bits and sends no reply
-    /// this gate carries, and Ferroan does nothing — the recorded divergence
-    /// of docs/found/Q617.md until Q620 lands.
+    /// A request carrying none of the eight bits this gate routes — the two
+    /// fan-out bits (1 and 2, Q719's), the 1024 no-reply bit, or nothing at all
+    /// — drops here as before: the pin runs no branch on those either, so both
+    /// sides answer with nothing and there is no divergence to record. The
+    /// group bits (16 and 32) left this paragraph when Q620 routed them, with
+    /// the ban bits (64 and 128) when Q618 did and the allow bits (4 and 8) when
+    /// Q619 did.
     pub fn estate_access_delta(
         &self,
         agent: Uuid,
@@ -447,7 +465,15 @@ impl StaffGate {
             return post(EstateDeltaSend::default());
         }
         let bits = i32::from(access_type);
-        if bits & (MANAGER_ADD | MANAGER_REMOVE | BAN_ADD | BAN_REMOVE | ALLOW_ADD | ALLOW_REMOVE)
+        if bits
+            & (MANAGER_ADD
+                | MANAGER_REMOVE
+                | BAN_ADD
+                | BAN_REMOVE
+                | ALLOW_ADD
+                | ALLOW_REMOVE
+                | GROUP_ADD
+                | GROUP_REMOVE)
             == 0
         {
             return post(EstateDeltaSend::default());
@@ -460,14 +486,14 @@ impl StaffGate {
             return post(EstateDeltaSend::default());
         }
         // The allow branches (960–993 add, 995–1013 remove, Q619) route first
-        // of the three the gate carries, in the pin's own order: the worker
-        // runs 960 before 1067 and 1067 before the manager bits at 1212. One
-        // delta can carry the allow-add and ban-add bits together (4 | 64),
-        // where the two branches undo each other: the allow add puts the
-        // target on the list and takes its ban rows away (986, 987), and the
-        // ban add then takes the entry the allow add has just made (1133,
-        // 1134), so the access list the flush writes holds no target.
-        // The gate answers nothing here — neither allow branch reads a
+        // of the four the gate carries, in the pin's own order: the worker
+        // runs 960 before 1015, 1015 before 1067 and 1067 before the manager
+        // bits at 1212. One delta can carry the allow-add and ban-add bits
+        // together (4 | 64), where the two branches undo each other: the allow
+        // add puts the target on the list and takes its ban rows away (986,
+        // 987), and the ban add then takes the entry the allow add has just
+        // made (1133, 1134), so the access list the flush writes holds no
+        // target. The gate answers nothing here — neither allow branch reads a
         // permission, so there is no target read for it and no alert of its
         // own — and the payload is the branch's shape and nothing more: the
         // echoed invoice, the target, the two flags and `needReply` (919),
@@ -483,9 +509,30 @@ impl StaffGate {
                 need_reply: bits & NO_REPLY == 0,
             });
         }
+        // The group branches (1015–1045 add, 1047–1064 remove, Q620) route
+        // third, between the allow pair above and the ban pair below, which is
+        // the pin's worker's own order. The gate answers nothing here either —
+        // neither branch reads a permission of the target's — and the payload
+        // is the branch's shape and nothing more: the echoed invoice, the
+        // target and the two flags. There is no `needReply` among them because
+        // the branch has no use for one: 1043 writes `sendGroups` inside the
+        // cap's `else` and 1063 writes it unconditionally, so the code-2 reply
+        // goes out on every add that was not refused and on every remove, with
+        // bit 1024 set or clear. The frame turns the payload into the cap
+        // alert, `AddEstateGroup`'s zero and duplicate skips,
+        // `RemoveEstateGroup`'s silent miss and the queued list.
+        let mut groups = None;
+        if bits & (GROUP_ADD | GROUP_REMOVE) != 0 {
+            groups = Some(EstateGroupsDelta {
+                invoice,
+                target: user,
+                add: bits & GROUP_ADD != 0,
+                remove: bits & GROUP_REMOVE != 0,
+            });
+        }
         // The ban branch (1067–1199, Q618) routes before the owner-only
-        // gate, after the allow branches above: the pin's worker runs it
-        // second of the three this gate carries, and the comment at
+        // gate, after the allow and group branches above: the pin's worker
+        // runs it third of the four this gate carries, and the comment at
         // 1202–1205 says a request without the manager bits gets no
         // owner-only refusal, "so an estate manager who changes access,
         // groups or bans is not told it failed". The gate answers the one
@@ -514,14 +561,15 @@ impl StaffGate {
         }
         // The owner-only gate (1206–1210): an administrator or the estate
         // owner; an estate manager who is not the owner is told it failed.
-        // Only the manager bits reach it — the allow and ban branches above
-        // already ran, and the pin's `continue` there leaves both replies
-        // queued for the flush (877–884, 990–991, 1198–1199), which this
-        // struct still carries.
+        // Only the manager bits reach it — the allow, group and ban branches
+        // above already ran, and the pin's `continue` there leaves all three
+        // replies queued for the flush (877–884, 990–991, 1043, 1063,
+        // 1198–1199), which this struct still carries.
         if bits & (MANAGER_ADD | MANAGER_REMOVE) != 0 && !self.owner_gate(agent, &identities) {
             return post(EstateDeltaSend {
                 alert: Some(PERMISSIONS_ALERT.to_owned()),
                 access,
+                groups,
                 bans,
                 managers: None,
             });
@@ -554,6 +602,7 @@ impl StaffGate {
         let send = EstateDeltaSend {
             alert,
             access,
+            groups,
             bans,
             managers: changed.map(|managers| EstateManagersReply { invoice, managers }),
         };
@@ -1332,12 +1381,13 @@ mod tests {
         );
     }
 
-    /// The bits this row does not carry: the pin processes the group bits
-    /// (16 and 32) and the 1024 no-reply bit on paths Ferroan has not
-    /// ported, and does nothing on a request without a manager, ban or allow
-    /// bit — the recorded divergence of docs/found/Q617.md. The ban bits (64
-    /// and 128) left this list when Q618 routed them, and the allow bits (4
-    /// and 8) when Q619 did: both deltas carry their payload, which the
+    /// The bits this row does not carry: bits 1 and 2 set the pin's
+    /// `doOtherEstates` (920) and run no branch of their own, and 1024 only
+    /// clears `needReply` (919), so a request carrying neither a manager, ban,
+    /// allow nor group bit produces nothing on either side — not a divergence,
+    /// the two agreeing. The ban bits (64 and 128) left this list when Q618
+    /// routed them, the allow bits (4 and 8) when Q619 did, and the group bits
+    /// (16 and 32) when Q620 did: each delta carries its payload, which the
     /// fixture's recorded rows replay against the pin's own runs. No
     /// owner-only refusal is owed for the remaining bits
     /// either: the pin guards that gate with `(estateAccessType & (256 |
@@ -1356,7 +1406,7 @@ mod tests {
         // (`estateAccessType & (256 | 512)`) run the same arms as 768 for
         // -1, and its `doOtherEstates` test runs the fan-out this row does
         // not port, so the value has no behaviour of its own to pin.
-        for bits in [0i16, 1, 2, 3, 16, 32, 1024, 1027] {
+        for bits in [0i16, 1, 2, 3, 1024, 1027] {
             let send = gate.estate_access_delta(owner, invoice, bits, Uuid::from_u128(10));
             assert_eq!(send, EstateDeltaSend::default(), "bits {bits}");
         }
@@ -1496,6 +1546,121 @@ mod tests {
         // naming the estate owner as the target answers nothing on either
         // allow branch.
         for bits in [ALLOW_ADD as i16, ALLOW_REMOVE as i16] {
+            let send = gate.estate_access_delta(owner, invoice, bits, owner);
+            assert_eq!(send, EstateDeltaSend::default(), "bits {bits}");
+        }
+    }
+
+    /// Q620's routing, between the allow and ban tests: the group bits carry
+    /// their payload and no other bit's ever does, the two flags come from the
+    /// bits alone, and — the one thing this payload does not carry — the 1024
+    /// no-reply bit conditions nothing here, because the pin's group branches
+    /// write `sendGroups` at 1043 and 1063 without reading `needReply` the way
+    /// the allow (990–991, 1011–1012) and ban (1155–1156, 1198–1199) branches
+    /// do. So [`EstateGroupsDelta`] has no `need_reply` field, and a delta
+    /// carrying 1024 beside 16 routes exactly the delta 16 alone routes; the
+    /// fixture's `owner-adds-no-reply`, `owner-removes-no-reply` and
+    /// `owner-adds-full-no-reply` rows are the three that witness it on the
+    /// wire, and the third is the row's own closing case. The branch reads no
+    /// permission at all — unlike the ban add's target read at 1068 — so no
+    /// permissions world answers anything here and no alert can come from the
+    /// group bits alone. What the payload commits is the frame's claim
+    /// (`crates/ferroan-scene/src/frame/tests/estate_groups.rs`); here the shape
+    /// and the silence are the claim.
+    #[test]
+    fn estate_access_delta_group_bits_route_the_payload() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(3);
+        let invoice = Uuid::from_u128(77);
+        let target = Uuid::from_u128(10);
+        let gate = sample(false, false, false, false);
+
+        let send = gate.estate_access_delta(owner, invoice, GROUP_ADD as i16, target);
+        assert!(
+            send.alert.is_none()
+                && send.managers.is_none()
+                && send.access.is_none()
+                && send.bans.is_none(),
+            "the group add carries the groups payload and nothing else"
+        );
+        let groups = send.groups.expect("the add bit routes");
+        assert_eq!((groups.invoice, groups.target), (invoice, target));
+        assert!(groups.add && !groups.remove, "the add's flags");
+
+        let send = gate.estate_access_delta(
+            owner,
+            invoice,
+            GROUP_REMOVE as i16 | NO_REPLY as i16,
+            target,
+        );
+        let groups = send.groups.expect("the remove bit routes");
+        assert!(
+            !groups.add && groups.remove,
+            "the remove's flags, and 1024 changed nothing"
+        );
+
+        let send = gate.estate_access_delta(
+            owner,
+            invoice,
+            GROUP_ADD as i16 | GROUP_REMOVE as i16,
+            target,
+        );
+        let groups = send.groups.expect("both bits route one delta");
+        assert!(
+            groups.add && groups.remove,
+            "the pin's order in one payload"
+        );
+
+        // The four are separate arms of the pin's worker (960, 1015, 1067,
+        // 1212), not one: no other bit carries a groups payload.
+        for bits in [MANAGER_ADD as i16, ALLOW_ADD as i16, BAN_ADD as i16] {
+            let send = gate.estate_access_delta(owner, invoice, bits, target);
+            assert!(send.groups.is_none(), "bits {bits} carry no groups payload");
+        }
+
+        // No owner-only refusal for the group bits (1203–1206): the estate
+        // manager passes the outer gate and reaches the branch, while a
+        // stranger does not pass the outer gate at all and is the silent drop.
+        // The fixture's rows carry both worlds' answers.
+        let send = gate.estate_access_delta(manager, invoice, GROUP_ADD as i16, target);
+        assert_eq!(send.alert, None, "the manager is not refused");
+        assert!(send.groups.expect("the manager's add routes").add);
+        let send = gate.estate_access_delta(stranger, invoice, GROUP_ADD as i16, target);
+        assert_eq!(send, EstateDeltaSend::default(), "the stranger is dropped");
+
+        // The owner-only gate fires when a manager bit joins a group bit, and it
+        // runs *after* the group branch (1206–1210, whose guard is the manager
+        // bits alone), so the refusal carries the payload the branch already
+        // queued: the pin's `continue` there leaves the code-2 reply for the
+        // flush (891–895). The fixture's `manager-adds-group-and-manager` row
+        // carries this combination in all three worlds. The pin's own comment
+        // at 1202–1205 promises it — "an estate manager who changes access,
+        // groups or bans is not told it failed" — which is true of the group
+        // reply riding beside the refusal and false of the manager bit itself.
+        let send = gate.estate_access_delta(
+            manager,
+            invoice,
+            GROUP_ADD as i16 | MANAGER_ADD as i16,
+            target,
+        );
+        assert_eq!(send.alert.as_deref(), Some(PERMISSIONS_ALERT));
+        let groups = send.groups.expect("the refusal carries the groups payload");
+        assert_eq!((groups.invoice, groups.target), (invoice, target));
+        assert!(groups.add && !groups.remove, "the add's flags");
+        assert!(
+            send.access.is_none() && send.bans.is_none(),
+            "the refusal carries no allow or ban payload"
+        );
+        assert!(
+            send.managers.is_none(),
+            "the refused manager bit commits nothing"
+        );
+
+        // The owner drop (816–817) is not a gate and runs before the bits, so
+        // naming the estate owner as the target answers nothing on either
+        // group branch.
+        for bits in [GROUP_ADD as i16, GROUP_REMOVE as i16] {
             let send = gate.estate_access_delta(owner, invoice, bits, owner);
             assert_eq!(send, EstateDeltaSend::default(), "bits {bits}");
         }
@@ -2338,6 +2503,14 @@ mod tests {
             // that commits the 500th entry adds an id the base/count form of
             // the recorded list names.
             "seeded-next" => id("00000000-0000-0000-0000-0000000005f3"),
+            // The group rows' two seeded targets (Q620): the word past the end
+            // of the 0x600 run the `seed_groups=62` rows seed, so the row that
+            // commits the 63rd entry adds an id the base/count form of the
+            // recorded list names, and the run's first id, which the remove at
+            // the cap takes and leaves the still-uniform 62-id run
+            // `AccessListText` names from the second.
+            "seeded-group-next" => id("00000000-0000-0000-0000-00000000063e"),
+            "seeded-group-first" => id("00000000-0000-0000-0000-000000000600"),
             other => panic!("the row names no target {other}"),
         };
         let mode = |world: &str| match world {
@@ -2383,6 +2556,9 @@ mod tests {
         let mut access_rows = 0;
         let mut access_dropped = 0;
         let mut access_diverged = 0;
+        let mut group_rows = 0;
+        let mut group_dropped = 0;
+        let mut group_diverged = 0;
         for line in text.lines() {
             if let Some(rest) = line.strip_prefix("gate ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
@@ -2697,6 +2873,175 @@ mod tests {
                     }
                 }
             }
+            if let Some(rest) = line.strip_prefix("group ") {
+                group_rows += 1;
+                let (head, result) = rest
+                    .split_once(" -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no result"));
+                let fields: Vec<&str> = head.split(' ').collect();
+                assert_eq!(fields.len(), 6, "{line}");
+                let named = |prefix: &str| -> &str {
+                    fields
+                        .iter()
+                        .copied()
+                        .find_map(|field| field.strip_prefix(prefix))
+                        .unwrap_or_else(|| panic!("{line} names no {prefix}"))
+                };
+                let bits: i32 = named("bits=").parse().unwrap();
+                let world = fields[0];
+                let agent = actor(named("actor="));
+                let user = target(named("user="));
+                // The gate answers from the identities and the permissions world
+                // alone: the group seed rebuilds the estate for the frame-side
+                // replay (`frame/tests/estate_groups.rs`), which holds the live
+                // allowed-groups list this gate does not.
+                let gate = match world {
+                    "enforce" => fixture_gate(StaffPermissions::Enforce, owner, vec![manager]),
+                    "bypass" => fixture_gate(StaffPermissions::Bypass, owner, vec![manager]),
+                    "nomodule" => fixture_gate(StaffPermissions::NoModule, owner, vec![manager]),
+                    other => panic!("{line}: the row names no world {other}"),
+                };
+                let send = gate.estate_access_delta(agent, invoice, bits as i16, user);
+                if result == "gate=false" {
+                    // The outer gate refused: the handler never ran, and the
+                    // group delta is the pin's silent drop.
+                    assert_eq!(send, EstateDeltaSend::default(), "{line}");
+                    group_dropped += 1;
+                    continue;
+                }
+                if world == "bypass" && named("actor=") == "nil" {
+                    // The divergence docs/found/Q617.md records, on the group
+                    // bits: the pin's worker recheck (927–933) refuses nil —
+                    // `IsAdministrator` and `IsEstateManager` each reject the
+                    // zero id before any bypass answer (617–619, 674–676) —
+                    // while Ferroan's bypass answers true at its one door and
+                    // routes the delta. The row stays the pin's refusal; a
+                    // recording that moved makes this branch wrong, not the
+                    // gate.
+                    assert_eq!(
+                        bracketed(result, "alerts"),
+                        vec![PERMISSIONS_ALERT.to_owned()],
+                        "{line}"
+                    );
+                    assert!(bracketed(result, "lists").is_empty(), "{line}");
+                    assert!(send.alert.is_none(), "{line}");
+                    assert!(send.groups.is_some(), "{line}: Ferroan routes it");
+                    group_diverged += 1;
+                    continue;
+                }
+                // The alerts the gate owns, and only these: the owner-only gate
+                // (1206–1210) runs only on the manager bits and only refuses an
+                // actor that is not the owner or an administrator, which on this
+                // table is the manager in enforcement. Every other recorded alert
+                // belongs to a branch the frame runs and
+                // `frame/tests/estate_groups.rs` compares sentence by sentence —
+                // the group cap's at 1022, and the ban branch's four on the one
+                // case carrying bits 64 or 128, whose administrator refusal the
+                // bypass and handler-less worlds answer for the target. A fifth
+                // text would be a branch neither side ports.
+                let alerts = bracketed(result, "alerts");
+                let refused = alerts.iter().any(|text| text == PERMISSIONS_ALERT);
+                assert_eq!(
+                    refused,
+                    bits & (MANAGER_ADD | MANAGER_REMOVE) != 0
+                        && world == "enforce"
+                        && named("actor=") == "manager",
+                    "{line}"
+                );
+                let lists = bracketed(result, "lists");
+                assert_eq!(send.alert.is_some(), refused, "{line}");
+                let ban_bits = bits & (BAN_ADD | BAN_REMOVE) != 0;
+                for text in &alerts {
+                    assert!(
+                        text == PERMISSIONS_ALERT
+                            || text == "Estate Allowed groups list is full"
+                            || (ban_bits
+                                && matches!(
+                                    text.as_str(),
+                                    "Cannot ban a Administrator"
+                                        | "Estate Ban list is full"
+                                        | "User is already on the region ban list"
+                                        | "User is not on the region ban list"
+                                )),
+                        "{line}: an alert neither side accounts for, {text}"
+                    );
+                }
+                // The routing: the groups payload on the group bits, and each of
+                // the other three only on its own. Every row this branch answers
+                // routes, because the mask at the top of `estate_access_delta`
+                // drops the request before it reaches here otherwise.
+                let groups = send
+                    .groups
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{line} routes no group delta"));
+                assert_eq!(groups.invoice, invoice, "{line}");
+                assert_eq!(groups.target, user, "{line}");
+                assert_eq!(groups.add, bits & GROUP_ADD != 0, "{line}");
+                assert_eq!(groups.remove, bits & GROUP_REMOVE != 0, "{line}");
+                match &send.access {
+                    None => assert_eq!(bits & (ALLOW_ADD | ALLOW_REMOVE), 0, "{line}"),
+                    Some(access) => {
+                        assert_eq!(access.invoice, invoice, "{line}");
+                        assert_eq!(access.target, user, "{line}");
+                        assert_eq!(access.add, bits & ALLOW_ADD != 0, "{line}");
+                        assert_eq!(access.remove, bits & ALLOW_REMOVE != 0, "{line}");
+                        assert_eq!(access.need_reply, bits & NO_REPLY == 0, "{line}");
+                    }
+                }
+                match &send.bans {
+                    None => assert_eq!(bits & (BAN_ADD | BAN_REMOVE), 0, "{line}"),
+                    Some(bans) => {
+                        assert_eq!(bans.invoice, invoice, "{line}");
+                        assert_eq!(bans.target, user, "{line}");
+                        assert_eq!(bans.add, bits & BAN_ADD != 0, "{line}");
+                        assert_eq!(bans.remove, bits & BAN_REMOVE != 0, "{line}");
+                        assert_eq!(bans.need_reply, bits & NO_REPLY == 0, "{line}");
+                    }
+                }
+                match &send.managers {
+                    // The refusal at 568–576 commits nothing and keeps the other
+                    // three payloads, which is what the pin's `continue` at 1209
+                    // leaves queued: the group branch ran at 1015 before the gate
+                    // reached 1206, so `enforce manager-adds-group-and-manager`
+                    // records the owner-only alert beside the code-2 list and no
+                    // code-8 entry. A row without a manager bit records none
+                    // either, so the two cases read the same here.
+                    None => assert!(
+                        !lists.iter().any(|entry| entry.contains(" code=8 ")),
+                        "{line}: no code-8 entry without the commit"
+                    ),
+                    Some(reply) => {
+                        assert!(!refused, "{line}: the refusal commits no list");
+                        let entry = lists
+                            .iter()
+                            .find(|entry| entry.contains(" code=8 "))
+                            .unwrap_or_else(|| panic!("{line} records no code-8 entry"));
+                        let ids_part = entry
+                            .split_once(" ids=")
+                            .unwrap_or_else(|| panic!("{line}: the entry carries no ids"))
+                            .1
+                            .rsplit_once(" estate=")
+                            .unwrap_or_else(|| panic!("{line}: the entry carries no estate"))
+                            .0;
+                        assert_eq!(ids(ids_part), reply.managers, "{line}");
+                        assert_eq!(gate.managers(), reply.managers, "{line}");
+                    }
+                }
+                // The two recorded fields stand or fall together: the pin sets
+                // `changed[thisEstateID]` and `sendGroups[remote_client]` on the
+                // two lines that close each branch (1041 and 1043, 1061 and
+                // 1063), so the flush stores a changed estate exactly when it
+                // sends the code-2 list — and the cap's refusal (1017–1024) sets
+                // neither, which is what the two `owner-adds-full*` rows record.
+                let reply = bracketed(result, "lists")
+                    .iter()
+                    .any(|entry| entry.contains(" code=2 "));
+                assert_eq!(
+                    bracketed(result, "stored").len(),
+                    usize::from(reply),
+                    "{line}: the stored estate and the code-2 reply"
+                );
+            }
         }
         // Three worlds against the eleven owner cases and the four actor
         // cases, three worlds against the four actors at the two doors, and
@@ -2704,12 +3049,17 @@ mod tests {
         // and the presence rows' four (Q618). The allow rows (Q619):
         // twenty-two cases in three worlds and the grid-god world's six, of
         // which four the outer gate drops and two are the bypass-nil
-        // divergence above.
+        // divergence above. The group rows (Q620): twenty-three cases in three
+        // worlds, of which the three `enforce` rows the outer gate drops and
+        // the two `bypass nil-actor-*` rows are that same divergence.
         assert_eq!(delta_rows, 45, "the fixture's delta rows");
         assert_eq!(gate_rows, 24, "the fixture's gate rows");
         assert_eq!(ban_rows, 69, "the fixture's ban rows");
         assert_eq!(access_rows, 72, "the fixture's access rows");
         assert_eq!(access_dropped, 4, "the rows the outer gate drops");
         assert_eq!(access_diverged, 2, "the bypass-nil rows that diverge");
+        assert_eq!(group_rows, 69, "the fixture's group rows");
+        assert_eq!(group_dropped, 3, "the enforce world's three outer drops");
+        assert_eq!(group_diverged, 2, "the bypass-nil rows that diverge");
     }
 }
