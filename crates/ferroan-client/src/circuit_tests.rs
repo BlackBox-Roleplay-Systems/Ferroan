@@ -8214,11 +8214,18 @@ async fn the_modify_land_packet_posts_its_blocks_in_wire_order() {
                 assert_eq!(blocks[0].west, 16.0);
                 assert_eq!(blocks[0].south, 16.0);
                 assert_eq!(blocks[0].east, 16.0);
+                // The block's own `LocalID` (LLClientView.cs 9305), which the
+                // flood's two arms turn on: block 0 names the parcel its
+                // `ParcelData` carries, and a decode that dropped the field
+                // would leave both blocks at the default and every frame test
+                // below would then be reading the `-1` arm by accident.
+                assert_eq!(blocks[0].parcel_local_id, 1);
                 assert_eq!(blocks[1].brush_size, 4.0, "block 1 takes 1 << min(2, 2)");
                 assert_eq!(blocks[1].north, 8.0);
                 assert_eq!(blocks[1].west, 8.0);
                 assert_eq!(blocks[1].south, 8.0);
                 assert_eq!(blocks[1].east, 8.0);
+                assert_eq!(blocks[1].parcel_local_id, 2, "each block carries its own");
             }
             other => panic!("expected a terrain post, got {other:?}"),
         }
