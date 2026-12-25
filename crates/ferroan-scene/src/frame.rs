@@ -310,6 +310,9 @@ mod scene_terrain_download;
 // this file is being split, as the split's busy-file rule carries.
 mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
+// Q723's (P5.16e) estate write: the base-row install, the inbox hand-out and
+// the admit, in their own file for the reason `scene_estate_flag_write` gives.
+mod scene_estate_write;
 mod scene_link_object_message;
 mod scene_notecard_remote_script;
 mod scene_parcel_media_music;
@@ -2828,6 +2831,20 @@ pub(crate) enum Request {
         prey: Option<Uuid>,
         reply: oneshot::Sender<Vec<Uuid>>,
     },
+    /// The estate row the region loaded at startup (Q723): the base every
+    /// admitted estate write overlays the live model onto, because
+    /// [`crate::region_info::EstateInfo`] carries none of `UseGlobalTime`,
+    /// `FixedSun`, `SunPosition` or the three experience lists and a write built
+    /// from the model alone would store zeroes for all six. `None` is the
+    /// fresh-grid case — the store gave this region no row — and admits no
+    /// write at all, [`crate::estate_write::estate_row_for_write`] having
+    /// nothing to overlay onto. Installed before logins, as
+    /// [`Self::set_region_info_model`] is, and replaced when the estate handler's
+    /// `update_estate` reloads the row.
+    EstateStoreBase {
+        row: Option<crate::estate_store::StoredEstate>,
+        reply: oneshot::Sender<()>,
+    },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
     /// flag nowhere (P3.88, Q575), so this record is the observation that the
@@ -3940,6 +3957,15 @@ pub(crate) enum Request {
     /// carry the same window.
     SwapEstate {
         estate: crate::region_info::EstateInfo,
+        /// The row the reload read, which becomes the base every later estate
+        /// write overlays onto (Q723). It rides the same request as the model
+        /// because the two have to arrive together: a reload that replaced the
+        /// model and left the base behind would store the pre-reload
+        /// experience lists and sun columns onto the next write, and a reload
+        /// that replaced the base and not the model would answer the pin's
+        /// 6327 with the old flags. `None` is the read that found no row, or
+        /// one the store refused, and then no estate write is admitted.
+        base: Option<crate::estate_store::StoredEstate>,
         reply: oneshot::Sender<()>,
     },
     /// Tests only: write one cell of the frame's own heightmap through the
@@ -4609,6 +4635,13 @@ pub struct TerrainFrame {
     /// once through [`Self::environment_store_inbox`], as Q803's settings save
     /// does.
     environment_store_rx: Mutex<Option<crate::environment_door::EnvironmentStoreInbox>>,
+    /// Whole estate rows [`Scene`] has admitted and the region's estate writer
+    /// has not stored yet, bounded by
+    /// [`ESTATE_WRITE_JOBS`](crate::estate_write::ESTATE_WRITE_JOBS) (Q723).
+    /// The sender lives on [`Scene`], because all three admitting callers run on
+    /// the frame thread; the handle keeps only the receiver, to hand the writer
+    /// once through [`Self::estate_write_inbox`], as Q803's settings save does.
+    estate_write_rx: Mutex<Option<crate::estate_write::EstateWriteInbox>>,
     /// OAR object load jobs [`Scene`] has admitted and the region's reader has
     /// not taken yet, bounded by
     /// [`OAR_OBJECT_JOBS`](oar_objects::OAR_OBJECT_JOBS) — one, which is what
@@ -5644,15 +5677,23 @@ impl TerrainFrame {
 
     /// `Scene.ReloadEstateData`'s one assignment (Q663): the estate half of
     /// the live model replaced in place, [`Scene::estate_home_targets`]
-    /// beside it. The caller reads the store first; the `RegionSettings` half
-    /// keeps its live values, as the pin's separate objects do. A stopped
-    /// frame refuses the swap.
+    /// beside it, and with it the row every later estate write overlays onto
+    /// (Q723). The caller reads the store first; the `RegionSettings` half
+    /// keeps its live values, as the pin's separate objects do. `base` is the
+    /// row that read returned, or `None` when it found no row or the store
+    /// refused one, and then no estate write is admitted for this estate. A
+    /// stopped frame refuses the swap.
     pub fn swap_estate(
         &self,
         estate: crate::region_info::EstateInfo,
+        base: Option<crate::estate_store::StoredEstate>,
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::SwapEstate { estate, reply })?;
+        self.request(Request::SwapEstate {
+            estate,
+            base,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -10077,15 +10118,26 @@ fn answer(
             let mut alerts = Vec::new();
             let mut queued = false;
             let mut groups_queued = false;
+            // Q723: the pin's `changed` dictionary, which is what makes the
+            // flush store at 871. It is a different flag from the three reply
+            // dictionaries above — a delta carrying bit 1024 changes the lists
+            // and stores the row while queuing no packet, and a branch that
+            // alerted a full list changes nothing and stores nothing — so each
+            // branch answers it separately and the manager gate's own `changed`
+            // (`staff.rs`, the pin's 1238 and 1259) rides in as
+            // `send.managers`.
+            let mut estate_changed = false;
             if let Some(access) = &send.access {
                 let sends = scene.estate_access_list_delta(access);
                 alerts.extend(sends.alerts);
                 queued |= sends.queued;
+                estate_changed |= sends.changed;
             }
             if let Some(groups) = &send.groups {
                 let sends = scene.estate_group_delta(groups);
                 alerts.extend(sends.alerts);
                 groups_queued |= sends.queued;
+                estate_changed |= sends.changed;
             }
             let bans = send
                 .bans
@@ -10094,6 +10146,7 @@ fn answer(
             if let Some(bans) = &bans {
                 alerts.extend(bans.alerts.iter().cloned());
                 queued |= bans.queued;
+                estate_changed |= bans.changed;
             }
             for text in &alerts {
                 scene.send(&agent, AvatarPacket::Alert(text.clone()));
@@ -10120,6 +10173,18 @@ fn answer(
                 }
             }
             if let Some(list) = send.managers {
+                estate_changed = true;
+                // Q723: the committed list onto the live model as well as the
+                // parcel mirror. The pin needs no such write because its one
+                // live `EstateSettings` *is* what the gate mutated
+                // (`AddEstateManager` 1237, `RemoveEstateManager` 1258);
+                // Ferroan's model had one production writer, the load, and a
+                // delta left it answering the list the region started with —
+                // which docs/found/Q617.md records for Q715's floater and
+                // assigns to this row's write path, because an estate write
+                // built from the model would otherwise store the manager list
+                // the region loaded rather than the one this delta committed.
+                scene.region_info.estate.managers = list.managers.clone();
                 if let Some(parcels) = &scene.parcels {
                     parcels.set_managers(list.managers.clone());
                 }
@@ -10150,6 +10215,16 @@ fn answer(
                     scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
+            // Q723: the flush's store (871), as an admission onto the region's
+            // estate writer. It is here and not where the pin puts it — before
+            // the three list sends — because the row is built from the live
+            // model and every branch of it, the manager commit included, has to
+            // have run first; the sends above read the model and not the store,
+            // so moving the admission past them changes no byte a viewer sees
+            // and the store is off this thread either way.
+            if estate_changed {
+                scene.admit_estate_write();
+            }
             let _ = reply.send(());
         }
         Request::EstateAlert { message, reply } => {
@@ -10178,6 +10253,17 @@ fn answer(
         }
         Request::EstateHomeTargets { prey, reply } => {
             let _ = reply.send(scene.estate_home_targets(prey));
+        }
+        Request::EstateStoreBase { row, reply } => {
+            // Q723: the estate row the region loaded, which every admitted
+            // estate write overlays the live model onto. Installed before
+            // logins, beside the model, and replaced when the estate handler's
+            // `update_estate` reloads the row (`Scene.ReloadEstateData`,
+            // `Scene.cs` 6319-6332) — the reload replaces the model's estate
+            // half and must not leave the base behind it, or the next write
+            // would store the pre-reload experience lists and sun columns.
+            scene.estate_base = row;
+            let _ = reply.send(());
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -11434,10 +11520,17 @@ fn answer(
                 .is_some_and(|thread| thread.stop().is_ok());
             let _ = reply.send(stopped);
         }
-        Request::SwapEstate { estate, reply } => {
+        Request::SwapEstate {
+            estate,
+            base,
+            reply,
+        } => {
             // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
             // estate half alone; the settings half keeps its live values.
+            // Q723: the reloaded row replaces the write base in the same step,
+            // so no estate write can admit between the two.
             scene.region_info.estate = estate;
+            scene.estate_base = base;
             let _ = reply.send(());
         }
         #[cfg(test)]
@@ -35320,6 +35413,11 @@ mod tests {
             crate::environment_door::settings_save_channel();
         let (environment_store_tx, _environment_store_hold) =
             crate::environment_door::environment_store_channel();
+        // Q723: the estate write queue, built and left unowned as the settings
+        // save above is. A hand-built scene admits no estate write unless a test
+        // gives it a base row, and the sender is held for its drop so the
+        // channel stays open rather than closing under it.
+        let (estate_write_tx, _estate_write_hold) = crate::estate_write::estate_write_channel();
         // Q219b: the load's two queues, built and left unowned. These tests drive
         // a scene and not a load, so nothing admits a job and nothing drains;
         // the scene still holds both ends, as a real one does.
@@ -35370,6 +35468,7 @@ mod tests {
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            estate_base: None,
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
@@ -35448,6 +35547,7 @@ mod tests {
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
+            estate_write_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -57922,11 +58022,16 @@ mod tests {
             .unwrap();
 
         frame
-            .swap_estate(crate::region_info::EstateInfo {
-                estate_id: 121,
-                estate_name: "After".to_owned(),
-                ..Default::default()
-            })
+            .swap_estate(
+                crate::region_info::EstateInfo {
+                    estate_id: 121,
+                    estate_name: "After".to_owned(),
+                    ..Default::default()
+                },
+                // No row: this test is the pin's one assignment at 6327 and
+                // not the write base (Q723), whose own test swaps a row in.
+                None,
+            )
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -59362,6 +59467,11 @@ mod tests {
             crate::environment_door::settings_save_channel();
         let (environment_store_tx, _environment_store_hold) =
             crate::environment_door::environment_store_channel();
+        // Q723: the estate write queue, built and left unowned as the settings
+        // save above is. A hand-built scene admits no estate write unless a test
+        // gives it a base row, and the sender is held for its drop so the
+        // channel stays open rather than closing under it.
+        let (estate_write_tx, _estate_write_hold) = crate::estate_write::estate_write_channel();
         // Q219b: the load's two queues, built and left unowned, as the other
         // hand-built scene above does. Nothing here admits a job.
         let oar_wires = oar_objects::oar_objects_wires();
@@ -59403,6 +59513,7 @@ mod tests {
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            estate_base: None,
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
@@ -59488,6 +59599,7 @@ mod tests {
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
+            estate_write_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
