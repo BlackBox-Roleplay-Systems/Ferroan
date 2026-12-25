@@ -617,12 +617,12 @@ pub enum SceneCall {
     /// `ParcelData` list returns (the pin, `LLClientView.cs` 9290-9291), and
     /// each block's brush size is the extended list's when it reaches that
     /// block, else the old viewer's fallback `1 << min(brush_size, 2)`
-    /// (9298-9300). The pin's event also carries the block's `LocalID`; the
-    /// point branch never reads it — its only reference is the commented-out
-    /// debug line at `TerrainModule.cs` 1377 — and the flood branch that does
-    /// read it is Q728, which extends this post then. One post, no answer: the pin's
-    /// handler writes the heightmap, and the terrain check's patches answer
-    /// through the land bucket.
+    /// (9298-9300). The pin's event also carries the block's `LocalID`, as
+    /// `parcel_local_id` since Q728: the point branch reads it nowhere but the
+    /// commented-out debug line at `TerrainModule.cs` 1377, and the flood's
+    /// two arms turn on it — `-1` at 1471, any other id at 1485. One post, no
+    /// answer: the pin's handler writes the heightmap, and the terrain check's
+    /// patches answer through the land bucket.
     ModifyTerrain(Vec<ferroan_scene::BrushInput>),
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the return type and
     /// the owner list, as `HandleParcelSelectObjects` (`LLClientView.cs`
@@ -3516,6 +3516,15 @@ impl State {
                             west: block.west,
                             south: block.south,
                             east: block.east,
+                            // The tenth argument (LLClientView.cs 9305, the
+                            // delegate's last parameter at `IClientAPI.cs`
+                            // 61-62): the block's own `LocalID`, which is
+                            // `parcelLocalID` at TerrainModule.cs 1365. It
+                            // chooses between the flood's two arms — `-1` at
+                            // 1471 and any other id at 1485 — and is unread on
+                            // the point branch's road (1380-1432), which the
+                            // corners decide.
+                            parcel_local_id: block.local_id,
                         }
                     })
                     .collect();
