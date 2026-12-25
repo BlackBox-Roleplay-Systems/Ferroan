@@ -69,7 +69,8 @@
 //!   the branch through `RegionSettings.AllowDamage` and none carries a parcel
 //!   whose mask holds the bit, which is the pin harness's own land channel
 //!   (`docs/found/Q532.md`, bullet 7). The replay sets the region flag the
-//!   recording names and reads no parcel.
+//!   recording names and reads no parcel. The unit rig in `ossl_health.rs`
+//!   seats a parcel map and proves that half.
 //!
 //! The pin is `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (REFERENCES.md,
 //! `OpenSim-Tranquillity`), and every C# line number above was read in the
