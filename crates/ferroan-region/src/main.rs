@@ -1912,8 +1912,8 @@ fn set_region_debug(
 /// estate store to walk — leaves the delta to this estate alone, and a full
 /// queue drops the walk with the readout
 /// ([`ferroan_region::estate_fanout::admit_fanout`]); either way this estate
-/// is committed and answered, the pin's own packet queue dropping a job the
-/// same way when its worker falls behind.
+/// is committed and answered. The pin has no such drop to match: it grows its
+/// delta queue without limit and works the backlog to its end.
 fn estate_access_delta(
     frame: &TerrainFrame,
     staff: StaffGate,
@@ -6103,6 +6103,97 @@ mod tests {
             "the mirror took the committed list"
         );
         assert!(gate.managers().contains(&added), "the gate's own read");
+    }
+
+    /// The admission gate's `want_fanout` half (Q719), which no other test in
+    /// this crate reaches: every call to the helper above passes `None` for the
+    /// store, and that fails the arm's second condition whatever the send
+    /// carries. So a delta the gate gave no facts for would take a slot of the
+    /// sixteen a real walk may need, and could count an `estate.fanout-jobs`
+    /// refusal for a delta whose worker returns at its `verdict.fan_out` test
+    /// without changing anything. The gate builds the facts only when either
+    /// do-other-estates bit is set (`StaffGate`, 585), so the two deltas below
+    /// differ in the bits alone: 256 is the routed manager add, 1 the first
+    /// modifier, and both are the owner's so the owner-only gate (598) admits
+    /// them either way.
+    #[test]
+    fn the_estate_access_delta_helper_admits_only_a_delta_carrying_the_facts() {
+        use ferroan_client::EstateAccessDeltaMessage;
+        use ferroan_region::estate_fanout::{EstateFanOutJob, FANOUT_QUEUE};
+
+        let owner = Uuid::from_u128(42);
+        let added = Uuid::from_u128(44);
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap(),
+        );
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(owner, link).unwrap().blocking_wait().unwrap();
+
+        let gate = estate_gate(owner);
+        let (sender, mut inbox) = mpsc::channel(FANOUT_QUEUE);
+
+        // The modifier bit beside the routed one: the send carries the facts and
+        // the frame's pending verdict takes the one slot.
+        assert!(matches!(
+            estate_access_delta(
+                &frame,
+                gate.clone(),
+                owner,
+                EstateAccessDeltaMessage {
+                    invoice: Uuid::from_u128(77),
+                    access_type: 256 | 1,
+                    user: added,
+                },
+                Some(&sender)
+            ),
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert!(
+            matches!(inbox.try_recv(), Ok(EstateFanOutJob { .. })),
+            "a delta carrying the facts takes the slot"
+        );
+
+        // The same delta with neither modifier bit: routed, committed and
+        // answered, and no slot spent and no refusal counted for it.
+        assert!(matches!(
+            estate_access_delta(
+                &frame,
+                gate,
+                owner,
+                EstateAccessDeltaMessage {
+                    invoice: Uuid::from_u128(78),
+                    access_type: 256,
+                    user: added,
+                },
+                Some(&sender)
+            ),
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert!(
+            matches!(inbox.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "a delta with neither modifier bit takes no slot"
+        );
     }
 
     /// The dispatch closure commits and hands off as **one ordered step** (Q617),

@@ -117,9 +117,10 @@ pub struct EstateFanOutJob {
 /// Admit one job to the worker. A full queue drops the fan-out and reports
 /// under `estate.fanout-jobs`: the delta's own estate is committed and
 /// answered either way, so the drop loses only the owner's other estates, and
-/// no single delta's answer shows that — the shape the pin's own unbounded
-/// queue takes when its worker falls behind is the same drop, without the
-/// readout. A closed queue — the worker task is gone — logs and drops.
+/// no single delta's answer shows that. The pin has neither this bound nor
+/// this drop to match: its delta queue is unbounded and the worker works the
+/// backlog to its end, so the refusal readout is the only new thing here.
+/// A closed queue — the worker task is gone — logs and drops.
 pub fn admit_fanout(sender: &mpsc::Sender<EstateFanOutJob>, job: EstateFanOutJob) {
     match sender.try_send(job) {
         Ok(()) => {}
@@ -743,10 +744,12 @@ mod tests {
     /// The walk over a real store, which no pure test reaches: the owner's set
     /// and not every estate in the store (938-939), this estate's own row left
     /// to the frame's commit (942-943), and the access cap's silent skip
-    /// (978-979). The administrator bit is set so the eligibility filter
-    /// (951-952) cannot answer for the owner walk's scope — without it the
-    /// stranger's estate is refused by both and the store proves nothing about
-    /// which one refused it.
+    /// (978-979). The acting agent is an administrator who owns and manages
+    /// nothing, so the eligibility filter (951-952) cannot answer for the
+    /// walk's scope and the stranger's estate is out for that reason alone;
+    /// 938 reads `EstateSettings.EstateOwner` with no regard to who acts, so a
+    /// walk that took the agent's id instead would find an empty set here and
+    /// the add would not land.
     ///
     /// An eligible estate the arms touched nothing in is written back
     /// byte-identical, so storing only the touched ones bounds the writes the
@@ -772,7 +775,7 @@ mod tests {
         .await
         .expect("the estate store");
 
-        let (owner, stranger, target) = (agent(1), agent(2), agent(3));
+        let (owner, stranger, target, admin) = (agent(1), agent(2), agent(3), agent(4));
         // The store's own creation path makes each settings row, the way the
         // pin's `DoCreate` does, and SQLite's `write_estate` only updates — so
         // the seed carries none of the fixture's twenty NOT NULL columns by
@@ -805,7 +808,7 @@ mod tests {
             [true, false, false, false, false, false],
             Some(EstateFanOut {
                 is_admin: true,
-                ..facts(owner, target)
+                ..facts(admin, target)
             }),
         );
         verdict.estate_id = own;
