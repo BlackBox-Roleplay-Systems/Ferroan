@@ -17177,6 +17177,67 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q374a end to end through the region's own dispatch: a real UDP socket
+    /// opens the circuit, the circuit publishes the peer it was reached from,
+    /// the login-scene closure reads that board for the `Arrive` alone, and the
+    /// address lands on the presence the frame seated. Reading it back off the
+    /// frame is the only witness this crate has, the field being the scene's and
+    /// nothing outside it reading it until Q374's predicate lands; without this
+    /// test, deleting the post in `scene_call_with_address` or the `Arrive` arm
+    /// in the closure would leave every suite green.
+    ///
+    /// The bound before the arrival is the ordering the closure depends on: the
+    /// handshake is out, the presence is not seated yet, and the scene answers
+    /// `None` for an agent it does not hold, as the pin's null-presence guard at
+    /// `LSLSystemAPI.cs` 15384 answers false. After it, the address is the
+    /// socket's own local address — the transport peer, and nothing derived from
+    /// a packet field, a header or a script argument.
+    #[tokio::test]
+    async fn the_arrival_seat_carries_the_viewer_circuit_address_onto_the_presence() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        let from = socket.local_addr().unwrap();
+        wait_packet(&socket, RegionHandshake::ID).await;
+        assert_eq!(
+            frame
+                .viewer_address(owner.agent_id)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            None,
+            "the circuit has the peer and the scene has no presence for it yet"
+        );
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+        // The address rides a second post behind the arrival on the frame's own
+        // channel, so it lands after `AgentMovementComplete` is out. Wait for the
+        // read rather than for a timer, bounded as `scene_until` is.
+        let address = scene_until(
+            &frame,
+            |frame| frame.viewer_address(owner.agent_id).unwrap(),
+            |value| value.is_some(),
+        )
+        .await;
+        assert_eq!(
+            address,
+            Some(from),
+            "the presence holds the peer its circuit was reached from, whole and port included"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// Wait for a spawned god-mark resolution to give its slot back, bounded.
     ///
     /// Ten seconds: 500 polls at 20 ms. The crate's own `scene_until` waits
