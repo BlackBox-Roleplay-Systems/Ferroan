@@ -641,6 +641,12 @@ pub(super) struct Scene {
     /// reporting `region.settings-saves` when it is full.
     pub(super) settings_save_tx:
         tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
+    /// The frame's half of an OAR object load's two queues (Q219b): the job
+    /// queue's writer, the event queue's reader, the load being drained and the
+    /// shared summary. One per scene and one load at a time, which is what
+    /// `oar.objects-concurrent` bounds; the handle keeps the job queue's other
+    /// end and the event queue's writer, to hand the region's reader once.
+    pub(super) oar_objects: oar_objects::OarObjectDriver,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     pub(super) backup: crate::persist::BackupPolicy,
     pub(super) backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -997,6 +1003,24 @@ pub(super) struct Scene {
     /// Q657 and Q707 built do not charge it — the pin's throttle is the
     /// Phlox API's own, reached only from these two bodies.
     pub(super) return_throttle: Mutex<crate::frame::scene_return_objects::ReturnThrottle>,
+    /// Who writes an avatar's position on this frame (Q153c). Decided once when
+    /// the scene opens, from the region's ini and from nothing that changes
+    /// later, so the stand-in and the character cannot both write one presence:
+    /// the owner says whether the character leg runs at all, and the seats say
+    /// which presence it runs for. `run` never re-resolves it.
+    pub(super) pose_owner: super::character::PoseOwner,
+    /// The characters this region's frame thread holds, by the presence that
+    /// owns each — the frame thread's half of `JoltScene._avatars`
+    /// (`JoltScene.cs` 1196-1197), and empty on every frame the stand-in owns.
+    /// Bounded by [`Self::presences`]: a seat is inserted for a stepping
+    /// presence, and only the post's answer lets one go, either arm.
+    pub(super) characters: HashMap<Uuid, super::character::CharacterSeat>,
+    /// The region's extent in metres, which `KeepInRegion` clamps an arrived
+    /// pose to (`JoltCharacter.cs` 221-234) and the stand-in's border fail reads.
+    /// Set once from the heightmap when the frame thread starts, because `run`
+    /// never replaces its map; the default extent stands for a region with no
+    /// terrain, as [`crate::walk::DEFAULT_EXTENT`] does for the stand-in.
+    pub(super) character_extent: (f32, f32),
 }
 
 /// One agent's deferred appearance broadcast and row write
