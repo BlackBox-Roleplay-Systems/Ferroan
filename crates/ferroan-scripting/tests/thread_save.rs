@@ -801,3 +801,130 @@ fn an_async_restore_returns_while_the_command_loop_is_parked() {
 
     thread.stop().unwrap();
 }
+/// What a region restart's restore seats, read where the frame reads it
+/// (Q802).
+///
+/// The arm's `if let Some(routing)` guard (`thread.rs` 8024) does two things,
+/// and this test carries two observations rather than one because the two
+/// are observed by different means: the seat by what the script survives,
+/// the mark by the accessor the frame's own run-time calls go through.
+///
+/// The service bodies. `llGetNextEmail`'s body is registered
+/// unconditionally (`email_registrations`, `thread.rs` 6913-6915, boxing
+/// `None` when the session carries no ask), and the lane's no-body fault
+/// closes the session (`thread.rs` 6928-6929) — so with the seat call removed
+/// the script dies at the call, the session is retired, and the say after it
+/// never arrives; that is where `wait_finished` below surfaces it, as a held
+/// session that is no longer held. The thread boxes no service source here,
+/// so the body answers the pin's missing-module return and the session
+/// resumes: the same production path
+/// `a_no_source_start_resumes_without_posting_or_reporting` proves for a
+/// start, and the seat the restore owes is the one that start does not.
+///
+/// The run-time mark. `SharedRuntime::runtime_s` answers `None` when no mark
+/// is held (`runtime.rs` 467-472), and the `Command::Restore` arm's only mark
+/// is the one inside the guard (`thread.rs` 8034) — the other two publish
+/// sites belong to `Command::RegionStart` and `Command::RegionStartDocument`
+/// (`thread.rs` 7195 and 7478). So a routed restore answers `Some` and an
+/// unrouted one `None`. That pair, and not a script's `llGetTime`, is the
+/// observation: the frame answers that call from the mark on its own thread
+/// (`bindings/get_time.cpp` 11-16), so a thread-level bridge that answers
+/// `SCENE_GET_TIME` itself would prove nothing about it.
+/// `docs/found/Q802.md` bullets 4 and 10 claim this arm's two effects.
+///
+/// The script is the file's template with one call added between the sleep
+/// and the final say: the save captures it asleep, the restore resumes it
+/// after the sleep, and both the call and the say belong to the restored
+/// session.
+#[test]
+fn a_routed_restore_seats_the_service_body_and_publishes_a_fresh_mark() {
+    let src = source(&format!(
+        "{{ llSay(0, \"a\"); llSleep({SLEEP}); llGetNextEmail(\"\", \"\"); llSay(0, \"asked\"); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28711);
+    let (sink, _notes) = channel_sink();
+
+    let start = thread
+        .region_start(
+            item,
+            asset(41),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+    assert!(start.sleep > 0.0, "the start stops at the sleep");
+
+    // The save runs on the command loop, between execute calls: the script is
+    // resting, asleep inside its handler, as the template above establishes.
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script is saved");
+    assert!(!saved[0].state.is_empty(), "the payload is not empty");
+
+    // The routed restore: the part the item lives in, with no gate facts and
+    // no local id, both of which the arm documents as legal `None`s.
+    let item2 = Uuid::from_u128(0x28712);
+    let (sink2, notes2) = channel_sink();
+    let restored = thread
+        .restore_script(
+            item2,
+            asset(42),
+            &src,
+            &saved[0].state,
+            sink2,
+            Some(ferroan_scripting::RestoreRouting {
+                object: Uuid::from_u128(0x28713),
+                facts: None,
+                local: None,
+            }),
+        )
+        .unwrap();
+    assert!(
+        restored.sleep > 0.0,
+        "the restored script keeps the sleep: {}",
+        restored.sleep
+    );
+
+    // The mark, through the accessor the frame reads: a region restart's
+    // restore publishes one, before the first drive after the restore.
+    let runtime = thread.shared_runtime();
+    assert!(
+        runtime
+            .runtime_s(ferroan_scripting::SessionId::Item(item2))
+            .is_some(),
+        "the routed restore published the run-time mark the guard carries"
+    );
+
+    // The guard's other side: an unrouted restore of the same payload seats no
+    // body and publishes no mark, which is how it behaved before this arm.
+    let item3 = Uuid::from_u128(0x28714);
+    let (sink3, _notes3) = channel_sink();
+    thread
+        .restore_script(item3, asset(43), &src, &saved[0].state, sink3, None)
+        .unwrap();
+    assert!(
+        runtime
+            .runtime_s(ferroan_scripting::SessionId::Item(item3))
+            .is_none(),
+        "an unrouted restore publishes no mark, so the mark comes from the \
+         guard and not from the restore arm as a whole"
+    );
+
+    // The seat, observed where it shows: the restored session lives past the
+    // call, so its body was registered and the lane did not fault it shut.
+    let held2 = wait_finished(&thread, item2);
+    assert!(held2.finished, "the restored session finishes");
+    let says2 = says_then_settle(&notes2, 1);
+    assert_eq!(
+        says2.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
+        vec![b"asked".to_vec()],
+        "the restored session answered llGetNextEmail and said the line after \
+         it: with no body seated the lane's fault closes the session before it"
+    );
+
+    thread.stop().unwrap();
+}
