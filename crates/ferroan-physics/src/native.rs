@@ -35381,8 +35381,10 @@ mod tests {
     /// `AvatarForceScenarios.cs` 127), and `PushConstantForce`
     /// (`JoltCharacter.cs` 491-497) divides that force by the actor's mass before
     /// the backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459). The
-    /// product and the quotient are not one float, so — as the push's asked speed
-    /// is not the speed — the driver forms the product and divides it back.
+    /// pin forms that quotient as one reciprocal multiplied into every lane, not
+    /// lane by lane, so — as the push's asked speed is not the speed — the driver
+    /// forms the product and divides it back through `vehicle_math::div_scalar`,
+    /// the port of that operator, and not through Rust's `/`.
     #[derive(Clone, Copy)]
     struct AvatarForce {
         /// The newtons per kilogram the attachment asks for, in the region axes:
@@ -35634,14 +35636,24 @@ mod tests {
         // (`JoltCharacter.cs` 491-497) divides it by the actor's own mass and the
         // backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459), so the
         // driver forms the product and divides it back rather than passing the
-        // acceleration — the two are not the same float at this descriptor's mass.
+        // acceleration, and divides it through `vehicle_math::div_scalar` — the
+        // port of OpenMetaverse's `Vector3 / float`, the operator the pin's own
+        // quotient is formed with — and not through Rust's `/`, a different
+        // operator that happens to answer the same bits here. At this
+        // descriptor's mass both give the asked acceleration back exactly, for
+        // each of the two, so the channel closes either way and the shared path
+        // is what keeps it closing if the mass or a constant moves. The
+        // recording holds no quotient of its own, so nothing compares the two.
         if let Some(force) = spec.force {
             let mass = desc.mass;
-            let acceleration = [
-                (mass * force.per_mass[0]) / mass,
-                (mass * force.per_mass[1]) / mass,
-                (mass * force.per_mass[2]) / mass,
-            ];
+            let acceleration = crate::vehicle_math::div_scalar(
+                [
+                    mass * force.per_mass[0],
+                    mass * force.per_mass[1],
+                    mass * force.per_mass[2],
+                ],
+                mass,
+            );
             physics
                 .set_scene_character_constant_force(handle, acceleration)
                 .expect("constant force");
