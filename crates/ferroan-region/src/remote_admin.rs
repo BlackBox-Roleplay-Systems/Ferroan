@@ -271,6 +271,20 @@ const ALERT_COUNT_EXCEEDED: &str = "the request names too many alert entries";
 /// records this half and the reason.
 const DELAY_NEGATIVE: &str = "the requested delay is negative";
 
+/// Ferroan's own message for a delayed shutdown that named a zero wait, carried
+/// through the catch at 232–239 the way [`STOP_NOT_ATTACHED`] is.
+///
+/// 614's constructor refuses zero the way it refuses a negative: on the pinned
+/// runtime `new System.Timers.Timer(0)` throws `ArgumentException` with
+/// `Invalid value '0' for parameter 'interval'.`, and the method has no `try` of
+/// its own, so the notices at 586–611 have gone out and 622's `success` true is
+/// never reached. The refusal is the shutdown body's alone: the restart's
+/// `ScheduleRestart` 127–132 takes a zero countdown as a restart at once, so a
+/// restart's zero wait schedules and fires. As with [`DELAY_NEGATIVE`] the pin's
+/// own message is the runtime's and names a parameter of a type Ferroan does not
+/// hold, and the refusal carries no limit id: zero is not a size either.
+const DELAY_ZERO: &str = "the requested delay is zero";
+
 /// The two `[Startup]` keys the restart reads, as [`RegionConfig`] resolved
 /// them (Q692).
 ///
@@ -1261,7 +1275,7 @@ impl RemoteAdmin {
         // the table it already held is inert, as `close_region`'s 1040 is.
         // 568, then 571–584: the wait in the request's own unit, and the message.
         // The raw `Int32` is kept rather than a `Duration` because 577's message
-        // quotes its truncated seconds and 614's timer refuses a negative one
+        // quotes its truncated seconds and 614's timer refuses a non-positive one
         // only once the notices have gone out.
         let (milliseconds, message) = shutdown_wait(members).map_err(|message| Throw {
             members: shutdown_members(),
@@ -1275,11 +1289,18 @@ impl RemoteAdmin {
         if let Some(notice) = notice {
             self.shutdown_walk(notice, &message).await;
         }
-        // 614–620: the wait, and the door it fires. A negative interval is
-        // refused here and after the notices, which is the pin's own order: the
-        // notices at 586–611 run before the timer at 614, so a request the timer
-        // refuses still tells every avatar what is happening.
+        // 614–620: the wait, and the door it fires. A zero or a negative interval
+        // is refused here and after the notices, which is the pin's own order: the
+        // notices at 586–611 run before the timer at 614, whose constructor throws
+        // `ArgumentException` for either, so a request it refuses still tells every
+        // avatar what is happening — including 578's "0 second(s)" text.
         let delay = match u64::try_from(milliseconds) {
+            Ok(0) => {
+                return Err(Throw {
+                    members: shutdown_members(),
+                    message: DELAY_ZERO.to_owned(),
+                });
+            }
             Ok(milliseconds) => Duration::from_millis(milliseconds),
             Err(_) => {
                 return Err(Throw {
@@ -1344,10 +1365,12 @@ impl RemoteAdmin {
     /// [`PresenceRow::child`] and [`PresenceRow::kind`] and not
     /// `Scene.GetRootAgentCount` — that counter includes root NPCs.
     ///
-    /// The catch at 390–396 logs, sets `rebooting` false and rethrows, so a throw
-    /// after 292 answers `success` false, `accepted` true and `rebooting` false;
-    /// a throw before it — the two region reads — carries only the members those
-    /// reads themselves pushed. The cancel at 331–337 answers `success` true and
+    /// The catch at 390–396 logs, sets `rebooting` false and rethrows, so every
+    /// throw in this body answers `success` false and `rebooting` false: one
+    /// after 292 over `accepted` true, which 291 already set, and one before it —
+    /// the two region reads — over only the members those reads themselves
+    /// pushed, which is why the body adds the flag at their call sites. The
+    /// cancel at 331–337 answers `success` true and
     /// `rebooting` false and **returns**, so 398's log does not run.
     async fn restart(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
         // 271–279: the key restarts every scene and takes the manager's current
@@ -1372,12 +1395,32 @@ impl RemoteAdmin {
         // 281–286: `CurrentOrFirstScene` answers null when the manager holds no
         // scene and the pin reads the parameters then, so a listener with no
         // region attached does the same. 283 is `CheckRegionParams`, whose
-        // failure is the one throw that carries a member — `accepted` false at
-        // 2470 — and 285 is `GetSceneFromRegionParams`, whose miss sets `error`
-        // and throws the same text the catch writes back over it.
+        // failure is the one throw that carries a member of its own —
+        // `accepted` false at 2470 — and 285 is `GetSceneFromRegionParams`,
+        // whose miss sets `error` and throws the same text the catch writes
+        // back over it. The catch at 390–396 sits around both reads and sets
+        // `rebooting` false before it rethrows, so either throw answers that
+        // member too even before 290–292 write the three flags: 283's failure
+        // keeps its `accepted` false and gains the flag, 285's miss and a cast
+        // fault inside 2463–2464's condition — which set no member — gain it
+        // alone. `check_region_params` is shared with bodies the pin's restart
+        // catch never touches, so the member is added at these two call sites
+        // and not in the fold.
         if region.is_none() {
-            check_region_params(members)?;
-            region = Some(self.region_for(members).map_err(Throw::new)?.0);
+            check_region_params(members).map_err(|mut throw| {
+                throw
+                    .members
+                    .push(("rebooting".to_owned(), Value::Boolean(false)));
+                throw
+            })?;
+            region = Some(
+                self.region_for(members)
+                    .map_err(|message| Throw {
+                        members: vec![("rebooting".to_owned(), Value::Boolean(false))],
+                        message,
+                    })?
+                    .0,
+            );
         }
         // 288: the module read, which has no counterpart here. The pin gates the
         // cancel on its answer at 331 and re-reads it per scene at 384, so a
@@ -3774,8 +3817,8 @@ fn shutdown_members() -> Vec<(String, Value)> {
 ///
 /// The wait is the raw `Int32` in the request's own unit and not a
 /// [`std::time::Duration`], because 578's division quotes its truncated seconds
-/// and the timer at 614 refuses a negative one; the conversion to a duration is
-/// the caller's, after the notices have gone out.
+/// and the timer at 614 refuses a non-positive one; the conversion to a duration
+/// is the caller's, after the notices have gone out.
 ///
 /// 571–573 are one `&&` chain and every link is a dictionary test, so the three
 /// faces of "not delayed" differ in what they read: an absent `shutdown` fails
@@ -3865,9 +3908,11 @@ fn shutdown_notice(members: &[(String, Value)]) -> Result<Option<ShutdownNotice>
 /// The reply is re-ordered into ordinal key order at the dispatch, so the order
 /// here is the pin's and not the answer's. The catch at 390–396 logs, sets
 /// `rebooting` false and rethrows, so a throw after 292 answers `success` false,
-/// `accepted` true and `rebooting` false, and the two throws before it — 283's
-/// `CheckRegionParams` and 285's `GetSceneFromRegionParams` — carry only what
-/// those two reads themselves pushed.
+/// `accepted` true and `rebooting` false. The two throws before it — 283's
+/// `CheckRegionParams` and 285's `GetSceneFromRegionParams` — answer that flag
+/// too, the catch sitting around them as well, over only the members those two
+/// reads themselves pushed; the body adds the flag at their call sites, because
+/// the fold is shared with bodies whose pin-side catch never sets it.
 fn restart_rows(success: bool, rebooting: bool) -> Vec<(String, Value)> {
     vec![
         ("success".to_owned(), Value::Boolean(success)),
@@ -6445,6 +6490,99 @@ mod p575c_rules {
         stopped(worker).await;
     }
 
+    /// The catch at 390–396 sits around the two region reads as well as around
+    /// the wait, and 393 sets `rebooting` false before it rethrows whatever it
+    /// caught — so a restart that throws before 290–292 write the three flags
+    /// still answers the flag: 283's absent-parameter failure keeps the
+    /// `accepted` false it set at 2470 and gains it, 285's miss sets no member
+    /// of its own but the reply's `error` text and gains it, and a cast fault
+    /// inside 2463–2464's condition throws before `accepted` exists and gains it
+    /// the same. The member is the restart body's and not [`check_region_params`]'s:
+    /// the fold is shared with `admin_get_agent_count`, whose pin-side catch is
+    /// not this method's and answers no `rebooting`
+    /// ([`the_count_fold_answers_accepted_false_only_for_the_absent_case`]).
+    #[tokio::test]
+    async fn a_restart_throw_before_the_flags_carries_rebooting_false() {
+        let admin = listener().with_region(region(Some(frame())));
+
+        // No region parameter: 2470's `accepted` false stands and the catch adds
+        // `rebooting` false beside the outer catch's two.
+        let none = call(&admin, &request(ADMIN_RESTART, PASSWORD, "")).await;
+        assert!(
+            none.contains("<name>accepted</name><value><boolean>0</boolean>"),
+            "{none}"
+        );
+        assert!(
+            none.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "393 sets the flag before it rethrows, however early the throw is: {none}"
+        );
+        assert!(
+            none.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{none}"
+        );
+        assert!(
+            none.contains("<string>no region_name or region_id given</string>"),
+            "{none}"
+        );
+        for name in ["success", "accepted", "rebooting", "error"] {
+            let stood = none.matches(&format!("<name>{name}</name>")).count();
+            assert_eq!(stood, 1, "{name} stood {stood} times in the reply: {none}");
+        }
+
+        // A region the manager does not hold: the miss text with the flag and
+        // no `accepted` — 2485 and 2495 set no flag of their own.
+        let missed = call(
+            &admin,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                &string_member("region_name", "Nowhere"),
+            ),
+        )
+        .await;
+        assert!(
+            missed.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{missed}"
+        );
+        assert!(
+            missed.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{missed}"
+        );
+        assert!(
+            missed.contains("<string>Region Nowhere not found</string>"),
+            "{missed}"
+        );
+        assert!(!missed.contains("accepted"), "{missed}");
+
+        // A member that is neither text nor nil throws inside 2463–2464's
+        // condition, before `accepted` exists, and the same catch still adds the
+        // flag.
+        let cast = call(
+            &admin,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                "<member><name>region_id</name><value><i4>5</i4></value></member>",
+            ),
+        )
+        .await;
+        assert!(
+            cast.contains(
+                "<string>Unable to cast object of type 'System.Int32' to type 'System.String'."
+            ),
+            "{cast}"
+        );
+        assert!(
+            cast.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{cast}"
+        );
+        assert!(
+            cast.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{cast}"
+        );
+        assert!(!cast.contains("accepted"), "{cast}");
+    }
+
     /// 331–337: the cancel answers the pin's three members and returns, so 398's
     /// log does not run. The kind is named because the pin's two waits are two
     /// objects — the countdown `RestartModule` stops at 287, and the shutdown's
@@ -6785,7 +6923,9 @@ mod p575c_rules {
     /// the divisor says. The waits are the ones the two numbers disagree about —
     /// 2000 is where 568's default lands, 60000 is a wait a viewer is actually
     /// given, 1500 is the truncation the restart's 326 already witnesses at 999,
-    /// and -5000 is the negative 578 announces before 614's timer refuses it.
+    /// -5000 is the negative 578 announces before 614's timer refuses it, and 0
+    /// is the wait the timer refuses outright while 578 still announces zero
+    /// seconds — the text the notices carry before that refusal.
     ///
     /// This is the text the pin hands 595 and 608, so it is the text every avatar
     /// reads: `shutdown_walk` passes it on unchanged to the dialog and the alert.
@@ -6811,6 +6951,11 @@ mod p575c_rules {
                 "-5000",
                 -5_000_i32,
                 "Region is going down in -5 second(s). Please save what you are doing and log out.",
+            ),
+            (
+                "0",
+                0_i32,
+                "Region is going down in 0 second(s). Please save what you are doing and log out.",
             ),
         ] {
             let (wait, quoted) =
@@ -7247,6 +7392,64 @@ mod p575c_rules {
             alert_texts(&feed).await,
             vec![
                 "Region is going down in -5 second(s). Please save what you are \
+                 doing and log out."
+                    .to_owned()
+            ],
+            "608's general alert did not reach the seated viewer, so the refusal ran \
+             before the notices went out: {reply}"
+        );
+
+        stopped(worker).await;
+    }
+
+    /// 614's constructor refuses a zero interval the way it refuses a negative
+    /// one — `new System.Timers.Timer(0)` throws `ArgumentException` with
+    /// `Invalid value '0' for parameter 'interval'.` on the pinned runtime — and
+    /// the method has no `try` of its own, so the notices at 586–611 go out
+    /// first, 578's "0 second(s)" text among them, and the caller is answered
+    /// `success` false over 565's `accepted` true with nothing scheduled: the
+    /// process does not end on a request that named no wait.
+    ///
+    /// The seated viewer is the witness the reply alone is not: the assertions
+    /// every refusal round reads would stay green with the refusal moved above
+    /// the walk, so this round reddens on that move the way
+    /// `the_notice_reaches_the_viewer_before_a_negative_wait_is_refused` does,
+    /// and the notice's own text is 578's arithmetic written out for 0 and not a
+    /// constant the code divides by.
+    #[tokio::test]
+    async fn a_zero_delay_is_refused_after_the_notices_have_gone_out() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let (frame, feed) = seated_with_feed().await;
+        let admin = listener().with_region(region(Some(frame)));
+
+        let reply = call(
+            &admin,
+            &request(ADMIN_SHUTDOWN, PASSWORD, &delayed_shutdown("0")),
+        )
+        .await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>0</boolean>"),
+            "622's success true answered a wait 614's constructor refuses: {reply}"
+        );
+        assert!(
+            reply.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "565 set the flag before the refusal: {reply}"
+        );
+        assert!(
+            reply.contains(&format!("<string>{DELAY_ZERO}</string>")),
+            "{reply}"
+        );
+        assert_eq!(
+            pending(),
+            None,
+            "a refused wait stood in the slot, so the process would end on it: {reply}"
+        );
+
+        assert_eq!(
+            alert_texts(&feed).await,
+            vec![
+                "Region is going down in 0 second(s). Please save what you are \
                  doing and log out."
                     .to_owned()
             ],

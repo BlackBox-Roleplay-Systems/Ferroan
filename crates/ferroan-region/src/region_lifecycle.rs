@@ -242,8 +242,10 @@ fn slot_lock() -> &'static Mutex<()> {
 ///
 /// A zero delay fires on the worker's next poll, which is the pin's
 /// `ScheduleRestart` 127–132 and `DoOneNotice` 180–185 path: `seconds == 0`
-/// restarts at once rather than arming a timer, and the shutdown's own timer at
-/// an interval of zero fires on the thread pool's next tick.
+/// restarts at once rather than arming a timer. Only a restart reaches zero
+/// here — the shutdown's own timer at an interval of zero is never armed, the
+/// constructor at 614 throwing `ArgumentException` for it, and the shutdown body
+/// refuses zero before it reaches this point.
 pub fn schedule(kind: Lifecycle, delay: Duration) -> Result<(), Refusal> {
     let sender = scheduled();
     if delay > MAX_DELAY {
