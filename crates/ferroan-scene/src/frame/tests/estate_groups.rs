@@ -182,8 +182,12 @@ fn flush_pair(
 /// branch (1015, 1047), then the ban branch the one case carrying bits 80 needs
 /// (1067), then the flush's two independent dictionaries — the pair when the ban
 /// branch queued (877-884) and the group list when the group branch queued
-/// (891-895). The arm's other two legs, the allow branch and the manager list,
-/// are Q619's and Q617's and no recorded group row carries one.
+/// (891-895). The arm's other two legs are not run here. The allow branch is
+/// Q619's and no group row carries bit 4 or 8. The manager list is Q617's and
+/// is the gate's payload rather than this branch's: the five rows that record a
+/// code-8 entry carry it in the recording, every delta built for this helper
+/// answers `managers: None`, and the replay skips those five as the note on
+/// `the_recorded_group_rows_replay_through_the_frame` below records.
 fn run_group_replay(scene: &mut Scene, agent: Uuid, send: &EstateDeltaSend) -> GroupRun {
     // `queued` cannot be true without a payload and every payload carries the
     // request's one invoice, as the frame's arm reads it (9757).
@@ -1043,8 +1047,12 @@ fn the_recorded_group_rows_replay_through_the_frame() {
         // The pin's `changed` entry (1041, 1061) and its `sendGroups` entry
         // (1043, 1063) are the two lines closing each branch, and the cap's
         // refusal sets neither: the stored row and the reply stand or fall
-        // together. The gate-side replay compares the stored text; the frame
-        // owns only that the two agree.
+        // together. The gate-side replay holds the `stored` entry count against
+        // the recorded row's own code-2 entry and reads no `groups=` field at
+        // all; this side compares the committed list against the recorded
+        // `groups=` field above and holds the same count against the flag the
+        // branch it just ran set. docs/found/Q620.md records the count
+        // agreement the two share.
         assert_eq!(
             bracketed("stored", result, line).len(),
             usize::from(sends.queued),
