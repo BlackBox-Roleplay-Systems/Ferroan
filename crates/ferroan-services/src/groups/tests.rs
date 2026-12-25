@@ -2941,8 +2941,8 @@ async fn aged_rows_gone(store: &GroupsStoreBackend) -> bool {
 /// The pass the pin's timer runs: both of the stores' statements, once an
 /// interval, taking what is older than the 14 days and leaving what is inside
 /// them (`GroupsService.cs` 150-165). Until Q824 neither statement had a caller
-/// in Ferroan; `docs/found/Q33e.md` scoped the timer out when it ported the rest
-/// of that constructor.
+/// outside a test in Ferroan; `docs/found/Q33e.md` scoped the timer out when it
+/// ported the rest of that constructor.
 #[tokio::test]
 async fn the_retention_pass_takes_the_aged_rows_and_leaves_the_young() {
     let (_dir, store) = retention_store().await;
@@ -2958,7 +2958,7 @@ async fn the_retention_pass_takes_the_aged_rows_and_leaves_the_young() {
             .await
             .expect("read")
             .is_some(),
-        "the pass took an invitation inside the 14 days"
+        "an invitation inside the 14 days stays"
     );
     assert!(
         store
@@ -2966,7 +2966,7 @@ async fn the_retention_pass_takes_the_aged_rows_and_leaves_the_young() {
             .await
             .expect("read")
             .is_some(),
-        "the pass took a notice inside the 14 days"
+        "a notice inside the 14 days stays"
     );
     pass.stop().await;
 }
@@ -2986,7 +2986,7 @@ async fn the_retention_pass_waits_out_its_interval_before_the_first_run() {
             .await
             .expect("read")
             .is_some(),
-        "the pass ran before its interval"
+        "the aged invitation stays before the first pass"
     );
     assert!(
         store
@@ -2994,7 +2994,7 @@ async fn the_retention_pass_waits_out_its_interval_before_the_first_run() {
             .await
             .expect("read")
             .is_some(),
-        "the pass ran before its interval"
+        "the aged notice stays before the first pass"
     );
     pass.stop().await;
 }
@@ -3033,7 +3033,7 @@ async fn stopping_the_retention_pass_leaves_it_running_no_more() {
             .await
             .expect("read")
             .is_some(),
-        "the pass ran after its stop"
+        "the late invitation stays after the stop"
     );
 }
 
@@ -3051,7 +3051,7 @@ async fn a_service_starts_its_retention_pass_and_closes_it() {
     let (_dir, service) = retention_service(Duration::from_millis(10)).await;
     assert!(
         !service.retention_pass_stopped(),
-        "the pass reads as stopped before it has run"
+        "the service's pass reads as running before it has run"
     );
     assert!(
         aged_rows_gone(service.store()).await,
@@ -3062,7 +3062,7 @@ async fn a_service_starts_its_retention_pass_and_closes_it() {
         .expect("close returned");
     assert!(
         service.retention_pass_stopped(),
-        "close returned without stopping the retention pass"
+        "close stopped the retention pass"
     );
 }
 
@@ -5403,7 +5403,7 @@ async fn pg_refusals(oracle: &str, ado: &str, store: &PgGroupsStore, base: &PgBa
             .await
             .expect("old invite read")
             .is_some(),
-        "the plugin's delete-old removed the 2019 invite"
+        "the plugin's delete-old leaves the 2019 invite"
     );
     store
         .delete_old_invites()
@@ -5415,7 +5415,7 @@ async fn pg_refusals(oracle: &str, ado: &str, store: &PgGroupsStore, base: &PgBa
             .await
             .expect("old invite read")
             .is_none(),
-        "the store's delete-old left the 2019 invite"
+        "the store's delete-old removes the 2019 invite"
     );
 
     let done = csharp_pg(oracle, ado, "delete-old-notices", json!({}));
@@ -5426,7 +5426,7 @@ async fn pg_refusals(oracle: &str, ado: &str, store: &PgGroupsStore, base: &PgBa
             .await
             .expect("old notice read")
             .is_some(),
-        "the plugin's delete-old removed the 20-day notice"
+        "the plugin's delete-old leaves the 20-day notice"
     );
     store
         .delete_old_notices()
@@ -5438,7 +5438,7 @@ async fn pg_refusals(oracle: &str, ado: &str, store: &PgGroupsStore, base: &PgBa
             .await
             .expect("old notice read")
             .is_none(),
-        "the store's delete-old left the 20-day notice"
+        "the store's delete-old removes the 20-day notice"
     );
     // The recent notice survives either way.
     assert!(
