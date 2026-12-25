@@ -38,8 +38,9 @@
 //! Regenerate with `cargo xtask remote-admin generate`.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use ferroan_client::CapsRegistry;
+use ferroan_client::{CapsRegistry, CircuitServer};
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 use ferroan_region::config::{RegionConfig, RemoteAdminSettings};
@@ -48,7 +49,7 @@ use ferroan_region::region_stop::{RegionStop, STOP_BOUND};
 use ferroan_region::remote_admin::{AdminRegion, RemoteAdmin, Reply, StopSlot};
 use ferroan_region::simulation::SimulationState;
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::frame_health::{FrameHealth, HealthStamps};
+use ferroan_scene::frame_health::{FrameHealth, HealthStamps, LOGIN_WINDOW_MS};
 use ferroan_scene::parcels::{ParcelBand, ParcelMap, ResetLand, test_parcel_bands};
 use serde_json::Value;
 use uuid::Uuid;
@@ -622,11 +623,11 @@ fn health_fixture() -> Value {
 /// What it does not compare against is `frame.health().read()` on the object
 /// under test, which is the frame's arithmetic answering itself and shows only
 /// that the query forwards a reading — a body carrying the wrong pair would
-/// still agree with it. The cadence that puts the stamps there is a different
-/// question and is not proved here: the pin re-stamps the two packet directions
-/// per loop iteration from its per-region LLUDP servers, Ferroan stamps them per
-/// datagram from a counting socket, and neither has the other's idle wake.
-/// [docs/found/Q690.md](../../../docs/found/Q690.md) records that as open.
+/// still agree with it. The cadence that puts the stamps there is the next
+/// test's: this one injects the whole stamp set, and
+/// [`a_running_region_answers_the_idle_pair_the_pin_recorded`] answers the same
+/// query from a region whose own threads write the frame tick and both packet
+/// stamps.
 #[tokio::test]
 async fn the_query_answers_the_health_the_pin_recorded_and_not_the_recording_s_zeros() {
     let recorded = fixture();
@@ -742,6 +743,150 @@ async fn the_query_answers_the_health_the_pin_recorded_and_not_the_recording_s_z
         !recorded_query.contains("<name>error</name>"),
         "{label}: the recorded query carries no error member"
     );
+}
+
+/// A running region answers the query the way the pin answers an idle one, and
+/// from the region's own threads rather than from an injected stamp set: the
+/// frame ticks on its own thread and the circuit server's packet-liveness task
+/// writes the two packet stamps, so the pair the reply carries is the
+/// recording's `every_stamp_fresh_no_login`: health 4 and flags 7. That pair is
+/// neither the zeros `regions.json` answers nor the 5 the case above compares,
+/// so a body that hardcoded either fails here, and a body that reads
+/// `frame.health()` under a region whose packets never move answers 0 and fails
+/// here too. The one stamp written below is the login's age, which stands in for
+/// the uptime of the host the recording was taken on and not for an activity of
+/// this region.
+#[tokio::test]
+async fn a_running_region_answers_the_idle_pair_the_pin_recorded() {
+    let recorded = fixture();
+    let region = &recorded["region"];
+    let cases = recorded["cases"].as_array().expect("the cases");
+    let case = cases
+        .iter()
+        .find(|case| {
+            case["method"].as_str() == Some("admin_region_query")
+                && case["label"].as_str() == Some("admin_region_query by name")
+        })
+        .expect("the fixture carries a query by name");
+    let label = "a running region's query";
+    let (_subscriber, _lines) = capture();
+
+    // The remote admin's own recorded answer: the zeros, and the message's
+    // markup, which is the empty `<string />` the pin's empty `out string`
+    // serializes to.
+    let recorded_query = case["reply"].as_str().expect("the recorded reply");
+    // The `GetHealth` recording's answer for a region nobody has logged into,
+    // which is what an idle running region is.
+    let health_recording = health_fixture();
+    let idle = health_recording["cases"]
+        .as_array()
+        .expect("the health cases")
+        .iter()
+        .find(|case| case["name"].as_str() == Some("every_stamp_fresh_no_login"))
+        .expect("the health recording carries an idle region with every stamp fresh");
+    let recorded_health = idle["health"].as_i64().expect("a health");
+    let recorded_flags = idle["flags"].as_i64().expect("flags");
+    assert_eq!(
+        idle["message"].as_str(),
+        Some(""),
+        "{label}: the recorded case carries a message, so the empty markup is not the pin's"
+    );
+    // The recorded case is one with no login inside the window, which is the
+    // arm an idle region reads.
+    assert_eq!(
+        idle["login_unwritten"].as_bool(),
+        Some(true),
+        "{label}: the recorded case is not one without a login"
+    );
+    // The pair has to differ from the recording's, or a body that hardcoded
+    // those would answer both recordings and pass either way.
+    assert_ne!(
+        recorded_health,
+        integer_member(recorded_query, "health"),
+        "{label}: the two recordings answer the same health"
+    );
+    assert_ne!(
+        recorded_flags,
+        integer_member(recorded_query, "flags"),
+        "{label}: the two recordings answer the same flags"
+    );
+
+    let world = build(region, label);
+    // The region's own circuit server, with the frame's health attached the way
+    // `stage_listeners` attaches it. Nothing connects to it and no datagram
+    // moves, so the two packet stamps are the liveness task's and the frame
+    // tick is the frame thread's.
+    let epoch = FrameHealth::now();
+    let circuit = CircuitServer::bind()
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error:?}"))
+        .with_frame_health(world.frame.health());
+
+    // The frame's first heartbeat and the task's first write of each direction,
+    // waited for rather than slept so a loaded host lengthens the wait instead
+    // of reddening the test.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let started = loop {
+        let stamps = world.frame.health().stamps();
+        if !stamps.first_heartbeat && stamps.last_incoming > epoch && stamps.last_outgoing > epoch {
+            break stamps;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{label}: the region never came up under its own threads"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // The task iterates and does not only start: the outgoing stamp is rewritten
+    // on its own cadence with no datagram in flight.
+    let stamp_deadline = Instant::now() + Duration::from_secs(10);
+    while world.frame.health().stamps().last_outgoing == started.last_outgoing {
+        assert!(
+            Instant::now() < stamp_deadline,
+            "{label}: the packet liveness task stopped stamping the region"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // The one stamp written, and it is an age rather than an activity. The pin
+    // reads the login bonus off `EnvironmentTickCountSubtract(m_LastLogin)`
+    // (Scene.cs 6109–6110), which with no login written is the tick since boot,
+    // so the recording's idle case answers 4 only on a host past that window —
+    // the oracle refuses to record a case below 300000 ms for exactly that
+    // reason (Q805). Ferroan's clock epoch is the process's first reading, so a
+    // young process reads an unwritten login as recent and answers 5; writing
+    // the stamp an age past the window is the recorded host's reading, and the
+    // frame tick and both packet stamps stay the region's own, which is what
+    // this test is about.
+    world
+        .frame
+        .health()
+        .note_login(FrameHealth::now().wrapping_sub(LOGIN_WINDOW_MS + 1));
+
+    let request = case["request"].as_str().expect("a request");
+    let caller = "127.0.0.1".parse().expect("the recorded caller");
+    let reply = world.admin.handle(request.as_bytes(), caller, false).await;
+    let Reply::Xml { body, cors: true } = reply else {
+        panic!("{label}: the query answers the XML reply");
+    };
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(
+        integer_member(&text, "health"),
+        recorded_health,
+        "{label}: a running region does not answer the health the pin recorded for an idle one"
+    );
+    assert_eq!(
+        integer_member(&text, "flags"),
+        recorded_flags,
+        "{label}: a running region does not answer the flags the pin recorded for an idle one"
+    );
+    assert_eq!(
+        member_markup(&text, "message"),
+        member_markup(recorded_query, "message"),
+        "{label}: the reply's message member is not the one the pin wrote"
+    );
+    // The server leaves with the test, and its task leaves with the server.
+    drop(circuit);
 }
 
 /// The store's shape at the pinned `EstateStore` migration, the same template

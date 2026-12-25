@@ -15511,6 +15511,14 @@ async fn a_fed_sit_response_is_the_captured_datagram() {
 /// there. The two directions are stamped separately — a receive moves the
 /// incoming stamp and leaves the outgoing one, and the send does the reverse —
 /// and a socket that never attached a health stamps nothing at all.
+///
+/// The health goes to the socket's own seat here and not through
+/// `with_frame_health`, which also starts the region's packet-liveness task:
+/// that task writes these same two stamps on its own cadence, and each leg of
+/// this test is an attribution — this write moved that direction and no other
+/// write moved it — so a second writer would make both legs unattributable.
+/// The task's own legs are the two tests below, and the builder's attach is
+/// witnessed by `an_idle_region_keeps_both_packet_stamps_moving_without_a_datagram`.
 #[tokio::test]
 async fn the_counting_socket_stamps_both_frame_health_directions() {
     let health = Arc::new(ferroan_scene::FrameHealth::new());
@@ -15520,10 +15528,8 @@ async fn the_counting_socket_stamps_both_frame_health_directions() {
     let epoch = ferroan_scene::FrameHealth::now();
     tokio::time::sleep(Duration::from_millis(5)).await;
 
-    let attached = CircuitServer::bind()
-        .await
-        .unwrap()
-        .with_frame_health(Arc::clone(&health));
+    let attached = CircuitServer::bind().await.unwrap();
+    attached.inner.shared.socket.set_health(Arc::clone(&health));
     let socket = &attached.inner.shared.socket;
     let address = socket.local_addr().unwrap();
 
@@ -15582,6 +15588,141 @@ async fn the_counting_socket_stamps_both_frame_health_directions() {
         untouched,
         "a socket with no health stamped the region's"
     );
+}
+
+/// Wait until the packet-liveness task has written both directions once, so a
+/// test that needs a running task does not sleep a fixed span and redden on a
+/// loaded host. Both must be past `epoch`, the clock reading taken before the
+/// attach: a fresh epoch's first reading is 0, which is also what an unwritten
+/// stamp reads as.
+async fn both_packet_stamps_written(
+    health: &Arc<ferroan_scene::FrameHealth>,
+    epoch: u64,
+) -> ferroan_scene::frame_health::HealthStamps {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let stamps = health.stamps();
+        if stamps.last_incoming > epoch && stamps.last_outgoing > epoch {
+            return stamps;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the packet liveness task left a direction unwritten"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Wait for one rewrite of the outgoing stamp, the task's own 100 ms cadence,
+/// and answer the stamp it moved to.
+async fn liveness_rewrites_outgoing(health: &Arc<ferroan_scene::FrameHealth>) -> u64 {
+    let start = health.stamps().last_outgoing;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while health.stamps().last_outgoing == start {
+        assert!(
+            Instant::now() < deadline,
+            "the packet liveness task stopped stamping an idle region"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    health.stamps().last_outgoing
+}
+
+/// An idle region keeps both packet bits, which is what the pin's two LLUDP
+/// threads do to it (`LLUDPServer.cs` 1848 and 1894) and what the region's
+/// query answers them from (Q690). Nothing is sent to or received from this
+/// server and no session opens, so the read loop never starts and the counting
+/// socket stamps nothing: both stamps are the packet-liveness task's, and the
+/// outgoing one keeps moving on its own cadence while no datagram does.
+#[tokio::test]
+async fn an_idle_region_keeps_both_packet_stamps_moving_without_a_datagram() {
+    let health = Arc::new(ferroan_scene::FrameHealth::new());
+    let epoch = ferroan_scene::FrameHealth::now();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let server = CircuitServer::bind()
+        .await
+        .unwrap()
+        .with_frame_health(Arc::clone(&health));
+    // `with_frame_health` seated the health on the socket, which is what starts
+    // the task this test reads. The socket's own per-datagram stamps stand
+    // beside it and are the subject of
+    // `the_counting_socket_stamps_both_frame_health_directions`.
+    assert!(
+        server.inner.shared.socket.health().is_some(),
+        "with_frame_health did not seat the health on the socket"
+    );
+
+    let attached = both_packet_stamps_written(&health, epoch).await;
+    let moved = liveness_rewrites_outgoing(&health).await;
+    assert!(
+        moved > attached.last_outgoing,
+        "the cadence did not rewrite the outgoing stamp"
+    );
+    assert!(
+        health.stamps().last_incoming >= attached.last_incoming,
+        "the cadence moved the incoming stamp backwards"
+    );
+    // Neither stamp belongs to the task: the frame's tick is the run loop's
+    // and the login is an arrival's.
+    assert_eq!(
+        health.stamps().last_frame_tick,
+        0,
+        "the packet liveness task stamped the frame's tick"
+    );
+    assert_eq!(
+        health.stamps().last_login,
+        0,
+        "the packet liveness task stamped a login"
+    );
+    // The pair the pin's idle region reads. `note_frame` is the region's frame
+    // thread's own tail-of-tick write and the two packet stamps are the task's,
+    // so the one stamp written below is the login's *age*, and it stands in for
+    // the host the recording was taken on rather than for an activity of this
+    // region: the pin reads the bonus off `EnvironmentTickCountSubtract(
+    // m_LastLogin)` (Scene.cs 6109–6110), which with no login written is the
+    // tick since boot, and `tools/region-health-oracle` refuses to record a case
+    // below 300000 ms for exactly that reason (Q805). Ferroan's clock epoch is
+    // the process's first reading, so a young process reads an unwritten login
+    // as recent; an age past the window is the recorded host's answer.
+    let stale_login = ferroan_scene::FrameHealth::now()
+        .wrapping_sub(ferroan_scene::frame_health::LOGIN_WINDOW_MS + 1);
+    health.note_login(stale_login);
+    health.note_frame(ferroan_scene::FrameHealth::now());
+    let readout = health.read();
+    assert_eq!(
+        (readout.health, readout.flags),
+        (4, 7),
+        "an idle region with a fresh frame does not read the pin's idle pair"
+    );
+    drop(server);
+}
+
+/// The packet-liveness task ends with the server, which is what a restart's
+/// dropped circuit server needs and what the pin's threads do not outlive their
+/// scene: `CircuitInner`'s `Drop` aborts it, so the stamps stop moving and no
+/// task is left running for the life of the process (Q819).
+#[tokio::test]
+async fn a_dropped_circuit_server_ends_its_packet_liveness_task() {
+    let health = Arc::new(ferroan_scene::FrameHealth::new());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let server = CircuitServer::bind()
+        .await
+        .unwrap()
+        .with_frame_health(Arc::clone(&health));
+    // The task is running: the stamp moves with no datagram and no session.
+    let moved = liveness_rewrites_outgoing(&health).await;
+    drop(server);
+    // Twenty of the task's own cadences pass with the server gone. A live task
+    // rewrites the stamp about twenty times in that span, so an unchanged stamp
+    // is the abort and not a slow host.
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            health.stamps().last_outgoing,
+            moved,
+            "the server's drop left its packet liveness task stamping"
+        );
+    }
 }
 
 // ---- Q511: the name door, the region-by-name read behind `RegionName` ----
