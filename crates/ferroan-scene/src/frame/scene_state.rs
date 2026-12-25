@@ -867,6 +867,17 @@ pub(super) struct Scene {
     /// until the region installs it, so a bare scene logs the loss and drops
     /// the job, the shape [`Self::save_tx`]'s closed channel takes.
     pub(super) delete_tx: Option<tokio::sync::mpsc::Sender<crate::item_delete::ItemDelete>>,
+    /// Inventory saves of worn attachments bound for the region's save worker
+    /// (Q571h): `AttachmentsModule.UpdateDetachedObject`'s `UpdateKnownItem`
+    /// (1271 at Pin10 `7dbaf74dd6`), reached from the logout derez (546) and the
+    /// inventory detach (916). The moved-away delete (576) reaches no
+    /// `UpdateDetachedObject` at all and so posts nothing, as the pin's own
+    /// 586–591 loop does. `None` until the region installs it, so a bare scene
+    /// logs the loss and drops the job, the shape [`Self::delete_tx`]'s
+    /// no-worker arm takes. Bounded by
+    /// [`crate::attachment_save::ATTACHMENT_SAVE_JOBS`].
+    pub(super) attachment_save_tx:
+        Option<tokio::sync::mpsc::Sender<crate::attachment_save::AttachmentSave>>,
     /// Crossings bound for the region's crossing worker.
     pub(super) cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     /// Keeps the crossing channel open when no region task has taken the
