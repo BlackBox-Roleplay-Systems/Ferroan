@@ -762,6 +762,12 @@ mod tests {
     /// order — `BuildQueryString` (355–414) walks the dictionary in insertion
     /// order — and the values are the pin's: `uint.ToString()` ids, the
     /// configured token, the packet's two text fields.
+    ///
+    /// Each case carries the `METHOD` value its method writes as a literal read
+    /// at the pin — 59, 71, 82, 112 and 133 — and the row compares against that
+    /// literal. [`method_of`] is what this row tests, so comparing the field to
+    /// `method_of`'s own answer would pass on a wrong literal in either place;
+    /// the literal is the only expectation here that comes from outside the code.
     #[test]
     fn the_five_forms_carry_the_pin_s_field_order() {
         let token = "secret";
@@ -769,16 +775,18 @@ mod tests {
         let prey = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
         let covenant = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
 
-        let cases: [(SendJob, &[&str]); 5] = [
+        let cases: [(SendJob, &str, &[&str]); 5] = [
             (
                 SendJob::UpdateCovenant {
                     estate_id: 7,
                     covenant,
                 },
+                "update_covenant",
                 &["METHOD", "TOKEN", "CovenantID", "EstateID"],
             ),
             (
                 SendJob::UpdateEstate { estate_id: 7 },
+                "update_estate",
                 &["METHOD", "TOKEN", "EstateID"],
             ),
             (
@@ -788,26 +796,30 @@ mod tests {
                     from_name: "Estate Resident".to_owned(),
                     message: "hello".to_owned(),
                 },
+                "estate_message",
                 &[
                     "METHOD", "TOKEN", "EstateID", "FromID", "FromName", "Message",
                 ],
             ),
             (
                 SendJob::TeleportHomeOneUser { estate_id: 7, prey },
+                "teleport_home_one_user",
                 &["METHOD", "TOKEN", "EstateID", "PreyID"],
             ),
             (
                 SendJob::TeleportHomeAllUsers { estate_id: 7 },
+                "teleport_home_all_users",
                 &["METHOD", "TOKEN", "EstateID"],
             ),
         ];
-        for (job, keys) in cases {
+        for (job, method, keys) in cases {
             let fields = job_fields(token, &job);
             let got: Vec<&str> = fields.keys().map(String::as_str).collect();
-            assert_eq!(got, keys, "the field order of {}", method_of(&job));
+            assert_eq!(got, keys, "the field order of {method}");
             assert_eq!(
                 fields.get("METHOD"),
-                Some(&Field::Str(method_of(&job).to_owned()))
+                Some(&Field::Str(method.to_owned())),
+                "the METHOD value the pin writes"
             );
             assert_eq!(
                 fields.get("TOKEN"),
@@ -867,6 +879,236 @@ mod tests {
         let fields = job_fields("secret", &SendJob::UpdateEstate { estate_id: 7 });
         let built = ferroan_http::build_query_string(&fields).unwrap();
         assert_eq!(built, "METHOD=update_estate&TOKEN=secret&EstateID=7");
+    }
+
+    /// Read one complete request off a socket: the head, then the body its
+    /// `Content-Length` names. The two come back separately so the body
+    /// comparison is against the bytes that went on the wire and not against a
+    /// split of a joined string.
+    async fn read_one_request(socket: &mut tokio::net::TcpStream) -> (String, String) {
+        use tokio::io::AsyncReadExt;
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "the client closed before a complete request");
+            buffer.extend_from_slice(&chunk[..read]);
+            let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+            let mut length = 0usize;
+            for line in head.lines() {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            while buffer.len() < head_end + 4 + length {
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the request body was cut short");
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            let body = String::from_utf8_lossy(&buffer[head_end + 4..]).to_string();
+            return (head, body);
+        }
+    }
+
+    /// The five forms as they go on the wire: one loopback listener, five posts,
+    /// and each recorded request's request line, content type and body bytes.
+    /// This is [`post_one`] — the pin's `Call` (191–222) posting through
+    /// `MakeRequest` (1227–1313) — and every expected body is the pin's own
+    /// insertion order read at `EstateConnector.cs` 56–142: `METHOD` and `TOKEN`
+    /// first in all five (59–60, 71–72, 82–83, 112–113, 133–134), then the
+    /// method's own keys in the order it writes them (62–63, 74, 85–86, 115,
+    /// 136–139). The encoding is the one `fixtures/http` records for
+    /// `build_query_string`: `query-build-space` writes `hello world` as
+    /// `hello+world`, and `query-build-sweep`'s keep set leaves a uuid's dashes
+    /// and its digits as written. The content type is the pin's
+    /// `application/x-www-form-urlencoded` (`WebUtil.cs` 1273).
+    ///
+    /// The expected bodies are not read off `fixtures/estate-handler/cases.json`,
+    /// whose five happy paths look like them and are not. That recording feeds the
+    /// pin's receiver a fake request — its README, "with a fake request and
+    /// response carrying the method, the body bytes" — and measured against 56–66
+    /// and 130–142 two of its bodies carry an order the connector does not write:
+    /// `PreyID` before `EstateID` at `teleport_home_one_user`, where the pin writes
+    /// `EstateID` at 62 and `PreyID` at 63, and `EstateID` last at `estate_message`,
+    /// where the pin writes it first at 136. It witnesses the receiver's decision
+    /// and not the sender's bytes (docs/found/Q725.md, pending (b)).
+    ///
+    /// What this row does not reach is the url. [`target`] builds it from the
+    /// estate's rows and the grid's reply, which need a seeded `EstateStore` and a
+    /// grid stub; both are recorded pending in docs/found/Q725.md.
+    #[tokio::test]
+    async fn the_five_forms_post_to_the_estate_route_with_the_pins_bytes() {
+        use tokio::io::AsyncWriteExt;
+
+        let covenant = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let from = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        let prey = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+        // Each expected body in the pin's insertion order for its method, over
+        // the token the connector is configured with.
+        let cases: [(SendJob, &str); 5] = [
+            (
+                SendJob::UpdateCovenant {
+                    estate_id: 120,
+                    covenant,
+                },
+                "METHOD=update_covenant&TOKEN=secret&CovenantID=11111111-1111-4111-8111-111111111111&EstateID=120",
+            ),
+            (
+                SendJob::UpdateEstate { estate_id: 120 },
+                "METHOD=update_estate&TOKEN=secret&EstateID=120",
+            ),
+            (
+                SendJob::EstateMessage {
+                    estate_id: 120,
+                    from_id: from,
+                    from_name: "Resident".to_owned(),
+                    message: "the estate meeting".to_owned(),
+                },
+                "METHOD=estate_message&TOKEN=secret&EstateID=120&FromID=22222222-2222-4222-8222-222222222222&FromName=Resident&Message=the+estate+meeting",
+            ),
+            (
+                SendJob::TeleportHomeOneUser {
+                    estate_id: 120,
+                    prey,
+                },
+                "METHOD=teleport_home_one_user&TOKEN=secret&EstateID=120&PreyID=33333333-3333-4333-8333-333333333333",
+            ),
+            (
+                SendJob::TeleportHomeAllUsers { estate_id: 120 },
+                "METHOD=teleport_home_all_users&TOKEN=secret&EstateID=120",
+            ),
+        ];
+        let count = cases.len();
+
+        // The pin receiver's answer: the recorded `BoolResult` document
+        // `fixtures/estate-handler/cases.json` carries. [`post_one`] reads the
+        // reply as text and never parses it, so the shape is the pin's and the
+        // verdict it feeds is discarded either way (185).
+        const REPLY: &str =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>True</RESULT>\n</ServerResponse>";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen = Arc::clone(&requests);
+        let serving = tokio::spawn(async move {
+            for _ in 0..count {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (head, body) = read_one_request(&mut socket).await;
+                seen.lock().unwrap().push((head, body));
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{REPLY}",
+                    REPLY.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+                drop(socket);
+            }
+        });
+
+        let http = reqwest::Client::builder()
+            .timeout(POST_TIMEOUT)
+            .build()
+            .unwrap();
+        for (job, _) in &cases {
+            let fields = Arc::new(job_fields("secret", job));
+            post_one(http.clone(), format!("{base}/estate"), fields).await;
+        }
+
+        // Asserted before awaiting the listener: a post that never arrived leaves
+        // it waiting for a connection that never comes, and awaiting would hang
+        // the row instead of reddening it.
+        let recorded = requests.lock().unwrap().clone();
+        assert_eq!(recorded.len(), count, "one post per form");
+        for ((head, body), (_, expected)) in recorded.iter().zip(&cases) {
+            let head = head.to_ascii_lowercase();
+            assert!(
+                head.starts_with("post /estate http/1.1"),
+                "the route the pin posts to: {head}"
+            );
+            assert!(
+                head.contains("content-type: application/x-www-form-urlencoded"),
+                "the content type the pin's request carries: {head}"
+            );
+            assert_eq!(
+                body, expected,
+                "the body the pin's insertion order for this method writes, \
+                 TOKEN and every id among it"
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(30), serving)
+            .await
+            .expect("the listener finished after the five posts")
+            .unwrap();
+    }
+
+    /// The one worker takes what it is given and ends with its connector:
+    /// [`run_send_worker`] drains the inbox, every job it takes goes through
+    /// [`run_job`] and [`target`], and the spawned worker cannot finish before it
+    /// has taken all six jobs and the inbox has closed. A panic anywhere in that
+    /// path would kill the worker task, and the `unwrap` below is where it
+    /// surfaces — which is the shape of the failure that matters here, since a
+    /// dead worker turns every later send into [`EstateConnectorError::WorkerGone`].
+    ///
+    /// With no store the targeting answers the pin's empty region list
+    /// (`Scene.cs` 6310–6317, the return at 167–168), so nothing posts and the
+    /// witness is the drain, not a peer. The row above witnesses the post's bytes
+    /// and this one witnesses the worker that carries them; the walk between the
+    /// two needs a seeded `EstateStore` and a grid reply, recorded pending in
+    /// docs/found/Q725.md.
+    #[tokio::test]
+    async fn the_worker_drains_the_queue_and_ends_with_its_connector() {
+        let (jobs, inbox) = mpsc::channel(POST_QUEUE);
+        let context = SendContext {
+            token: "secret".to_owned(),
+            grid: GridClient::from_base("http://127.0.0.1:1"),
+            pool: None,
+            scope_id: Uuid::from_u128(3),
+            region_id: Uuid::from_u128(4),
+            own_dedup_url: "10.0.0.9:9999".to_owned(),
+            http: reqwest::Client::new(),
+        };
+        let worker = tokio::spawn(run_send_worker(inbox, context));
+        let covenant = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let from = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        let prey = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+        for job in [
+            SendJob::UpdateCovenant {
+                estate_id: 120,
+                covenant,
+            },
+            SendJob::UpdateEstate { estate_id: 120 },
+            SendJob::EstateMessage {
+                estate_id: 120,
+                from_id: from,
+                from_name: "Resident".to_owned(),
+                message: "the estate meeting".to_owned(),
+            },
+            SendJob::TeleportHomeOneUser {
+                estate_id: 120,
+                prey,
+            },
+            SendJob::TeleportHomeAllUsers { estate_id: 120 },
+            // Above `i32::MAX`, so the targeting answers at the pin's `(int)` cast
+            // guard (146) before the store read the other five take. Both answer no
+            // targets with no pool; this job's worth is that the guard is reached
+            // and does not panic on the widest id the field can carry.
+            SendJob::UpdateEstate {
+                estate_id: u32::MAX,
+            },
+        ] {
+            jobs.send(job).await.unwrap();
+        }
+        drop(jobs);
+        tokio::time::timeout(Duration::from_secs(30), worker)
+            .await
+            .expect("the worker ends when the inbox closes")
+            .unwrap();
     }
 
     /// `Call`'s verdict quirk (210–211): strictly greater than zero, so a reply
