@@ -7585,6 +7585,50 @@ impl StoredScene {
         Some(group)
     }
 
+    /// The inventory detach's snapshot (`AttachmentsModule.cs` 1257–1271 at
+    /// Pin10 `7dbaf74dd6`): the live group with `UpdateDetachedObject`'s two
+    /// un-attach writes already applied — the root's parent word back to 0
+    /// (1262, `SetParentLocalId(0)`) and every part's group position set to the
+    /// root's attached position (1269, `ForEachPart(x => x.GroupPosition =
+    /// RootPart.AttachedPos)`, the root included) — so the asset the region's
+    /// save worker stores carries them.
+    ///
+    /// The pin writes those two after `DeleteSceneObject` (1257) and serializes
+    /// after them (1067), so the two orders agree on the bytes and differ on
+    /// where they land: Ferroan's `remove_group` retires every per-root runtime
+    /// map this snapshot reads, `link_meta` among them, so the writes have to
+    /// be on the snapshot before the group leaves and the frame thread posts
+    /// the snapshot rather than the group.
+    ///
+    /// 1263's `so.IsAttachment = false` is not written here and needs no
+    /// counterpart: the group-side attachment registry leaves with
+    /// `remove_group`, and nothing the serializer reads is keyed off the part's
+    /// own copy of the flag.
+    ///
+    /// `None` for a child id and a hidden part, which is `snapshot_group`'s own
+    /// answer, and the frame thread does not post a save for one: a worn root
+    /// is the group's root, and the presence's list holds roots
+    /// (`ScenePresence.GetAttachments` 5882–5886 returns the groups it wears).
+    pub(crate) fn attachment_save_snapshot(&self, root: u32) -> Option<crate::ObjectGroup> {
+        let mut group = self.snapshot_group(root)?;
+        // 1269 reads the root's attached position, so it is taken before the
+        // writes below rather than through the borrow the writes hold.
+        let attached = group.parts.first().map(|part| part.attached_pos)?;
+        // 1262: the root's parent word back to 0. A worn root carries the
+        // wearer's local id there from `AttachToAgent`'s 1144.
+        if let Some(part) = group.parts.first_mut() {
+            part.parent_id = 0;
+        }
+        // 1269: every part, the root included, at the root's attached position.
+        // The pin's comment above it (1267–1268) is why this reads
+        // `AttachedPos` and not the group's absolute position: crossing the
+        // prim as it detaches would move the part.
+        for part in &mut group.parts {
+            part.group_position = attached;
+        }
+        Some(group)
+    }
+
     /// `RemoveInventoryItem`'s scene half (`SceneObjectPartInventory.cs`
     /// 1472–1495), run once the region's buy worker has the move queued
     /// (`RemoveNonCopyTaskItemFromPrim` 2028–2047 over the bought group's
