@@ -5,8 +5,9 @@
 //!
 //! Asset, account and alias connectors register no status route. `/get_grid_info`,
 //! `/json_grid_info` and `/get_grid_stats` follow
-//! `Source/OpenSim.Server.Handlers/Grid/GridInfoHandlers.cs` when
-//! `[GridInfoService]` is present. The root `POST /` XML-RPC dispatch is
+//! `Source/OpenSim.Server.Handlers/Grid/GridInfoHandlers.cs` and mount through
+//! the plan, so a list that leaves `[GridInfoService]` out mounts none of
+//! them. The root `POST /` XML-RPC dispatch is
 //! **not** here: `/` has one owner, `ferroan_services::root` merged the
 //! content-type switch of `Source/OpenSim.Framework.Servers.HttpServer/
 //! BaseHttpServer.cs` (659–693, 1133–1287) into one table, and
@@ -14,9 +15,11 @@
 //! to it. The
 //! refusals' shapes are the pin server's own: the default content type and the
 //! closed connection come from `OSHttpServer/HttpResponse.cs` 10 and 255–288
-//! (docs/found/Q29e.md). `/helo` follows `HeloServerGetAndHeadHandler`
-//! when `[HeloService]` is present. C# loads that connector from `ServiceList`;
-//! this process has no service list, so the section is the switch.
+//! (docs/found/Q29e.md). `/helo` follows `HeloServerGetAndHeadHandler` and
+//! mounts through the same plan. C# loads that connector from `ServiceList`,
+//! and this process reads the list the same way: a section a list does not
+//! name mounts no route, and the section is the switch only when the ini
+//! carries no list.
 //! `/metrics`, `/healthz` and `/readyz` are off unless `[Monitoring] Metrics`
 //! is set. Logging stays on P0.13.
 
