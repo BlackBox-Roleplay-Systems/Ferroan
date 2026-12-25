@@ -3498,6 +3498,90 @@ fn active_membership(response: &FieldMap) -> Result<Option<ActiveMembership>, Gr
     }))
 }
 
+/// The viewer's query text this module's search entry bounds, in bytes
+/// (Q749). The figure is the service's own allowance for the same text —
+/// `crates/ferroan-services/src/groups/http.rs`, reported under
+/// `groups.query-bytes` — so a search this entry lets through is one the
+/// remote service would not refuse either, and the region reports its own
+/// hits under `groups.find-query-bytes`. The pin bounds no text on this
+/// path (`SQLiteGroupsData.cs` 74-82 binds the `LIKE` parameter with no
+/// length limit), so the bound is Ferroan's own under AGENTS.md section 6,
+/// and its entry is `docs/limits/groups.find-query-bytes.md`.
+const FIND_QUERY_BYTES: usize = ferroan_services::groups::QUERY_BYTES;
+
+/// `GroupsModule.FindGroups` (1458-1460): the region's own search entry —
+/// the caller's agent id and the viewer's query text in, the list the
+/// service returns out. The pin's method is the delegation itself
+/// (`return m_groupData.FindGroups(remoteClient.AgentId.ToString(), query);`),
+/// and this is that delegation with the two things the region adds around a
+/// viewer's text: the bound above, and the one line a failed call leaves.
+///
+/// The text is measured before anything else runs. Past the bound the entry
+/// reports under `groups.find-query-bytes` and answers the empty list: the
+/// service's own bound answers the failure document past the same figure
+/// (`RESULT NULL`), which the pin's connector shape reads as no hits
+/// (`result_rows`), so a viewer asking past the bound is answered the same
+/// on both arms and no search runs here. The text is the viewer's and is
+/// passed as data: it reaches the store only as the `LIKE` parameter
+/// (`SQLiteGroupsData.cs` 80-81), and `EscapeLike` (215) makes `\`, `%` and
+/// `_` in it literal, so the wildcard characters match the text and never
+/// widen the query.
+///
+/// An empty text is not special here and is not trimmed: it passes through
+/// as it stands, which is where the pin's two connectors part — the remote
+/// one answers no hits without sending a request
+/// (`GroupsServiceRemoteConnector.cs` 160-161), and the local one lists
+/// every shown group with a member, because the store's empty pattern is
+/// `ShowInList = 1` alone (`SQLiteGroupsData.cs` 76-77). The trim the pin
+/// makes is at the packet layer (`LLClientView.cs` 11720-11729, the
+/// `.Trim()` at 11726), the alert for a null service is the caller's
+/// (`BasicSearchModule.cs` 201-206), and both belong to the search packet —
+/// Phase 6's P6.20 calls this entry, and the packet is not this row's.
+///
+/// What a caller may see of a group that is not listed follows the pin:
+/// `ShowInList = 1` is in every statement (`SQLiteGroupsData.cs` 74-82), so
+/// an unlisted group is found by no one — its owner included — and a listed
+/// group is found by whoever asks, member or stranger alike, because the
+/// service reads no membership in a search (`GroupsService.cs` 264-300
+/// drops the proxies and the memberless groups and nothing else), and the
+/// `RequestingAgentID` the remote arm rides is one no connector reads.
+///
+/// A failed call is the pin's answer: the error leaves this entry as the
+/// pin's exception leaves the method, so no reply reaches the viewer, after
+/// one line naming it — the pin's `MakeRequest` logs one line per failed
+/// request and rethrows (`WebUtil.cs` 1288-1291), and the region's own
+/// failed connector calls log one line each the same way (the active group
+/// membership lookup in `main.rs`). The frame thread is not in this path:
+/// the entry is a future the caller awaits on its own task, as the 386
+/// bridge's is, so a service that is down does not block the frame (D6).
+pub async fn find_groups(
+    groups: &GroupsClient,
+    agent: Uuid,
+    query: &str,
+) -> Result<Vec<FindHit>, GridError> {
+    let bytes = query.len();
+    if bytes > FIND_QUERY_BYTES {
+        // The refusal is the readout: one report under the region's own id
+        // and no second line for the same hit, and the empty list both arms
+        // already answer for text past the service's bound.
+        ferroan_diag::refuse(
+            ferroan_diag::GROUPS_FIND_QUERY_BYTES,
+            ferroan_diag::Kind::Hard,
+            FIND_QUERY_BYTES as u64,
+            bytes as u64,
+            "groups",
+        );
+        return Ok(Vec::new());
+    }
+    match groups.find_groups(agent, query).await {
+        Ok(hits) => Ok(hits),
+        Err(error) => {
+            tracing::error!("ferroan-region: groups search failed: {error}");
+            Err(error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5937,6 +6021,370 @@ mod tests {
             )
         );
         task.abort();
+    }
+
+    // ------------------------------------------------ the region's search entry
+
+    /// Serialises the tests that drive `groups.find-query-bytes`, in either
+    /// direction. The counter is process-wide and this binary runs `#[test]`
+    /// fns in parallel, so a test that only *causes* a refusal disturbs a test
+    /// that measures one — the hazard `ferroan-scene`'s attach tests record at
+    /// their `BOUND_GUARD`. Every test that reaches this id's report takes the
+    /// guard; today that is exactly the two below, which both drive and read
+    /// it. The service-down test reaches neither.
+    ///
+    /// A `tokio` mutex and not `std`'s, as `region_restart.rs`'s gate is: the
+    /// guard is held across the awaits below, and a `std` guard across an
+    /// await point trips `clippy::await_holding_lock` and blocks the runtime
+    /// worker it is parked on.
+    static FIND_BOUND_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn find_bound_guard() -> tokio::sync::MutexGuard<'static, ()> {
+        FIND_BOUND_GUARD.lock().await
+    }
+
+    /// A `MakeWriter` collecting everything the subscriber formats, as
+    /// `grid.rs`'s capture does, so the failed request's line is an observed
+    /// fact rather than a timing claim.
+    #[derive(Clone)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// The region's search entry on the Remote arm: the text passes through to
+    /// the form and the recorded reply comes back out, an empty text sends
+    /// nothing (160-161), and the bound measures bytes — the text at the
+    /// figure is searched and posted, one byte past it nothing runs and the id
+    /// reports. The stub answers the recorded `find groups by name` only for
+    /// `Query=East` and the recorded no-hits for everything else, so a refused
+    /// query cannot be answered with a hit it never earned.
+    #[tokio::test]
+    async fn the_search_entry_bounds_the_viewer_text_and_passes_the_rest_through() {
+        let _guard = find_bound_guard().await;
+        let east = pin_id(10);
+        let by_name = recorded("find groups by name");
+        let no_hits = recorded("find groups no hits");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains("Query=East") {
+                by_name.clone()
+            } else {
+                no_hits.clone()
+            }
+        })
+        .await;
+        // The hit comes out of the entry, as the service answers it.
+        assert_eq!(
+            find_groups(&client, Uuid::nil(), "East").await.unwrap(),
+            vec![FindHit {
+                group_id: east,
+                group_name: "East".to_owned(),
+                members: 5,
+            }]
+        );
+        // An empty text is not special here: it passes through, and the remote
+        // arm answers it without a request.
+        assert!(
+            find_groups(&client, Uuid::nil(), "")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let before = limit_hits(ferroan_diag::GROUPS_FIND_QUERY_BYTES);
+        // At the bound the text is the viewer's and is searched: posted, and
+        // answered with the recorded no-hits.
+        let at = "x".repeat(ferroan_services::groups::QUERY_BYTES);
+        assert!(
+            find_groups(&client, Uuid::nil(), &at)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            posts.lock().unwrap().len(),
+            2,
+            "the text at the bound posted"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::GROUPS_FIND_QUERY_BYTES),
+            before,
+            "the text at the bound is not a refusal"
+        );
+        // One byte past it nothing runs: no post, the empty list, and the
+        // refusal reported under the region's own id.
+        let over = "x".repeat(ferroan_services::groups::QUERY_BYTES + 1);
+        assert!(
+            find_groups(&client, Uuid::nil(), &over)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            posts.lock().unwrap().len(),
+            2,
+            "the text past the bound posted nothing"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::GROUPS_FIND_QUERY_BYTES),
+            before + 1,
+            "the refusal reports under groups.find-query-bytes"
+        );
+        // Bytes, not characters: 4,097 `é` are 8,194 bytes and are refused,
+        // where a character bound would let them through.
+        let wide = "é".repeat(ferroan_services::groups::QUERY_BYTES / 2 + 1);
+        assert_eq!(wide.len(), ferroan_services::groups::QUERY_BYTES + 2);
+        assert!(
+            find_groups(&client, Uuid::nil(), &wide)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(posts.lock().unwrap().len(), 2);
+        assert_eq!(
+            limit_hits(ferroan_diag::GROUPS_FIND_QUERY_BYTES),
+            before + 2
+        );
+        assert!(
+            ferroan_diag::render()
+                .lines()
+                .any(|line| line.starts_with(&format!(
+                    "limit {} hard refuse ",
+                    ferroan_diag::GROUPS_FIND_QUERY_BYTES
+                ))),
+            "the readout names the id"
+        );
+        task.abort();
+    }
+
+    /// The region's search entry on the Local arm and what a caller may see:
+    /// the seed's two groups are unlisted, so no one finds them — the founder
+    /// and the member included, because `ShowInList = 1` is in every statement
+    /// (74-82) — and once listed, the owner and a stranger get the same list,
+    /// because the service reads no membership in a search (264-300).
+    #[tokio::test]
+    async fn the_search_entry_gives_the_owner_and_a_stranger_the_same_list() {
+        let (scratch, db, client) = seeded_local().await;
+        let owner = Uuid::from_u128(2);
+        let member = Uuid::from_u128(1);
+        let stranger = Uuid::from_u128(7);
+        // Unlisted: no one, the owner included, finds either group.
+        for who in [owner, member, stranger] {
+            assert!(find_groups(&client, who, "East").await.unwrap().is_empty());
+            assert!(find_groups(&client, who, "West").await.unwrap().is_empty());
+        }
+        apply_sql(&db, "UPDATE os_groups_groups SET ShowInList=1").await;
+        // Listed: the empty text lists every shown group with a member, for
+        // each of them alike, with the counts the service fills.
+        for who in [owner, member, stranger] {
+            let mut found: Vec<(String, i32)> = find_groups(&client, who, "")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|hit| (hit.group_name, hit.members))
+                .collect();
+            found.sort();
+            assert_eq!(
+                found,
+                [("East".to_owned(), 2), ("West".to_owned(), 1)],
+                "the owner and the stranger see the same list"
+            );
+        }
+        // And the name search gives the owner and the stranger the same hit.
+        for who in [owner, stranger] {
+            let hits = find_groups(&client, who, "east").await.unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].group_name, "East");
+            assert_eq!(hits[0].members, 2);
+        }
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
+    /// The wildcard characters and the whitespace at the entry, on the Local
+    /// arm: the three LIKE characters are literal (`EscapeLike` 215), so `%`
+    /// matches a name carrying `%` and `\` matches a name carrying `\` — and
+    /// the entry neither trims nor special-cases the empty text, which lists
+    /// every shown group with a member. The trim is the packet layer's
+    /// (`LLClientView.cs` 11726) and the caller's.
+    #[tokio::test]
+    async fn the_search_entry_passes_the_wildcards_and_whitespace_through() {
+        let (scratch, db, client) = seeded_local().await;
+        apply_sql(&db, "UPDATE os_groups_groups SET ShowInList=1").await;
+        // A group whose name carries `%` and `_` and one carrying `\`, as the
+        // fixture's seed carries the first (`fixtures/groups/README.md`).
+        apply_sql(
+            &db,
+            "INSERT INTO os_groups_groups(GroupID,Name,Location,ShowInList,FounderID,InsigniaID,OwnerRoleID) VALUES
+               ('00000000-0000-0000-0000-00000000000e','Sale 100% _off','',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000'),
+               ('00000000-0000-0000-0000-00000000000f','Back\\slash','',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000');
+             INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)
+             VALUES ('00000000-0000-0000-0000-00000000000e','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000000'),
+                ('00000000-0000-0000-0000-00000000000f','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000000');",
+        )
+        .await;
+        // The empty text is not special: every shown group with a member.
+        let mut found: Vec<String> = find_groups(&client, Uuid::nil(), "")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.group_name)
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "Back\\slash".to_owned(),
+                "East".to_owned(),
+                "Sale 100% _off".to_owned(),
+                "West".to_owned(),
+            ]
+        );
+        // `%` and `_` are the text's own: `%` matches only the name carrying
+        // it, where an unescaped `%` would match every group.
+        let percent = find_groups(&client, Uuid::nil(), "%").await.unwrap();
+        assert_eq!(percent.len(), 1);
+        assert_eq!(percent[0].group_name, "Sale 100% _off");
+        assert_eq!(
+            find_groups(&client, Uuid::nil(), "100%")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            find_groups(&client, Uuid::nil(), "_off")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        // `\` is the text's own: it matches the name carrying it, where an
+        // unescaped `\` would escape the following `%` and match the name
+        // carrying `%` instead.
+        let backslash = find_groups(&client, Uuid::nil(), "\\").await.unwrap();
+        assert_eq!(backslash.len(), 1);
+        assert_eq!(backslash[0].group_name, "Back\\slash");
+        // The case-insensitive match the store's `lower()` carries, and no
+        // trim: ` East ` matches nothing, because the entry passes the
+        // whitespace through and no name carries it.
+        assert_eq!(
+            find_groups(&client, Uuid::nil(), "east").await.unwrap()[0].group_name,
+            "East"
+        );
+        assert!(
+            find_groups(&client, Uuid::nil(), " East ")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
+    /// The bound's own witness, on the Local arm where a search can run: a
+    /// group whose name is the whole query. At the bound the search runs and
+    /// finds it; past it the entry answers empty although the same search
+    /// would have matched, so the empty answer is the bound and not the LIKE.
+    #[tokio::test]
+    async fn the_search_bound_witnesses_a_search_that_would_have_matched() {
+        let _guard = find_bound_guard().await;
+        let (scratch, db, client) = seeded_local().await;
+        apply_sql(&db, "UPDATE os_groups_groups SET ShowInList=1").await;
+        let long = "y".repeat(ferroan_services::groups::QUERY_BYTES + 9);
+        apply_sql(
+            &db,
+            &format!(
+                "INSERT INTO os_groups_groups(GroupID,Name,Location,ShowInList,FounderID,InsigniaID,OwnerRoleID) VALUES
+                   ('00000000-0000-0000-0000-0000000000f1','{long}','',1,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000');
+                 INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)
+                 VALUES ('00000000-0000-0000-0000-0000000000f1','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000000');"
+            ),
+        )
+        .await;
+        let before = limit_hits(ferroan_diag::GROUPS_FIND_QUERY_BYTES);
+        // At the bound: the text is searched, and the 8,192-byte prefix of the
+        // name is found in it.
+        let at = find_groups(
+            &client,
+            Uuid::nil(),
+            &long[..ferroan_services::groups::QUERY_BYTES],
+        )
+        .await
+        .unwrap();
+        assert_eq!(at.len(), 1);
+        assert_eq!(at[0].group_name, long);
+        assert_eq!(at[0].members, 1);
+        assert_eq!(
+            limit_hits(ferroan_diag::GROUPS_FIND_QUERY_BYTES),
+            before,
+            "the text at the bound is searched, not refused"
+        );
+        // Past it: the search would have matched the whole name, and the
+        // answer is the empty list the bound reports under.
+        let over = find_groups(&client, Uuid::nil(), &long).await.unwrap();
+        assert!(over.is_empty());
+        assert_eq!(
+            limit_hits(ferroan_diag::GROUPS_FIND_QUERY_BYTES),
+            before + 1
+        );
+        client.close().await;
+        scratch.dir.assert_removed();
+    }
+
+    /// A service that is down: the error leaves the entry as the pin's
+    /// exception leaves the method, after exactly one line naming the failure
+    /// — the pin's `MakeRequest` logs one line per failed request and rethrows
+    /// (`WebUtil.cs` 1288-1291). A port nothing listens on: bound, read,
+    /// dropped.
+    #[tokio::test]
+    async fn a_search_with_the_service_down_logs_once_and_leaves_no_answer() {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        drop(socket);
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\n",
+        )
+        .unwrap();
+        config.set("Groups", "GroupsServerURI", &format!("http://{addr}/"));
+        let client = GroupsClient::from_config(&config).unwrap();
+        // This thread's default subscriber, set before the call runs, as
+        // `grid.rs`'s failed home read sets one, so the line is an observed
+        // fact rather than a timing claim.
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let capture = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(capture);
+        let error = find_groups(&client, Uuid::nil(), "East").await.unwrap_err();
+        assert!(
+            matches!(error, GridError::Http(_)),
+            "the failed request's error leaves the entry: {error}"
+        );
+        let logged = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logged.matches("groups search failed").count(),
+            1,
+            "the failed search leaves exactly one line: {logged}"
+        );
     }
 
     /// A refusal by power, on both connectors. The recorded PUTROLE reply
