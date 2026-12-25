@@ -655,7 +655,10 @@ fn oh_agent() -> Uuid {
 ///
 /// `refused` is what the recording says of this section's own `state` line, and
 /// it is the only input that lets the start's answer be an error: a section the
-/// pin ran must start here too.
+/// pin ran must start here too. The eight arguments are the one section's
+/// own facts — what it is rezzed under, what it says and what it ended on —
+/// and the crate's other many-argument builders carry the same scoped allow.
+#[allow(clippy::too_many_arguments)]
 fn oh_run(
     scene: &mut Scene,
     thread: &Arc<ScriptThread>,
