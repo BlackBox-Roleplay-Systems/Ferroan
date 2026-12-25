@@ -2169,6 +2169,65 @@ mod tests {
         );
     }
 
+    /// The refused write records nothing (Q725), the gate the row above only
+    /// implies. A stranger's estate id makes the frame's filter answer false
+    /// (`EstateModule.cs` 192–203, the bool the handler reads), and the
+    /// known-covenant record hangs on that bool, so the covenant the request
+    /// carried is not noted as known. The witness is the trigger that follows:
+    /// it still queues the model's own covenant under the live estate
+    /// (`EstateModule.cs` 176–184, the dedup at 176–179), which a record made
+    /// on the false arm would have inserted and deduped away. The request
+    /// carries the covenant the model already holds, and that is the whole
+    /// point of the row: with any other covenant the trigger queues either way
+    /// and the record is unobservable, so the two outcomes differ by exactly
+    /// the one insert.
+    #[tokio::test]
+    async fn a_refused_covenant_write_records_nothing_and_the_trigger_still_sends() {
+        let frame = frame_with_estate(120, id(0xc1)).await;
+        let config = enabled_config();
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), config.id);
+        let (base, _server) = serving_with(
+            &config,
+            Some(Arc::clone(&frame)),
+            Some(Arc::clone(&connector)),
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=121",
+                id(0xc1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(
+            (live.estate.estate_id, live.settings.covenant),
+            (120, id(0xc1)),
+            "the stranger's write landed on neither the estate nor the covenant"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "the receive side posts nothing, as the pin's handler does not"
+        );
+
+        // Nothing was recorded, so the model's own covenant is still not known
+        // to the estate and the trigger sends it (177, 183).
+        connector.on_region_info_change().await.unwrap();
+        assert_eq!(
+            inbox
+                .try_recv()
+                .expect("a refused write recorded no covenant to dedup against"),
+            SendJob::UpdateCovenant {
+                estate_id: 120,
+                covenant: id(0xc1)
+            }
+        );
+    }
+
     /// `OnEstateMessage`'s local half: `FindScene`'s null leg answers false
     /// for another region's event and for a process holding no scene; a
     /// matching event notifies the one scene's roots and answers true. The
