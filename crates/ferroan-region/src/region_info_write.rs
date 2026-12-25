@@ -4979,4 +4979,207 @@ mod tests {
             "the telehub cell, the pin's three inert constants and nothing else moved"
         );
     }
+
+    /// The two columns the telehub's stored row carries, read off the pin's own
+    /// dump and not transcribed: `fixtures/regionstore/settings.json`, which
+    /// `cargo xtask regionstore settings` wrote at the revision the file records
+    /// in its own `pin` key, for the region [`stored_region`] names. Its
+    /// telehub is `7e1e0000-0000-4000-8000-0000000000b1` and its list holds two
+    /// spawn points in insertion order, so a leg that wrote one column and not
+    /// the other reddens below rather than passing on a value the row already
+    /// held.
+    fn stored_telehub() -> (Uuid, Vec<ferroan_scene::SpawnPoint>) {
+        let dump: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/regionstore/settings.json"))
+                .expect("the pin's own read of the store parses");
+        let object = Uuid::parse_str(dump["telehub_object"].as_str().expect("a uuid"))
+            .expect("the recorded telehub parses");
+        let spawn_points = dump["spawn_points"]
+            .as_array()
+            .expect("an array of spawn points")
+            .iter()
+            .map(|row| ferroan_scene::SpawnPoint {
+                yaw: row["yaw"].as_f64().expect("a number") as f32,
+                pitch: row["pitch"].as_f64().expect("a number") as f32,
+                distance: row["distance"].as_f64().expect("a number") as f32,
+            })
+            .collect();
+        (object, spawn_points)
+    }
+
+    /// A frame holding the two columns the stored row carries, installed the way
+    /// the region installs them at startup: [`TerrainFrame::set_telehub_object`]
+    /// and then [`TerrainFrame::set_telehub_spawn_points`], two requests because
+    /// the first is Q658b's (`scene_telehub.rs` 126-132).
+    async fn installed_telehub_frame(
+        object: Uuid,
+        spawn_points: &[ferroan_scene::SpawnPoint],
+    ) -> TerrainFrame {
+        let frame = TerrainFrame::start_without_map().expect("a frame starts without a heightmap");
+        frame
+            .set_telehub_object(object)
+            .expect("the frame takes the request")
+            .wait()
+            .await
+            .expect("the object installed");
+        frame
+            .set_telehub_spawn_points(spawn_points.to_vec())
+            .expect("the frame takes the request")
+            .wait()
+            .await
+            .expect("the list installed");
+        frame
+    }
+
+    /// The store leg of the (260) telehub write (Q743): the two columns
+    /// `TelehubManager`'s four methods assign before the one `Save()` each ends
+    /// with (`TelehubManager.cs` 53, 64, 80 and 90) travel together, and a
+    /// command with nothing to save stores nothing.
+    ///
+    /// This drives [`write_telehub_job`] and not the worker, for the reason the
+    /// OAR save test above gives about its own arm: the variant's production
+    /// caller is the region's write queue, whose transport and bound
+    /// `telehub.rs`'s three tests carry, and what no test elsewhere reaches is
+    /// this leg's own column choice. The command's frame half is `ferroan-scene`'s
+    /// and `frame/tests/telehub_replay.rs` records it, so the refusal below is
+    /// witnessed as what the store does with it and not as a reason.
+    ///
+    /// `case "delete"` (1592-1595) on a region that has a telehub is the one
+    /// command that reaches the save with both columns changing: `Disconnect`
+    /// nils the object and clears the list (62-64) and then saves, so the stored
+    /// row must come back with the nil and the empty list and with nothing else
+    /// moved. A leg that wrote `TelehubObject` alone would leave the fixture's
+    /// two spawn rows in the store, and one that wrote the list alone would
+    /// leave the telehub connected.
+    #[tokio::test]
+    async fn a_telehub_delete_stores_both_columns_and_nothing_else() {
+        let (_dir, connection) = csharp_settings_db("q743-telehub-delete");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let (object, spawn_points) = stored_telehub();
+        let region = stored_region();
+
+        // The row before, against the pin's read of it.
+        let before = reopen_row(&connection, region).await;
+        assert_eq!(before.telehub_object, object, "the fixture's own telehub");
+        assert_eq!(before.spawn_points, spawn_points, "the fixture's own list");
+
+        let frame = installed_telehub_frame(object, &spawn_points).await;
+        write_telehub_job(
+            &frame,
+            &ferroan_scene::telehub::TelehubInput {
+                agent: Uuid::from_u128(0x743_0002),
+                command: ferroan_scene::telehub::TelehubCommand::Delete,
+                param1: 0,
+            },
+            Some(&store),
+            region,
+        )
+        .await
+        .expect("the job stored the row");
+
+        let after = reopen_row(&connection, region).await;
+        assert_eq!(
+            after.telehub_object,
+            Uuid::nil(),
+            "`Disconnect` nils `TelehubObject` (62)"
+        );
+        assert!(
+            after.spawn_points.is_empty(),
+            "`Disconnect` clears `l_SpawnPoints` (63): {:?}",
+            after.spawn_points
+        );
+
+        // Nothing else in the row moved, except the three inert sun properties
+        // `prepared` substitutes on every settings store (`settings.rs` 488-490,
+        // measured by Q803 and accounted for the same way in the OAR save test
+        // above).
+        let mut rest = before;
+        rest.telehub_object = Uuid::nil();
+        rest.spawn_points = Vec::new();
+        rest.sun_vector = [0.0; 3];
+        rest.fixed_sun = false;
+        rest.sun_position = 0.0;
+        assert_eq!(
+            after, rest,
+            "the two telehub columns, the pin's three inert constants and nothing else moved"
+        );
+    }
+
+    /// **A command with nothing to save leaves the stored row alone.** Two of the
+    /// pin's refusals reach [`write_telehub_job`] with no `Save()` behind them:
+    /// `info ui`, whose case (1579-1580) mutates nothing and runs to the reply at
+    /// 1614, and a `spawnpoint remove` whose index the pin's unchecked `RemoveAt`
+    /// (`RegionSettings.cs` 503) would have thrown on — here
+    /// `TelehubStop::SpawnPointIndex`, which stops the save as the exception
+    /// stops the pin's. A part the scene does not hold takes the same branch, and
+    /// `frame/tests/telehub_replay.rs` records which refusal each word is.
+    ///
+    /// The row is the pin's own and carries a telehub and two spawn points, and
+    /// the state installed above it is deliberately **not** the row's, so "nothing
+    /// was written" is a whole-row equality between two values that differ rather
+    /// than a comparison of a value with itself: a leg that saved on a refusal
+    /// moves the row to what is installed and reddens here on both columns.
+    #[tokio::test]
+    async fn a_telehub_command_with_nothing_to_save_leaves_the_row_alone() {
+        use ferroan_scene::telehub::TelehubCommand;
+
+        let (_dir, connection) = csharp_settings_db("q743-telehub-refused");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let (object, spawn_points) = stored_telehub();
+        let region = stored_region();
+        let before = reopen_row(&connection, region).await;
+        assert_eq!(before.telehub_object, object);
+        assert_eq!(before.spawn_points, spawn_points);
+
+        // A telehub and a list the row does not carry, so the installed state is
+        // observable in the row if anything writes it. The installed list holds
+        // one, so `2` is one past its end and `u32::MAX` is the `(int)` cast at
+        // 1607 arriving negative; both are the index the pin's `RemoveAt` (503)
+        // throws on.
+        let installed = Uuid::from_u128(0x743_0003);
+        let installed_spawns = vec![ferroan_scene::SpawnPoint {
+            yaw: 1.5,
+            pitch: -0.5,
+            distance: 4.25,
+        }];
+        assert_ne!(installed, object, "the install is not the row's own");
+        let frame = installed_telehub_frame(installed, &installed_spawns).await;
+        for (word, command, param1) in [
+            ("info ui", TelehubCommand::InfoUi, 0u32),
+            (
+                "spawnpoint remove one past the end",
+                TelehubCommand::SpawnPointRemove,
+                2,
+            ),
+            (
+                "spawnpoint remove the word 0xFFFFFFFF arrives as",
+                TelehubCommand::SpawnPointRemove,
+                u32::MAX,
+            ),
+        ] {
+            write_telehub_job(
+                &frame,
+                &ferroan_scene::telehub::TelehubInput {
+                    agent: Uuid::from_u128(0x743_0002),
+                    command: command.clone(),
+                    param1,
+                },
+                Some(&store),
+                region,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{word}: the job failed: {error}"));
+            let after = reopen_row(&connection, region).await;
+            assert_eq!(
+                after, before,
+                "{word}: the pin ran no Save(), so the row is the row it went in as"
+            );
+        }
+    }
 }
