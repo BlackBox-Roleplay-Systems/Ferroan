@@ -200,7 +200,7 @@ internal static class Program
         body.Append(
             "# `out_x`/`out_y`/`out_z` are the pin's placement, recorded for context and not compared:\n");
         body.Append(
-            "# `TestLandRestrictions` (Scene.cs 4593-4607) runs between the boundary clamp and the write,\n");
+            "# `TestLandRestrictions` (Scene.cs 4593-4647) runs between the boundary clamp and the write,\n");
         body.Append(
             "# and the rig's presence is a god (`IsGod`, Scene.Permissions.cs 883, true with no\n");
         body.Append(

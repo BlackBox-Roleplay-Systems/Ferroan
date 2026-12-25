@@ -12288,8 +12288,8 @@ fn place_teleport(map: Option<&Heightmap>, request: &LocalTeleport) -> [f32; 3] 
 /// edge zeroes the velocity component that points outward and leaves the one
 /// that points inward; an axis inside the region keeps both. The clamp reads
 /// the request's own position, as the pin reads `newpos` before
-/// `TestLandRestrictions` (4593-4607, the narrowing at 4595-4603) narrows it
-/// again, and a `NaN` component
+/// `TestLandRestrictions` (`Scene.cs` 4593-4647; the narrowing at
+/// 4595-4603) narrows it again, and a `NaN` component
 /// survives — `NaN < 0` and `NaN > 0` are both false, so the pin leaves it
 /// here and so does this. Refusing a non-finite velocity is the handler's
 /// finite guard, not this rule.

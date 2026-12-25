@@ -19,7 +19,7 @@
 # are both true. `out_v*` is therefore the velocity the clamp left - the figures
 # `local_teleport_replay.rs` holds Ferroan's clamp against, at bit equality.
 # `out_x`/`out_y`/`out_z` are the pin's placement, recorded for context and not compared:
-# `TestLandRestrictions` (Scene.cs 4593-4607) runs between the boundary clamp and the write,
+# `TestLandRestrictions` (Scene.cs 4593-4647) runs between the boundary clamp and the write,
 # and the rig's presence is a god (`IsGod`, Scene.Permissions.cs 883, true with no
 # `OnIsAdministrator` handler registered), so it returns true at 4606-4607 after narrowing
 # `posX`/`posY` into `[0, Size - 0.5]` (4595-4603) - a narrowing that does not bind here,
