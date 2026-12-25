@@ -101,7 +101,14 @@ use crate::config::RegionConfig;
 // methods, and one cell it refuses empties the whole range.
 use crate::xmlrpc::trim_pin_whitespace;
 
-const MAX_SERVICE_REPLY: usize = 1024 * 1024;
+/// Bytes in one Robust service reply. Every form client in this crate reads its
+/// reply through [`ferroan_http::post_form_with`] with this bound, so a service
+/// that answers an unbounded document is refused with a readout
+/// (`http.response-bytes`) rather than read. The pin's own buffer is 250 MiB
+/// (`WebUtil.cs` 298, `MaxResponseContentBufferSize`), so this is a Ferroan
+/// tightening; the authentication client (P5.76a2, Q694b) shares it rather than
+/// carrying a second figure.
+pub(crate) const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
 const ACCOUNT_LEVEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Transport attempts one serve-end Presence logout may make (Q269). The

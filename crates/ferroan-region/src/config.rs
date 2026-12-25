@@ -214,6 +214,16 @@ pub struct RegionConfig {
     pub implicit_gods: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
+    /// `[AuthenticationService] AuthenticationServerURI`, the section and key
+    /// `AuthenticationServicesConnector.Initialise` reads (61-81) and the one
+    /// `GridCommon.ini.example` 176-180 ships pointed at
+    /// `${Const|PrivURL}:${Const|PrivatePort}` — the grid's private port, never
+    /// the public login port. Empty skips the authentication client, which is
+    /// what a standalone region gets: the shipped `Standalone.ini` 63-64 names
+    /// `LocalServiceModule` in the same section and no URI, and the pin's own
+    /// module returns without enabling rather than refusing the region
+    /// (`RemoteAuthenticationServiceConnector.cs` 66-71). P5.76a2, Q694b.
+    pub authentication_server_uri: String,
     /// This grid's gatekeeper, which tells a GridUser visitor's name from a
     /// resident's for `UUIDNameRequest`.
     pub grid_home: crate::names::GridHome,
@@ -883,6 +893,15 @@ impl RegionConfig {
         );
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
+        // The pin's remote connector throws on a missing section or an empty URI
+        // (AuthenticationServicesConnector.cs 63-68 and 73-77), but the module
+        // that loads it returns instead and leaves the scene with no
+        // authentication service (RemoteAuthenticationServiceConnector.cs
+        // 66-71), and a region's other service URIs are optional here too. An
+        // absent section is therefore no authentication client rather than a
+        // refused start.
+        let authentication_server_uri =
+            optional_uri(server, "AuthenticationService", "AuthenticationServerURI")?;
         let grid_home = crate::names::GridHome::from_config(server, &server_uri);
         let mut handshake = HandshakeConfig::for_region(id);
         handshake.sim_name = name.to_owned();
@@ -926,6 +945,7 @@ impl RegionConfig {
             automatic_gods,
             implicit_gods,
             user_account_server_uri,
+            authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,

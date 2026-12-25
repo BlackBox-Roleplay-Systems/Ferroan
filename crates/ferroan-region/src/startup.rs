@@ -613,16 +613,22 @@ async fn stage_listeners(
         name: config.name.clone(),
         frame: terrain.clone(),
     };
-    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
-    // through its scene, so all three are the configuration's own reads:
-    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
-    // (RegionInfo.cs 703, whose shipped default is the zero id) and
-    // `[GridUserService] GridUserServerURI`, the last behind the client the
-    // region already builds for startup registration below.
+    // The services the remote-admin user bodies post to: the two the P5.76a1
+    // body reads (Q694a) and the authentication service P5.76a2 adds (Q694b).
+    // The pin reaches all of them through its scene, so every one is the
+    // configuration's own read: `[UserAccountService] UserAccountServerURI`,
+    // `[RegionInfo] ScopeID` (RegionInfo.cs 703, whose shipped default is the
+    // zero id), `[GridUserService] GridUserServerURI` — the last behind the
+    // client the region already builds for startup registration below — and
+    // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
+    // pin's scene holding no authentication module and so carries no client.
     let admin_services = || ferroan_region::remote_admin::AdminServices {
         accounts_uri: config.user_account_server_uri.clone(),
         scope_id: config.scope_id,
         grid_user: GridUserClient::new(&config.grid_user_server_uri),
+        auth: (!config.authentication_server_uri.is_empty()).then(|| {
+            ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
+        }),
     };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
