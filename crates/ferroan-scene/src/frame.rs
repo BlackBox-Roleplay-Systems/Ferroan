@@ -78259,11 +78259,11 @@ mod tests {
         feed_takes_no_packet("the giver with no sender installed", &sender_feed);
     }
 
-    /// Q666, a bound the region refused: [`OffRegionSend::NoCallback`] is the
-    /// callback never running, and 268 alerts only on `Undeliverable`, so a
-    /// refusal raises nothing. The pin's module bounds nothing and so has no
-    /// path here; the readout is the limit's own, reported where the bound is
-    /// hit and not on the giver's feed.
+    /// Q666, a bound the region refused: the door answers it `Err` with
+    /// `DoorError::Bound` and not [`OffRegionSend::NoCallback`] the callback
+    /// never running; 268 alerts only on `Undeliverable`, so a refusal raises
+    /// nothing either way. The pin bounds nothing; the readout is the limit's
+    /// own, reported where the bound is hit and not on the giver's feed.
     #[test]
     fn an_off_region_send_the_sender_refuses_alerts_nobody() {
         use crate::inventory_transfer::GiveOutcome;
