@@ -453,6 +453,7 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
 /// the bound fails here.
 #[tokio::test]
 async fn a_mute_list_read_past_the_row_bound_is_refused() {
+    let _bound = BOUND_LOCK.lock().await;
     let dir = ferroan_testkit::TempDir::new("ferroan-mutelist-limit");
     let path = dir.path().join("MuteListStore.db");
     // Ferroan does not create a store file, so the test starts from a copy of the
@@ -496,6 +497,8 @@ async fn a_mute_list_read_past_the_row_bound_is_refused() {
     }
     tx.commit().await.unwrap();
     let store = ferroan_services::mutelist::MuteListStore::new(pool);
+    let rows_before = limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse");
+    let bytes_before = limit_hits(ferroan_diag::MUTELIST_ROW_BYTES, "refuse");
     let error = store
         .get(Uuid::parse_str(agent).unwrap())
         .await
@@ -504,9 +507,15 @@ async fn a_mute_list_read_past_the_row_bound_is_refused() {
         matches!(error, ferroan_services::mutelist::StoreError::Limit),
         "{error:?}"
     );
-    assert!(
-        refused(ferroan_diag::MUTELIST_ROWS),
-        "mutelist.rows reported the refusal, and not mutelist.row-bytes"
+    assert_eq!(
+        limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse") - rows_before,
+        1,
+        "the read reported mutelist.rows once"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::MUTELIST_ROW_BYTES, "refuse") - bytes_before,
+        0,
+        "and not mutelist.row-bytes"
     );
     store.close().await;
     dir.assert_removed();
@@ -524,6 +533,7 @@ async fn a_mute_list_read_past_the_row_bound_is_refused() {
 /// removing or raising it fails here, where the row bound alone cannot.
 #[tokio::test]
 async fn a_mute_list_read_past_the_byte_bound_is_refused() {
+    let _bound = BOUND_LOCK.lock().await;
     let dir = ferroan_testkit::TempDir::new("ferroan-mutelist-bytes");
     let path = dir.path().join("MuteListStore.db");
     std::fs::copy(
@@ -570,6 +580,8 @@ async fn a_mute_list_read_past_the_byte_bound_is_refused() {
     }
     tx.commit().await.unwrap();
     let store = ferroan_services::mutelist::MuteListStore::new(pool);
+    let rows_before = limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse");
+    let bytes_before = limit_hits(ferroan_diag::MUTELIST_ROW_BYTES, "refuse");
     let error = store
         .get(Uuid::parse_str(agent).unwrap())
         .await
@@ -578,9 +590,15 @@ async fn a_mute_list_read_past_the_byte_bound_is_refused() {
         matches!(error, ferroan_services::mutelist::StoreError::Limit),
         "{error:?}"
     );
-    assert!(
-        refused(ferroan_diag::MUTELIST_ROW_BYTES),
-        "mutelist.row-bytes reported the refusal, and not mutelist.rows"
+    assert_eq!(
+        limit_hits(ferroan_diag::MUTELIST_ROW_BYTES, "refuse") - bytes_before,
+        1,
+        "the read reported mutelist.row-bytes once"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse") - rows_before,
+        0,
+        "and not mutelist.rows"
     );
     store.close().await;
     dir.assert_removed();
@@ -605,16 +623,20 @@ async fn rows_held(pool: &sqlx::sqlite::SqlitePool, agent: Uuid) -> i64 {
 /// shape MySQL and PostgreSQL have, because the pin's SQLite `MuteList` keys on
 /// `AgentID` alone (TB262) and one agent holds one row there.
 ///
-/// Four stores are made and each answers for a defect the others cannot see. The
-/// store that fills the list to the bound must answer Success: a guard that
-/// refused every store once the list was full would pass the refusal below and
-/// fail here. The store past the bound must answer `Limit` and leave the row
-/// count where it was. The store of a row already held must still answer Success
-/// at the full bound, which is what the count excludes that row for, and a guard
-/// that counted the agent's whole list would fail here. The read after all of it
-/// must still answer every row, which is the defect the item names.
+/// Three stores are made and a read follows, and each answers for a defect the
+/// others cannot see. The store that fills the list to the bound must answer
+/// Success: a guard that refused every store once the list was full would pass the
+/// refusal below and fail here. The store past the bound must answer `Limit` and
+/// leave the row count where it was. The store of a row already held must still
+/// answer Success at the full bound, which is what the count excludes that row
+/// for, and a guard that counted the agent's whole list would fail here. The read
+/// after all of it must still answer every row, which is the defect the item
+/// names. `mutelist.rows` is read before the first store and after each of the
+/// three, so the refusal's readout is this test's own rather than the read-bound
+/// test's, and the two stores that go through are witnessed as reporting nothing.
 #[tokio::test]
 async fn a_mute_list_store_past_the_row_bound_is_refused_and_the_list_still_reads() {
+    let _bound = BOUND_LOCK.lock().await;
     let dir = ferroan_testkit::TempDir::new("ferroan-mutelist-write-limit");
     let path = dir.path().join("MuteListStore.db");
     std::fs::copy(
@@ -669,6 +691,7 @@ async fn a_mute_list_store_past_the_row_bound_is_refused_and_the_list_still_read
         mute_flags: 0,
         stamp,
     };
+    let reported = limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse");
     assert_eq!(
         store.get(agent).await.unwrap().len(),
         usize::try_from(SEED).unwrap(),
@@ -677,6 +700,11 @@ async fn a_mute_list_store_past_the_row_bound_is_refused_and_the_list_still_read
     assert!(
         store.store(&mute(SEED, 0)).await.unwrap(),
         "the store that fills the list to the bound answers Success"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse") - reported,
+        0,
+        "the store that fills the list to the bound reports nothing"
     );
     let error = store
         .store(&mute(SEED + 1, 0))
@@ -687,6 +715,11 @@ async fn a_mute_list_store_past_the_row_bound_is_refused_and_the_list_still_read
         "{error:?}"
     );
     assert_eq!(
+        limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse") - reported,
+        1,
+        "the guard reported mutelist.rows once"
+    );
+    assert_eq!(
         rows_held(&counter, agent).await,
         i64::from(SEED) + 1,
         "the refused store wrote nothing"
@@ -694,6 +727,11 @@ async fn a_mute_list_store_past_the_row_bound_is_refused_and_the_list_still_read
     assert!(
         store.store(&mute(0, 7)).await.unwrap(),
         "a store of a row already held updates it however full the list is"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::MUTELIST_ROWS, "refuse") - reported,
+        1,
+        "the update reported nothing"
     );
     assert_eq!(
         rows_held(&counter, agent).await,
@@ -709,17 +747,36 @@ async fn a_mute_list_store_past_the_row_bound_is_refused_and_the_list_still_read
     dir.assert_removed();
 }
 
-/// Whether a limit id reported a refusal through ferroan-diag, the readout
-/// `docs/LIMITS.md` promises for every bound. The counter is process-wide, and
-/// `mutelist.rows` is now crossed by two tests here — the read past the bound and
-/// the write that would take the list past it — so its presence is that read
-/// test's readout witness only when the two do not run at the same time. What
-/// neither races is each test's own error variant and its own row count, and
-/// those are the assertions the write-side test makes.
-fn refused(id: &str) -> bool {
-    ferroan_diag::metrics().contains(&format!(
-        "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
-    ))
+/// The lock every test here that reaches `mutelist.rows` takes, in either
+/// direction: the read past the bound and the write that would take the list
+/// past it both report the id, and the byte-bound test asserts a zero delta on
+/// it. A delta is that test's own only while nothing else crosses the id inside
+/// its window, and libtest runs these tests in parallel threads of one process.
+/// Measured, not reasoned: without the lock the read test watched the write
+/// test's refusal land inside its own window and read a delta of two.
+static BOUND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How many times one limit id reported one action through ferroan-diag, the
+/// readout `docs/LIMITS.md` promises for every bound.
+///
+/// The counter is process-wide and every test in this executable shares it, so
+/// asking whether an id is present is answered by any other test that crossed the
+/// same id first. `mutelist.rows` is crossed twice here — by the read past the
+/// bound and by the write that would take the list past it — so each test
+/// snapshots the id before what it drives, reads it again after, and asserts the
+/// movement. The other test's hit lands before the snapshot, so a reporting call
+/// mutated away reddens the test that owns it instead of going green on someone
+/// else's run; an id that never reports reads as 0 and fails the test expecting 1.
+/// A delta is still only that test's own under [`BOUND_LOCK`], which every test
+/// crossing `mutelist.rows` takes, because a hit that lands inside the window
+/// counts too.
+fn limit_hits(id: &str, action: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// `http.query-bytes`: a request body past the cap is refused before the handler
@@ -747,14 +804,16 @@ async fn a_mute_list_body_past_the_query_limit_is_refused() {
         .unwrap();
     let closer = http.closer();
     let body = "x".repeat(ferroan_http::MAX_QUERY_BYTES + 1);
+    let before = limit_hits(ferroan_diag::HTTP_QUERY_BYTES, "refuse");
     let response = http
         .into_router()
         .oneshot(Request::post("/mutelist").body(Body::from(body)).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), 413);
-    assert!(
-        refused(ferroan_diag::HTTP_QUERY_BYTES),
+    assert_eq!(
+        limit_hits(ferroan_diag::HTTP_QUERY_BYTES, "refuse") - before,
+        1,
         "http.query-bytes reported the refusal, and the handler did not read the body"
     );
     closer.close().await;
