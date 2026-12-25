@@ -50,6 +50,8 @@ pub mod regions;
 mod request_query;
 pub mod root;
 mod storelog;
+#[cfg(test)]
+mod write_fault;
 
 mod dotnet;
 
