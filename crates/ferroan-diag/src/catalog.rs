@@ -789,6 +789,18 @@ pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Script-driven environment stores the frame has admitted and the region's
+/// environment worker has not taken yet (`region.environment-stores`, Q462).
+/// `llSetEnvironment` and `llReplaceEnvironment` mutate the environment module's
+/// row and then store it and ask for the light-share refresh
+/// (`LSLSystemAPI.cs` 20949-20953, 20986-20990), neither of which can run on the
+/// frame thread: the refresh's spec carries two closures the region builds and
+/// the scene crate cannot, and the store is a database round trip that would
+/// stall the frame loop. The frame admits a job into its own queue and the
+/// region's worker runs both, a different pressure from `region.info-writes`'s
+/// sixteen human-driven estate writes and the same as `region.settings-saves`'s
+/// four, on a second queue because the two workers hold different handles.
+pub const REGION_ENVIRONMENT_STORES: &str = "region.environment-stores";
 /// Script-driven settings saves the frame has admitted and the region's write
 /// worker has not taken yet (`region.settings-saves`, Q803). The pin's
 /// `RegionSettings.Save()` (`RegionSettings.cs` 120-123) invokes `OnSave`

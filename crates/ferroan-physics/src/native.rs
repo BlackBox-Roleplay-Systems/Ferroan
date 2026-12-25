@@ -2482,8 +2482,11 @@ pub enum SceneContactPhase {
 /// handle at the drain and carries no body-to-user-data map, so the body path
 /// stores nothing here and `a`/`b` alone name its sides. Filling them needs the
 /// manifold's two sub-shape ids and a struck-part resolution the body callback
-/// does not make today; P3.15c (Q153c), which wires the dispatch layer to this
-/// ring, reads them. The zero and side B's drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
+/// does not make today; P3.15e (Q153e), which wires the dispatch layer to this
+/// ring, reads them and records what the zero costs: a body-vs-body report names
+/// no struck part, so [`SceneContactReport::dispatch_form`] carries child id 0
+/// for one and the dispatch's prim branch tells nobody. The zero and side B's
+/// drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneContactReport {
     /// The scene handle of `body1`, or 0.
@@ -2520,11 +2523,74 @@ pub struct SceneContactReport {
     pub child_user_b: u32,
 }
 
+impl SceneContactReport {
+    /// The report in the form [`crate::ActorSets::dispatch`] reads, which is
+    /// `JoltScene.cs` 3351–3362 at Pin9 reading `ContactReport`
+    /// (`IPhysicsBackend.cs` 393 at both pins, where `BodyId.IsValid` is at 53)
+    /// off the ring: `BodyA.IsValid` is `Value != 0`, the two user-data pairs
+    /// are the struck part and the body's own id, and together they are how the
+    /// dispatch tells an avatar from a prim and one avatar from another.
+    ///
+    /// **`body_a` and `body_b` read the handle, and zero is the invalid value —
+    /// not [`INVALID_BODY`].** This type's `a` and `b` are the scene's body
+    /// handles, which [`RegionScene::handle_of`] answers with 0 for a body the
+    /// scene no longer holds and with 0 for an avatar's side, because this
+    /// port's `push_character_body_contact` (`native/avatar.rs`) stores
+    /// [`INVALID_BODY`] there and no handle table holds that id — the pin's
+    /// `PushCharacterBodyContact` (`JoltPhysicsBackend.cs` 3204, Pin9) writes
+    /// `BodyId.Invalid`, whose `Value` is 0, and the two sentinels mean the one
+    /// thing: no body on that side. A real handle is never 0:
+    /// [`HandleSlots::add`] packs a generation of at least one into the high
+    /// eight bits, so slot zero still answers `1 << INDEX_BITS`. Comparing
+    /// against [`INVALID_BODY`] instead would make every side of every report a
+    /// body, which is what the first run of this door did: the avatar branch at
+    /// `JoltScene.cs` 3351 (Pin9; 3509 at Pin10) needs `!BodyA.IsValid`, so no
+    /// avatar was ever told and every plane came back
+    /// [`crate::collision::UNIT_W`].
+    ///
+    /// `impulse` has no counterpart. `ContactPoint` (`PhysicsActor.cs` 73–98,
+    /// the same at both pins) carries position, surface normal, penetration
+    /// depth, relative speed and the `CharacterFeet` flag the plane's lowest-Z
+    /// test reads, and the dispatch writes penetration 0 on both of its paths
+    /// (3353 and 3361, Pin9) while setting `CharacterFeet` from the normal's Z;
+    /// the impulse this port stores is the estimator's sum and reaches no
+    /// reader here.
+    ///
+    /// A body-vs-body report carries no user word (see the type's doc), so this
+    /// gives child id 0 on both sides and the dispatch resolves neither to a
+    /// prim. That is the [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
+    /// divergence read at the dispatch, and it costs the prim branch of
+    /// `DispatchContacts` only: an avatar's own report names both of its sides.
+    #[must_use]
+    pub(crate) fn dispatch_form(&self) -> crate::ContactReport {
+        crate::ContactReport {
+            phase: match self.phase {
+                SceneContactPhase::Begin => crate::ContactPhase::Begin,
+                SceneContactPhase::Persist => crate::ContactPhase::Persist,
+                SceneContactPhase::End => crate::ContactPhase::End,
+            },
+            child_a: self.child_user_a,
+            user_a: self.user_a,
+            child_b: self.child_user_b,
+            user_b: self.user_b,
+            body_a: self.a != 0,
+            body_b: self.b != 0,
+            point: self.point,
+            normal: self.normal,
+            relative_speed: self.relative_speed,
+        }
+    }
+}
+
 /// The backend contact ring: `MaxContactConstraints * 2` reports
 /// (`JoltPhysicsBackend.cs` 1060, Pin9: the listener is created with
 /// `_settings.MaxContactConstraints * 2`). A report past the cap is dropped
 /// and counted, as the ring's `Push` does.
-const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
+///
+/// Q153e reads it as the dispatch's admission capacity: it is the outside bound
+/// on how many reports one drain can return, so a production frame admits all of
+/// them and `physics.contacts` counts only what the ring itself dropped.
+pub(crate) const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
 
 /// One report held in the scene's ring. The bodies are Jolt ids; the drain
 /// resolves the scene handles and, for a character report whose side B is a
@@ -8475,6 +8541,56 @@ impl RegionScene {
                     user_b,
                     child_user_b,
                 }
+            })
+            .collect()
+    }
+
+    /// `JoltScene._frameAvatars` (`JoltScene.cs` 3285–3293, Pin9) as the
+    /// dispatch's actor list: one [`crate::Actor`] per character this scene
+    /// holds, keyed by the local id its descriptor carried, which is the id
+    /// `PushCharacterBodyContact` writes on both of an avatar's user words
+    /// (`JoltPhysicsBackend.cs` 3206 and 3208, Pin9) and therefore the id a
+    /// contact report names the avatar by. Every `JoltScene.cs` and
+    /// `JoltPhysicsBackend.cs` line in this doc is at Pin9
+    /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`; `ScenePresence.cs` is named
+    /// at both pins where it moves.
+    ///
+    /// `subscribed` is true for every one. The pin builds the same map from
+    /// `a.SubscribedEvents()`, and `ScenePresence.AddToPhysicalScene` subscribes
+    /// every root avatar it adds (`pa.SubscribeEvents(100)` straight after
+    /// `AddAvatar`: `ScenePresence.cs` 5547 at Pin9, 5557 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), so a character the scene
+    /// holds is in it; Ferroan's frame creates a character for a stepping
+    /// presence and nothing unsubscribes one. `physical` and `awake` follow the
+    /// same reading: a `CharacterVirtual` is a solver body and is never asleep,
+    /// and the two fields reach no decision here because `hold_asleep` and the
+    /// score publication both skip an avatar (3370–3382, 3409–3415, Pin9).
+    ///
+    /// **The list carries no prim, and that is the whole of the ring's
+    /// capability and not a shortcut.** The pin's `_framePrims` resolves a
+    /// struck part by its local id, which only `BuildContact`'s four user words
+    /// carry (`JoltPhysicsBackend.cs` 1688–1706, Pin9), and this port's ring stores
+    /// none of them on a body-vs-body report — see [`SceneContactReport`]. So a
+    /// prim's contact arrives naming child id 0 on both sides, `IsSubscribedPrim`
+    /// resolves nothing for it, and the dispatch's prim branch tells nobody
+    /// however long the list is. The three things a prim actor would still
+    /// change are all inert for the same reason or are discarded: `hold_asleep`
+    /// skips an id `is_subscribed_prim` refuses, the score publication skips an
+    /// avatar and reaches no reader until P3.18a wires the delivery, and
+    /// `IsVolumeDetectPrim` suppression of the *other* side is the one real
+    /// gap — a character touching a volume detector is told where the pin would
+    /// not tell it. docs/found/Q153e.md records that.
+    #[must_use]
+    pub(crate) fn frame_avatars(&self) -> Vec<crate::Actor> {
+        self.characters
+            .iter()
+            .map(|entry| crate::Actor {
+                id: entry.user_data,
+                subscribed: true,
+                physical: true,
+                awake: true,
+                volume_detect: false,
+                avatar: true,
             })
             .collect()
     }
@@ -28934,6 +29050,151 @@ mod tests {
                     (report.user_b, report.child_user_b),
                     (9601, 9602),
                     "side B must name the root's body and the struck child: {got}"
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// The brief's child part, and the repository's first plane measured over
+    /// one: an avatar standing on a welded compound's child is told a plane whose
+    /// W is the child's own top face, and the collider it is told about is named
+    /// by the compound's root and not by the child its feet are on.
+    ///
+    /// The geometry is
+    /// [`an_avatar_on_a_welded_linkset_reports_the_struck_child`]'s, and the
+    /// reason to re-use it is that reason's too: a single box has no struck
+    /// child, so `ResolveStruckPart` (1599-1603 at Pin9) falls back to the body's
+    /// own id and the two words of side B agree. Here they do not — `user_b` is
+    /// the root 9601 and `child_user_b` the child 9602 — and the two words reach
+    /// two different branches of the dispatch.
+    ///
+    /// What each branch does with them is the pin's own, at `JoltScene.cs`
+    /// 3351-3362 (Pin9 `41f18f983b`; 3509-3519 at Pin10). The avatar branch tells
+    /// the avatar and names what it touched by `user_b`, the body's own user data,
+    /// which for a compound is the root (`PushCharacterBodyContact` 3206-3207);
+    /// the struck child goes on `child_b` (3209) and only the prim branch reads
+    /// that, through `IsSubscribedPrim`. So the plane a welded child answers is
+    /// the plane a single box at the same height answers — `collision_plane`
+    /// reads the contact's normal, its position and the feet flag, and nothing
+    /// else — and the difference the child makes is in who is told, not in what
+    /// the avatar carries.
+    ///
+    /// The actor list is [`RegionScene::frame_avatars`], which carries the avatar
+    /// and no prim, so the prim branch tells nobody here: that is what Q153e's
+    /// caller hands the dispatch, and the delivery below is read off the output
+    /// rather than assumed. The subscription flag is the production one —
+    /// `SUBSCRIBED_MS` is the pin's 100 (`ScenePresence.cs` 5557 at Pin10) — so
+    /// the gate at 3199-3201 forwards `Persist` as well as `Begin`.
+    ///
+    /// The expectation is the child's own top face and the pin's own tolerance:
+    /// the box is centred at 26.5 with a 0.5 half extent so its top is 27.0, and
+    /// the capsule's feet are `stand_half` (0.825 + 0.225) below its centre at
+    /// 28.05. The tolerance is `POSITION_SMALLTOLERANCE`, 0.05 m
+    /// (`ScenePresence.cs` 4117-4119 at Pin10), the number the terse threshold
+    /// already reads a plane's position components at; the solver leaves the
+    /// character a few microns inside the surface it rests on.
+    #[test]
+    fn the_plane_under_an_avatar_on_a_welded_child_names_the_root() {
+        const CHILD_TOP: f32 = 27.0;
+        const W_TOLERANCE: f32 = 0.05;
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        force_test_box(9601, 9601, [64.0, 64.0, 25.5], true),
+                        force_test_box(9602, 9601, [64.0, 64.0, 26.5], true),
+                    ],
+                ),
+                2
+            );
+            assert!(scene.link_prim(9602, 9601), "the link was refused");
+            scene.drain_dirty_links();
+            scene
+                .update((1.0 / HEARTBEAT_HZ) as f32, 6)
+                .expect("the weld beat");
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 28.05], 7, true))
+                .expect("character");
+
+            // The production caller's own three steps, one heartbeat at a time:
+            // drain the ring, map every report through `dispatch_form`, and hand
+            // the scene's avatars and those reports to one `ActorSets`.
+            // `thread.rs`'s `dispatch_avatar_planes` is the same three steps on
+            // the worker's `Engine`; this runs them over a `RegionScene` directly
+            // so the welded compound is the only support in the frame.
+            let mut sets = crate::ActorSets::new();
+            let mut planes: Vec<(u32, [f32; 4])> = Vec::new();
+            let mut sends = Vec::new();
+            let mut time = 0.0;
+            for _ in 0..8 {
+                scene.update((1.0 / HEARTBEAT_HZ) as f32, 6).expect("step");
+                let contacts: Vec<crate::ContactReport> = scene
+                    .drain_contacts()
+                    .iter()
+                    .map(crate::SceneContactReport::dispatch_form)
+                    .collect();
+                time += 1.0 / HEARTBEAT_HZ;
+                let frame = crate::FrameInput {
+                    time,
+                    merge_substeps: true,
+                    overflow: false,
+                    capacity: CONTACT_RING_CAP,
+                    actors: scene.frame_avatars(),
+                    contacts,
+                };
+                let out = sets.dispatch(&frame);
+                planes.extend(out.planes);
+                sends.extend(out.sends);
+            }
+
+            assert!(
+                !planes.is_empty(),
+                "the dispatch answered no plane in eight frames"
+            );
+            for (id, plane) in [
+                *planes.first().expect("a plane was answered"),
+                *planes.last().expect("a plane was answered"),
+            ] {
+                assert_eq!(id, 7, "the plane is not the avatar's: {planes:?}");
+                assert!(
+                    plane[2] > crate::AVATAR_FEET_NORMAL_Z,
+                    "the plane over the welded child is not above the feet \
+                     threshold: {plane:?}"
+                );
+                assert!(
+                    plane[0].abs() < W_TOLERANCE && plane[1].abs() < W_TOLERANCE,
+                    "the plane over a level child is not vertical: {plane:?}"
+                );
+                assert!(
+                    (plane[3] - CHILD_TOP).abs() < W_TOLERANCE,
+                    "the plane's W is not the child's top face {CHILD_TOP}: \
+                     {plane:?}"
+                );
+            }
+
+            let named: Vec<u32> = sends
+                .iter()
+                .filter(|send| send.prim == 7)
+                .flat_map(|send| send.colliders.iter().map(|(other, _)| *other))
+                .collect();
+            // `Delivery` carries no `Debug`, so the failure message names the
+            // prims the sends went to and not the sends themselves.
+            let told: Vec<u32> = sends.iter().map(|send| send.prim).collect();
+            assert!(
+                !named.is_empty(),
+                "the avatar 7 was told nothing: the {} sends answer {:?}",
+                told.len(),
+                told
+            );
+            for other in &named {
+                assert_eq!(
+                    *other, 9601,
+                    "the avatar was told about the child and not the root: \
+                     {named:?}"
                 );
             }
             Ok(())

@@ -1080,6 +1080,83 @@ static class Program
             Z: 150,
             Drive: ["significant"]),
 
+        // ---- Q704: the [LandManagement] ban keys in every combination ----
+        // 143-148's three keys, in every combination the 528 gate reads. Q653's
+        // three rows above cover (show, disable, tax-free) = (true, false,
+        // false), (true, false, true) and (false, false, false); the five below
+        // complete the 2x2x2 on the significant drive, the fold's rows included:
+        // 147-148 forces the show flag off when `DisableParcelBans` is on, so
+        // the (true, true, false) row's configured show key never reaches 528.
+        // Each row records the flags the module read back out, and the replay
+        // compares the show flag against the fold.
+        // 147-148: disable on and the show key on — the fold forces the flag
+        // off and the walk never runs.
+        new("the-fold-forces-the-show-flag-off",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            DisableParcelBans: true,
+            Drive: ["significant"]),
+        // The fold and the estate gate together: neither stands alone here.
+        new("the-fold-and-tax-free-together-send-no-line",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            DisableParcelBans: true,
+            TaxFree: true,
+            Drive: ["significant"]),
+        // 145 and 528's estate gate, without the fold.
+        new("the-show-flag-off-and-tax-free-together-send-no-line",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            ShowParcelBansLines: false,
+            TaxFree: true,
+            Drive: ["significant"]),
+        // 145 and the fold, the estate on.
+        new("the-show-flag-off-and-the-fold-together-send-no-line",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            ShowParcelBansLines: false,
+            DisableParcelBans: true,
+            Drive: ["significant"]),
+        // All three off: the show key, the fold and the estate.
+        new("all-three-keys-off-send-no-line",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            ShowParcelBansLines: false,
+            DisableParcelBans: true,
+            TaxFree: true,
+            Drive: ["significant"]),
+        // 146's kept-as-read write, below the dead setter's range: `10` is
+        // outside (20, 5000], which the property's private setter (111-120)
+        // would snap to 100 and no call site anywhere in `Source/` reaches. The
+        // ini read writes the field, so the ceiling is 30 and the avatar at 40
+        // is above it — cleared (363-368), the forced set removed (365), no
+        // alert. The snapped 100 would put the same avatar 80 m below the
+        // ceiling and enforce the ban instead.
+        new("the-safe-height-below-the-range-is-kept-not-snapped",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 40,
+            Forced: true,
+            BanLineSafeHeight: 10f,
+            Drive: ["enforce"]),
+        // The same kept-as-read write above the range: `6000` keeps, so the
+        // ceiling is 6020 and the avatar at 118 is deep below it — the ban's
+        // walk (408-423), not the 4 m lift. The snapped 100 would make h 120
+        // and the same avatar two metres below the ceiling, inside the lift
+        // branch (400-406).
+        new("the-safe-height-above-the-range-is-kept-not-snapped",
+            SeedFlags: BaseFlags | UseBanList,
+            Seed: [new("stranger", null, 2)],
+            Z: 118,
+            LastAllowed: [128, 128, 70],
+            BanLineSafeHeight: 6000f,
+            Drive: ["enforce"]),
+
         // ---- the two movement legs and the entry (522-529, 536-554, 449-465) ----
         // 536-554 into 449-465, and the pin's own quirk the pair lands on. The
         // west band bans the avatar and the east is clean. The login left the

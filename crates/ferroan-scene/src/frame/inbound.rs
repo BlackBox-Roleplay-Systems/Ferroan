@@ -799,6 +799,22 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
+    /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
+    /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
+    /// which is what [`crate::terse::UNIT_W`] is, and the pin's writers are
+    /// `PhysicsCollisionUpdate` — the lowest `CharacterFeet` contact of the
+    /// frame's set, its normal reversed, W the position dotted with it (5718-5743
+    /// at Pin10, 5708-5733 at Pin9) — and `MakeChildAgent`, which puts it back
+    /// (1802 at Pin10, 1792 at Pin9).
+    ///
+    /// Q153e's writer is the character leg: [`super::character::apply`] takes the
+    /// plane the worker's dispatch answered for this presence, and
+    /// [`super::character::acknowledge`] puts the constant back when the seat
+    /// goes. The stand-in owns no character, is answered no plane and keeps the
+    /// constant, which is what it wrote before this row and what its own comment
+    /// said.
+    pub(super) collision_plane: [f32; 4],
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -1395,6 +1411,9 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
+            // Vector4.UnitW;`. Only the character leg writes anything else.
+            collision_plane: crate::terse::UNIT_W,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own

@@ -971,6 +971,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[LandManagement]` ban keys (Q704): `LandManagementModule.Initialise`
+    // (`LandManagementModule.cs` 143-148) reads them before the first client,
+    // and the region installs the resolved three here — the 147-148 fold
+    // applied and the height kept as read, both on the config side.
+    frame
+        .set_ban_lines(config.ban_lines.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     // `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
     // packs it with the parcel's last marked cell (`LandObject.cs` 1292).
     // Installed before logins, as the pin computes `FakeID` when it loads
@@ -8640,6 +8650,82 @@ mod tests {
             "the pin's dwell-sent parcel id: the full cover's last cell with the handle load_terrain installed"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// Q704's call-site pin, in the dwell test's own shape: the ban keys'
+    /// install is one line in `load_terrain`, argument whole, and the text
+    /// match reddens when the line moves or the argument is re-spelled.
+    #[test]
+    fn load_terrain_installs_the_ban_lines() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains("frame\n        .set_ban_lines(config.ban_lines.clone())"),
+            "the terrain load must install the resolved [LandManagement] ban keys, argument whole"
+        );
+        assert_eq!(
+            body.matches("set_ban_lines(").count(),
+            1,
+            "load_terrain installs the ban lines once"
+        );
+    }
+
+    /// Q704's driven witness, in the world-map install's shape (that row's
+    /// review check 4): dropping the `set_ban_lines` install from
+    /// `load_terrain` would leave every other test green on the frame's field
+    /// initials, so the production load is driven with a `[LandManagement]`
+    /// section that resolves away from them and the frame's read-back is asked
+    /// what it holds.
+    #[tokio::test]
+    async fn load_terrain_installs_the_ban_lines_the_keys_resolve() {
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [LandManagement]\nDisableParcelBans=true\nShowParcelBansLines=true\nBanLineSafeHeight=40\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            !config.ban_lines.forceful && !config.ban_lines.show_lines,
+            "the ini reached the config: 143-144's fold and 147-148's"
+        );
+        assert_eq!(config.ban_lines.safe_height, 40.0, "kept as read (146)");
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let held = frame
+            .ban_lines()
+            .expect("the frame is running")
+            .wait()
+            .await
+            .expect("the read-back answers");
+        assert_eq!(
+            held, config.ban_lines,
+            "the frame holds the resolved three, install and read-back included"
+        );
+        assert_ne!(
+            held,
+            ferroan_scene::BanLines::default(),
+            "the read-back is the install's, not the field initials a dropped install would leave"
+        );
+        drop(frame);
     }
 
     /// The startup path opens the experience connector before the terrain
