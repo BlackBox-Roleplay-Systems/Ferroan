@@ -7775,7 +7775,7 @@ pub(crate) struct FerroanSceneArgs {
 // definition, so the two mirrors' layouts are one contract held in two
 // languages: a field that moves on one side only leaves the other reading a
 // neighbour's bytes, and the script gets a wrong argument rather than a
-// failed build. `executor.cpp` asserts the same size and the same sixteen
+// failed build. `executor.cpp` asserts the same size and the same fifteen
 // offsets below its struct; these are the numbers this crate computes, and a
 // widening that reaches one mirror and not the other breaks both builds.
 // Q511a moved the seven fields from `vector_count` on and grew the block from
@@ -14110,9 +14110,9 @@ seen = 1
         args.rotations[0] = [0.0, 0.5, 0.0, 0.866];
         args.rotation_count = 1;
         let mut err = [0 as c_char; 512];
-        // The counts tuple a marker reading `svvvr` generates: text, integer,
-        // float, vector, rotation, list — the order `scene_arm` checks the
-        // block in.
+        // The counts tuple a marker reading `siivvvr` generates: a text, two
+        // integers, no float, three vectors, a rotation and no list — the six
+        // positions `scene_arm` checks the block in.
         let answer = scene_arm(
             &args,
             SceneOwner::Part(Uuid::nil()),

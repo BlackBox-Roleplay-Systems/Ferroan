@@ -401,32 +401,11 @@ fn the_scene_vector_cap_refuses_a_fourth() {
         "the marker's three vectors did not read as three slots"
     );
 
-    let dispatch = bindings_gen::generate_scene_dispatch(&[file(
-        "three_vector_probe.cpp",
-        vec![Marker {
-            line: 1,
-            id: 43200,
-            name: "THREE_VECTOR_PROBE".to_string(),
-            kind: MarkerKind::Scene {
-                mark: SceneMark::Read,
-                args: vec![
-                    SceneArg::Text,
-                    SceneArg::Vector,
-                    SceneArg::Vector,
-                    SceneArg::Vector,
-                    SceneArg::Rotation,
-                ],
-                result: SceneResult::Void,
-            },
-            lsl: "ThreeVectorProbe".to_string(),
-            cfn: "ll_three_vector_probe".to_string(),
-            tables: vec!["ll".to_string()],
-            gate: Gate::Checked,
-        }],
-    )]);
+    let dispatch =
+        bindings_gen::generate_scene_dispatch(&[file("three_vector_probe.cpp", vec![parsed])]);
     assert!(
         dispatch.contains(
-            "crate::scene_ids::SCENE_THREE_VECTOR_PROBE => scene_arm(args, owner, session, item, &bridge, func, (1, 0, 0, 3, 1, 0), crate::scene::SceneExpect::Void, err, err_cap),"
+            "crate::scene_ids::SCENE_THREE_VECTOR_PROBE => scene_arm(args, owner, session, item, &bridge, func, (1, 0, 0, 3, 1, 1), crate::scene::SceneExpect::Void, err, err_cap),"
         ),
         "the arm's counts tuple does not read the marker's three vectors:\n{dispatch}"
     );
