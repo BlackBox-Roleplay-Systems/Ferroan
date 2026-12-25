@@ -1519,6 +1519,97 @@ mod tests {
         frame
     }
 
+    /// One region over the shipped defaults with the `[Estates]` section the
+    /// caller chooses, the shape `estate.rs`'s tests build.
+    fn config_with_estates(estates: &str) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n{estates}"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000663\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// The production entry point, which every other row here reaches past
+    /// through [`connector_with`]: `build` is called only from `stage_estate`,
+    /// and it is `stage_estate` that carries the gate — the module off, and the
+    /// token unset (divergence 4, which the entry and the found doc both
+    /// record). A row calling `build` itself verifies the gate against the
+    /// shipped config path rather than against a connector a test already
+    /// decided to allow, and verifies the two things the gate lets past: the
+    /// region id the known-covenant record is keyed by, and the seed the model's
+    /// covenant lands under it before the connector is handed out.
+    ///
+    /// What this row does not reach is a job posting through a connector `build`
+    /// made. With no `[EstateDataStore]` the pool is `None`, the pin's null data
+    /// service, so `target` answers no row and nothing posts; the worker exists
+    /// but has nothing to send. Seeding that store is the pending leg
+    /// [docs/found/Q725.md](../../../docs/found/Q725.md) records as (c), and the
+    /// row stays honest about the gap rather than building a connector the gate
+    /// would have refused to reach a listener with.
+    #[tokio::test]
+    async fn build_gates_on_the_module_and_the_token_and_seeds_the_known_covenant() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000663").unwrap();
+        let covenant = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+
+        // The module off: the section present but naming no module, the shape
+        // `config.rs` reads as `enabled: false`. The pin's `Initialise` returns
+        // before its build (74–77 preceding 88), so no connector and no posts.
+        let off = config_with_estates("[Estates]\nEstateCommunicationsHandler=\n");
+        assert!(
+            !off.estates.enabled,
+            "a handler naming no module turns the module off"
+        );
+        assert!(
+            EstateConnector::build(&off, frame_with_estate(7, covenant).await)
+                .await
+                .is_none(),
+            "a module that is off builds no connector"
+        );
+
+        // The module on with the token unset: divergence 4. The section absent
+        // leaves the module on and the token `None`, which is the shipped
+        // default shape, so this is the region that posts nothing at all.
+        let tokenless = config_with_estates("");
+        assert!(
+            tokenless.estates.enabled && tokenless.estates.token.is_none(),
+            "an absent section leaves the module on with no token"
+        );
+        assert!(
+            EstateConnector::build(&tokenless, frame_with_estate(7, covenant).await)
+                .await
+                .is_none(),
+            "a tokenless region builds no connector"
+        );
+
+        // The module on with the token: the connector, its own region id — the
+        // key the known-covenant record holds, so the seed is observable only
+        // through it — and the covenant the seed read off the model.
+        let enabled = config_with_estates("[Estates]\nToken=secret\n");
+        assert_eq!(
+            enabled.id, region,
+            "the config's region id is the fixture's, so the key below is not vacuous"
+        );
+        let connector = EstateConnector::build(&enabled, frame_with_estate(7, covenant).await)
+            .await
+            .expect("the module on and the token set build a connector");
+        assert_eq!(connector.region_id, region);
+        assert_eq!(
+            connector.known_lock().get(&region),
+            Some(&covenant),
+            "the seed lands the model's covenant under this region before the hand-out"
+        );
+    }
+
     /// The known dedup (176–179) and the admission-time record: a covenant the
     /// model already carries as known sends nothing; a changed one enqueues one
     /// job and records; and a refusal does not record, so the next trigger of
