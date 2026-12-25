@@ -114,3 +114,4 @@ crash-headon
 crash-drop
 sailboat
 sailboat-calm
+avatar-sit-wide-top

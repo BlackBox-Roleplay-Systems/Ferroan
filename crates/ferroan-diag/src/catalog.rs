@@ -542,6 +542,35 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// no transaction id, so the next packet of a refused transaction is a first
 /// packet and clears again.
 pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
+/// Access and ban rows one parcel may hold when `ClientOnParcelEjectUser`
+/// bans its target (Q658a). The pin places no cap on this path either:
+/// `LandManagementModule.ClientOnParcelEjectUser`
+/// (`LandManagementModule.cs` 2618-2627) builds a `LandAccessEntry` carrying
+/// the target's id, `AccessList.Ban` and `Expires = 0` and adds it to
+/// `land.LandData.ParcelAccessList`, and `LandData.cs` 574-584 is a plain
+/// property over one field, so nothing counts the list — no count, limit or
+/// eviction appears on the path. The handler's gates are the target's presence
+/// (2598-2600), the target's administratorship (2603) and the caller's parcel
+/// power or its own administratorship (2607-2610), and none of them bounds
+/// what a parcel accumulates: the entry is a fresh row every time, with no
+/// flags-equality find and no replace, so one eject with the lowest bit set
+/// adds one row however many times the same caller repeats it. That is the
+/// shape `region.parcel-access-update`'s transaction resend has, and this path
+/// shares the update path's other half too — the pin's `Add` fires no
+/// `TriggerLandObjectUpdated`, so the row lives only as long as the region's
+/// land objects, and Ferroan queues no store for it either. Ferroan bounds one
+/// parcel's stored list at the 65,536 `region.parcel-access` (the region load),
+/// `oar.parcel-access` (the archive load) and `region.parcel-access-update`
+/// (the live update) already use, and an eject that would take a parcel past it
+/// still moves its target and still sends both alerts, because 2614-2616 run
+/// before the ban at 2618, and stores no row. Unlike the update path this cap
+/// does not reap first: `removed_by_expiry` reaps on the update path because a
+/// viewer's resend inside its 30 s window is a common writer and one expired
+/// row standing would refuse it forever, while reaching 65,536 rows here takes
+/// 65,536 power-gated eject packets against one parcel, by which point every
+/// writer of that parcel is already at its room. `docs/found/Q658a.md` records
+/// the divergence from the pin.
+pub const REGION_PARCEL_ACCESS_EJECT: &str = "region.parcel-access-eject";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Land removals the frame's pending queue holds at once (Q224). One entry is
 /// one parcel's global id, waiting for the region task to run the pin's
