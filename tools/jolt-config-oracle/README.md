@@ -501,5 +501,30 @@ balloon's and the sled's do, so a run that is not stable cannot be recorded.
 it, as it does the other harness recorders. The evidence is
 [docs/found/Q197.md](../../docs/found/Q197.md).
 
+The same command writes `avatar-sit-wide-top.txt` (`AvatarOracle.cs`):
+Q199c's wide-top landing sample, the P3.79c part. The sit channel's wide-top
+sentence (the plan, 343) is written against "the avatar's rest position" and
+"the landing sample", and no recording carried it: the harness's own
+`avatar-sit` (`AvatarHitScenarios.cs` 286–311, byte-identical at Pin9 and
+Pin10) removes the avatar's actor at 303 and never re-adds it, and its own
+description names the mechanism — "as core takes a seated avatar out
+(`ScenePresence.RemoveFromPhysicalScene`)" — so a seated avatar's rest is
+never sampled. The scenario is the oracle's own (`NewSitWideTopScenario`),
+assembled from the pin's `Scenario` and `Run` API over the sit-ray
+recording's `sphere-wide-top` seat (`sit-ray.txt` 51–53) as the staircase's
+is: a radius-1 m sphere at 128.5, 128.5, 40 whose reply offset is -0.35, 0, 2.04
+under an identity rotation, the wide top's status 3. Core seats the avatar at
+the part position plus that offset (`ScenePresence.cs` 3731) and then removes
+it from physics (3738); the scenario instead places the avatar's capsule
+centre at that seat point and lets it rest, so the landing and the rest both
+land in the recording. `AvatarSitWideTopText` captures twice and compares
+ordinal before writing, as the staircase's does. The recording's state 0 is
+the before sample, in air at the seat point, and state 1 the after, landed on
+the sphere — the one-heartbeat window the avatar channel proposes (the plan,
+341) — with the rest held for the window's remaining beats. `AvatarOracle.cs`
+is a recorder-only file; the no-native config project removes it, as it does
+the other harness recorders. The evidence is
+[docs/found/Q199c.md](../../docs/found/Q199c.md).
+
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.
