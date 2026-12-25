@@ -290,11 +290,12 @@ mod tests {
     use ferroan_testkit::TempDir;
 
     /// How many times `estate.stop-bound` has reported a drop in this process.
-    /// The counter is process-global and this module is its only reporter —
-    /// [`EstateWriter::drain`] is the one call — so the delta below is this
-    /// test's without a lock, which is the shape `region_info_write.rs`'s
-    /// `TERRAIN_BLOCKS_SERIAL` comment gives for the one counter that does need
-    /// one.
+    /// The counter is process-global and [`EstateWriter::drain`] is the one call
+    /// that moves it, so a delta read here is this test's only while
+    /// `STOP_BOUND_SERIAL` holds: two tests below read it and libtest runs their
+    /// bodies in parallel, and one's crossing landing between the other's `before`
+    /// snapshot and its re-read would satisfy a delta that read never moved and
+    /// fail one that expected nothing to move.
     fn stop_bound_drops() -> u64 {
         let needle = format!(
             "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
@@ -305,6 +306,20 @@ mod tests {
             .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
             .unwrap_or(0)
     }
+
+    /// The `estate.stop-bound` counter is process-global, so the two tests below
+    /// that read it take this lock and compare exact deltas rather than a total:
+    /// one's crossing would otherwise be reachable from the other's assertion,
+    /// which is not the claim either makes. Each holds it for its whole body,
+    /// because the window it closes spans the drain's wait and the wait is the
+    /// behaviour under test — which is why this is a `tokio` lock and not
+    /// `region_info_write.rs`'s `std::sync` `TERRAIN_BLOCKS_SERIAL`, whose shape
+    /// it otherwise takes: clippy's `await_holding_lock` denies a standard guard
+    /// across an await point. The reason this comment gives is `region_stop.rs`'s
+    /// `BOUND_LOCK`'s, and the scene crate's own bound test holds
+    /// `parcels::limits_lock()` for the same reason — that guard is `pub(crate)`
+    /// to its crate, so this is the one this crate can take.
+    static STOP_BOUND_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// A pool over an empty SQLite file, and the guard that owns it.
     ///
@@ -353,6 +368,7 @@ mod tests {
     /// with the bound in milliseconds on both sides and answers `false`.
     #[tokio::test]
     async fn a_crossing_of_the_bound_aborts_the_writer_and_reports_the_bound() {
+        let _serial = STOP_BOUND_SERIAL.lock().await;
         let (pool, _dir) = scratch().await;
         let (mut writer, sender) = writer(pool);
         let before = stop_bound_drops();
@@ -381,6 +397,7 @@ mod tests {
     /// one. A drain after it finds the writer closed and answers `true`.
     #[tokio::test]
     async fn an_abort_waits_for_nothing_and_reports_nothing() {
+        let _serial = STOP_BOUND_SERIAL.lock().await;
         let (pool, _dir) = scratch().await;
         let (mut writer, sender) = writer(pool);
         let before = stop_bound_drops();

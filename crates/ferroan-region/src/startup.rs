@@ -1794,9 +1794,13 @@ async fn stage_estate(
         //
         // The pool is opened here and not shared with the remote-admin create
         // context's, for the reason `open_writer_pool`'s document gives. A region
-        // with no estate store gets no writer and never takes the inbox, so the
-        // frame's admit finds a live queue no task serves and warns once per
-        // change rather than reporting a bound it did not hit.
+        // with no estate store gets no writer and never takes the inbox, and the
+        // frame then admits nothing at all: the same region installs no base row
+        // above, so the admit returns before it reaches the queue. A live queue no
+        // task serves is not this path either, and neither is a closed one — the
+        // sender sees `Closed` only once the writer task has ended and dropped the
+        // receiver, and that arm logs the loss rather than reporting a bound the
+        // queue never reached.
         if let Some(pool) = ferroan_region::estate_write::open_writer_pool(config).await
             && let Some(inbox) = frame.estate_write_inbox()
         {

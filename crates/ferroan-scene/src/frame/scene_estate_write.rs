@@ -78,10 +78,12 @@ impl Scene {
     }
 
     /// Admit one estate write (Q723) on the frame thread, after the caller has
-    /// committed the change to the live model. A full or closed queue refuses
-    /// the write and reports `estate.write-queue` before returning, so a manager
-    /// clicking through a list cannot grow the queue and a refused write leaves a
-    /// readout.
+    /// committed the change to the live model. A full queue refuses the write and
+    /// reports `estate.write-queue` before returning, so a manager clicking
+    /// through a list cannot grow the queue and the refusal leaves a readout. A
+    /// closed queue is not a bound and reports nothing: it means the writer task
+    /// has already ended and dropped the receiver, after a drain or an `abort`,
+    /// and that arm logs the loss instead.
     ///
     /// The refusal leaves the live model carrying the change and the store
     /// without it, which is the pin's own split seen from the other side: the
