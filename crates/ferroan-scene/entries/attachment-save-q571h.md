@@ -113,14 +113,17 @@ pinned `AttachmentsModule`, `ScenePresence.HasMovedAway` and
 `the_exit_outcomes_match_the_exit_oracle` drives each of its cases from the
 fixture's own `wear`, `call`, `point` and `hide` lines and compares the kill and
 entity-update rows of both clients, the three write counts against the jobs the
-exit posted, and the group's and the wearer's state. Two things in it are not
-comparisons. The frame's `known_by` loop has no counterpart in the pin and adds
-the leaver's own id to every other root viewer's list, so the two hop cases hold
-that list to the pin's rows plus the one entry the loop adds, and name it. And
-the pin deletes a worn group on three of the six exits without retiring its
-attachment flags — 945's `DeleteSceneObject` returns at 948 before
-`UpdateDetachedObject`'s 1261–1263 can run, and `DeleteAttachmentsFromScene`
-deletes silently on both hop arms, so 3034's `if (!silent)` skips the block —
+exit posted, and the group's and the wearer's state. Three things in it are not
+comparisons. The rig raises `DeRezAttachments` itself rather than driving
+`RemoveClient`, so the kill that 4085–4091 sends to every client is in neither
+the recording nor the comparison. The frame's
+`known_by` loop has no counterpart in the pin and adds the leaver's own id to
+every other root viewer's list, so the two hop cases hold that list to the pin's
+rows plus the one entry the loop adds, and name it. And the pin deletes a worn
+group on three of the six exits without retiring its attachment flags — 945's
+`DeleteSceneObject` returns at 948 before `UpdateDetachedObject`'s 1261–1263 can
+run, and `DeleteAttachmentsFromScene` deletes silently on both hop arms, so
+3034's `if (!silent)` skips the block —
 while Ferroan retires its attachment registry with the group and carries no
 group-side flag of its own to leave set (Q571a). The test asserts that divergence
 rather than skipping it. The keys the recording carries and this side cannot read
