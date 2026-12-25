@@ -512,6 +512,12 @@ pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
+/// The whole `POST /hg-groups` body (Q37f1). `HGGroupsServiceRobustConnector.ProcessRequest`
+/// reads it with a `StreamReader` and no cap, exactly as it reads `POST /groups`,
+/// so this is the same allowance the sibling bound makes and for the same
+/// reason: the grids that call this one are other grids, and the body arrives
+/// from outside the trust boundary `ControlPlaneAccess` draws.
+pub const GROUPS_HG_REQUEST_BYTES: &str = "groups.hg-request-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
