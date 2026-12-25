@@ -6,36 +6,43 @@
 //! Each test serves under budgets shortened from the pin's, so the file runs in
 //! a couple of seconds; [`ferroan_http::serve::tests`] pins the production
 //! figures themselves. What every test here asserts is the shape the pin has:
-//! the budget is a *silence* budget measured from the last byte, a connection
-//! that stops answering is closed with no status line at all
+//! the budget is a *silence* budget measured from the marks the pin stamps
+//! `LastActivityTimeMS` on — the accept, a request line, the end of a header
+//! block and a byte written, and not from every byte read
+//! (`HttpClientContext.cs` 161-197, 452-453, `ContextTimeoutManager.cs` 322) —
+//! a connection that stops answering is closed with no status line at all
 //! (`ContextTimeoutManager.cs` 233-254 into `HttpClientContext.Disconnect`,
-//! which flushes only on `Success`), and a connection that is still sending is
-//! never cut off however long it takes.
+//! which flushes only on `Success`), and a connection that has been served comes
+//! back to the pin's max-idle budget on its next request line.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::routing::get;
 use ferroan_http::{ConnectionBudget, Limits, served};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// How long any read here waits before the test calls it a hang.
 const GIVE_UP: Duration = Duration::from_secs(10);
 
 /// Budgets of the pin's shape, short enough to test in seconds.
+///
+/// The figures keep the pin's order — the keep-alive budget is the shortest of
+/// the three idle figures, as `TimeoutKeepAlive` 60 s is against
+/// `TimeoutMaxIdle` 180 s — so a test can put a handler between them.
 fn test_limits() -> Limits {
     Limits {
         header: Duration::from_millis(400),
         request: Duration::from_millis(700),
-        max_idle: Duration::from_millis(900),
-        idle: Duration::from_millis(1_000),
+        max_idle: Duration::from_millis(1_500),
+        idle: Duration::from_millis(600),
         connections: 8,
         per_peer: 4,
     }
@@ -71,7 +78,10 @@ async fn serve_router(limits: Limits, router: Router) -> Serving {
 /// unread bytes in the socket, and a client that had sent a request and got none
 /// back then sees a reset rather than a clean finish; either way the assertion
 /// below is the same, that no response arrived.
-async fn read_until_closed(socket: &mut TcpStream) -> Vec<u8> {
+async fn read_until_closed<R>(socket: &mut R) -> Vec<u8>
+where
+    R: AsyncRead + Unpin,
+{
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 512];
     loop {
@@ -93,10 +103,37 @@ async fn read_until_closed(socket: &mut TcpStream) -> Vec<u8> {
 
 /// The read, bounded so a budget that never fires fails the test instead of
 /// hanging it.
-async fn closed_within(socket: &mut TcpStream) -> Vec<u8> {
+async fn closed_within<R>(socket: &mut R) -> Vec<u8>
+where
+    R: AsyncRead + Unpin,
+{
     tokio::time::timeout(GIVE_UP, read_until_closed(socket))
         .await
         .unwrap_or_else(|error| panic!("the connection never closed: {error}"))
+}
+
+/// Read until `needle` has arrived, or the peer closed, or the buffer hit 4 KiB.
+///
+/// The connection is a keep-alive one and does not close, so this stops at the
+/// body rather than at the finish. Bounded by [`GIVE_UP`] like every read here.
+async fn read_until_got<R>(socket: &mut R, needle: &[u8]) -> Vec<u8>
+where
+    R: AsyncRead + Unpin,
+{
+    tokio::time::timeout(GIVE_UP, async {
+        let mut got = Vec::new();
+        let mut chunk = [0_u8; 512];
+        while !got.windows(needle.len()).any(|window| window == needle) && got.len() < 4096 {
+            let count = socket.read(&mut chunk).await.unwrap();
+            if count == 0 {
+                break;
+            }
+            got.extend_from_slice(&chunk[..count]);
+        }
+        got
+    })
+    .await
+    .unwrap_or_else(|error| panic!("nothing arrived on the connection: {error}"))
 }
 
 /// Wait until `budget` reports exactly `want` connections open.
@@ -240,48 +277,120 @@ async fn an_idle_keep_alive_connection_is_closed_after_its_response() {
     );
 }
 
-/// Every budget is a silence budget, so a client that is still sending is never
-/// cut off. This one outruns the first-line budget by twice its length while
-/// sending one byte at a time; without the clock being reset by each byte the
-/// connection would be closed mid-request and no response would arrive.
+/// A client that drips an incomplete request line is closed on the first-line
+/// budget measured from the accept, and the drip does not extend it.
+///
+/// At the pin `LastActivityTimeMS` is stamped when monitoring starts
+/// (`ContextTimeoutManager.cs` 322) and at the request line
+/// (`HttpClientContext.cs` 197); `OnHeaderReceived` and `OnBodyBytesReceived`
+/// (172-183, 161-164) append bytes and leave it alone, and `ContextTimedOut`
+/// measures `TimeoutFirstLine` from that stamp while `FirstRequestLineReceived`
+/// is false (`ContextTimeoutManager.cs` 269-275) and returns before the later
+/// checks. A clock that every read byte restarts is not that clock: the drip
+/// below keeps the socket busy for four times the budget and would hold the
+/// slot for as long as it continued, which is what the 1,024 per-address cap
+/// exists to bound and not what this budget is for.
+///
+/// The close is watched on its own half of the socket so the moment it is seen
+/// is the moment the peer closed and not the moment the drip happened to end.
 #[tokio::test]
-async fn a_client_that_keeps_sending_is_not_cut_off() {
+async fn a_dripping_first_line_is_closed_at_the_first_line_budget() {
     let limits = test_limits();
     let server = serve_with(limits).await;
-    let mut socket = TcpStream::connect(server.addr).await.unwrap();
-    let request = b"GET / HTTP/1.1\r\nHost: grid.example\r\n\r\n";
-    for byte in &request[..8] {
-        socket.write_all(&[*byte]).await.unwrap();
+    let socket = TcpStream::connect(server.addr).await.unwrap();
+    let (mut reader, mut writer) = tokio::io::split(socket);
+    let started = Instant::now();
+    let clock = started;
+    let watching = tokio::spawn(async move {
+        let bytes = closed_within(&mut reader).await;
+        (clock.elapsed(), bytes)
+    });
+
+    // Seventeen bytes 100 ms apart keep the socket busy for about 1.7 s, four
+    // times the 400 ms first-line budget, and never end a line.
+    let drip: &[u8] = b"GET / HTTP/1.1 XX";
+    for byte in drip {
+        // A write after the peer closed is the close arriving, not a failure of
+        // the test, so the error is ignored and the loop still keeps its pace.
+        let _ = writer.write_all(&[*byte]).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    socket.write_all(&request[8..]).await.unwrap();
-    let bytes = tokio::time::timeout(GIVE_UP, async {
-        let mut got = Vec::new();
-        let mut chunk = [0_u8; 512];
-        // Read until the body has arrived rather than until the peer closes:
-        // the connection is a keep-alive one and stays open.
-        while !got.windows(2).any(|pair| pair == *b"ok") && got.len() < 4096 {
-            let count = socket.read(&mut chunk).await.unwrap();
-            if count == 0 {
-                break;
-            }
-            got.extend_from_slice(&chunk[..count]);
-        }
-        got
-    })
-    .await
-    .unwrap_or_else(|error| panic!("a slow but live client was cut off: {error}"));
+    let drip_ended = started.elapsed();
+
+    let (closed_at, bytes) = watching.await.unwrap();
     assert!(
-        String::from_utf8_lossy(&bytes).contains("ok"),
-        "a slow but live client got {bytes:?}"
+        bytes.is_empty(),
+        "a connection that never finished its request line was answered with {} bytes: {bytes:?}",
+        bytes.len()
     );
-    // Eight bytes at 100 ms apart outrun the first-line budget by twice its
-    // length, so a clock that is not reset by each byte closes the connection
-    // before the request is complete and this assertion fails.
     assert!(
-        limits.header * 2 <= Duration::from_millis(800),
-        "the test no longer outruns the {:?} first-line budget",
+        closed_at >= limits.header,
+        "closed after {closed_at:?}, inside the {:?} first-line budget",
         limits.header
+    );
+    assert!(
+        closed_at < drip_ended,
+        "closed after {closed_at:?}, once the {drip_ended:?} drip had ended: a clock \
+         the drip restarts holds the connection for as long as the drip continues"
+    );
+}
+
+/// A second request on a reused connection is answered under the pin's
+/// max-idle budget, not under the keep-alive budget the first response armed.
+///
+/// `OnRequestLine` clears `TriggerKeepalive` and `MonitorKeepaliveStartMS` and
+/// re-stamps `LastActivityTimeMS` (`HttpClientContext.cs` 195-197), and
+/// `FirstRequestLineReceived` and `FullRequestReceived` stay set until
+/// `Cleanup` (247-248), so `ContextTimedOut` skips its first two checks and the
+/// budget that governs the second request is `TimeoutMaxIdle` (311-316). The
+/// handler below runs longer than the keep-alive figure and shorter than the
+/// max-idle one, which is the window the pin keeps a connection open through and
+/// a connection that stayed on the keep-alive budget closes.
+#[tokio::test]
+async fn a_second_request_on_a_reused_connection_is_answered_under_max_idle() {
+    let limits = test_limits();
+    // Between the keep-alive budget the first response armed and the max-idle
+    // budget the pin puts this request under.
+    let slow = (limits.idle + limits.max_idle) / 2;
+    let visits = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&visits);
+    let server = serve_router(
+        limits,
+        Router::new().route(
+            "/",
+            get(move || async move {
+                if counting.fetch_add(1, Ordering::SeqCst) > 0 {
+                    tokio::time::sleep(slow).await;
+                }
+                "ok"
+            }),
+        ),
+    )
+    .await;
+    let request: &[u8] = b"GET / HTTP/1.1\r\nHost: grid.example\r\n\r\n";
+    let mut socket = TcpStream::connect(server.addr).await.unwrap();
+    socket.write_all(request).await.unwrap();
+    let mut got = read_until_got(&mut socket, b"ok").await;
+
+    let started = Instant::now();
+    socket.write_all(request).await.unwrap();
+    got.extend_from_slice(&read_until_got(&mut socket, b"ok").await);
+    let elapsed = started.elapsed();
+
+    let text = String::from_utf8_lossy(&got);
+    assert_eq!(
+        text.matches("200 OK").count(),
+        2,
+        "the second request on the reused connection was not answered: {text:?}"
+    );
+    let asked = visits.load(Ordering::SeqCst);
+    assert_eq!(
+        asked, 2,
+        "the router was asked {asked} time(s), so the second request never reached it"
+    );
+    assert!(
+        elapsed >= slow,
+        "the second answer arrived after {elapsed:?}, inside the {slow:?} handler"
     );
 }
 

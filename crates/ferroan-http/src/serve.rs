@@ -23,9 +23,15 @@
 //!   `FirstRequestLineReceived` is false, the request budget while
 //!   `FullRequestReceived` is false, the keep-alive budget from
 //!   `MonitorKeepaliveStartMS`, and last `TimeoutMaxIdle` from
-//!   `LastActivityTimeMS`. Every one is measured from the last moment the
-//!   connection did something, so a client that is still sending is never cut
-//!   off however long it takes.
+//!   `LastActivityTimeMS`.
+//! - `LastActivityTimeMS` is not "the last byte read or written". It is assigned
+//!   at `StartMonitoringContext` (`ContextTimeoutManager.cs` 322), at the
+//!   request line (`HttpClientContext.cs` 197), at request completion (453) and
+//!   on the send path (500, 518, 531, 558, 589, 654). `OnBodyBytesReceived`
+//!   (161-164) and `OnHeaderReceived` (172-183) append bytes and leave it
+//!   alone. So a client that drips an incomplete request line is closed on the
+//!   first-line budget measured from the accept, and neither a header block nor
+//!   a body moves the stamp.
 //! - `ContextTimeoutManager.cs` 233-254 (`ProcessContextTimeouts`) ends a
 //!   context that is due by calling `HttpClientContext.Disconnect` with
 //!   `SocketError.TimedOut`, and `HttpClientContext.cs` 309-340 (`Disconnect`)
@@ -41,15 +47,19 @@
 //!   response, and the pin advertises that same figure in its own
 //!   `Keep-Alive:timeout=` header (`HttpResponse.cs` 272-278).
 //!
-//! Two facts about the pin's flags shape the state machine below.
+//! Three facts about the pin's flags shape the state machine below.
 //! `FirstRequestLineReceived` is set in `OnRequestLine` (`HttpClientContext.cs`
 //! 194) and `FullRequestReceived` in `OnRequestCompleted` (452), and neither is
 //! reset between requests on one connection — `Cleanup` (247-248) is the only
 //! reset — so once a keep-alive connection has served a request the first two
-//! checks are skipped for the rest of its life. And `TriggerKeepalive` is set in
+//! checks are skipped for the rest of its life. `TriggerKeepalive` is set in
 //! `EndSendResponse` (550, 570), the send-completion path, so the keep-alive
 //! budget starts when the response has gone out rather than when the request was
-//! received.
+//! received. And `OnRequestLine` clears `TriggerKeepalive` and
+//! `MonitorKeepaliveStartMS` and re-stamps `LastActivityTimeMS` (195-197), so
+//! the next request line on a reused connection disarms the keep-alive monitor
+//! and puts the connection back under `TimeoutMaxIdle` until the response to it
+//! has gone out.
 //!
 //! # What the pin does not have
 //!
@@ -68,23 +78,28 @@
 //!
 //! A connection walks four phases and the phase decides both the budget and the
 //! limit id a stop is reported under. Every budget is a *silence* budget: it
-//! runs from the last byte read or written, which is the pin's own rule.
+//! runs from the last mark the pin stamps `LastActivityTimeMS` on — the accept,
+//! the end of a request line, the end of a header block, and every byte written
+//! — and not from every byte read.
 //!
-//! | phase | entered when | budget | pin |
-//! | --- | --- | --- | --- |
-//! | `Silent` | the socket was accepted | `http.header-timeout`, 10 s | `TimeoutFirstLine` |
-//! | `Line` | a complete request line ended | `http.request-timeout`, 30 s | `TimeoutRequestReceived` |
-//! | `Request` | the header block's blank line ended | `http.max-idle`, 180 s | `TimeoutMaxIdle` |
-//! | `KeepAlive` | the first byte of a response went out | `http.idle-timeout`, 60 s | `TimeoutKeepAlive` |
+//! | phase | entered when | measured from | budget | pin |
+//! | --- | --- | --- | --- | --- |
+//! | `Silent` | the socket was accepted | the accept | `http.header-timeout`, 10 s | `TimeoutFirstLine` |
+//! | `Line` | a complete request line ended | that request line | `http.request-timeout`, 30 s | `TimeoutRequestReceived` |
+//! | `Request` | the header block's blank line ended, or a served connection's next request line ended | that mark | `http.max-idle`, 180 s | `TimeoutMaxIdle` |
+//! | `KeepAlive` | the first byte of a response went out | that byte | `http.idle-timeout`, 60 s | `TimeoutKeepAlive` |
 //!
-//! The phases only advance, which is the pin's own flag lifecycle. One
-//! difference is recorded rather than hidden: the pin's `FullRequestReceived`
-//! covers the whole request including its body, while the blank line that ends
-//! the header block arrives before the body, so a client that sends its headers
-//! and then stalls its body is under `http.max-idle` here and under
-//! `http.request-timeout` at the pin. That is looser, not stricter, and
-//! `http.connections-per-peer` is what bounds how many of those one address can
-//! hold at once.
+//! A connection walks the first three in order and then, once a response has
+//! gone out, returns to `Request` on its next request line and to `KeepAlive`
+//! when the response to that goes out. That is the pin's own flag lifecycle:
+//! `OnRequestLine` clears the keep-alive monitor (`HttpClientContext.cs`
+//! 195-197) and `EndSendResponse` arms it again (570). One difference is
+//! recorded rather than hidden: the pin's `FullRequestReceived` covers the whole
+//! request including its body, while the blank line that ends the header block
+//! arrives before the body, so a client that sends its headers and then stalls
+//! its body is under `http.max-idle` here and under `http.request-timeout` at
+//! the pin. That is looser, not stricter, and `http.connections-per-peer` is
+//! what bounds how many of those one address can hold at once.
 //!
 //! The fourth phase differs in when it starts. The pin does not run its
 //! keep-alive check at all until a response has finished going out —
@@ -94,7 +109,9 @@
 //! (518). Ferroan moves to `http.idle-timeout` at the first byte out and
 //! refreshes it on every byte after, so a transfer that is making progress is
 //! never cut here either, and a transfer that stalls is cut at 60 s rather than
-//! at 180 s. `AsyncWrite` gives no end-of-response signal to arm from.
+//! at 180 s. `AsyncWrite` gives no end-of-response signal to arm from. The pin
+//! also disarms the monitor when the next request line ends (`OnRequestLine`,
+//! 195-196), and that is the return to `Request` the table above records.
 //!
 //! The pin's `TimeoutMaxIdle` is the budget a handler runs under, and at the pin
 //! the handler runs inline where the request arrives — `BaseHttpServer.cs` 559
@@ -210,22 +227,27 @@ impl Limits {
 /// Where a connection has got to, and which of the four budgets governs it.
 ///
 /// The order is the pin's check order in `ContextTimedOut`
-/// (`ContextTimeoutManager.cs` 256-318), and the phases only advance: the pin
-/// never resets `FirstRequestLineReceived` or `FullRequestReceived` between
-/// requests on one connection (`HttpClientContext.cs` 247-248 is the only
-/// reset), so a keep-alive connection that has served a request is past the
-/// first two checks for the rest of its life.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// (`ContextTimeoutManager.cs` 256-318). A connection walks the first three in
+/// order and then returns: the pin never resets `FirstRequestLineReceived` or
+/// `FullRequestReceived` between requests on one connection
+/// (`HttpClientContext.cs` 247-248 is the only reset), so a keep-alive
+/// connection that has served a request is past the first two checks for the
+/// rest of its life, and `OnRequestLine` clears the keep-alive monitor (195-197)
+/// so its next request line puts it back under `TimeoutMaxIdle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     /// Nothing has been read. The pin's `TimeoutFirstLine`.
     Silent,
     /// A complete request line has ended and the header block has not. The
     /// pin's `TimeoutRequestReceived`.
     Line,
-    /// The header block's blank line has ended. The pin's `TimeoutMaxIdle`.
+    /// The header block's blank line has ended, or a connection that has already
+    /// been served has seen its next request line end. The pin's
+    /// `TimeoutMaxIdle`.
     Request,
     /// A response has gone out and the connection is waiting for the next
-    /// request. The pin's `TimeoutKeepAlive`.
+    /// request. The pin's `TimeoutKeepAlive`. Its next request line returns the
+    /// connection to `Request`.
     KeepAlive,
 }
 
@@ -457,7 +479,7 @@ where
 /// pin's watcher is a 500 ms poll of every live context
 /// (`ContextTimeoutManager.cs` 110-137) with its timeout scan at most once a
 /// second, while this measures the same thing from the connection's own last
-/// read or write: a connection is cut off at its budget rather than at the next
+/// stamp: a connection is cut off at its budget rather than at the next
 /// scan, and no thread or task is spent per connection. Both end the connection
 /// with no status line, which is what the pin does.
 #[derive(Debug)]
@@ -502,8 +524,8 @@ impl TimedIo {
         self.limits.budget(self.phase)
     }
 
-    /// Whether the silence since the last read or write has run past the budget
-    /// the current phase allows.
+    /// Whether the silence since the last mark the pin stamps has run past the
+    /// budget the current phase allows.
     fn expired(&self) -> bool {
         Deadline::now() >= self.last_activity + self.budget()
     }
@@ -573,12 +595,33 @@ impl AsyncRead for TimedIo {
             Poll::Ready(Ok(())) => {
                 let filled = buf.filled();
                 if filled.len() > before {
-                    this.scan.feed(&filled[before..]);
-                    let scanned = this.scan.phase();
-                    if scanned > this.phase {
-                        this.phase = scanned;
+                    // The clock moves on the two marks the pin stamps a read on
+                    // and on nothing else. Header and body bytes leave
+                    // `LastActivityTimeMS` where it is (`HttpClientContext.cs`
+                    // 161-183), so a client that drips an incomplete request
+                    // line is closed on the first-line budget measured from the
+                    // accept however steadily it keeps dripping.
+                    match this.scan.feed(&filled[before..]) {
+                        ScanMark::None => {}
+                        ScanMark::Line => {
+                            // `OnRequestLine` (194-198). A connection that has
+                            // already been served is past the pin's first two
+                            // checks, so its next request line puts it back
+                            // under `TimeoutMaxIdle` and not under the
+                            // keep-alive budget its last response armed.
+                            let reached = this.phase;
+                            this.phase = match reached {
+                                Phase::Silent => Phase::Line,
+                                Phase::KeepAlive => Phase::Request,
+                                Phase::Line | Phase::Request => reached,
+                            };
+                            this.touch();
+                        }
+                        ScanMark::Head => {
+                            this.phase = Phase::Request;
+                            this.touch();
+                        }
                     }
-                    this.touch();
                 }
                 Poll::Ready(Ok(()))
             }
@@ -609,6 +652,15 @@ impl AsyncWrite for TimedIo {
                     // `TriggerKeepalive`, `HttpClientContext.cs` 570) and is
                     // under `TimeoutMaxIdle` meanwhile, so a transfer that
                     // stalls is cut here at this budget and there at that one.
+                    //
+                    // The request this response answers has ended, so the walk
+                    // starts again for the next one and its request line can
+                    // bring the phase back to `Request`. Bytes of a pipelined
+                    // request that were read before this point are not fed
+                    // again; that case is rare and is not a separate defect.
+                    if this.scan.done {
+                        this.scan = RequestScan::default();
+                    }
                     this.phase = Phase::KeepAlive;
                     this.touch();
                 }
@@ -627,6 +679,21 @@ impl AsyncWrite for TimedIo {
         let this = self.get_mut();
         Pin::new(&mut this.inner).poll_shutdown(cx)
     }
+}
+
+/// The two marks a walked chunk of bytes can report, being the two a read
+/// stamps `LastActivityTimeMS` on at the pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanMark {
+    /// A byte arrived that moves no clock. The header lines between the request
+    /// line and the blank line are these, and so is a body.
+    None,
+    /// A complete request line ended — the pin's `OnRequestLine`
+    /// (`HttpClientContext.cs` 194-198).
+    Line,
+    /// The header block's blank line ended — the pin's `OnRequestCompleted`
+    /// (452-453), which at the pin covers the body as well.
+    Head,
 }
 
 /// Walks the bytes a connection reads looking for the two marks the pin's own
@@ -650,10 +717,18 @@ struct RequestScan {
 }
 
 impl RequestScan {
-    fn feed(&mut self, chunk: &[u8]) {
+    /// Walk `chunk` and report the furthest mark it reached.
+    ///
+    /// `Line` is reported once per walk, on the first line that ends, and `Head`
+    /// once, at the blank line. The header lines between them report nothing:
+    /// the pin stamps `LastActivityTimeMS` at `OnRequestLine` and at
+    /// `OnRequestCompleted` and not at `OnHeaderReceived` (172-183), so a clock
+    /// that moved on every header line would be a clock the pin does not have.
+    fn feed(&mut self, chunk: &[u8]) -> ScanMark {
         if self.done {
-            return;
+            return ScanMark::None;
         }
+        let mut mark = ScanMark::None;
         for byte in chunk {
             match *byte {
                 b'\n' => {
@@ -661,7 +736,10 @@ impl RequestScan {
                         // The blank line that ends the header block.
                         self.head = true;
                         self.done = true;
-                        break;
+                        return ScanMark::Head;
+                    }
+                    if !self.line {
+                        mark = ScanMark::Line;
                     }
                     self.line = true;
                     self.empty = true;
@@ -670,9 +748,17 @@ impl RequestScan {
                 _ => self.empty = false,
             }
         }
+        mark
     }
 
     /// The phase the walked bytes have reached.
+    ///
+    /// The connection does not read this: [`TimedIo`] moves its own phase from
+    /// the marks [`RequestScan::feed`] reports, because a served connection has
+    /// to come back to `Request` on its next request line and the scan's own
+    /// answer cannot say which of the two a mark means. The tests read it, to
+    /// pin what the walk reached on each chunk.
+    #[cfg(test)]
     fn phase(&self) -> Phase {
         if self.head {
             Phase::Request
@@ -709,31 +795,60 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
+
+    /// How long any read in these tests waits before it is called a hang.
+    const GIVE_UP: Duration = Duration::from_secs(10);
+
+    /// Read until `want` bytes have arrived, bounded so a connection that never
+    /// answers fails the test instead of hanging it.
+    async fn read_until(io: &mut TimedIo, buf: &mut [u8], want: usize) {
+        let mut got = 0;
+        while got < want {
+            let read = tokio::time::timeout(GIVE_UP, io.read(&mut buf[got..]))
+                .await
+                .unwrap_or_else(|error| panic!("the read never arrived: {error}"))
+                .unwrap();
+            assert!(
+                read > 0,
+                "the connection closed with {got} of {want} bytes read"
+            );
+            got += read;
+        }
+    }
 
     #[test]
     fn the_scan_walks_a_request_and_stops_at_the_blank_line() {
         let mut scan = RequestScan::default();
         assert_eq!(scan.phase(), Phase::Silent);
-        scan.feed(b"GET /capabilities/global HTTP/1.1\r\n");
+        assert_eq!(
+            scan.feed(b"GET /capabilities/global HTTP/1.1\r\n"),
+            ScanMark::Line,
+            "the request line is one of the two marks a read stamps on"
+        );
         assert_eq!(scan.phase(), Phase::Line);
         assert!(!scan.done);
-        scan.feed(b"Host: grid.example\r\nUser-Agent: viewer\r\n");
+        assert_eq!(
+            scan.feed(b"Host: grid.example\r\nUser-Agent: viewer\r\n"),
+            ScanMark::None,
+            "a header line moves no clock at the pin"
+        );
         assert_eq!(scan.phase(), Phase::Line);
-        scan.feed(b"\r\n");
+        assert_eq!(scan.feed(b"\r\n"), ScanMark::Head);
         assert_eq!(scan.phase(), Phase::Request);
         assert!(scan.done);
         // The body is never walked, so the phase a write set still stands.
-        scan.feed(b"<llsd/>\r\n\r\n");
+        assert_eq!(scan.feed(b"<llsd/>\r\n\r\n"), ScanMark::None);
         assert_eq!(scan.phase(), Phase::Request);
     }
 
     #[test]
     fn a_line_split_across_two_reads_is_one_line() {
         let mut scan = RequestScan::default();
-        scan.feed(b"POST /inventory HTTP/1.1\r\n");
-        scan.feed(b"Host: ");
+        assert_eq!(scan.feed(b"POST /inventory HTTP/1.1\r\n"), ScanMark::Line);
+        assert_eq!(scan.feed(b"Host: "), ScanMark::None);
         assert_eq!(scan.phase(), Phase::Line);
-        scan.feed(b"grid.example\r\n\r\n");
+        assert_eq!(scan.feed(b"grid.example\r\n\r\n"), ScanMark::Head);
         assert_eq!(scan.phase(), Phase::Request);
     }
 
@@ -749,27 +864,94 @@ mod tests {
     #[test]
     fn one_byte_and_silence_never_reaches_the_request_line() {
         let mut scan = RequestScan::default();
-        scan.feed(b"G");
+        assert_eq!(scan.feed(b"G"), ScanMark::None);
         assert_eq!(scan.phase(), Phase::Silent);
         assert!(!scan.done);
     }
 
+    /// The walk stops at the blank line and a write starts it again, which is
+    /// what lets a served connection leave the keep-alive phase on its next
+    /// request line. A walk that stayed done would report nothing for the second
+    /// request and the phase would never come back.
     #[test]
-    fn the_phases_only_advance() {
+    fn a_walk_that_stopped_starts_again_for_the_next_request() {
         let mut scan = RequestScan::default();
-        scan.feed(b"GET / HTTP/1.1\r\n\r\n");
-        assert_eq!(scan.phase(), Phase::Request);
-        // A write outranks whatever the scan reached, and the scan's answer does
-        // not fall back once it has been passed.
-        let mut phase = Phase::KeepAlive;
-        let scanned = scan.phase();
-        if scanned > phase {
-            phase = scanned;
-        }
-        assert_eq!(phase, Phase::KeepAlive);
-        let mut fresh = RequestScan::default();
-        fresh.feed(b"\n\n");
-        assert_eq!(fresh.phase(), Phase::Request);
+        assert_eq!(scan.feed(b"GET / HTTP/1.1\r\n\r\n"), ScanMark::Head);
+        assert!(scan.done);
+        assert_eq!(
+            scan.feed(b"GET /second HTTP/1.1\r\n\r\n"),
+            ScanMark::None,
+            "a finished walk reports nothing"
+        );
+        // What a write does: the walk is replaced, not resumed.
+        let mut next = RequestScan::default();
+        assert_eq!(next.feed(b"GET /second HTTP/1.1\r\n"), ScanMark::Line);
+        assert_eq!(next.phase(), Phase::Line);
+        assert!(!next.done);
+        assert_eq!(next.feed(b"\r\n"), ScanMark::Head);
+        assert_eq!(next.phase(), Phase::Request);
+    }
+
+    /// The phase a served connection is in when its next request line ends, and
+    /// the budget and the id that phase carries.
+    ///
+    /// At the pin `OnRequestLine` clears `TriggerKeepalive` and
+    /// `MonitorKeepaliveStartMS` (`HttpClientContext.cs` 195-197), so the second
+    /// request on a reused connection is measured by `TimeoutMaxIdle` and not by
+    /// the keep-alive budget the first response armed. A connection that stayed
+    /// in `KeepAlive` would give a handler of about 90 s on its second request
+    /// the pin's 60 s figure where the pin gives it `TimeoutMaxIdle`.
+    #[tokio::test]
+    async fn the_next_request_line_returns_a_served_connection_to_max_idle() {
+        let limits = Limits::pin();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dialling = tokio::spawn(async move { TcpStream::connect(addr).await.unwrap() });
+        let (inner, peer) = listener.accept().await.unwrap();
+        let mut client = dialling.await.unwrap();
+        let budget = ConnectionBudget::new(limits);
+        let guard = ConnectionBudget::admit(&budget, peer.ip(), "test listener").unwrap();
+        let mut io = TimedIo::new(
+            inner,
+            limits,
+            Arc::from("test listener"),
+            guard,
+            Deadline::now(),
+        );
+        let mut buf = [0_u8; 512];
+        let first: &[u8] = b"GET / HTTP/1.1\r\nHost: grid.example\r\n\r\n";
+        let second_line: &[u8] = b"GET /second HTTP/1.1\r\n";
+
+        // The first request in full, and its response.
+        client.write_all(first).await.unwrap();
+        read_until(&mut io, &mut buf, first.len()).await;
+        assert_eq!(io.phase, Phase::Request);
+        io.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await
+            .unwrap();
+        assert_eq!(io.phase, Phase::KeepAlive);
+
+        // The second request's line ends. The pin has just cleared its
+        // keep-alive monitor, so the budget is `TimeoutMaxIdle` again.
+        client.write_all(second_line).await.unwrap();
+        read_until(&mut io, &mut buf, second_line.len()).await;
+        assert_eq!(io.phase, Phase::Request);
+        assert_eq!(io.limits.budget(io.phase), limits.max_idle);
+        assert_eq!(io.limits.limit_id(io.phase), ferroan_diag::HTTP_MAX_IDLE);
+
+        // Its header block ends the walk, and the phase stands.
+        client.write_all(b"\r\n").await.unwrap();
+        read_until(&mut io, &mut buf, 2).await;
+        assert_eq!(io.phase, Phase::Request);
+
+        // The response to it puts the connection back on the keep-alive budget,
+        // and the walk is reset for a third request.
+        io.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        assert_eq!(io.phase, Phase::KeepAlive);
+        assert!(
+            !io.scan.done,
+            "the walk was not reset for the next request"
+        );
     }
 
     #[test]
