@@ -1705,7 +1705,11 @@ mod tests {
         let mut packet = scene();
         let plan = plan_rez(&attachment_rez(&coalesced, &asset, None), &mut packet);
         assert!(plan.alert.is_none(), "the packet is not refused");
-        assert_eq!(plan.groups.len(), 1, "the coalesced item rezzes for the packet");
+        assert_eq!(
+            plan.groups.len(),
+            1,
+            "the coalesced item rezzes for the packet"
+        );
 
         // An ordinary attachment item: not coalesced, so it rezzes.
         let mut plain = scene();
@@ -1720,7 +1724,10 @@ mod tests {
             ),
             &mut plain,
         );
-        assert!(plan.alert.is_none(), "an ordinary attachment is not refused");
+        assert!(
+            plan.alert.is_none(),
+            "an ordinary attachment is not refused"
+        );
         assert_eq!(plan.groups.len(), 1, "the ordinary attachment rezzes");
     }
 
