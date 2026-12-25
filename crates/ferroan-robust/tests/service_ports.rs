@@ -92,7 +92,9 @@ use tokio::net::{TcpListener, TcpStream};
 /// and estate (145) lines are commented out there, so an ini derived from the
 /// example serves those from no route at all even though their sections are
 /// in the file; user alias, authorization and helo have no line in the list
-/// and no section in the file.
+/// and no section in the file, and the hypergrid groups connector has no line
+/// here at all — `GridServer.HG.ini.example` 162 comments it on
+/// `${Const|PublicPort}`, a file this build's dump does not carry.
 ///
 /// The order is the dump's, which the generator sorts, and not the file's: the
 /// ports are the claim, and both orders open the same two listeners.
@@ -115,6 +117,7 @@ const SHIPPED: &[(&str, Option<u16>)] = &[
     ("EstateService", None),
     ("ExperienceService", None),
     ("GroupsService", None),
+    ("HgGroupsService", None),
     ("HeloService", None),
     ("OfflineIMService", None),
     ("AppearanceService", None),

@@ -57,9 +57,11 @@ const PROFILES_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserProfilesConnec
 ///
 /// The section and the module string are each service's own constants, so a
 /// connector cannot drift from the list the pin reads. The two simple-stream
-/// connectors are [`status`]'s, and the eight connectors the services crate
+/// connectors are [`status`]'s, and the nine connectors the services crate
 /// gates further (`[AuthType]`, `AllowllHTTPRequestIn`, the section's own
-/// module) carry theirs.
+/// module) carry theirs — the hypergrid groups connector among them, reading
+/// the `[Groups]` section [`groups::CONNECTOR`] reads under a module name of
+/// its own.
 pub const SERVICES: &[(&str, &str, &str)] = &[
     ("AssetService", "AssetService", ASSET_CONNECTOR),
     (
@@ -106,6 +108,7 @@ pub const SERVICES: &[(&str, &str, &str)] = &[
         experience::CONNECTOR,
     ),
     ("GroupsService", groups::SECTION, groups::CONNECTOR),
+    ("HgGroupsService", groups::SECTION, groups::HG_CONNECTOR),
     ("GridUserService", "GridUserService", GRIDUSER_CONNECTOR),
     ("GridService", "GridService", GRID_CONNECTOR),
     ("PresenceService", "PresenceService", PRESENCE_CONNECTOR),
@@ -118,17 +121,19 @@ pub const SERVICES: &[(&str, &str, &str)] = &[
     ("LoginService", login::SECTION, login::CONNECTOR),
 ];
 
-/// The connectors `GridServer.ini.example` names on `${Const|PublicPort}`:
-/// grid info 114 and login 119, and the commented lines for open id 117,
-/// appearance 139, map get 126 and user profiles 142. Open id and map get are
-/// not services this build serves. Every other connector the shipped list
-/// names is on `${Const|PrivatePort}` (109-113, 115, 118, 120-125, 147), which
-/// is the split [`Plan::mixed`] reads.
+/// The connectors the shipped examples name on `${Const|PublicPort}`: grid info
+/// 114 and login 119 of `GridServer.ini.example`, the commented lines for open
+/// id 117, appearance 139, map get 126 and user profiles 142 there, and the
+/// hypergrid groups connector `GridServer.HG.ini.example` 162 comments on that
+/// port. Open id and map get are not services this build serves. Every other
+/// connector the shipped list names is on `${Const|PrivatePort}`
+/// (109-113, 115, 118, 120-125, 147), which is the split [`Plan::mixed`] reads.
 pub const PUBLIC: &[&str] = &[
     "GridInfoService",
     "LoginService",
     "AppearanceService",
     "UserProfilesService",
+    "HgGroupsService",
 ];
 
 /// The listeners one configuration opens and what each one serves.
@@ -459,6 +464,55 @@ mod tests {
             !console_plan.mixed(8003, true),
             "the console is on the private port"
         );
+    }
+
+    #[test]
+    fn a_second_connector_over_one_section_gets_the_listener_its_own_entry_names() {
+        // The hypergrid groups connector (Q37f1) reads the `[Groups]` section
+        // `GroupsServiceRobustConnector` reads under a module name of its own,
+        // so it is a row of [`SERVICES`] like any other and the plan decides its
+        // listener with the same rule. `GridServer.HG.ini.example` 162 and 140
+        // name the two on different ports, which is the case the single-listener
+        // build refused at the start; here one entry names a port of its own and
+        // the other does not.
+        let config = parsed(
+            "[Network]\nport = 8003\n\
+             [Groups]\nLocalServiceModule = x\n\
+             [ServiceList]\n\
+             GroupsConnector = 8003/OpenSim.Addons.Groups.dll:GroupsServiceRobustConnector\n\
+             HGGroupsConnector = 8004/OpenSim.Addons.Groups.dll:HGGroupsServiceRobustConnector\n",
+        );
+        let ports_plan = plan(&config).expect("the ini starts");
+        assert_eq!(ports_plan.ports, vec![8003, 8004]);
+        assert_eq!(ports_plan.port("GroupsService"), Some(8003));
+        assert_eq!(ports_plan.port("HgGroupsService"), Some(8004));
+        assert_eq!(ports_plan.on(8003), vec!["GroupsService"]);
+        assert_eq!(ports_plan.on(8004), vec!["HgGroupsService"]);
+        // Neither entry names a `Section@` prefix, so both read the section the
+        // two connector classes declare.
+        assert_eq!(ports_plan.section("GroupsService"), Some("Groups"));
+        assert_eq!(ports_plan.section("HgGroupsService"), Some("Groups"));
+        // Only the Groups V2 line is on the private listener, and it is not a
+        // public surface, so that listener is not mixed.
+        assert!(!ports_plan.mixed(8003, false), "the private listener alone");
+
+        // The same connector on a listener that also carries a private one is
+        // the split the warning at the bind reads: it is a public surface, so
+        // [`PUBLIC`] names it and the listener carries both.
+        let shared = parsed(
+            "[Network]\nport = 8003\n\
+             [Groups]\nLocalServiceModule = x\n\
+             [EstateService]\nLocalServiceModule = x\n\
+             [ServiceList]\n\
+             EstateConnector = 8003/OpenSim.Server.Handlers.dll:EstateDataRobustConnector\n\
+             HGGroupsConnector = 8003/OpenSim.Addons.Groups.dll:HGGroupsServiceRobustConnector\n",
+        );
+        let shared_plan = plan(&shared).expect("the ini starts");
+        assert_eq!(
+            shared_plan.on(8003),
+            vec!["EstateService", "HgGroupsService"]
+        );
+        assert!(shared_plan.mixed(8003, false), "public beside private");
     }
 
     #[test]

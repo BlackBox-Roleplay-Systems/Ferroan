@@ -95,6 +95,20 @@
 //! It serves the nine reads and the eleven writes (Q33e); the change notifier
 //! the pin's `[Groups] SecretKey` selects is P1.10f.
 //!
+//! The hypergrid connector (P1.14f1, Q37f1) serves `POST /hg-groups` beside it
+//! over the same `[Groups]` section and the same stores, and is a second entry
+//! in `[ServiceList]` rather than a key of the first: `HGGroupsServiceRobustConnector`
+//! names its own module and reads `[Startup]`/`[Hypergrid]`/`[Groups] HomeURI`
+//! plus the `OfflineIMService` and `UserAccountService` plugins the invitations
+//! and the universal identifiers need. `POSTGROUP` and `ADDNOTICE` are the only
+//! two methods `ControlPlaneAccess.Authorize` gates, so they are refused 403
+//! from an address that is not a trusted control-plane host, and the other six
+//! are reached by any grid that holds the group's `AccessToken`. An entry that
+//! names a port of its own is refused at the start, as the estate and Experience
+//! entries are: this build opens one listener, and `GridServer.HG.ini.example`
+//! puts `HGGroupsServiceConnector` on `${Const|PublicPort}` (162), where the
+//! Groups V2 line (140) and `[Network] port` (168) are `${Const|PrivatePort}`.
+//!
 //! The user profiles service (`ferroan_services::profiles`, Q34f) serves
 //! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its
 //! eighteen names on — when its entry is listed and `[UserProfilesService]` is
@@ -129,8 +143,8 @@ use ferroan_services::login::{LLLoginService, PIN_MODULE, ServiceStores};
 use ferroan_services::root::RootDispatch;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
-    LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, HgGroupsHttp,
+    InventoryHttp, LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
     authorization_router, listen_address, network_port, open_authorization,
 };
 
@@ -286,6 +300,7 @@ fn run() -> Result<(), String> {
         let estates = plan.port("EstateService");
         let experiences = plan.port("ExperienceService");
         let groups = plan.port("GroupsService");
+        let hg_groups = plan.port("HgGroupsService");
         let login = plan.port("LoginService");
         let grid_info = plan.port("GridInfoService");
         let helo = plan.port("HeloService");
@@ -296,7 +311,7 @@ fn run() -> Result<(), String> {
             .all(|(_, selection)| selection.port().is_none())
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -764,6 +779,24 @@ fn run() -> Result<(), String> {
             listeners.merge(mount, http.into_router());
             tracing::info!("ferroan-robust: groups service on {listen}:{mount}");
         }
+        // The hypergrid connector (Q37f1), after the one above it because
+        // `GridServer.HG.ini.example` lists it after it (140, 162). It is not
+        // added to `pools`: that readout carries one used/max pair per
+        // connector, and the four pools this one opens — the groups store, the
+        // grid user store, the offline IM service the invitation is stored
+        // with and the account store the universal identifiers are read from —
+        // are each a row of the connector that owns them when that connector is
+        // listed beside this one, so the readout already counts them and a
+        // second pair over the same file would read as a second pool. What it
+        // leaves unread when an owning connector is not listed beside this one
+        // is in `docs/found/Q37f1.md`.
+        if let Some(mount) = hg_groups {
+            let http = HgGroupsHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: hypergrid groups service on {listen}:{mount}");
+        }
         if let Some(mount) = grid_info {
             // `GridInfoServerInConnector.cs` 51's registration. Its three
             // simple-stream routes join this listener's status router below;
@@ -871,11 +904,13 @@ fn run() -> Result<(), String> {
 
 async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), String> {
     // The served routes read the caller's address — the profiles wire layer's
-    // trust gate reads the peer the pin's server records for every request
-    // (`BaseHttpServer.cs`), and the replay tests carry it as
-    // `MockConnectInfo` — so every listener serves with the `ConnectInfo`
+    // trust gate extracts the peer the pin's server records for every request
+    // (`BaseHttpServer.cs`), and the hypergrid handler reads the extension the
+    // composition puts there — so every listener serves with the `ConnectInfo`
     // extension, the composition `child_drive`'s serve uses. A router that
-    // extracts nothing ignores the extension.
+    // extracts nothing ignores the extension. The wire-layer replays carry it
+    // as `MockConnectInfo`, which only the extractor falls back to; a route
+    // that reads the extension itself has to insert it.
     axum::serve(
         ferroan_http::accepted_nodelay(listener),
         router.into_make_service_with_connect_info::<SocketAddr>(),
