@@ -239,8 +239,9 @@ impl AuthClient {
     /// at 50-53 — the one a test or an embedded host uses — is the only place
     /// that trims. The concatenation at 100 is therefore verbatim too: a
     /// configured URI with a trailing slash posts to a doubled one. The shipped
-    /// ini carries no slash, and [docs/found/Q694b.md](../../../docs/found/Q694b.md)
-    /// records what the doubled path answers.
+    /// ini carries no slash, no case in the recording posts one, and
+    /// [docs/found/Q694b.md](../../../docs/found/Q694b.md) records that face as
+    /// unmeasured and left open rather than normalised.
     ///
     /// "Verbatim" is about the slash and not about whitespace. The pin's ini
     /// parser trims the spaces around a cell's value and keeps a trailing
