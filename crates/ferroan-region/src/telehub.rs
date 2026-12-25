@@ -63,19 +63,29 @@
 //! The answer the circuit gets is `Applied` whatever the command did, because
 //! the pin's `Invoke` is a void delegate the packet queue does not wait on
 //! (`LLClientView.cs` 8641 registers `HandleEstateOwnerMessage` with `doAsync`)
-//! and `post_scene` drops the answer's future. A full queue drops the job and
-//! reports the bound under the id the region-info write already reports
-//! (`region.info-writes`, [docs/limits/region.info-writes.md]). The pin bounds a
-//! queue here too and a far larger one: this handler runs on the viewer's own
-//! packet queue, a `BlockingCollection<Job>(5000)` (`JobEngine.cs` 66), and past
-//! that `QueueJob` logs one warning gated by `m_warnOverMaxQueue` and returns
-//! `false` (`JobEngine.cs` 187, 204-215), so the command never runs at all and
-//! the viewer is never answered. The divergence is therefore not whether a drop
-//! is reported but what each queue counts and how late this one drops: the pin's
-//! is per viewer, holds every packet the client sends, and loses the command
-//! whole, while this one is per region, holds only the writes that mutate the
-//! stored row, and loses the write after the frame has applied the command and
-//! answered. [docs/found/Q743.md] records it.
+//! and `post_scene` drops the answer (`crates/ferroan-client/src/circuit.rs`
+//! 4852-4857, `let _ = scene(agent, call)`), so no viewer reads it. A full
+//! queue drops the job and reports the bound under the id the region-info write
+//! already reports (`region.info-writes`, [docs/limits/region.info-writes.md]).
+//! The pin bounds a queue here too and a far larger one: this handler runs on
+//! the viewer's own packet queue, a `BlockingCollection<Job>(5000)`
+//! (`JobEngine.cs` 66), and past that `QueueJob` logs one warning gated by
+//! `m_warnOverMaxQueue` and returns `false` (`JobEngine.cs` 187, 204-215), so
+//! the command never runs at all and the viewer is never answered.
+//!
+//! A dropped job here loses the command whole and not the stored write alone.
+//! The frame's leg runs inside the worker — `region_info_write.rs` 549 into
+//! `write_telehub_job`, which calls `TerrainFrame::telehub_command` — and the
+//! `TelehubInfo` packet is sent from there (`ferroan-scene`'s
+//! `frame/scene_telehub.rs` 329), so a job that never arrives means no mutation
+//! and no packet, which is what the pin loses. The two bounds differ in what
+//! each queue counts and in whose slowness fills it: the pin's is per viewer,
+//! holds every packet that client sends and fills only under that client's own
+//! flood, while this one is per region, holds only the writes that mutate the
+//! stored row and fills when the one worker falls behind, dropping every
+//! viewer's command with it. Both report a drop — the pin one gated warning,
+//! this one a limit id — and neither answers the viewer. [docs/found/Q743.md]
+//! records it.
 
 use ferroan_client::{SceneAnswer, SceneReply, TelehubMessage};
 use ferroan_scene::telehub::{TelehubCommand, TelehubInput};
@@ -331,13 +341,21 @@ mod tests {
         }
     }
 
-    /// **A full queue drops the job, reports the bound, and still answers.** The
-    /// pin's viewer packet queue is bounded at 5000 and drops past that with one
-    /// warning (`JobEngine.cs` 66, 187, 204-215), and the viewer is answered at
-    /// 1614-1615 whatever that queue did, so the answer here is `Applied` whether
-    /// or not the job arrived. The two bounds count different things — 5000
-    /// packets per viewer against 16 stored-row writes per region — and
-    /// [docs/found/Q743.md](../../../docs/found/Q743.md) records the divergence.
+    /// **A full queue drops the job, reports the bound, and answers the circuit
+    /// `Applied` — and the viewer is not answered.** The pin's viewer packet
+    /// queue is bounded at 5000 and past that `QueueJob` returns `false` without
+    /// running the handler (`JobEngine.cs` 66, 187, 204-215), so 1614-1615 never
+    /// runs and the viewer gets nothing. The same is true here and for the same
+    /// reason: the `TelehubInfo` packet is sent from the frame leg inside the
+    /// worker, and a job that never arrives sends nothing. What this test
+    /// carries is the half that is Ferroan's own — the bound is reported under
+    /// `region.info-writes`, and `estate_telehub` answers the circuit `Applied`
+    /// whether or not the job arrived — and that answer is not a packet:
+    /// `post_scene` drops it (`crates/ferroan-client/src/circuit.rs`
+    /// 4852-4857), so it reaches no viewer and witnesses nothing about one. The
+    /// two bounds count different things — 5000 packets per viewer against 16
+    /// stored-row writes per region — and [docs/found/Q743.md](../../../docs/found/Q743.md)
+    /// records the divergence.
     ///
     /// The counter is process-global and keyed by `(limit, action)` and not by
     /// route, so the witness is that the refusal was reported **at least once**
@@ -347,7 +365,7 @@ mod tests {
     /// `ferroan_diag::hit` renders and not in the counter, and no test here reads
     /// that line, which is recorded in `docs/found/Q743.md` too.
     #[tokio::test]
-    async fn a_full_queue_drops_the_job_reports_the_bound_and_still_answers() {
+    async fn a_full_queue_drops_the_job_reports_the_bound_and_answers_the_circuit() {
         let gate = gate();
         let (jobs, mut inbox) = mpsc::channel(WRITE_QUEUE);
         // Held past the call so the channel stays open, and nothing is read off
@@ -368,7 +386,7 @@ mod tests {
         let answer = estate_telehub(jobs, &gate, MANAGER, message("connect", 7));
         assert!(
             matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
-            "a dropped job still answers the viewer at 1614-1615"
+            "a dropped job still answers the circuit Applied, which post_scene drops"
         );
         let after = refusals(&ferroan_diag::metrics(), ferroan_diag::REGION_INFO_WRITES);
         assert!(
