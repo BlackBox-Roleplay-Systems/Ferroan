@@ -30,10 +30,10 @@
 //! refusal through a frame, and the stored `_ap_` rows an arrival drains into
 //! the presence it builds, which the foot of the file carries. Only the
 //! stored-row tests are driven through the frame's own [`answer`], the dispatch
-//! the frame thread runs, because the presence's appearance model has no door a
-//! running [`TerrainFrame`] answers through and a test that drove the thread
-//! could not read what it landed in; the cleanup's subject is a `Scene` method,
-//! and a `Scene` is what this file's other tests build. The cleanup is also
+//! the frame thread runs: they read the presence's model through a record's
+//! three fields, and the read door a running [`TerrainFrame`] now answers for
+//! those rows, `stored_attachment_rows`, carries two of them; a `Scene` is
+//! what this file's other tests build. The cleanup is also
 //! witnessed on the shipped path, by
 //! `an_attachment_rez_seats_its_group_and_nothing_else`'s neighbour
 //! `a_refused_seat_lifts_the_rezzed_group_and_answers_nothing_consumed` in

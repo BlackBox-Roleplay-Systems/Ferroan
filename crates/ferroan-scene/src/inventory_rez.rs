@@ -1703,24 +1703,25 @@ mod tests {
     }
 
     /// Q571e: the flag reaches the reader, so a coalesced document rezzed as an
-    /// attachment is never split (`Scene.Inventory.cs` 3158), and the shape it
-    /// produces is a concrete one: zero groups. `objects_to_rez_with`'s
-    /// single-object branch hands the root to `read_original`, which refuses a
-    /// root that is not a `SceneObjectGroup`
-    /// (`crates/ferroan-scene/src/xml_read.rs` 160–162), and a coalesced
-    /// document's root is `CoalescedObject`. The plan therefore rezzes nothing,
-    /// and alerts nothing either, because the per-group walk at 1183–1195 has no
-    /// group to walk.
+    /// attachment is never split (`Scene.Inventory.cs` 3155–3158: the
+    /// single-object branch takes `isSingleObject || isAttachment`, and the
+    /// plain rez's split into members is that branch's other arm). What the
+    /// test witnesses is the branch alone — the plain rez reads the same
+    /// document as its two members and the attachment rez does not split it.
     ///
-    /// What the pin makes of the same shape is not established here. Its
-    /// `FromOriginalXmlFormat(XmlReader)` opens with `reader.ReadToFollowing("RootPart")`
-    /// (`SceneObjectSerializer.cs` 116), which scans forward from the
-    /// `CoalescedObject` the reader is parked on at `Scene.Inventory.cs` 3155, so
-    /// the reading is that it takes the first member as a one-part group and
-    /// drops the second. That is a reading of `XmlTextReader`'s semantics and not
-    /// a witness, and only an oracle round settles it; the divergence, if it is
-    /// one, is recorded in `docs/found/Q571e.md` rather than asserted. The split
-    /// into members is the plain rez's and that much is 3158's own.
+    /// The group count the coalesced root produces is deliberately not
+    /// witnessed here. Ferroan's single-object branch hands the root to
+    /// `read_original`, which refuses a root that is not a `SceneObjectGroup`
+    /// (`crates/ferroan-scene/src/xml_read.rs`), so Ferroan rezzes nothing — a
+    /// count read off this side's own reader. The pin parks its reader on
+    /// `CoalescedObject` and its `FromOriginalXmlFormat` opens with
+    /// `reader.ReadToFollowing("RootPart")` (`SceneObjectSerializer.cs` 116),
+    /// a forward scan whose reading — the first member as a one-part group and
+    /// the second dropped — is a reading of `XmlTextReader`'s semantics and not
+    /// a witness. Asserting either count would witness this side against
+    /// itself, so the count is left to the oracle's rez round, which P2.13e1
+    /// owes, and the open question is recorded in `docs/found/Q571e.md` rather
+    /// than asserted.
     #[test]
     fn an_attachment_does_not_split_a_coalesced_document() {
         use crate::xml::{blank_part, to_coalesced_xml};
@@ -1742,11 +1743,10 @@ mod tests {
         assert!(!split.single, "the document splits for the plain rez");
         assert_eq!(split.groups.len(), 2, "both members were read");
         let whole = objects_to_rez_with(xml.as_bytes(), true);
-        assert!(whole.single, "3158's flag reached the reader");
         assert!(
-            whole.groups.is_empty(),
-            "read_original refuses a root that is not a SceneObjectGroup, so the \
-             coalesced document yields no group at all and the plan rezzes nothing"
+            whole.single,
+            "3158's flag reached the reader: the attachment rez takes the \
+             single-object branch and leaves the document unsplit"
         );
     }
 
