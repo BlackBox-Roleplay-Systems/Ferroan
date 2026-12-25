@@ -4642,8 +4642,12 @@ mod replay {
         // itself and not only the viewer packet built beside it: 243 and 209 put
         // the copy's id in the session, 250-252 rewrite the bucket, 256 and 262
         // write `offline` 0, and the estate and region ids are the pin's scene's
-        // own. The two branches send the same fields, so a builder that dropped
-        // one would still pass the comparisons above and fail here.
+        // own — `GridInstantMessage.cs` 97-99 fills both from the scene the rig
+        // handed the constructor, the rig records both back (`Program.cs`
+        // 1262-1263), and so each is compared against `recorded` and not against
+        // the literal the call below hands the builder. The two branches send the
+        // same fields, so a builder that dropped one would still pass the
+        // comparisons above and fail here.
         if !input.present {
             let handoff = off_region_message(&job, copy.id, pinned("000000000060"), 4242);
             assert_eq!(handoff.from_agent_id, sender(), "{name}: from");
@@ -4669,9 +4673,9 @@ mod replay {
                 "{name}: the estate id"
             );
             assert_eq!(
-                handoff.region_id,
-                pinned("000000000060"),
-                "{name}: the region id"
+                handoff.region_id.to_string(),
+                recorded.region_id,
+                "{name}: the region id the pin's scene carried"
             );
             assert_eq!(
                 handoff.binary_bucket.len(),
