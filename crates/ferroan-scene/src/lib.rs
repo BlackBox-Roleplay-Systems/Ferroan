@@ -119,6 +119,7 @@ pub mod estate_console;
 pub mod estate_flag_write;
 pub mod estate_floater;
 mod estate_store;
+pub mod estate_write;
 pub mod features;
 pub mod fixed6;
 mod frame;
