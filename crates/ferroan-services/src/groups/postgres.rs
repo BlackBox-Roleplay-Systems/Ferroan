@@ -827,7 +827,10 @@ impl PgGroupsStore {
             StoreError::Row("the system clock is before the Unix epoch".to_string())
         })?;
         let cutoff = now.as_secs() as i64 - OLD_ROWS_SECONDS;
-        let sql = format!("delete from {} where \"TMStamp\" < $1", self.table(&NOTICES));
+        let sql = format!(
+            "delete from {} where \"TMStamp\" < $1",
+            self.table(&NOTICES)
+        );
         self.run_ignoring_statement_error(&sql, &[Bind::Long(cutoff)])
             .await
     }

@@ -2163,13 +2163,12 @@ async fn a_notice_list_past_the_cap_answers_the_newest_rows() {
     // from the seed: one group holds exactly the cap and the other one row past
     // it, and nothing else holds a notice of either.
     for (group, want) in [(FULL, AT_CAP), (CROWDED, AT_CAP + 1)] {
-        let held: i64 = sqlx::query_scalar(
-            "select count(*) from os_groups_notices where GroupID = ?",
-        )
-        .bind(group)
-        .fetch_one(pool.sqlite().expect("a SQLite pool"))
-        .await
-        .expect("the notice count");
+        let held: i64 =
+            sqlx::query_scalar("select count(*) from os_groups_notices where GroupID = ?")
+                .bind(group)
+                .fetch_one(pool.sqlite().expect("a SQLite pool"))
+                .await
+                .expect("the notice count");
         assert_eq!(held, want, "{group} holds what its arm reads");
     }
     pool.close().await;
