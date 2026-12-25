@@ -2440,13 +2440,17 @@ async fn stage_shutdown(
     }
     let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation, None).await;
     // The estate drain (Q723), after the final backup and before the region
-    // answers. That order is what makes the wait short rather than a race:
-    // `finish_object_backup` dropped the last `Arc<TerrainFrame>`, whose `Drop`
-    // sends `Request::Stop` and joins the frame thread, so the scene is gone,
-    // the frame's sender for the estate queue is gone with it, and every row the
-    // region admitted is already in the queue with nothing able to add to it.
-    // The drain closes and joins under its bound, and a crossing aborts the
-    // writer with the rows still queued and reports `estate.stop-bound`.
+    // answers. Every row the region admitted is already in the queue: the two
+    // flag doors and the access-delta flush admit only as frame requests sent by
+    // the circuit dispatch — which `stage_circuits` drained or aborted before
+    // this stage — or by the HTTP server serving the cap router and the
+    // remote-admin server, both stopped above. The drain signals that admissions
+    // are over; the task serves the queue and leaves on its emptiness, and the
+    // drain joins it under its bound. It does not wait for the frame's sender:
+    // the process still holds `Arc<TerrainFrame>` clones past this point — the
+    // cap set's, the remote-admin mounts' — so the sender drops only when the run
+    // ends, after the drain has answered. A crossing aborts the writer with the
+    // rows still queued and reports `estate.stop-bound`.
     //
     // The outcome is not changed by a crossing. The pin's own
     // `StoreEstateSettings` throws into its handler and the viewer sees the

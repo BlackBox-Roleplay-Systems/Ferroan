@@ -42,18 +42,25 @@
 //! A region stop waits for the queue with a limit, which is the one thing the
 //! pin's synchronous invoke needs no equivalent of: it has no queue to drain.
 //! [`ESTATE_DRAIN_BOUND`] is that limit and `estate.stop-bound` its readout. The
-//! close is a signal and not the frame's sender dropping, so the wait is
-//! deterministic: the signal is sent, the task latches it and goes on serving
-//! the queue until every sender is gone — the frame's own, which lives on
-//! `Scene` and drops when the frame thread's scene does — and the drain then
-//! joins the task under the bound. A crossing aborts the task, reports the bound
-//! in milliseconds on both sides and answers `false`; the rows left in the queue
-//! are dropped with their jobs, the estate can be left half-written — the pin's
-//! own store is not transactional across its statements either, and its shutdown
-//! never reaches that state only because its write is inline and finished before
-//! the shutdown proceeds — and the live model keeps the change the store does
-//! not, which is the same split a full `estate.write-queue` leaves and for the
-//! same reason.
+//! close is a signal and not the frame's sender dropping, and the signal is what
+//! ends the wait: the task latches it, serves the rows still in the queue and
+//! leaves on the queue's emptiness. A sender-wait cannot end it instead — the
+//! frame's own sender lives on `Scene` and drops with the frame thread's scene,
+//! but the process still holds `Arc<TerrainFrame>` clones past `stage_shutdown`,
+//! the cap set's and the remote-admin mounts', so the sender drops only after
+//! the drain has answered, and a wait on it would park every region stop's drain
+//! on its full bound. The signal alone is safe to end on: the two flag doors and
+//! the access-delta flush admit only as frame requests sent by the circuit
+//! dispatch or by the region's servers, and `stage_circuits` drains or aborts
+//! the dispatch and `stage_shutdown` stops the servers before the drain runs, so
+//! the queue the signal finds is the queue's last. A crossing aborts the task,
+//! reports the bound in milliseconds on both sides and answers `false`; the rows
+//! left in the queue are dropped with their jobs, the estate can be left
+//! half-written — the pin's own store is not transactional across its statements
+//! either, and its shutdown never reaches that state only because its write is
+//! inline and finished before the shutdown proceeds — and the live model keeps
+//! the change the store does not, which is the same split a full
+//! `estate.write-queue` leaves and for the same reason.
 //!
 //! The stop that drains is `stage_shutdown`'s (`startup.rs`), the process
 //! shutdown, immediately after the final backup and before `finish_region`.
@@ -92,7 +99,7 @@ pub const ESTATE_DRAIN_BOUND: Duration = Duration::from_secs(5);
 const DRAIN_ROUTE: &str = "estate-drain";
 
 /// One region's estate writer: the task that stores the admitted rows, and the
-/// signal that closes the queue behind it.
+/// signal that ends the task's wait.
 ///
 /// The signal is taken by [`Self::drain`], so a second drain finds a closed
 /// writer and answers `true` without waiting: the shape of the guard
@@ -109,9 +116,9 @@ pub struct EstateWriter {
 impl EstateWriter {
     /// Start the writer over `inbox`, storing each admitted row through `pool`.
     ///
-    /// The task ends when every sender for `inbox` is gone — the frame's own,
-    /// which lives on `Scene` — or when [`Self::drain`] signals it and the queue
-    /// then closes. A row the store refused is logged and dropped: the pin's
+    /// The task ends when [`Self::drain`] signals it — after it has served the
+    /// rows still in the queue — or when every sender for `inbox` is gone on its
+    /// own. A row the store refused is logged and dropped: the pin's
     /// synchronous invoke has no retry either, and a `StoreEstateSettings` that
     /// throws on the pin leaves the live object changed and the row not, which is
     /// the split this writer inherits.
@@ -122,16 +129,23 @@ impl EstateWriter {
             let mut closing = false;
             loop {
                 if closing {
-                    // The signal fired and no further wait is owed, but the rows
-                    // still in the queue are: serve them in order and leave when
-                    // the sender does, so a row admitted after the signal is
-                    // stored and the wait ends on the sender and not on the
-                    // signal.
-                    match inbox.recv().await {
-                        Some(job) => store(&pool, &job).await,
-                        None => return,
+                    // The signal fired: admissions are over and the wait the
+                    // drain owes ends here. Serve the rows still in the queue,
+                    // in order, and leave on the queue's emptiness — not on the
+                    // sender's drop: the process holds `Arc<TerrainFrame>`
+                    // clones past `stage_shutdown`, the cap set's and the
+                    // remote-admin mounts', so the frame's sender drops only
+                    // after the drain has answered, and a `recv` here would
+                    // park every region stop's drain on its full bound.
+                    loop {
+                        match inbox.try_recv() {
+                            Ok(job) => store(&pool, &job).await,
+                            Err(
+                                tokio::sync::mpsc::error::TryRecvError::Empty
+                                | tokio::sync::mpsc::error::TryRecvError::Disconnected,
+                            ) => return,
+                        }
                     }
-                    continue;
                 }
                 tokio::select! {
                     job = inbox.recv() => match job {
@@ -162,8 +176,9 @@ impl EstateWriter {
         let _ = (&mut self.task).await;
     }
 
-    /// Close the queue and wait for the writer to store everything still
-    /// admitted, under `bound`. `true` when the task exited inside the bound.
+    /// Signal that admissions are over and wait for the writer to store
+    /// everything still admitted, under `bound`. `true` when the task exited
+    /// inside the bound.
     ///
     /// A crossing reports `estate.stop-bound` with the bound in milliseconds on
     /// both sides — `configured` and `observed` are both the bound, because the
@@ -278,11 +293,13 @@ mod tests {
     //! and gives that wait a limit.
     //!
     //! None of these store a row. The estate tables are absent from the scratch
-    //! file below, so [`write_estate`] answers an error and the writer logs it,
-    //! and what the tests witness is the writer's own behaviour — what it serves,
-    //! when it exits, and what a crossing reports. The rows' journey from the
-    //! frame thread to a committed row that the pin reads back is
-    //! `cargo xtask estate cross`'s, on SQLite, MySQL and PostgreSQL.
+    //! file below, so [`write_estate`] answers an error and the writer logs it —
+    //! and the crossing's one row never even reaches the table, its store
+    //! blocked on the pool connections the test holds — so what the tests witness
+    //! is the writer's own behaviour: what it serves, when it exits, and what a
+    //! crossing reports. The rows' journey from the frame thread to a committed
+    //! row that the pin reads back is `cargo xtask estate cross`'s, on SQLite,
+    //! MySQL and PostgreSQL.
 
     use super::*;
     use ferroan_scene::default_stored;
@@ -307,18 +324,20 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// The `estate.stop-bound` counter is process-global, so the two tests below
+    /// The `estate.stop-bound` counter is process-global, so the tests below
     /// that read it take this lock and compare exact deltas rather than a total:
     /// one's crossing would otherwise be reachable from the other's assertion,
-    /// which is not the claim either makes. Each holds it for its whole body,
-    /// because the window it closes spans the drain's wait and the wait is the
-    /// behaviour under test — which is why this is a `tokio` lock and not
-    /// `region_info_write.rs`'s `std::sync` `TERRAIN_BLOCKS_SERIAL`, whose shape
-    /// it otherwise takes: clippy's `await_holding_lock` denies a standard guard
-    /// across an await point. The reason this comment gives is `region_stop.rs`'s
-    /// `BOUND_LOCK`'s, and the scene crate's own bound test holds
-    /// `parcels::limits_lock()` for the same reason — that guard is `pub(crate)`
-    /// to its crate, so this is the one this crate can take.
+    /// which is not the claim either makes. The fix's witness holds it too,
+    /// without reading: a crossing there — one only a loaded host's delay could
+    /// produce — is the same contamination from the other side. Each holds it
+    /// for its whole body, because the window it closes spans the drain's wait
+    /// and the wait is the behaviour under test — which is why this is a `tokio`
+    /// lock and not `region_info_write.rs`'s `std::sync` `TERRAIN_BLOCKS_SERIAL`,
+    /// whose shape it otherwise takes: clippy's `await_holding_lock` denies a
+    /// standard guard across an await point. The reason this comment gives is
+    /// `region_stop.rs`'s `BOUND_LOCK`'s, and the scene crate's own bound test
+    /// holds `parcels::limits_lock()` for the same reason — that guard is
+    /// `pub(crate)` to its crate, so this is the one this crate can take.
     static STOP_BOUND_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// A pool over an empty SQLite file, and the guard that owns it.
@@ -345,10 +364,10 @@ mod tests {
         (EstateWriter::spawn(pool, inbox), sender)
     }
 
-    /// The drain a healthy stop runs. `stage_shutdown` reaches it after
-    /// `finish_object_backup` has dropped the last `Arc<TerrainFrame>` and joined
-    /// the frame thread, so the sender is gone and the queue is empty: the wait
-    /// ends at once and answers `true`.
+    /// The drain over a queue whose sender is gone — the frame thread's scene
+    /// already dropped — answers `true` at once. This is the disconnected half
+    /// of the exit; the production stop's own shape, the sender still standing,
+    /// is the test below.
     #[tokio::test]
     async fn a_drain_of_an_empty_queue_answers_true() {
         let (pool, _dir) = scratch().await;
@@ -357,26 +376,70 @@ mod tests {
         assert!(writer.drain(ESTATE_DRAIN_BOUND).await);
     }
 
-    /// The bound, and the latch that makes it a bound on a queue and not only on
-    /// a store call.
+    /// The production shape of a clean drain: the queue is empty and the sender
+    /// still stands, because the process holds its `Arc<TerrainFrame>` clones
+    /// past `stage_shutdown` and the frame's sender lives on the live `Scene`.
+    /// The wait ends on the queue's emptiness and not on the sender, so the
+    /// drain answers `true` inside the bound. A writer that still waited for the
+    /// sender would park here on the empty queue and answer `false` — this test
+    /// is that fix's witness.
     ///
-    /// The sender is still alive and the queue is empty, so the task latches the
-    /// close signal and then waits in `recv` for a sender that is not going
-    /// away. That park is the witness: a writer that ended on the signal instead
-    /// would have finished, this drain would answer `true`, and the counter below
-    /// would not move. The crossing aborts the task, reports `estate.stop-bound`
-    /// with the bound in milliseconds on both sides and answers `false`.
+    /// One second and not a blink: the expectation is `true`, so the bound is
+    /// headroom against a loaded host delaying the task's first poll, while the
+    /// mutation it witnesses parks for the full second and answers `false`
+    /// either way.
+    #[tokio::test]
+    async fn a_drain_answers_true_while_the_sender_still_stands() {
+        let _serial = STOP_BOUND_SERIAL.lock().await;
+        let (pool, _dir) = scratch().await;
+        let (mut writer, sender) = writer(pool);
+        assert!(writer.drain(Duration::from_secs(1)).await);
+        drop(sender);
+    }
+
+    /// The bound, and the store that will not answer inside it.
+    ///
+    /// The production crossing is a store still running when the bound fires,
+    /// and the pool exhaustion below is its witness: all
+    /// [`ferroan_db::MAX_POOL_CONNECTIONS`] connections are held, so the one
+    /// queued row's first statement waits for a connection the test never gives
+    /// back — an acquire that times out only after ten seconds, far beyond the
+    /// bound under test — and the task cannot exit. The crossing aborts the
+    /// task, reports `estate.stop-bound` with the bound in milliseconds on both
+    /// sides and answers `false`.
     #[tokio::test]
     async fn a_crossing_of_the_bound_aborts_the_writer_and_reports_the_bound() {
         let _serial = STOP_BOUND_SERIAL.lock().await;
         let (pool, _dir) = scratch().await;
-        let (mut writer, sender) = writer(pool);
+        let held = {
+            let sqlite = pool.sqlite().expect("the scratch pool is SQLite");
+            let mut held = Vec::new();
+            for _ in 0..ferroan_db::MAX_POOL_CONNECTIONS {
+                held.push(
+                    sqlite
+                        .acquire()
+                        .await
+                        .expect("the pool hands out a connection"),
+                );
+            }
+            held
+        };
+        let (mut writer, sender) = writer(Arc::clone(&pool));
+        sender
+            .try_send(EstateWriteJob {
+                row: default_stored(120),
+            })
+            .expect("the queue has room");
         let before = stop_bound_drops();
         // Fifty milliseconds and not the production five seconds: the crossing
         // is the behaviour under test and the figure is not.
         assert!(!writer.drain(Duration::from_millis(50)).await);
         assert_eq!(stop_bound_drops(), before + 1, "the crossing reports once");
+        // The held connections go before the pool and the pool before the
+        // scratch guard, so nothing waits on a pool that is going away.
+        drop(held);
         drop(sender);
+        drop(pool);
     }
 
     /// A second drain finds the writer closed and answers `true` without waiting,
@@ -410,12 +473,13 @@ mod tests {
     /// The rows the queue already holds are served before the wait ends, which is
     /// what makes the drain a drain and not a cancel.
     ///
-    /// The witness is the answer and not a read of the store. The task can only
-    /// reach the `None` that ends it after `recv` has returned every row ahead of
-    /// it, so a `true` from a drain over a full queue and a gone sender says all
-    /// [`ESTATE_WRITE_JOBS`] were served; an estate job carries no answer channel
-    /// and the absent estate tables mean the store refuses each one, so nothing
-    /// else here could witness it.
+    /// The witness is the answer and not a read of the store, and the sender
+    /// stands as it does in the production stop: the task can only leave on the
+    /// queue's emptiness after `try_recv` has returned every row ahead of it, so
+    /// a `true` from a drain over a full queue says all [`ESTATE_WRITE_JOBS`]
+    /// were served; an estate job carries no answer channel and the absent
+    /// estate tables mean the store refuses each one, so nothing else here could
+    /// witness it.
     #[tokio::test]
     async fn the_rows_already_admitted_are_served_before_the_wait_ends() {
         let (pool, _dir) = scratch().await;
@@ -427,7 +491,7 @@ mod tests {
                 })
                 .expect("the queue has room");
         }
-        drop(sender);
         assert!(writer.drain(ESTATE_DRAIN_BOUND).await);
+        drop(sender);
     }
 }
