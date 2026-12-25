@@ -1936,15 +1936,29 @@ fn estate_access_delta(
                 // never carries them (Q719).
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
+            // The gate's facts for the walk (920, `doOtherEstates`), read before
+            // `send` moves into the frame call.
+            let want_fanout = send.fan_out.is_some();
             match frame.estate_access_delta(agent, send) {
-                Ok(pending) => {
-                    if let Some(sender) = estate_fanout {
-                        ferroan_region::estate_fanout::admit_fanout(
-                            sender,
-                            ferroan_region::estate_fanout::EstateFanOutJob { pending },
-                        );
-                    }
+                // Only a delta the gate gave facts for takes a queue slot. One
+                // with neither modifier bit has nothing to walk — the worker
+                // returns at its `verdict.fan_out` test — so admitting it would
+                // spend a slot a real walk may need, and count an
+                // `estate.fanout-jobs` refusal for a delta no refusal could lose
+                // anything from. The verdict is dropped instead: the frame has
+                // already committed this delta, and its `let _ = reply.send(
+                // verdict)` answers a dropped receiver without a word, so the
+                // queue depth and the readout carry fan-out deltas alone, as
+                // both say. With no store to walk (`estate_fanout` `None`) the
+                // same arm takes the delta's verdict and leaves it to this
+                // estate, which is the parameter's own meaning above.
+                Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
+                    ferroan_region::estate_fanout::admit_fanout(
+                        sender,
+                        ferroan_region::estate_fanout::EstateFanOutJob { pending },
+                    );
                 }
+                Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(
                         "ferroan-region: the estate access delta was not queued: {error}"
