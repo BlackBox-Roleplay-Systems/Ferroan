@@ -15595,11 +15595,17 @@ async fn the_counting_socket_stamps_both_frame_health_directions() {
 /// loaded host. Both must be past `epoch`, the clock reading taken before the
 /// attach: a fresh epoch's first reading is 0, which is also what an unwritten
 /// stamp reads as.
+///
+/// The bound is two seconds, inside the inbound cadence's 4500 ms, because the
+/// pin's two threads stamp as the first statement of their first iteration and
+/// before their first blocking wait: a task that wrote only when a tick came
+/// round would leave the incoming stamp unwritten for 4500 ms and redden here
+/// rather than pass a test that cannot tell the two apart.
 async fn both_packet_stamps_written(
     health: &Arc<ferroan_scene::FrameHealth>,
     epoch: u64,
 ) -> ferroan_scene::frame_health::HealthStamps {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let stamps = health.stamps();
         if stamps.last_incoming > epoch && stamps.last_outgoing > epoch {
@@ -15613,27 +15619,33 @@ async fn both_packet_stamps_written(
     }
 }
 
-/// Wait for one rewrite of the outgoing stamp, the task's own 100 ms cadence,
-/// and answer the stamp it moved to.
-async fn liveness_rewrites_outgoing(health: &Arc<ferroan_scene::FrameHealth>) -> u64 {
-    let start = health.stamps().last_outgoing;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while health.stamps().last_outgoing == start {
+/// Wait for one rewrite of one direction's stamp and answer the value it moved
+/// to. `direction` reads that stamp off a stamp set, and `budget` is the wait:
+/// the outgoing cadence is 100 ms and the inbound one 4500 ms, so each caller
+/// spends about one of its own direction's intervals.
+async fn liveness_rewrites(
+    health: &Arc<ferroan_scene::FrameHealth>,
+    direction: fn(&ferroan_scene::frame_health::HealthStamps) -> u64,
+    budget: Duration,
+) -> u64 {
+    let start = direction(&health.stamps());
+    let deadline = Instant::now() + budget;
+    while direction(&health.stamps()) == start {
         assert!(
             Instant::now() < deadline,
             "the packet liveness task stopped stamping an idle region"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    health.stamps().last_outgoing
+    direction(&health.stamps())
 }
 
 /// An idle region keeps both packet bits, which is what the pin's two LLUDP
 /// threads do to it (`LLUDPServer.cs` 1848 and 1894) and what the region's
 /// query answers them from (Q690). Nothing is sent to or received from this
 /// server and no session opens, so the read loop never starts and the counting
-/// socket stamps nothing: both stamps are the packet-liveness task's, and the
-/// outgoing one keeps moving on its own cadence while no datagram does.
+/// socket stamps nothing: every write below is the packet-liveness task's, and
+/// each direction is rewritten on its own cadence while no datagram does.
 #[tokio::test]
 async fn an_idle_region_keeps_both_packet_stamps_moving_without_a_datagram() {
     let health = Arc::new(ferroan_scene::FrameHealth::new());
@@ -15653,10 +15665,28 @@ async fn an_idle_region_keeps_both_packet_stamps_moving_without_a_datagram() {
     );
 
     let attached = both_packet_stamps_written(&health, epoch).await;
-    let moved = liveness_rewrites_outgoing(&health).await;
+    // Both cadences, not only the fast one: the inbound thread's 4500 ms is the
+    // wait, and the bound four times it is a tick the runtime missed rather
+    // than a cadence that stopped.
+    let moved = liveness_rewrites(
+        &health,
+        |stamps| stamps.last_outgoing,
+        Duration::from_secs(10),
+    )
+    .await;
+    let inbound = liveness_rewrites(
+        &health,
+        |stamps| stamps.last_incoming,
+        Duration::from_secs(20),
+    )
+    .await;
     assert!(
         moved > attached.last_outgoing,
         "the cadence did not rewrite the outgoing stamp"
+    );
+    assert!(
+        inbound > attached.last_incoming,
+        "the cadence did not rewrite the incoming stamp"
     );
     assert!(
         health.stamps().last_incoming >= attached.last_incoming,
@@ -15710,10 +15740,15 @@ async fn a_dropped_circuit_server_ends_its_packet_liveness_task() {
         .unwrap()
         .with_frame_health(Arc::clone(&health));
     // The task is running: the stamp moves with no datagram and no session.
-    let moved = liveness_rewrites_outgoing(&health).await;
+    let moved = liveness_rewrites(
+        &health,
+        |stamps| stamps.last_outgoing,
+        Duration::from_secs(10),
+    )
+    .await;
     drop(server);
-    // Twenty of the task's own cadences pass with the server gone. A live task
-    // rewrites the stamp about twenty times in that span, so an unchanged stamp
+    // Ten of the task's own cadences pass with the server gone. A live task
+    // rewrites the stamp about ten times in that span, so an unchanged stamp
     // is the abort and not a slow host.
     for _ in 0..2 {
         tokio::time::sleep(Duration::from_millis(500)).await;
