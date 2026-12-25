@@ -134,7 +134,14 @@ impl TerrainFrame {
         layout: EngineLayout,
     ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
         let (reply, answer) = pending();
-        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+        // Q802's review round admits both halves here, before either is copied,
+        // which is what `admit_saved_len` asks of every caller: `state` is the
+        // store's own payload, bounded by `script.state-bytes` when the save
+        // wrote it and admitted again by the thread before it queues, so this
+        // makes the bound local to the copy rather than inferred from the writer.
+        let admitted = ferroan_scripting::admit_source_len(source.len())
+            .and_then(|()| ferroan_scripting::admit_state_len(state.len()));
+        if let Err(error) = admitted {
             let _ = reply.send(RegionScriptOutcome::Refused(error.to_string()));
             return Ok(answer);
         }
