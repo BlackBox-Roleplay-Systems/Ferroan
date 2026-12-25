@@ -114,6 +114,12 @@
          crash scenarios and reads the run's Summary collision figures and both
          bodies' state per heartbeat. -->
     <Compile Remove="CrashOracle.cs" />
+    <!-- The sailboat recorder (Q197). Same reason: it runs a sailboat scenario
+         of its own over the harness's Run API, gives the live scene a wind
+         module through the pin's own seam and reads the run's Summary, the
+         scene's gravity and the controller's effective parameter set. The pin's
+         harness has no sailboat scenario of its own. -->
+    <Compile Remove="SailboatOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

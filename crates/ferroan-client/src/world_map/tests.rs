@@ -1599,6 +1599,40 @@ async fn a_discarded_install_stops_its_worker_and_keeps_the_installed_one() {
     );
 }
 
+/// The circuit's teardown ends the installed map's workers, the way the pin's
+/// `WorldMapModule.RemoveRegion` ends `MapBlocksProcess` with the scene
+/// (`WorldMapModule.cs` 187-197, 250-252, 362-367): dropping the map alone
+/// does not, because both workers hold the shared state the stop sender lives
+/// in. Without the stop in `CircuitInner::drop`, every restart would leave them
+/// and their grid clients running for the life of the process (Q819).
+#[tokio::test]
+async fn dropping_the_server_stops_the_installed_workers() {
+    let server = CircuitServer::bind().await.unwrap();
+    let world = WorldMap::start(
+        Fake::with(vec![row("Home", 0, 0, 256, 256)]) as Arc<dyn MapBlockSource>,
+        Arc::new(FakeNames::default()) as Arc<dyn MapNameSource>,
+        Uuid::nil(),
+        "Region".to_owned(),
+    );
+    let probe = Arc::clone(&world.inner);
+    server.install_world_map(world);
+    assert_eq!(
+        Arc::strong_count(&probe),
+        4,
+        "the slot's map, its two workers and the probe each hold the state"
+    );
+    // Let the workers reach their idle waits before the drop, the way
+    // `StopThreads` (WorldMapModule.cs 362-367) finds a parked `WaitOne` and
+    // wakes it: a stop that arrives before the first poll is answered by the
+    // loop-top check alone and would not prove the wait ends on the stop.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(server);
+    assert!(
+        wait_for_refs(&probe, 1).await,
+        "the circuit's teardown left a map worker running"
+    );
+}
+
 /// A clone of the installed map shares its workers. Installing a clone
 /// over the slot discards the clone and must not end the workers the slot is
 /// serving: the discard ends a discarded map's workers, not the shared ones.
