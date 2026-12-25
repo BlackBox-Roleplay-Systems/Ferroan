@@ -15,10 +15,13 @@
 //! pin's recorded sha, while the Q735 tests walk a registered file out through
 //! the feed. What is added here is the handler's own chain, which none of the
 //! three can see: that the request saves *this* region's terrain under the pin's
-//! `terrain.raw`, that the bytes it registers are the bytes that saver wrote and
-//! that read back as the region's own heights, and that the viewer is told which
-//! of the two outcomes it reached before the opening packet names the registered
-//! file.
+//! `terrain.raw`, that the body it registers is the saver's own at the length
+//! the pin's recording names, that those bytes read back as the region's own
+//! heights, and that the viewer is told which of the two outcomes it reached
+//! before the opening packet names the registered file. The registered body's
+//! contents are not compared here, because the readout carries no payload to
+//! compare: what a registered file serves byte for byte is `xfer_wiring.rs`'s
+//! witness, the walk the paragraph above already hands Q735.
 //!
 //! The scene is hand-built and the post applied inline rather than pushed
 //! through a live frame, as the terrain bake's tests do: the handler is one
@@ -332,6 +335,17 @@ fn an_empty_terrain_body_answers_the_error_alert() {
     let mut scene = bare_scene();
     let feed = open_stored_viewer(&mut scene, AGENT);
     let mut map = empty_terrain();
+    // The precondition that makes this the `Length == 0` half of 1879 rather
+    // than a second run of the gate refusal above: an empty channel's save
+    // answers an empty body and not none, so the guard at 1879 is the arm
+    // this test reaches and the sibling above does not.
+    let saved_empty = crate::terrain_formats::save_to_stream(SAVE_NAME, &map)
+        .expect("the `.raw` row answers an empty channel")
+        .expect("a channel with no cells answers Some rather than None");
+    assert!(
+        saved_empty.is_empty(),
+        "the body is empty, so the no-bytes arm of 1879 is the one reached"
+    );
 
     apply_inbound(
         Inbound::RequestTerrain {
