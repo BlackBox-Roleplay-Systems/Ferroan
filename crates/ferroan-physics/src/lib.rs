@@ -258,8 +258,8 @@ pub use hull_cells::{
     materialize_cells,
 };
 pub use jolt_config::{
-    BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,
-    startup_physics_warning,
+    AvatarTuning, BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour,
+    VehiclePresetSet, load, startup_physics_warning,
 };
 pub use landing_ray::{
     Arrival, LANDING_FILTER_BITS, Landing, LandingHit, PHYS_MIN_SKIP_GAP, PHYS_NUMBER_COLLISIONS,
@@ -329,8 +329,9 @@ pub use terrain_probe::{
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
 };
 pub use thread::{
-    BodyEdit, BodyReply, HeldWork, InertiaData, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal,
-    SpawnError, Step, StockBox,
+    BodyEdit, BodyReply, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
+    CharacterRefusal, CharacterTransform, CharacterWork, HeldWork, InertiaData, Physics, Pose,
+    REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step, StockBox,
 };
 pub use vehicle_body::{
     MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,

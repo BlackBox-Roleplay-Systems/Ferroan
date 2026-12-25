@@ -1,1 +1,1 @@
-| [`ferroan-physics`](../../../../crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt) | 3 | In progress |
+| [`ferroan-physics`](../../../../crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt), and the frame's character post (Q153c): one post carries a frame's character work in and the drained poses out, so the frame thread waits on the worker once per frame and not once per avatar | 3 | In progress |
