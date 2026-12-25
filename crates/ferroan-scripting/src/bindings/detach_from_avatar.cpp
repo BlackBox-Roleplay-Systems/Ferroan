@@ -4,7 +4,7 @@
 // llDetachFromAvatar (Q478, P4.G9.4): no arguments, no answer. The pin's body
 // is `llDetachFromAvatar()` (LSLSystemAPI.cs 4012-4030 at Pin10
 // 7dbaf74dd6): a null part answers, a group that is not an attachment answers
-// silently (4015), then `GetInventorySelf` (527-554) answers null, then the
+// silently (4015), then `GetInventorySelf` (527-555) answers null, then the
 // item's PERMISSION_ATTACH mask bit gates with a ShoutError (4018-4022), then
 // a granter that is not the part's owner answers silently (4023-4024, the SL
 // and Halcyon rule the pin's comment carries: the permission must be the

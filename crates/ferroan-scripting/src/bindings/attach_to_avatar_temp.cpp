@@ -4,7 +4,7 @@
 // llAttachToAvatarTemp (Q478, P4.G9.4): one integer attachment point, no
 // answer. The pin's body is `llAttachToAvatarTemp(int attachPoint)`
 // (LSLSystemAPI.cs 3945-3969 at Pin10 7dbaf74dd6): a null part or parent group
-// answers, then `GetInventorySelf` (527-554) answers null, then the item's
+// answers, then `GetInventorySelf` (527-555) answers null, then the item's
 // PERMISSION_ATTACH mask bit gates with a ShoutError (3950-3954), then a
 // deleted or already-attached group answers silently (3955-3956), then the
 // attachment module and the wearer — `World.GetScenePresence(item.PermsGranter)`,

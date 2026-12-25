@@ -4,7 +4,7 @@
 // llAttachToAvatar (Q478, P4.G9.4): one integer attachment point, no answer.
 // The pin's body is `llAttachToAvatar(int attach_point)`
 // (LSLSystemAPI.cs 3912-3933 at Pin10 7dbaf74dd6): a null part answers, then
-// `GetInventorySelf` (527-554, the calling part's own task inventory, the one
+// `GetInventorySelf` (527-555, the calling part's own task inventory, the one
 // item of type LSLText) answers null, then the item's PERMISSION_ATTACH mask
 // bit (SlConst.PERMISSION_ATTACH, 32) gates with a ShoutError, then a granter
 // that is not the part's owner answers silently (3922-3923, the YEngine rule
