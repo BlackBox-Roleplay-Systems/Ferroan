@@ -366,7 +366,8 @@ async fn drawn_pair() -> (
     ferroan_modules::Bitmap,
     Vec<ferroan_modules::Prim>,
 ) {
-    let frame = ferroan_region::map_upload::evidence_frame();
+    let frame = ferroan_region::map_upload::evidence_frame()
+        .expect("a region with a heightmap starts a frame");
     let pending = frame
         .map_tile_snapshot()
         .expect("the frame answers a reading");
@@ -506,7 +507,8 @@ async fn the_worker_posts_the_tile_the_fixture_commits() {
     )
     .await;
     let client = MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).expect("a client");
-    let frame = ferroan_region::map_upload::evidence_frame();
+    let frame = ferroan_region::map_upload::evidence_frame()
+        .expect("a region with a heightmap starts a frame");
     let report = ferroan_region::map_upload::upload_region_tile(&frame, &client)
         .await
         .expect("the evidence region uploads");
@@ -568,6 +570,14 @@ async fn the_worker_posts_the_tile_the_fixture_commits() {
 /// re-encoded at quality 80 on the right — and the counts are the pin's own, so
 /// the prim is shown to be in the bytes that came back and not only in the bytes
 /// that went out.
+///
+/// The recording carries values this test does not re-read. `water.sha256`,
+/// `fetch.length` and `fetch.sha256` name bytes the Rust side never holds, and
+/// the two counts are read as "the decoder found the prim" and not as the
+/// recorded number. Those belong to `cargo xtask http map-verify`, which
+/// recomputes every file in the folder byte for byte from the pin; this test's
+/// half is the binding between the recording and the frame Ferroan draws and the
+/// worker posts.
 #[tokio::test]
 async fn the_pin_map_service_returns_the_posted_tile_and_not_the_ocean() {
     let path = fixture_dir().join("service/round-trip.json");

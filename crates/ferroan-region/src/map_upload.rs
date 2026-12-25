@@ -985,8 +985,18 @@ fn extract_subset(tile: &Bitmap, left: i32, top: i32, width: i32, height: i32) -
 /// Not part of the crate's interface. It is public so an integration test and
 /// the fixture generator can reach it; nothing outside this crate should build a
 /// region on it.
+///
+/// It answers a [`ferroan_scene::TerrainError`] and not a frame, which is the
+/// one place this fixture builder differs from the frame builders that sit
+/// inside a `#[cfg(test)]` module. The workspace denies `expect` in library
+/// code and this helper is compiled for every target, test or not, so it cannot
+/// make the call loud itself; and the call is genuinely fallible, so the refusal
+/// cannot be argued away either. [`TerrainFrame::with_objects`] reaches
+/// `TerrainError::Thread` when the frame's own thread does not start, and that
+/// is the host, not the fixture. The caller decides: every caller here is a
+/// test, and a test may `expect`.
 #[doc(hidden)]
-pub fn evidence_frame() -> TerrainFrame {
+pub fn evidence_frame() -> Result<TerrainFrame, ferroan_scene::TerrainError> {
     let mut part = ferroan_scene::blank_part();
     // `pcode` 9 with a zero state is the pin's box, and the scale is inside
     // every default `PhysicsScaleLimits` bound, as in the frame's own tests:
@@ -1024,7 +1034,6 @@ pub fn evidence_frame() -> TerrainFrame {
         }]),
         None,
     )
-    .expect("a region with a heightmap starts a frame")
 }
 
 #[cfg(test)]
@@ -1221,7 +1230,7 @@ mod tests {
     /// The frame the row's evidence names, built by the one description the
     /// crate and the fixture generator share.
     fn region_frame() -> TerrainFrame {
-        evidence_frame()
+        evidence_frame().expect("a region with a heightmap starts a frame")
     }
 
     /// A loopback map service that records every posted body and announces each
