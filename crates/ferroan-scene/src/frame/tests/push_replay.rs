@@ -1329,6 +1329,95 @@ fn the_local_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
     drop(rig);
 }
 
+/// The prim-side twin, over the handler's second turn site. An object target is
+/// not turned at the call: 6692 hands the attenuated impulse and the `local`
+/// flag to `pusheeOb.ApplyImpulse`, and `SceneObjectPart.cs` 2234-2235 turns it
+/// by the addressed part's own `GetWorldRotation` before 2237 passes it on to
+/// the group. Ferroan reads the same number in its prim branch, through
+/// `PartPose::world_rotation`, which for a root is the part's own rotation
+/// (`SceneObjectPart.cs` 2760).
+///
+/// The recording witnesses neither half of that. Both of its `local 1` prim
+/// cases — the placed `ax-obj-local` and the attached `at-wearer-local` — turn
+/// by (0, 1, 0, 0), and a half turn about Y is its own inverse rotation, so a
+/// conjugate at this site delivers the same bits in both and passes all
+/// thirty-two cases and both motion tests below. This case turns a placed prim
+/// by the same Z90 the avatar twin uses and asks the same ±1e-6 band: the
+/// inverse puts the mass in -Y here as it does there.
+///
+/// What the handler forwards is the turned impulse and nothing else. Two metres
+/// apart the attenuation is 1, and the placed body's mass division happens in
+/// the worker behind the seam, not in this number — which is why the band is
+/// the impulse's own 3.0 and not a mass-scaled ask.
+#[test]
+fn the_placed_prim_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
+    let mut case = push_case("ax-obj-local");
+    match &mut case.target {
+        PushPushee::Prim(entity) => entity.rotation = PUSH_TURN_Z90,
+        other => panic!("the case this test turns is not a placed prim target: {other:?}"),
+    }
+    let mut rig = push_rig(&case);
+    let host_root = *rig
+        .roots
+        .get(&case.host.uuid)
+        .unwrap_or_else(|| panic!("{}: no group for the host", case.key));
+    let root = *rig
+        .roots
+        .get(&case.call.target)
+        .unwrap_or_else(|| panic!("{}: no group for the target", case.key));
+    // The case's own impulse, `00004040` on its `call` line.
+    let impulse = [3.0, 0.0, 0.0];
+    let answer = rig.scene.scene_call(
+        &push_call(&case, host_root, impulse),
+        None,
+        Some(&rig.physics),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
+        case.key
+    );
+
+    let forwarded = rig.scene.push_forwarded.clone();
+    assert_eq!(
+        forwarded.len(),
+        1,
+        "{}: one push and the frame forwarded {}",
+        case.key,
+        forwarded.len()
+    );
+    assert_eq!(
+        forwarded[0].target,
+        PushTarget::Prim(root),
+        "{}: the push went to the placed target's own root and not to a wearer, \
+         which is the branch 3635-3639 delivers and the one the attached case \
+         cannot witness",
+        case.key
+    );
+    // The same direction band as the avatar twin, for the same reason: the turn
+    // is the polynomial form over √2/2 and not a matrix, so the turned
+    // component lands one ULP under 3.0 and a bit comparison would fail on a
+    // handler that is right. The inverse answers -3.0, and ±1e-6 is about four
+    // ULP at 3.0 — wide enough for the rounding, narrow enough that the inverse
+    // and any lost sign or axis fail.
+    let force = forwarded[0].force;
+    assert!(
+        force[1] > 3.0 - 1.0e-6 && force[1] < 3.0 + 1.0e-6,
+        "{}: a Z90 target turned the (3, 0, 0) it was posted to {force:?}, so \
+         the handler did not apply the rotation the pin reads at 2235 — its Y \
+         is not +3, and the inverse would answer -3",
+        case.key
+    );
+    assert!(
+        force[0].abs() < 1.0e-6 && force[2].abs() < 1.0e-6,
+        "{}: the turned force {force:?} carries mass off +Y, and a quarter turn \
+         about Z moves (3, 0, 0) onto +Y and leaves nothing on X or Z",
+        case.key
+    );
+    drop(rig);
+}
+
 /// A push the frame delivered moves the avatar it was delivered to, under the
 /// worker's own heartbeat.
 #[test]
