@@ -569,9 +569,12 @@ fn is_image(loader: Loader) -> bool {
 ///   `ENOTDIR` component with — "Could not find a part of the path
 ///   '{filename}'." — and `PermissionDenied` or `IsADirectory` the
 ///   `UnauthorizedAccessException` of "Access to the path '{filename}' is
-///   denied."; both extend `SystemException`, not `IOException`, so neither
-///   catch takes them and both propagate to the body as
-///   [`TerrainError::IoText`].
+///   denied."; `LoadFromFile`'s three catches (377, 382, 387) are typed —
+///   `NotImplementedException`, `FileNotFoundException`, `ArgumentException`
+///   — so neither propagates into one: the `DirectoryNotFoundException`
+///   extends `IOException` but is not the `FileNotFoundException` the catch
+///   at 382 names, and `UnauthorizedAccessException` extends
+///   `SystemException`. Both reach the body as [`TerrainError::IoText`].
 /// * any other `errno` propagates the same way with its `strerror` text,
 ///   which [`io_message`] cuts of Rust's suffix.
 fn open_failure(error: &std::io::Error, filename: &str, loader: Loader) -> TerrainError {
@@ -603,14 +606,15 @@ fn io_message(error: &std::io::Error) -> String {
 
 /// What a `SaveToFile` (406-427) file write answered. The pin's
 /// `catch (IOException)` (420-423) logs "Unable to save to {filename},
-/// {ioe.Message}" and falls through to the failure line at 425-426, so an
-/// `errno` failure the catch does not shape is [`FileSave::Io`] carrying the
-/// message the two log lines interpolate; the gate selecting no loader — an
-/// unknown extension, or the gate closed — reaches the same failure line
-/// without a throw, which is [`FileSave::Unsupported`]; a written body is
-/// [`FileSave::Saved`]. The two exceptions the catch does not cover —
-/// `UnauthorizedAccessException` and `DirectoryNotFoundException`, both
-/// `SystemException` — propagate to the caller as [`TerrainError::IoText`],
+/// {ioe.Message}" and falls through to the failure line at 425-426, so every
+/// `errno` failure that exception shapes — the missing or file-topped parent
+/// directory included, whose .NET shape `DirectoryNotFoundException` extends
+/// `IOException` — is [`FileSave::Io`] carrying the message the two log lines
+/// interpolate; the gate selecting no loader — an unknown extension, or the
+/// gate closed — reaches the same failure line without a throw, which is
+/// [`FileSave::Unsupported`]; a written body is [`FileSave::Saved`]. The one
+/// exception the catch does not cover — `UnauthorizedAccessException`, a
+/// `SystemException` — propagates to the caller as [`TerrainError::IoText`],
 /// never as a `FileSave`.
 #[derive(Debug)]
 pub enum FileSave {
@@ -627,13 +631,15 @@ pub enum FileSave {
 
 /// `TerrainModule.SaveToFile` (406-427) without the log lines: the gate and
 /// the body are [`save_to_stream`]'s, the write is the row's `SaveFile`, and
-/// the failure mapping is [`open_failure`]'s inverse — measured the same way:
-/// a read-only destination is the `UnauthorizedAccessException` of "Access to
-/// the path '{filename}' is denied." and a missing or file-topped parent
-/// directory the `DirectoryNotFoundException` of "Could not find a part of
-/// the path '{filename}'.", neither caught at 420; every other `errno` is the
-/// caught `IOException`, [`FileSave::Io`]. The success line (415) and the two
-/// failure lines (422, 425-426) are the remote-admin body's.
+/// the failure mapping follows the catch at 420: a read-only or directory
+/// destination is the `UnauthorizedAccessException` of "Access to the path
+/// '{filename}' is denied." — a `SystemException` the catch does not take,
+/// [`TerrainError::IoText`] — while a missing or file-topped parent directory
+/// is the `DirectoryNotFoundException` of "Could not find a part of the path
+/// '{filename}'.", which extends `IOException` so the catch takes it and its
+/// message rides [`FileSave::Io`]; every other `errno` is the caught
+/// `IOException` the same way. The success line (415) and the two failure
+/// lines (422, 425-426) are the remote-admin body's.
 pub fn save_to_file(filename: &str, map: &Heightmap) -> Result<FileSave, TerrainError> {
     let Some(bytes) = save_to_stream(filename, map)? else {
         return Ok(FileSave::Unsupported);
@@ -644,8 +650,12 @@ pub fn save_to_file(filename: &str, map: &Heightmap) -> Result<FileSave, Terrain
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::IsADirectory => Err(
                 TerrainError::IoText(format!("Access to the path '{filename}' is denied.")),
             ),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Err(
-                TerrainError::IoText(format!("Could not find a part of the path '{filename}'.")),
+            // The `DirectoryNotFoundException` extends `IOException`, so the
+            // catch at 420-423 takes it: its .NET message rides the `Io` arm
+            // and the remote-admin body logs it and still answers `success`
+            // true — the recording's case 18 witnesses exactly that.
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Ok(
+                FileSave::Io(format!("Could not find a part of the path '{filename}'.")),
             ),
             _ => Ok(FileSave::Io(io_message(&error))),
         },
@@ -1903,19 +1913,21 @@ mod tests {
             FileSave::Unsupported
         ));
         assert!(!xyz.exists(), "the unknown extension wrote a file");
-        // The two failures the catch at 420 does not take: the missing parent
-        // is the `DirectoryNotFoundException` ("Could not find a part of the
-        // path '...'.", measured), and a directory destination the
-        // `UnauthorizedAccessException` of the denied text — the pin answers
-        // the latter on both paths.
+        // The missing parent is the `DirectoryNotFoundException` ("Could not
+        // find a part of the path '...'.", measured): it extends
+        // `IOException`, so the catch at 420 takes it and the message rides
+        // the `Io` arm — the recording's case 18 witnesses the pin answering
+        // `success` true over it. The directory destination is the
+        // `UnauthorizedAccessException` of the denied text, which the catch
+        // does not take — the pin answers the latter on both paths.
         let missing_parent = dir.join("nodir").join("terrain.r32");
-        let error = save_to_file(missing_parent.to_str().expect("a path"), &ladder)
-            .expect_err("a missing parent must propagate");
-        assert!(
-            matches!(&error, TerrainError::IoText(text)
-                if text == &format!("Could not find a part of the path '{}'.", missing_parent.display())),
-            "the missing-parent failure is {error:?}"
-        );
+        let missing_text =
+            format!("Could not find a part of the path '{}'.", missing_parent.display());
+        assert!(matches!(
+            save_to_file(missing_parent.to_str().expect("a path"), &ladder)
+                .expect("the caught write answers"),
+            FileSave::Io(text) if text == missing_text
+        ));
         let directory = dir.join("a-directory.r32");
         std::fs::create_dir_all(&directory).expect("the directory");
         let error = save_to_file(directory.to_str().expect("a path"), &ladder)
