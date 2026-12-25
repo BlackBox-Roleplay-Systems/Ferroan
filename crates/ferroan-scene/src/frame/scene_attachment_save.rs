@@ -120,7 +120,12 @@ impl Scene {
         // presence list's roots resolve through, and the pin's own list is a
         // copy too (`ScenePresence.cs` 5882–5886).
         for attachment in &attachments {
-            self.update_detached_object(agent, attachment.root_local_id, save_changed);
+            // The state 1257's delete reads, taken here because nothing between
+            // this loop and the delete lifts it: 572's clear is past the loop,
+            // and the pin's `RemoveAttachment` (5991–5996) runs on neither of
+            // the two exits that reach this one.
+            let worn = self.attachment_at_delete(attachment.root_local_id);
+            self.update_detached_object(agent, attachment.root_local_id, save_changed, worn);
         }
         // 572: `sp.ClearAttachments()`. Every group above has already left, so
         // this lifts the presence list and finds no registry entry to lift.
@@ -137,12 +142,15 @@ impl Scene {
     ///
     /// The pin's `silent` argument has no Ferroan counterpart:
     /// `DeleteSceneObject` (`Scene.cs` 2923–2926) forwards it to 2934, whose
-    /// only use of it is `group.DeleteGroupFromScene(silent)` at 2977, and
-    /// Ferroan's [`StoredScene::remove_group`] broadcasts nothing either way —
-    /// a removal reaches the viewers only through the caller's own kill
-    /// packets, which [`Self::moved_away`] raises before this call on the near
-    /// arm's neighbour and after it on the far one. Both of the pin's call
-    /// sites pass `true`, which is what 583's line prints here.
+    /// only use of it is `group.DeleteGroupFromScene(silent)` at 2977. Both of
+    /// the pin's call sites pass `true`, which is what 583's line prints here,
+    /// and Ferroan carries the distinction in which of its two delete paths
+    /// runs: the silent one is this method, and
+    /// [`StoredScene::remove_group`] broadcasts nothing, while the non-silent
+    /// one at 1257 is [`Self::update_detached_object`], which sends the kill
+    /// itself. A removal reaches the viewers only through those packets, which
+    /// [`Self::moved_away`] raises after this call on the near arm and before
+    /// it on the far one.
     ///
     /// No storage delete is queued, and that is the pin's own answer rather
     /// than an omission: `AttachToAgent` already deleted the group's row when
@@ -188,6 +196,12 @@ impl Scene {
     /// Nothing between the two orders is observable: the pin writes fields of
     /// a group no longer in its scene, and Ferroan writes fields of a copy.
     ///
+    /// 1257's delete broadcasts as well as removing, and
+    /// [`Self::kill_derezed_group`] is that broadcast. It runs where the pin
+    /// runs it — ahead of 1261–1263 — so the group is still an attachment
+    /// while 3039–3041's skip is tested, and `worn` carries the state the
+    /// pin's own delete still reads.
+    ///
     /// `save_changed` is the caller's read of 1250–1251, computed once per
     /// exit rather than once per group as the pin computes it, because it
     /// reads only the presence and no group state changes between the two.
@@ -206,7 +220,13 @@ impl Scene {
     /// read back at 1058. 1042's `m_invAccessModule is null` is the scene's
     /// own no-channel arm in [`Self::post_attachment_save`], and 1051's
     /// `sp.IsNPC` is unreachable once 1250 has excluded the NPC.
-    fn update_detached_object(&mut self, agent: Uuid, root: u32, save_changed: bool) {
+    fn update_detached_object(
+        &mut self,
+        agent: Uuid,
+        root: u32,
+        save_changed: bool,
+        worn: AttachmentAtDelete,
+    ) {
         // 1045's read, taken before the group leaves: `FromItemID` rides on
         // `runtime.link_meta`, which `remove_group` retires.
         let from_item = self.objects.group_meta(root).0;
@@ -219,6 +239,9 @@ impl Scene {
         } else {
             None
         };
+        // 1257's broadcast, ahead of the delete it belongs to, so the prims the
+        // viewers hold are still on the scene when the kill names them.
+        self.kill_derezed_group(root, agent, worn);
         // 1257: `m_scene.DeleteSceneObject(so, false, false)`. No storage
         // delete, for the reason `delete_attachments_from_scene` gives.
         self.objects.remove_group(root);
@@ -226,6 +249,51 @@ impl Scene {
         // came from the inventory.
         if let Some(group) = snapshot {
             self.post_attachment_save(agent, from_item, group);
+        }
+    }
+
+    /// The group's attachment state as 1257's delete reads it, taken before
+    /// [`Self::remove_attachment`] can retire it. See [`AttachmentAtDelete`].
+    fn attachment_at_delete(&self, root: u32) -> AttachmentAtDelete {
+        AttachmentAtDelete {
+            attached: self.objects.is_attachment(root),
+            point: self.objects.attachment_point(root),
+        }
+    }
+
+    /// `SceneObjectGroup.DeleteGroupFromScene` (3034–3047) with `silent` false:
+    /// the kill 1257's delete owes every viewer, and the only one a worn
+    /// attachment gets, because a worn attachment has no stored row for the
+    /// interest path to emit a removal from (`delete_attachments_from_scene`
+    /// gives the same for the silent delete).
+    ///
+    /// [`ViewerFeed::kill_object`] is the pin's pair — 3044's immediate
+    /// `SendKillObject` and 3046's queued `PrimUpdateFlags.Kill`, which
+    /// `LLClientView.ProcessEntityUpdates` coalesces into the next kill packet
+    /// (`LLClientView.cs` 5055–5060, flushed at 5788–5793). A ground delete
+    /// sends the same pair through [`Self::kill_object_everywhere`], so the two
+    /// paths no longer differ on the wire. The root alone is named, as 3037's
+    /// `part == m_rootPart` restricts it.
+    ///
+    /// 3039–3041's skip is `worn`'s three conjuncts: the group is an
+    /// attachment, this viewer is not the wearer, and the point is a private
+    /// HUD one ([`crate::attachments::is_private_attachment_point`], the range
+    /// `HasPrivateAttachmentPoint` 467–474 gives). The wearer is the `agent`
+    /// argument, Ferroan's group side carrying no `AttachedAvatar` (Q571a
+    /// records the same departure for the ground detach's 868). 3046's queued
+    /// half carries a second test of its own — `SendEntityUpdate` withholds a
+    /// private HUD's updates from every client but the `OwnerID`'s
+    /// (`LLClientView.cs` 4905) — which lands on the same viewer for a worn
+    /// attachment, whose owner is its wearer.
+    fn kill_derezed_group(&self, root: u32, wearer: Uuid, worn: AttachmentAtDelete) {
+        let others_hud = worn.attached && crate::attachments::is_private_attachment_point(worn.point);
+        for (other, _) in self.viewer_order() {
+            if others_hud && other != wearer {
+                continue;
+            }
+            if self.is_open(&other) && let Some(viewer) = self.viewers.get(&other) {
+                viewer.link.feed.kill_object(root);
+            }
         }
     }
 
@@ -357,10 +425,14 @@ impl Scene {
             if changed {
                 self.queue_appearance_save(agent, now);
             }
+            // The state 945's delete reads, taken before the lift below, for
+            // the reason `AttachmentAtDelete` gives.
+            let worn = self.attachment_at_delete(root);
             self.remove_attachment(agent, root);
-            // 945: `m_scene.DeleteSceneObject(so, false, false)`, with no
-            // storage delete for the reason `delete_attachments_from_scene`
-            // gives.
+            // 945: `m_scene.DeleteSceneObject(so, false, false)` — its
+            // broadcast at 3039–3047, and no storage delete for the reason
+            // `delete_attachments_from_scene` gives.
+            self.kill_derezed_group(root, agent, worn);
             self.objects.remove_group(root);
             // 946–947: `RemoveScriptInstances(true)` and `Dispose()`, Q450's.
             return;
@@ -394,14 +466,18 @@ impl Scene {
             self.queue_appearance_save(agent, now);
         }
         // 974: `sp.RemoveAttachment(so)` — the presence list, the group-side
-        // registry and the root's point byte.
+        // registry and the root's point byte. The pin's 5991–5996 lifts the
+        // list alone and leaves the wearer, the point and the mark for 975's
+        // delete to read; Ferroan's lift retires all three, so `worn` is taken
+        // before it.
+        let worn = self.attachment_at_delete(root);
         self.remove_attachment(agent, root);
         // 975: `UpdateDetachedObject(sp, so, scriptedState)`.
         let save_changed = self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.presence != crate::npc::PresenceType::Npc);
-        self.update_detached_object(agent, root, save_changed);
+        self.update_detached_object(agent, root, save_changed, worn);
     }
 
     /// 1096–1105 as one job to the region's save worker: `UpdateKnownItem`'s
@@ -460,4 +536,24 @@ impl Scene {
             }
         }
     }
+}
+
+/// The group's attachment state at 1257's delete, as
+/// `DeleteGroupFromScene`'s skip at 3039–3041 reads it.
+///
+/// Ferroan takes it before the call rather than reading it there. The pin's
+/// `RemoveAttachment` (`ScenePresence.cs` 5991–5996) lifts the presence list
+/// only and leaves the wearer, the point and the attach mark alone, so at 975's
+/// delete and at 945's both still answer; Ferroan's
+/// [`Scene::remove_attachment`] lifts the group-side registry and the root's
+/// point byte with the list entry, so by then neither read is there. The two
+/// differ on the inventory detach, whose 974 lift runs before 975, and on the
+/// temp branch, whose 942 lift runs before 945.
+#[derive(Clone, Copy)]
+struct AttachmentAtDelete {
+    /// 1149's `IsAttachment`, as the group-side registry answers it.
+    attached: bool,
+    /// 1146's `AttachmentPoint`, which `HasPrivateAttachmentPoint`
+    /// (`SceneObjectGroup.cs` 467–474) ranges over.
+    point: u8,
 }

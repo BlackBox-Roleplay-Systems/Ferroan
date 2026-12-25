@@ -24,7 +24,7 @@
 //! frame's own doors, as Q571d's detach tests do for packet 114.
 
 use super::*;
-use crate::terse::ViewerFeed;
+use crate::terse::{ViewerFeed, ViewerUpdate};
 
 /// This item's own uuid block, so an id that leaked from one case into another
 /// could not be the same id twice.
@@ -55,6 +55,16 @@ fn worn_asset() -> Uuid {
 /// The point the fixture wears: the pin's own harness point,
 /// `AttachmentPoint.Chest` (1), as `AttachmentCameraTests.cs` 66 wears it.
 const WORN_POINT: u8 = 1;
+
+/// A point inside `HasPrivateAttachmentPoint`'s inclusive range
+/// (`SceneObjectGroup.cs` 467–474), as Q571c's attach case wears it: the one
+/// point 3039–3041 withholds a kill for.
+const PRIVATE_HUD_POINT: u8 = 31;
+
+/// A second viewer, for the cases 3039–3041's skip and 7621's list turn on.
+fn witness() -> Uuid {
+    fixture(9)
+}
 
 /// The root's attached position, which 1269 copies onto every part's group
 /// position. Set to something no default carries so the copy is observable.
@@ -101,18 +111,26 @@ fn save_interest() -> crate::culling::CullSettings {
     crate::culling::settings(false, false, 5000.0, 32.0)
 }
 
-/// The save scene: the given group admitted over land the wearer holds, one
-/// viewer seated, the attachments module installed and the group worn at
-/// `WORN_POINT` with the appearance record the login replay would have left.
-/// The save channel is handed out so a case can read the job the exit posts.
-fn save_scene(
-    group: crate::ObjectGroup,
-) -> (
+/// The save scene's four outputs: the scene, the wearer, the wearer's feed and
+/// the save channel's end.
+type SaveScene = (
     Scene,
     Uuid,
     Arc<ViewerFeed>,
     tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>,
-) {
+);
+
+/// The save scene with the group worn at [`WORN_POINT`].
+fn save_scene(group: crate::ObjectGroup) -> SaveScene {
+    save_scene_at(group, WORN_POINT)
+}
+
+/// The save scene: the given group admitted over land the wearer holds, one
+/// viewer seated, the attachments module installed and the group worn at
+/// `point` with the appearance record the login replay would have left.
+/// The save channel is handed out so a case can read the job the exit posts,
+/// and the feed is drained so a case reads only what its own exit wrote.
+fn save_scene_at(group: crate::ObjectGroup, point: u8) -> SaveScene {
     let mut scene = object_scene(vec![group], save_interest());
     let agent = agent_of_scene();
     // The wearer owns the land under their own pose, as Q571d's seat does.
@@ -136,14 +154,15 @@ fn save_scene(
     ));
     let _ = done.blocking_wait().unwrap();
     scene
-        .add_attachment(agent, 1, WORN_POINT)
+        .add_attachment(agent, 1, point)
         .expect("the group seated");
     scene
         .presences
         .get_mut(&agent)
         .expect("the presence")
         .appearance_attachments
-        .set_attachment(WORN_POINT as i32, worn_item(), worn_asset());
+        .set_attachment(point as i32, worn_item(), worn_asset());
+    drain(&feed);
     (scene, agent, feed, save_rx)
 }
 
@@ -196,6 +215,44 @@ fn detach_post(scene: &mut Scene, agent: Uuid, local_id: u32) {
 /// The packet-397 post, the way the circuit's arm reaches it.
 fn detach_into_inv_post(scene: &mut Scene, agent: Uuid, item: Uuid) {
     apply(Inbound::DetachAttachmentIntoInv { agent, item }, scene);
+}
+
+/// Drain one feed so a case reads only what its own call wrote, as Q571c's
+/// attach cases do.
+fn drain(feed: &ViewerFeed) {
+    let _ = feed.take_avatar_packets(usize::MAX);
+    while feed.take_update().is_some() {}
+}
+
+/// What one feed holds after an exit: the local ids of the immediate
+/// `AvatarPacket::Kill` packets, then those of the delayed
+/// `PrimUpdateFlags.Kill` the same call queued. The two are read apart because
+/// the pin sends them from two different places — 3044's `SendKillObject` and
+/// 3046's `SendEntityUpdate` — and 7641's `SendKillTo` sends the first alone.
+fn kills_of(feed: &ViewerFeed) -> (Vec<u32>, Vec<u32>) {
+    let immediate = feed
+        .take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::Kill(ids) => Some(ids),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut delayed = Vec::new();
+    let mut other = 0;
+    while let Some(update) = feed.take_update() {
+        match update {
+            ViewerUpdate::Kill { local_id } => delayed.push(local_id),
+            _ => other += 1,
+        }
+    }
+    assert_eq!(
+        other,
+        0,
+        "an update rode the queue that is not the delayed kill"
+    );
+    (immediate, delayed)
 }
 
 /// What the scene says about the worn root after an exit: gone from the scene,
@@ -255,16 +312,17 @@ fn assert_unattached(group: &crate::ObjectGroup) {
 }
 
 /// `DetachSingleAttachmentToInv` (916–977) through packet 113: the worn group
-/// leaves the scene, the wearer's list and the appearance record, and one save
-/// job goes to the region carrying the item the group came from and the
-/// snapshot the pin would have serialized.
+/// leaves the scene, the wearer's list and the appearance record, one save job
+/// goes to the region carrying the item the group came from and the snapshot the
+/// pin would have serialized, and 1257's delete tells the wearer the root left —
+/// immediately and delayed, which is the pair a worn attachment's only kill is.
 ///
 /// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
-/// 916–977 and 1242–1277 — and `LLClientView.cs` 9424–9435 for the post's
-/// shape.
+/// 916–977 and 1242–1277, `SceneObjectGroup.cs` 3034–3047 and
+/// `LLClientView.cs` 9424–9435 for the post's shape.
 #[test]
 fn a_packet_113_detach_saves_the_worn_group_and_leaves_the_scene() {
-    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+    let (mut scene, agent, feed, mut save_rx) = save_scene(fixture_group());
     detach_post(&mut scene, agent, 1);
 
     let job = one_job(&mut save_rx);
@@ -273,6 +331,11 @@ fn a_packet_113_detach_saves_the_worn_group_and_leaves_the_scene() {
     assert_eq!(job.group.parts.len(), 2, "the whole group rides the job");
     assert_unattached(&job.group);
     assert_gone(&scene, agent);
+    assert_eq!(
+        kills_of(&feed),
+        (vec![1], vec![1]),
+        "3044's immediate kill of the root and 3046's delayed one, on the viewer that held it"
+    );
 }
 
 /// The same exit through a linkset member's local id: 1513's
@@ -322,15 +385,16 @@ fn a_packet_397_detach_saves_the_group_the_item_names() {
 /// presence, and the scene object is deleted, and **nothing is written**: "If
 /// this didn't come from inventory, it also shouldn't go there on detach. It's
 /// likely a temp attachment." (930–931). 1045's guard in `UpdateKnownItem` is
-/// the same refusal read from the other side.
+/// the same refusal read from the other side. 945's delete still broadcasts:
+/// the refusal is of the write, not of the kill.
 ///
 /// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
-/// 932–950 and 1045–1049.
+/// 932–950 and 1045–1049, over `SceneObjectGroup.cs` 3034–3047.
 #[test]
 fn a_temp_attachment_detaches_and_writes_nothing() {
     let mut group = fixture_group();
     group.from_item_id = Uuid::nil();
-    let (mut scene, agent, _feed, mut save_rx) = save_scene(group);
+    let (mut scene, agent, feed, mut save_rx) = save_scene(group);
 
     detach_post(&mut scene, agent, 1);
 
@@ -343,18 +407,24 @@ fn a_temp_attachment_detaches_and_writes_nothing() {
         "the scene object is still deleted (945)"
     );
     assert_eq!(scene.attachments_count(agent), 0, "the presence lift (942)");
+    assert_eq!(
+        kills_of(&feed),
+        (vec![1], vec![1]),
+        "945's `DeleteSceneObject(so, false, false)` broadcasts what 932–950 declines to write"
+    );
 }
 
 /// `DeRezAttachments` (546–574) through `Request::Remove`, which is what
 /// `Scene.RemoveClient` raises at 4083 for every agent that is not a child:
 /// every worn group is saved and the list is cleared once, past the loop,
-/// because 572 sits outside its `foreach`.
+/// because 572 sits outside its `foreach`. Each group's delete also broadcasts,
+/// which is why 4085–4091 kills the avatar alone afterwards.
 ///
 /// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
-/// 546–574 and `Scene.cs` 4081–4083.
+/// 546–574, `SceneObjectGroup.cs` 3034–3047 and `Scene.cs` 4081–4091.
 #[test]
 fn a_logout_derez_saves_the_worn_group_and_clears_the_list() {
-    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+    let (mut scene, agent, feed, mut save_rx) = save_scene(fixture_group());
 
     let (reply, done) = pending();
     assert!(answer(
@@ -378,6 +448,56 @@ fn a_logout_derez_saves_the_worn_group_and_clears_the_list() {
     assert_unattached(&job.group);
     assert_eq!(scene.attachments_count(agent), 0, "572's clear");
     assert!(scene.objects.view(1).is_none(), "1257's delete");
+    assert_eq!(
+        kills_of(&feed),
+        (vec![1], vec![1]),
+        "1257's delete broadcast, which is why 4085–4091 then kills the avatar alone"
+    );
+}
+
+/// 3039–3041's skip, read at the moment 1257's delete runs: the group is still
+/// an attachment, so a private HUD is killed for its wearer and withheld from
+/// every other viewer. The pair below tells the skip apart from the exit, which
+/// is the behavior 3041 names — the same delete at a body point reaches both.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` —
+/// `SceneObjectGroup.cs` 3034–3047 and 467–474, over
+/// `AttachmentsModule.cs` 916–977.
+#[test]
+fn a_private_hud_derez_is_killed_for_the_wearer_alone() {
+    let (mut scene, agent, feed, _save) = save_scene_at(fixture_group(), PRIVATE_HUD_POINT);
+    let witness = witness();
+    let witness_feed = seat_viewer(&mut scene, witness);
+    drain(&witness_feed);
+
+    detach_post(&mut scene, agent, 1);
+
+    assert_eq!(kills_of(&feed), (vec![1], vec![1]), "3040's wearer");
+    assert_eq!(
+        kills_of(&witness_feed),
+        (Vec::new(), Vec::new()),
+        "3041 withholds another viewer's private HUD, and 4905 withholds its queued half too"
+    );
+}
+
+/// The same exit at `AttachmentPoint.Chest`: not a HUD point, so 3041's third
+/// conjunct fails and every open viewer is told. Without this the case above
+/// would pass on a delete that killed no one.
+#[test]
+fn a_body_point_derez_is_killed_for_every_viewer() {
+    let (mut scene, agent, feed, _save) = save_scene_at(fixture_group(), WORN_POINT);
+    let witness = witness();
+    let witness_feed = seat_viewer(&mut scene, witness);
+    drain(&witness_feed);
+
+    detach_post(&mut scene, agent, 1);
+
+    assert_eq!(kills_of(&feed), (vec![1], vec![1]), "the wearer");
+    assert_eq!(
+        kills_of(&witness_feed),
+        (vec![1], vec![1]),
+        "3041 does not skip a body point"
+    );
 }
 
 /// `DeleteAttachmentsFromScene` (576–592) through the far arm of
