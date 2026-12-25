@@ -58,6 +58,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -72,7 +73,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-a-resident-for-thirty-seconds",
@@ -125,6 +135,7 @@
         "caller": "god",
         "callerLevel": 200,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -139,7 +150,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-an-administrator-caller-is-admitted",
@@ -192,6 +212,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 200,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -206,7 +227,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-a-god-target-is-refused",
@@ -243,11 +273,12 @@
     },
     {
       "input": {
-        "id": "freeze-a-caller-without-the-power-is-refused",
+        "id": "freeze-an-estate-owner-target-is-frozen",
         "eject": false,
-        "caller": "stranger",
+        "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "estate-owner",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -262,7 +293,93 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": true,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": true
+        }
+      },
+      "observed": {
+        "id": "freeze-an-estate-owner-target-is-frozen",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": true,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          }
+        ],
+        "timersAfter": 1,
+        "allowMovementAfter": false,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-a-caller-without-the-power-is-refused",
+        "eject": false,
+        "caller": "stranger",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-a-caller-without-the-power-is-refused",
@@ -304,6 +421,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": true,
@@ -318,7 +436,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-an-unknown-target-is-silent",
@@ -360,6 +487,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -374,7 +502,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-without-a-caller-presence-is-silent",
@@ -416,6 +553,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 1,
         "secondFlags": 0,
         "noTarget": false,
@@ -430,7 +568,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "unfreeze-with-no-timer-running",
@@ -483,6 +630,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 1,
         "noTarget": false,
@@ -497,7 +645,16 @@
         "waitForTimer": false,
         "twice": true,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-then-unfreeze-ends-the-timer",
@@ -560,6 +717,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -574,7 +732,16 @@
         "waitForTimer": false,
         "twice": true,
         "expectThrow": true,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-twice-throws-on-the-second-add",
@@ -637,6 +804,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -651,7 +819,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-the-timer-end-releases-the-avatar",
@@ -710,6 +887,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -724,7 +902,16 @@
         "waitForTimer": true,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "freeze-the-pin-s-own-timer-fires-at-thirty-seconds",
@@ -783,6 +970,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -797,7 +985,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-moves-the-target-to-the-other-parcel",
@@ -850,6 +1047,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -864,7 +1062,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-with-every-parcel-banned-goes-to-the-region-edge",
@@ -923,6 +1130,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -937,7 +1145,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-with-one-parcel-goes-to-the-region-edge",
@@ -990,6 +1207,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -1004,7 +1222,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-with-the-target-below-the-ground-lands-on-the-ground-height",
@@ -1057,6 +1284,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -1071,7 +1299,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-keeps-the-height-the-avatar-was-already-above-the-ground",
@@ -1124,6 +1361,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 200,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -1138,7 +1376,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-an-administrator-target-is-refused",
@@ -1180,6 +1427,7 @@
         "caller": "stranger",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -1194,7 +1442,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-a-caller-without-the-power-is-refused",
@@ -1236,6 +1493,7 @@
         "caller": "god",
         "callerLevel": 200,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -1250,7 +1508,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-an-administrator-caller-is-admitted",
@@ -1303,6 +1570,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": true,
@@ -1317,7 +1585,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-an-unknown-target-is-silent",
@@ -1359,6 +1636,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 0,
         "secondFlags": 0,
         "noTarget": false,
@@ -1373,7 +1651,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-without-a-caller-presence-is-silent",
@@ -1415,6 +1702,7 @@
         "caller": "owner",
         "callerLevel": 0,
         "targetLevel": 0,
+        "targetActor": "target",
         "flags": 1,
         "secondFlags": 0,
         "noTarget": false,
@@ -1429,7 +1717,16 @@
         "waitForTimer": false,
         "twice": false,
         "expectThrow": false,
-        "settings": null
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
       },
       "observed": {
         "id": "eject-with-the-lowest-bit-set-bans-the-target",

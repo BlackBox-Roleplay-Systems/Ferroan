@@ -33550,6 +33550,21 @@ impl Scene {
             .is_some_and(|parcels| parcels.is_god_mode(agent))
     }
 
+    /// `GodController.UserLevel` (`GodController.cs` 258-262): the account
+    /// level the region's gate fetched for this agent, installed from the same
+    /// cache [`Self::is_god_mode`] and [`Self::is_administrator`] read. It is
+    /// not either of those two, because 2562 tests this number alone — the
+    /// freeze's gate refuses a grid god on the shipped `[Permissions]` section,
+    /// where [`Self::is_god_mode`] answers false, and freezes an estate owner
+    /// whose account level is 0, where it answers true. `None` is the level a
+    /// missing account stores as 0 (`ScenePresence.cs` 1214-1217), and the
+    /// gate folds it.
+    fn user_level(&self, agent: Uuid) -> Option<i32> {
+        self.parcels
+            .as_ref()
+            .and_then(|parcels| parcels.user_level(agent))
+    }
+
     /// `Scene.Permissions.IsGod` (`Scene.Permissions.cs` 883-895) with the
     /// permissions module's handler behind it: the flag the terrain brush's
     /// estate clamp reads (`TerrainModule.cs` 1378, gating 1424-1425 in the

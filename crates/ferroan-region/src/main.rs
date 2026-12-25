@@ -237,25 +237,33 @@ fn im_region_id_of(
     settings.map(|row| row.region_id).unwrap_or(config.id)
 }
 
-/// The two agent rules the parcel map holds, installed from one gate (Q706's
-/// review): `Permissions.IsGod` at 1731 for the force owner, and `sp.IsGod` at
-/// 2398 for the god mark, which are different predicates in the pin and
+/// The three agent rules the parcel map holds, installed from one gate
+/// (Q706's review): `Permissions.IsGod` at 1731 for the force owner,
+/// `sp.IsGod` at 2398 for the god mark, and `GodController.UserLevel` at 2562
+/// for the parcel freeze. The first two are different predicates in the pin and
 /// disagree for a grid god who has not turned god mode on
-/// ([`StaffGate::is_god_mode`]). [`god_mark_post`]'s pre-check reads the
+/// ([`StaffGate::is_god_mode`]); [`god_mark_post`]'s pre-check reads the
 /// second, so what this installs and what the pre-check refuses are the same
-/// answer off the same cached level.
+/// answer off the same cached level. The third is the cached level itself and
+/// not either fold, because 2562 tests the account number alone: on the
+/// shipped section it refuses a grid god the second rule lets through, and
+/// freezes an estate owner whose level is 0 the second rule refuses (Q658a's
+/// review).
 ///
 /// Extracted from `serve` for the reason [`region_info_model_for`] is: a map
 /// that never gets these rules refuses everyone, because `ParcelMap`'s
-/// installed defaults answer false. Every other god-mark test in this crate
-/// puts rules of its own on a map it builds, so deleting the call in `serve`
-/// would leave the suite green while a shipped region alerted a god the gate
-/// admits.
+/// installed defaults answer false — and for the level the default answers
+/// `None`, which the freeze's gate reads as the 0 a missing account stores.
+/// Every other god-mark test in this crate puts rules of its own on a map it
+/// builds, so deleting the call in `serve` would leave the suite green while a
+/// shipped region alerted a god the gate admits and froze one the pin refuses.
 fn install_agent_rules(map: &ferroan_scene::parcels::ParcelMap, staff: &StaffGate) {
     let administrator = staff.clone();
     let god = staff.clone();
+    let level = staff.clone();
     map.set_administrator(Arc::new(move |agent| administrator.is_administrator(agent)));
     map.set_god_mode(Arc::new(move |agent| god.is_god_mode(agent, None)));
+    map.set_user_level(Arc::new(move |agent| level.cached_level(agent)));
 }
 
 /// The region values the frame's parcel elements, `SimStats` report and
@@ -17141,26 +17149,30 @@ mod tests {
         );
     }
 
-    /// The production install, covered in its two halves (Q706's review, check
-    /// 4). `serve` puts both agent rules on the frame's map through
-    /// [`install_agent_rules`], and no test in this crate drives that call:
-    /// every other god-mark test builds its own map and installs rules of its
-    /// own, while `ParcelMap`'s defaults answer false — so deleting the call in
-    /// `serve` would leave the suite green while a shipped region refused every
-    /// mark. The source assertion below is what reddens on that deletion, in the
-    /// shape `serve_installs_the_region_reprioritization` already uses; the rest
-    /// is what reddens on either rule answering the wrong predicate.
+    /// The production install, covered in its halves (Q706's review, check 4,
+    /// and Q658a's review, which added the third rule). `serve` puts all three
+    /// agent rules on the frame's map through [`install_agent_rules`], and no
+    /// test in this crate drives that call: every other god-mark test builds
+    /// its own map and installs rules of its own, while `ParcelMap`'s defaults
+    /// answer false — so deleting the call in `serve` would leave the suite
+    /// green while a shipped region refused every mark. The source assertion
+    /// below is what reddens on that deletion, in the shape
+    /// `serve_installs_the_region_reprioritization` already uses; the rest is
+    /// what reddens on any rule answering the wrong predicate.
     ///
-    /// Three agents under two gates. On the shipped `[Permissions]` section a
+    /// Three agents under three rules. On the shipped `[Permissions]` section a
     /// grid god at level 200 is an administrator under 1731 and not a god under
     /// 2398, and the estate owner is neither: that disagreement is the whole of
-    /// the FIX. With `implicit_gods` and `region_owner_is_god` on, the estate
-    /// owner is both — what a region that configured god mode looks like — and
-    /// so is the grid god, whose level 200 clears the constructor's fill. The
-    /// map's own defaults are read first so the test cannot pass on rules
+    /// Q706's FIX, and the level rule is the third answer beside it — 200 for
+    /// the grid god and `None` for everyone whose level was never fetched. With
+    /// `implicit_gods` and `region_owner_is_god` on, the estate owner is both
+    /// folded rules — what a region that configured god mode looks like — and
+    /// so is the grid god, whose level 200 clears the constructor's fill; the
+    /// owner's level stays `None`, which is what 2562 freezes and 2398 refuses.
+    /// The map's own defaults are read first so the test cannot pass on rules
     /// another test left installed.
     #[test]
-    fn install_agent_rules_puts_both_predicates_on_the_map() {
+    fn install_agent_rules_puts_the_three_agent_rules_on_the_map() {
         // Q795d split `serve` into stages in `startup.rs`; the install lives
         // in `stage_estate`, so the source assertion reads that file.
         let body = include_str!("startup.rs");
@@ -17185,9 +17197,11 @@ mod tests {
         .unwrap();
         let parcels = frame.parcels().expect("the frame started with a map");
         assert!(
-            !parcels.is_administrator(grid_god) && !parcels.is_god_mode(grid_god),
-            "the map's own defaults refuse everyone, which is what makes the install \
-             load-bearing"
+            !parcels.is_administrator(grid_god)
+                && !parcels.is_god_mode(grid_god)
+                && parcels.user_level(grid_god).is_none(),
+            "the map's own defaults refuse everyone and know no level, which is what \
+             makes the install load-bearing"
         );
 
         // The shipped section: 1731 admits the grid god, 2398 does not.
@@ -17206,6 +17220,16 @@ mod tests {
         assert!(
             !parcels.is_administrator(stranger) && !parcels.is_god_mode(stranger),
             "a stranger is neither under either rule"
+        );
+        assert_eq!(
+            parcels.user_level(grid_god),
+            Some(ferroan_region::staff::GOD_USER_LEVEL),
+            "2562 reads the account level the region fetched, not either fold"
+        );
+        assert_eq!(
+            parcels.user_level(owner),
+            None,
+            "an agent whose level was never fetched has none, which 2562 reads as 0"
         );
 
         // God mode configured: the estate owner is both, and so is the grid god.
@@ -17227,6 +17251,17 @@ mod tests {
         assert!(
             !parcels.is_administrator(stranger) && !parcels.is_god_mode(stranger),
             "the stranger is still neither"
+        );
+        assert_eq!(
+            parcels.user_level(grid_god),
+            Some(ferroan_region::staff::GOD_USER_LEVEL),
+            "the level rule reads the cache under both configurations"
+        );
+        assert_eq!(
+            parcels.user_level(owner),
+            None,
+            "the estate owner's level stays unfetched: 2398 refuses them and 2562 \
+             freezes them, which is the second direction of Q658a's FIX"
         );
     }
 

@@ -28,11 +28,20 @@
 //! `AddParcel` hardcodes `OwnerID` (435), with the estate owner and one manager
 //! from `RegionInfo.EstateSettings` (230-231). The target stands at
 //! `[64, 128, height]` with `LastAllowed` (92) beside it and no velocity; the
-//! caller stands at `[64, 64, 20]` (284-285). One account level answers both of
-//! the pin's gates, because login fills `GodController` from the account's own
-//! `UserLevel` (`ScenePresence.cs` 1208-1218), so the fixture's `callerLevel`
-//! and `targetLevel` install one closure on both [`ParcelMap::set_administrator`]
-//! and [`ParcelMap::set_god_mode`].
+//! caller stands at `[64, 64, 20]` (284-285).
+//!
+//! Each case's `settings` block is the `[Permissions]` and `[Startup]` section
+//! the pin's two modules were installed with, and this side builds the three
+//! rules the region installs on the parcel map from it and from the case's two
+//! account levels: [`ParcelMap::set_administrator`] folds the keys the way
+//! `Permissions.IsAdministrator` does, [`ParcelMap::set_god_mode`] folds them
+//! the way `ScenePresence.IsGod` does, and [`ParcelMap::set_user_level`]
+//! answers the account level alone, which is what `GodController.UserLevel` is
+//! (`GodController.cs` 66, filled at `ScenePresence.cs` 1208-1218). The three
+//! disagree on purpose and the fixture carries a case for each disagreement: on
+//! the shipped section the level rule refuses a grid god at 200 that the
+//! god-mode rule lets through, and on the estate-owner case it freezes an agent
+//! the other two admit.
 //!
 //! The ground is the pin's `TerrainChannel("flat", …)` (235), whose `FlatLand`
 //! (TerrainChannel.cs 571-574) writes `TerrainData.DefaultTerrainHeight`
@@ -95,6 +104,7 @@
 
 use super::*;
 use crate::frame::scene_parcel_freeze_eject::FREEZE_MILLIS;
+use crate::frame::scene_parcel_freeze_eject::GOD_USER_LEVEL;
 use crate::height::Heightmap;
 use crate::parcels::LandAccess;
 use crate::parcels::ParcelRect;
@@ -132,12 +142,13 @@ const BEFORE_THE_TIMER: Duration = Duration::from_millis(20_000);
 /// The cases the fixture carries and the counts across them. A regeneration
 /// that dropped or added a case, or moved one of these, reddens here before it
 /// can pass unnoticed.
-const CASES: usize = 22;
-const SENDS: usize = 34;
+const CASES: usize = 23;
+const SENDS: usize = 36;
 const MOVED: usize = 7;
-/// The cases that end with a deadline still running: the two plain freezes and
-/// the double freeze.
-const TIMERS_RUNNING: usize = 3;
+/// The cases that end with a deadline still running: the three freezes that take
+/// movement away — the resident, the administrator caller and the estate owner —
+/// and the double freeze, whose first timer stays running under the throw.
+const TIMERS_RUNNING: usize = 4;
 const THROWN: usize = 1;
 /// The two cases the oracle records a null target presence for.
 const NO_TARGET: usize = 2;
@@ -205,6 +216,10 @@ struct Input {
     id: String,
     eject: bool,
     caller: String,
+    /// Which identity the target is. Every case but one freezes the resident;
+    /// the estate-owner case puts the estate owner in the seat, because 2562's
+    /// level and 1731's fold answer differently for that agent.
+    target_actor: String,
     caller_level: u32,
     target_level: u32,
     flags: u32,
@@ -221,6 +236,148 @@ struct Input {
     wait_for_timer: bool,
     twice: bool,
     expect_throw: bool,
+    /// The `[Startup]` and `[Permissions]` keys the case was installed with,
+    /// which the oracle resolves to its own defaults before recording and every
+    /// case carries.
+    settings: Settings,
+}
+
+/// The `[Permissions]` and `[Startup]` keys the case's section carries, which
+/// the oracle hands `DefaultPermissionsModule.Initialise` (PermissionsModule.cs
+/// 145-171) and the `GodController` constructor (GodController.cs 62-130). The
+/// property names are the C# record's own: the fixture's camel-case policy
+/// leaves a name that does not start with a capital alone.
+#[derive(Deserialize)]
+struct Settings {
+    permissionmodules: String,
+    serverside_object_permissions: bool,
+    allow_grid_gods: bool,
+    region_owner_is_god: bool,
+    region_manager_is_god: bool,
+    force_grid_gods_only: bool,
+    automatic_gods: bool,
+    implicit_gods: bool,
+}
+
+/// The section's flags after `force_grid_gods_only`, in the region's own order
+/// (`StaffGate::fold_god_flags`), with the two mode keys beside them.
+#[derive(Clone, Copy)]
+struct Section {
+    allow_grid_gods: bool,
+    owner_god: bool,
+    manager_god: bool,
+    automatic_gods: bool,
+    implicit_gods: bool,
+}
+
+impl Section {
+    fn of(settings: &Settings) -> Section {
+        let (allow_grid_gods, owner_god, manager_god) = if settings.force_grid_gods_only {
+            (true, false, false)
+        } else {
+            (
+                settings.allow_grid_gods,
+                settings.region_owner_is_god,
+                settings.region_manager_is_god,
+            )
+        };
+        Section {
+            allow_grid_gods,
+            owner_god,
+            manager_god,
+            automatic_gods: settings.automatic_gods,
+            implicit_gods: settings.implicit_gods,
+        }
+    }
+
+    /// `GodController.CalcRightsGodLevel` (GodController.cs 135-154): the grid
+    /// level when grid gods are allowed and the account reaches 200, else the
+    /// estate identities' implicit levels — region owner 220, estate manager
+    /// 210 — which need no account level.
+    fn rights(&self, agent: Uuid, actors: Actors) -> i32 {
+        let mut rights = 0;
+        if self.allow_grid_gods && actors.level(agent).is_some_and(|level| level >= GOD_USER_LEVEL)
+        {
+            rights = actors.level(agent).unwrap_or_default();
+        }
+        if rights >= IMPLICIT_REGION_OWNER {
+            return rights;
+        }
+        if self.owner_god && agent == actors.owner {
+            rights = IMPLICIT_REGION_OWNER;
+        }
+        if rights >= IMPLICIT_ESTATE_MANAGER {
+            return rights;
+        }
+        if self.manager_god && actors.estate_staff(agent) {
+            rights = IMPLICIT_ESTATE_MANAGER;
+        }
+        rights
+    }
+
+    /// `Permissions.IsAdministrator` (PermissionsModule.cs 617-632) with the
+    /// module in the enforcement mode the oracle's default installs: the two
+    /// estate paths before the grid one, and the grid one the cached account
+    /// level (`IsGridAdministrator`, 640-660, which finds no presence for a
+    /// stand-in and so reads the account service).
+    fn administrator(&self, agent: Uuid, actors: Actors) -> bool {
+        if agent.is_nil() {
+            return false;
+        }
+        if self.owner_god && agent == actors.owner {
+            return true;
+        }
+        if self.manager_god && actors.estate_staff(agent) {
+            return true;
+        }
+        self.allow_grid_gods && actors.level(agent).is_some_and(|level| level >= GOD_USER_LEVEL)
+    }
+
+    /// `ScenePresence.IsGod` at the `GodController`'s construction
+    /// (GodController.cs 128): the rights level at 200 or above under either
+    /// mode key, and false with both off — the shipped section.
+    fn god_mode(&self, agent: Uuid, actors: Actors) -> bool {
+        (self.automatic_gods || self.implicit_gods)
+            && self.rights(agent, actors) >= GOD_USER_LEVEL
+    }
+}
+
+/// `GodController.ImplicitGodLevels` (GodController.cs 38-42), the two
+/// numbers the estate paths fill the rights level with. `ferroan-region`'s
+/// `StaffGate` holds the same pair; this crate cannot reach it, so the fold here
+/// carries its own copy, and the estate-owner case below reddens this one if the
+/// owner's 220 stops answering as a god for 2398.
+const IMPLICIT_ESTATE_MANAGER: i32 = 210;
+const IMPLICIT_REGION_OWNER: i32 = 220;
+
+/// The agents one case puts in the region: the two estate identities the folds
+/// read, the two the account service answers, and the levels it answers for
+/// them. A level the service does not answer is `None`, which 2562 reads as the
+/// 0 a null account stores (`ScenePresence.cs` 1214-1217).
+#[derive(Clone, Copy)]
+struct Actors {
+    owner: Uuid,
+    manager: Uuid,
+    target: Uuid,
+    caller: Uuid,
+    target_level: i32,
+    caller_level: i32,
+}
+
+impl Actors {
+    fn level(self, agent: Uuid) -> Option<i32> {
+        if agent == self.target {
+            Some(self.target_level)
+        } else if agent == self.caller {
+            Some(self.caller_level)
+        } else {
+            None
+        }
+    }
+
+    fn estate_staff(self, agent: Uuid) -> bool {
+        agent == self.owner || agent == self.manager
+    }
 }
 
 #[derive(Deserialize)]
@@ -316,8 +473,9 @@ fn sent_of(client: &str, packet: &AvatarPacket) -> Option<Sent> {
     })
 }
 
-/// The world one case builds: the two parcels, the estate, the one account
-/// level on both gates, the flat ground, and the presences the case names.
+/// The world one case builds: the two parcels, the estate, the three agent
+/// rules the region installs from the case's section and its two account
+/// levels, the flat ground, and the presences the case names.
 struct World {
     scene: Scene,
     terrain: Heightmap,
@@ -333,14 +491,22 @@ struct World {
 impl World {
     fn build(fixture: &Fixture, case: &Case) -> World {
         let input = &case.input;
-        let target = uuid(fixture, "target");
+        let target = match input.target_actor.as_str() {
+            "target" => uuid(fixture, "target"),
+            "owner" => uuid(fixture, "parcelOwner"),
+            "estate-owner" => uuid(fixture, "estateOwner"),
+            "manager" => uuid(fixture, "manager"),
+            "stranger" => uuid(fixture, "stranger"),
+            "god" => uuid(fixture, "godCaller"),
+            other => panic!("the fixture's target actor {other} is not one ActorId names"),
+        };
         let caller = match input.caller.as_str() {
             "owner" => uuid(fixture, "parcelOwner"),
             "estate-owner" => uuid(fixture, "estateOwner"),
             "manager" => uuid(fixture, "manager"),
             "stranger" => uuid(fixture, "stranger"),
             "god" => uuid(fixture, "godCaller"),
-            other => panic!("the fixture's caller {other} is not one ActorId (410-413) names"),
+            other => panic!("the fixture's caller {other} is not one ActorId names"),
         };
 
         // The parcels, in the order `AddParcel` adds them (273-275), so the
@@ -400,16 +566,35 @@ impl World {
         map.update_geometry(None);
         let parcels = Arc::new(map);
 
-        // One account level answers both gates: 2562 reads the target's
-        // `GodController.UserLevel` and 2603 `Permissions.IsAdministrator`, and
-        // login fills the first from the second's own account service
-        // (`ScenePresence.cs` 1208-1218, whose answer 240-250 installs).
-        let (caller_level, target_level) = (input.caller_level, input.target_level);
-        let level = Arc::new(move |agent: Uuid| {
-            (agent == target && target_level >= 200) || (agent == caller && caller_level >= 200)
-        });
-        parcels.set_administrator(level.clone());
-        parcels.set_god_mode(level);
+        // The three rules the region installs, folded from the case's section
+        // and the two levels the account service answers. They are not one
+        // closure: 2562 reads the account level alone, 2603 reads
+        // `Permissions.IsAdministrator`, and the god mark at 2398 reads
+        // `ScenePresence.IsGod`, and the three disagree on the shipped section
+        // in both directions. The fixture records the pin's own
+        // `isAdministratorCaller` and `isAdministratorTarget`, which cross-check
+        // the first fold on every case, and the estate-owner case records that
+        // the pin froze an agent the god-mark rule admits.
+        let settings = &case.input.settings;
+        assert!(
+            settings.permissionmodules == "DefaultPermissionsModule"
+                && settings.serverside_object_permissions,
+            "{}: the replay's rules assume the permissions module the oracle's \
+             settings install and the enforcement mode they put it in",
+            input.id
+        );
+        let section = Section::of(settings);
+        let actors = Actors {
+            owner: uuid(fixture, "estateOwner"),
+            manager: uuid(fixture, "manager"),
+            target,
+            caller,
+            target_level: input.target_level as i32,
+            caller_level: input.caller_level as i32,
+        };
+        parcels.set_administrator(Arc::new(move |agent| section.administrator(agent, actors)));
+        parcels.set_god_mode(Arc::new(move |agent| section.god_mode(agent, actors)));
+        parcels.set_user_level(Arc::new(move |agent| actors.level(agent)));
 
         let terrain = Heightmap::from_cells(REGION, REGION, vec![TERRAIN; CELLS]);
         let mut scene = scene_with(&parcels);
@@ -669,6 +854,79 @@ fn every_freeze_and_eject_case_matches_the_pin() {
     assert_eq!(ban_cases, BAN_CASES, "the cases that end with a ban row");
 }
 
+/// The two cases that put the level apart from both folds, read back off the
+/// rules the world installs rather than rebuilt here. 2562 tests
+/// `GodController.UserLevel` alone, and the fixture carries a case for each
+/// direction the disagreement runs: an estate owner whose account level is 0,
+/// whom the god-mark and the administrator rules both admit and whom the pin
+/// freezes, and a grid god at level 200 on the shipped section, whom the
+/// god-mark rule does not admit and whom the pin refuses. A gate that read
+/// either fold reddens on one of the two here and on the replay above.
+#[test]
+fn the_level_and_the_two_folds_disagree_in_both_directions() {
+    let fixture = fixture();
+    let owner = fixture
+        .cases
+        .iter()
+        .find(|case| case.input.id == "freeze-an-estate-owner-target-is-frozen")
+        .expect("the fixture carries the estate-owner case");
+    let world = World::build(&fixture, owner);
+    assert_eq!(
+        world.parcels.user_level(world.target),
+        Some(owner.input.target_level as i32),
+        "{}: the level rule answers the account level the case recorded",
+        owner.input.id
+    );
+    assert!(
+        world.scene.is_god_mode(world.target),
+        "{}: region_owner_is_god and implicit_gods make the estate owner a god \
+         for 2398, which is not the number 2562 reads",
+        owner.input.id
+    );
+    assert!(
+        world.scene.is_administrator(world.target),
+        "{}: the same two keys make them an administrator for 2603",
+        owner.input.id
+    );
+    assert_eq!(
+        owner.observed.timers_after, 1,
+        "{}: the pin froze them anyway, because their level is under the \
+         threshold",
+        owner.input.id
+    );
+    assert!(
+        !owner.observed.moved,
+        "{}: a freeze moves nobody",
+        owner.input.id
+    );
+
+    let god = fixture
+        .cases
+        .iter()
+        .find(|case| case.input.id == "freeze-a-god-target-is-refused")
+        .expect("the fixture carries the grid-god case");
+    let world = World::build(&fixture, god);
+    assert!(
+        world
+            .parcels
+            .user_level(world.target)
+            .is_some_and(|level| level >= GOD_USER_LEVEL),
+        "{}: the god case puts an account at or above the threshold in the seat",
+        god.input.id
+    );
+    assert!(
+        !world.scene.is_god_mode(world.target),
+        "{}: the shipped section turns neither mode key on, so that level is \
+         not a god for 2398",
+        god.input.id
+    );
+    assert_eq!(
+        god.observed.timers_after, 0,
+        "{}: the pin refused them, which is the level alone answering",
+        god.input.id
+    );
+}
+
 fn check_case(fixture: &Fixture, case: &Case) -> Report {
     let input = &case.input;
     let observed = &case.observed;
@@ -886,7 +1144,7 @@ fn check_case(fixture: &Fixture, case: &Case) -> Report {
                 "{label}: 2574's duplicate key, recorded as {text}"
             );
             assert!(
-                text.contains(&uuid(fixture, "target").to_string()),
+                text.contains(&world.target.to_string()),
                 "{label}: the throw names the target, recorded as {text}"
             );
         }

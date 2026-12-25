@@ -35,6 +35,14 @@ use crate::parcels::ParcelMap;
 /// comparison.
 pub(super) const FREEZE_MILLIS: u64 = 30_000;
 
+/// 2562's threshold on `GodController.UserLevel` (`GodController.cs`
+/// 258-262). The same number the parcel's grid-administrator paths read, but
+/// with no `allow_grid_gods` in front of it: the pin's test here is the
+/// account level alone, so a level 200 account is refused on a region that
+/// allows no grid gods, and a level 0 estate owner is frozen on one that
+/// configures them.
+pub(crate) const GOD_USER_LEVEL: i32 = 200;
+
 /// 2570's alert to the target. The pin spells two spaces after the period and
 /// the constant keeps them; the fixture records the text as the pin sends it.
 const FROZEN_TAIL: &str =
@@ -89,11 +97,17 @@ impl Scene {
     /// the parcel power (2564-2566), then the lowest bit's branch (2567). A
     /// refusal at any of the four sends nothing and changes nothing.
     ///
-    /// The gate at 2562 reads `targetAvatar.GodController.UserLevel`, which
-    /// login fills from the account's own level (`ScenePresence.cs`
-    /// 1208-1218); [`Scene::is_god_mode`] is the `m_godlevel >= 200` value the
-    /// region installs from `StaffGate::is_god_mode`, and the fixture drives
-    /// both halves of the row's level question from one account level.
+    /// The gate at 2562 reads `targetAvatar.GodController.UserLevel` and
+    /// nothing else: the account level login stores on the presence
+    /// (`ScenePresence.cs` 1208-1218), 0 when the account is missing, and not
+    /// a config fold. [`Scene::is_god_mode`] is the other number — the
+    /// `m_godlevel >= 200` the region installs from `StaffGate::is_god_mode`
+    /// for the god mark at 2398 — and the two disagree in both directions on
+    /// the shipped `[Permissions]` section: it answers false for a grid god at
+    /// level 200, whom 2562 refuses, and true for an estate owner whose
+    /// account level is 0, whom 2562 freezes. The fixture records the pair,
+    /// `freeze-a-god-target-is-refused` and
+    /// `freeze-an-estate-owner-target-is-frozen`.
     ///
     /// The pin's `land` can be null when no parcel covers the target, and
     /// `GenericParcelOwnerPermission` dereferences it without a test
@@ -115,8 +129,13 @@ impl Scene {
         if !self.presences.contains_key(&target) || !self.presences.contains_key(&agent) {
             return;
         }
-        // 2562: the god-level gate.
-        if self.is_god_mode(target) {
+        // 2562: the god-level gate. `GodController.UserLevel` is the account
+        // level the presence was built with, and the region's cache is where
+        // that level lives, so the test is the number alone: neither
+        // `m_godlevel` (`Scene::is_god_mode`) nor `Permissions.IsAdministrator`
+        // folds into it, and a level nobody fetched reads as the 0 a missing
+        // account stores (`ScenePresence.cs` 1214-1217).
+        if self.user_level(target).unwrap_or(0) >= GOD_USER_LEVEL {
             return;
         }
         let (position, caller) = {

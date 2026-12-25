@@ -115,7 +115,7 @@ static class Program
     /// <summary>
     /// The <c>[Startup]</c> and <c>[Permissions]</c> keys
     /// <c>DefaultPermissionsModule.Initialise</c> and the <c>GodController</c>
-    /// constructor (GodController.cs 62-127) read.
+    /// constructor (GodController.cs 62-130) read.
     /// </summary>
     record Settings(
         string permissionmodules = "DefaultPermissionsModule",
@@ -149,11 +149,19 @@ static class Program
         // The caller's account level, which is what IsAdministrator answers for
         // it at 2609 and 2603.
         int CallerLevel = 0,
-        // The target's account level. It is both the GodController's UserLevel,
-        // which 2562 tests, and the answer Permissions.IsAdministrator(target)
-        // reads at 2603, because login fills the GodController from the account
-        // service's UserLevel (ScenePresence.cs 1208-1218).
+        // The target's account level, which is the GodController's UserLevel
+        // that 2562 tests (GodController.cs 66, filled at ScenePresence.cs
+        // 1208-1218). It is not the answer Permissions.IsAdministrator(target)
+        // reads at 2603: that one folds the config keys, and the two disagree
+        // for an estate owner under region_owner_is_god and for a grid god on
+        // the shipped section, which is what TargetActor below puts in the
+        // seat for.
         int TargetLevel = 0,
+        // Which fixture identity the target is. "target" is the resident every
+        // case freezes; "estate-owner" is the one case that puts the estate
+        // owner in the seat, because 2562's level and 1731's fold answer
+        // differently for that agent.
+        string TargetActor = "target",
         uint Flags = 0,
         // The flags of a second packet, for the case that sends two.
         uint SecondFlags = 0,
@@ -205,6 +213,15 @@ static class Program
         new Case("freeze-a-resident-for-thirty-seconds"),
         new Case("freeze-an-administrator-caller-is-admitted", Caller: "god", CallerLevel: 200),
         new Case("freeze-a-god-target-is-refused", TargetLevel: 200),
+        // The second direction of the same gate, and the only case whose target
+        // is not the resident: 2562 tests the account level alone, so an estate
+        // owner whose level is 0 is frozen here even though
+        // region_owner_is_god and implicit_gods make them a god for 2398 and an
+        // administrator for 1731. The recorded pair is what separates the level
+        // from both folds.
+        new Case("freeze-an-estate-owner-target-is-frozen",
+            TargetActor: "estate-owner",
+            Settings: new Settings { region_owner_is_god = true, implicit_gods = true }),
         new Case("freeze-a-caller-without-the-power-is-refused", Caller: "stranger"),
         new Case("freeze-an-unknown-target-is-silent", NoTarget: true),
         new Case("freeze-without-a-caller-presence-is-silent", NoCallerPresence: true),
@@ -231,6 +248,7 @@ static class Program
     static object Observe(Case c)
     {
         UUID caller = ActorId(c.Caller);
+        UUID target = ActorId(c.TargetActor);
         var info = new RegionInfo
         {
             RegionName = "Fixture",
@@ -246,8 +264,11 @@ static class Program
         scene.Heightmap = new TerrainChannel("flat", RegionSize, RegionSize, (int)Constants.RegionHeight);
         scene.PhysicsScene = new FixturePhysics();
 
-        // The account service answers each actor's level, which is what
-        // IsAdministrator reads and what login would hand the GodController.
+        // The account service answers the case's two actors, each with its own
+        // level. It is what IsGridAdministrator reads for an agent whose
+        // presence is not in the scene's own presence map — the stand-ins are
+        // not, so both readings below come from here — and the same numbers are
+        // what login hands the GodController (ScenePresence.cs 1208-1218).
         scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) =>
         {
             if (m != "GetUserAccount" || a.Length != 2)
@@ -255,7 +276,7 @@ static class Program
             UUID asked = (UUID)a[1];
             if (asked == caller)
                 return new UserAccount { UserLevel = c.CallerLevel };
-            if (asked == Target)
+            if (asked == target)
                 return new UserAccount { UserLevel = c.TargetLevel };
             return null;
         }));
@@ -275,27 +296,28 @@ static class Program
 
         var log = new SendLog { Scene = scene };
         IClientAPI callerClient = Client(caller, "caller", log);
-        IClientAPI targetClient = Client(Target, "target", log);
+        IClientAPI targetClient = Client(target, "target", log);
 
         // The west half holds the target and the east half is what a walk has to
         // find. AddLandObject fills m_landIDList from the bitmaps (758-812), so
         // together they cover every cell of the region and GetLandObject(x, y)
         // answers wherever the handler asks.
-        ILandObject west = AddParcel(scene, module, WestParcel, "West", 0, 31, c.Banned);
+        UUID banned = c.Banned ? target : UUID.Zero;
+        ILandObject west = AddParcel(scene, module, WestParcel, "West", 0, 31, banned);
         if (c.East)
-            AddParcel(scene, module, EastParcel, "East", 32, 63, c.Banned);
+            AddParcel(scene, module, EastParcel, "East", 32, 63, banned);
 
         Vector3 at = At(Standing, c.Height);
         ScenePresence targetPresence = c.NoTarget
             ? null
-            : StandIn(scene, Target, "T", "Arboretum", c.TargetLevel, at,
+            : StandIn(scene, target, "T", "Arboretum", c.TargetLevel, at,
                 new Vector3(c.VelX, c.VelY, c.VelZ), LastAllowed, targetClient);
         ScenePresence callerPresence = c.NoCallerPresence
             ? null
             : StandIn(scene, caller, "C", "Quimby", null,
                 new Vector3(64f, 64f, 20f), Vector3.Zero, LastAllowed, callerClient);
         if (targetPresence is not null)
-            scene.Stood[Target] = targetPresence;
+            scene.Stood[target] = targetPresence;
         if (callerPresence is not null)
             scene.Stood[caller] = callerPresence;
 
@@ -306,7 +328,7 @@ static class Program
         bool canEdit = atTarget is not null
             && scene.Permissions.CanEditParcelProperties(caller, atTarget, GroupPowers.LandEjectAndFreeze, true);
         bool callerIsAdmin = scene.Permissions.IsAdministrator(caller);
-        bool targetIsAdmin = scene.Permissions.IsAdministrator(Target);
+        bool targetIsAdmin = scene.Permissions.IsAdministrator(target);
 
         Dictionary<UUID, System.Threading.Timer> timers = TimersOf(module);
         int timersBefore = timers.Count;
@@ -321,13 +343,13 @@ static class Program
         bool timerFired = false;
         try
         {
-            Send(c, module, callerClient, caller, Target);
+            Send(c, module, callerClient, caller, target);
 
             if (c.Twice)
             {
                 try
                 {
-                    Send(c, module, callerClient, caller, Target, c.SecondFlags);
+                    Send(c, module, callerClient, caller, target, c.SecondFlags);
                 }
                 catch (Exception second)
                 {
@@ -425,11 +447,12 @@ static class Program
     static UUID ActorId(string actor) => actor switch
     {
         "owner" => ParcelOwner,
+        "target" => Target,
         "estate-owner" => EstateOwner,
         "manager" => Manager,
         "stranger" => Stranger,
         "god" => GodCaller,
-        _ => throw new InvalidOperationException($"unknown caller {actor}"),
+        _ => throw new InvalidOperationException($"unknown actor {actor}"),
     };
 
     static Vector3 At(Vector3 position, float height) => new(position.X, position.Y, height);
@@ -447,13 +470,13 @@ static class Program
     /// that bit (892), so an entry on a parcel whose flags are zero bans nobody
     /// and the walk ranks it as allowed.
     /// </remarks>
-    static ILandObject AddParcel(Scene scene, LandManagementModule module, UUID globalId, string name, int from, int to, bool banTarget)
+    static ILandObject AddParcel(Scene scene, LandManagementModule module, UUID globalId, string name, int from, int to, UUID banned)
     {
         var land = new LandData { GlobalID = globalId, Name = name, OwnerID = ParcelOwner };
-        if (banTarget)
+        if (banned != UUID.Zero)
         {
             land.Flags |= (uint)ParcelFlags.UseBanList;
-            land.ParcelAccessList.Add(new LandAccessEntry { AgentID = Target, Flags = AccessList.Ban, Expires = 0 });
+            land.ParcelAccessList.Add(new LandAccessEntry { AgentID = banned, Flags = AccessList.Ban, Expires = 0 });
         }
         int side = RegionSize / Constants.LandUnit;
         var bitmap = new bool[side, side];
@@ -680,7 +703,17 @@ static class Program
         int count;
         try
         {
-            var rows = Cases.Select(input => new { input, observed = Observe(input) }).ToArray();
+            // The recorded input carries the section the case was installed
+            // with, the record's own defaults resolved into it: the replay folds
+            // the agent rules the region installs from that section, and a null
+            // would leave it rebuilding the defaults a second time.
+            var rows = Cases
+                .Select(entry =>
+                {
+                    var input = entry with { Settings = entry.Settings ?? new Settings() };
+                    return new { input, observed = Observe(input) };
+                })
+                .ToArray();
             count = rows.Length;
             var fixture = new
             {
