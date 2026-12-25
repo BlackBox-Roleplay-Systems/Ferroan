@@ -936,6 +936,7 @@ impl FetchCaps {
             sale_price: 0,
             sale_type: 0,
             creation_date: created,
+            experience_id: Uuid::nil(),
         };
         // `AddUploadedInventoryItem` (Scene.Inventory.cs 588–593): the
         // charge is the call that follows the stored bytes and precedes the
@@ -1292,6 +1293,7 @@ fn library_as_item(item: &LibraryItem) -> InvItem {
         sale_price: item.sale_price,
         sale_type: item.sale_type,
         creation_date: item.creation_date,
+        experience_id: Uuid::nil(),
     }
 }
 
