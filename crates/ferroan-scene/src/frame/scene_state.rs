@@ -979,6 +979,18 @@ pub(super) struct Scene {
     /// post count.
     #[cfg(test)]
     pub(super) sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
+    /// The target walk's hold (Q466's replay seam): `true` keeps
+    /// [`Scene::check_targets`] out of the tick, so a replay raises the walk by
+    /// hand through `Request::TargetWalk` the way the pin's own harness does —
+    /// `YEngineTargetsStateChangeTests.cs` 133, 147 and 179 call
+    /// `SceneObjectGroup.CheckAtTargets` itself. The pin's oracle harness never
+    /// runs `Scene.Update`, so its recordings carry the posts one raise
+    /// answers; Ferroan's frame loop does run, and an automatic walk at every
+    /// tick would post to the same 64-deep queues the hand raise fills.
+    /// Tests only, as the two seams above are: the production build carries no
+    /// field and no gate, and the walk runs every tick.
+    #[cfg(test)]
+    pub(super) targets_walk_held: bool,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,

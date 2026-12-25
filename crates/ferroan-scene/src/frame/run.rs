@@ -732,6 +732,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
     }
+    // Q466's target walk: `Scene.Update` calls `CheckAtTargets` at 1832 every
+    // frame, and it is the one driver of that loop not behind a `Frame % n`
+    // test, so the tick runs it every frame too and the frame's clock stands in
+    // for the pin's (D6). The pose steps above have run, so the walk reads the
+    // poses this frame produced and not the last one's. A replay holds it off
+    // and raises it by hand (`Scene::check_targets`'s own gate).
+    scene.check_targets();
     // The frame's OnFrame (`Scene.cs` 1871–1878), which `WindModule.WindUpdate`
     // subscribes to: the rate gate, the prune, the generation and the packet
     // every open viewer gets.

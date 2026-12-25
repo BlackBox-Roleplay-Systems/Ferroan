@@ -116,10 +116,10 @@ use uuid::Uuid;
 
 use super::{
     MAX_RESULTS, MAX_ROW_BYTES, MAXIMUM_REGION_SIZE, RegionData, RegionFlag, RegionFuture,
-    RegionStore, RegionStoreError, check, contains, overlaps,
+    RegionStore, RegionStoreError, check, contains, overlaps, report_results_cut,
 };
 use crate::agentprefs::model::parse_uuid;
-use ferroan_diag::{REGIONS_FIELD_TYPES, REGIONS_RESULTS, REGIONS_ROW_BYTES};
+use ferroan_diag::{REGIONS_FIELD_TYPES, REGIONS_ROW_BYTES};
 
 /// The `regions` table of the `GridStore` version 10 schema, in table order.
 /// The first five are read into the row; the rest fill its field map. The
@@ -312,11 +312,13 @@ impl PgsqlRegionData {
         format!("{} from {}", *SELECT, self.realm)
     }
 
-    /// One `select` with the result bound the way this port bounds it: the
-    /// query carries `limit 1025`, every row carries the measured byte total
-    /// [`decode`] reads before any of its cells, and the lookup is refused
-    /// past [`MAX_RESULTS`]. The pin's `RunCommand` reads every matching row
-    /// with no cap (238–291); both bounds are Ferroan's.
+    /// One `select` bounded at [`MAX_RESULTS`] rows: the query asks for one row
+    /// past the ceiling, so meeting it is proof another matching row was left,
+    /// the read stops there, [`report_results_cut`] says so and the rows read
+    /// before it are the answer. Every row also carries the measured byte total
+    /// [`decode`] reads before any of its cells. The pin's `RunCommand` reads
+    /// every matching row with no cap (238–291); the row count and the byte
+    /// total are both Ferroan's.
     async fn read(
         &self,
         sql: &str,
@@ -327,9 +329,16 @@ impl PgsqlRegionData {
         query = query.bind((MAX_RESULTS + 1) as i32);
         let mut stream = query.fetch(&self.pool);
         let mut found = Vec::new();
+        let mut cut = false;
         while let Some(row) = stream.try_next().await? {
-            check(REGIONS_RESULTS, MAX_RESULTS, found.len() + 1)?;
+            if found.len() >= MAX_RESULTS {
+                cut = true;
+                break;
+            }
             found.push(decode(&row)?);
+        }
+        if cut {
+            report_results_cut();
         }
         Ok(found)
     }
