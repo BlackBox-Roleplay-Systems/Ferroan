@@ -11834,6 +11834,32 @@ mod tests {
             .await
         }
 
+        /// The avatar-service harness (Q571e): `[AvatarService]`'s
+        /// `AvatarServerURI` names a stub that answers `getavatar` at `/avatar`
+        /// with the stored `_ap_` rows the test hands it, so `serve_agent` has
+        /// rows to post between the attach and the arrival. The stub answers
+        /// every agent the same reply and serves the one login a test drives;
+        /// its listener is dropped with the test runtime, as the mock grid
+        /// service's own handle is.
+        async fn with_avatar_service(scene: Option<Arc<TerrainFrame>>, rows: &'static str) -> Self {
+            let stub = axum::Router::new()
+                .route("/avatar", axum::routing::post(move || async move { rows }));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let uri = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!("[AvatarService]\nAvatarServerURI={uri}\n"),
+            )
+            .await
+        }
+
         /// [`Harness::with_scene`] with ini sections appended after the god
         /// settings, for a test whose wiring reads keys the fixed ini does not
         /// carry.
@@ -12799,6 +12825,56 @@ mod tests {
         assert_eq!(sim_stat(&idle_again, STATS_ID_ACTIVE_SCRIPTS), 0.0);
         assert_eq!(sim_stat(&idle_again, STATS_ID_SCRIPT_MS), 0.0);
         assert_eq!(sim_stat(&idle_again, STATS_ID_SCRIPT_EPS), 0.0);
+        harness.finish().await.unwrap();
+    }
+
+    /// The rows an arriving agent wears are the ones the avatar service
+    /// answered: `serve_agent` fetches them, posts them between the attach and
+    /// the arrival `serve_login` raises, and the presence that arrival builds
+    /// holds them. The post is the only production-wired behaviour of the
+    /// hand-off and `serve_agent`'s file carries no test module, so this walks
+    /// the shipped circuit path instead of calling the frame's door directly.
+    #[tokio::test]
+    async fn an_arriving_agent_wears_the_rows_the_avatar_service_stored() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            concat!(
+                "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+                "<_ap_4>11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222</_ap_4>",
+                "<_ap_6>33333333-3333-3333-3333-333333333333</_ap_6>",
+                "</result></ServerResponse>"
+            ),
+        )
+        .await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let row = |point: i32, item: &str| ferroan_scene::attachments::StoredAttachment {
+            point,
+            item: Uuid::parse_str(item).unwrap(),
+        };
+        assert_eq!(
+            frame
+                .stored_attachment_rows(agent)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            vec![
+                row(4, "11111111-1111-1111-1111-111111111111"),
+                row(4, "22222222-2222-2222-2222-222222222222"),
+                row(6, "33333333-3333-3333-3333-333333333333"),
+            ],
+            "the presence the arrival built wears every stored row the service \
+             answered, in the reply's order"
+        );
         harness.finish().await.unwrap();
     }
 

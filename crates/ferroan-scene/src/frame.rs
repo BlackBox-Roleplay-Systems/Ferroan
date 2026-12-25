@@ -3822,6 +3822,14 @@ pub(crate) enum Request {
         reply: oneshot::Sender<u32>,
     },
     Stop,
+    /// The stored `_ap_` rows one presence's appearance carries, read back
+    /// after [`Request::Arrive`] drained them (Q571e). The answer is the
+    /// region's witness that the post it made between the attach and the
+    /// arrival is the record the presence holds.
+    StoredAttachmentRows {
+        agent: Uuid,
+        reply: oneshot::Sender<Vec<crate::attachments::StoredAttachment>>,
+    },
     /// The stored `_ap_` rows one attached viewer's arrival carries (Q571e),
     /// posted by the region between its attach and its arrival. The
     /// [`Request::Arrive`] that follows drains them into the presence it
@@ -5960,6 +5968,21 @@ impl TerrainFrame {
         rows: Vec<crate::attachments::StoredAttachment>,
     ) -> Result<(), TerrainError> {
         self.request(Request::StoredAttachments { agent, rows })
+    }
+
+    /// The stored `_ap_` rows the presence this agent's arrival built holds,
+    /// read back after [`TerrainFrame::arrive`] drained the post
+    /// ([`TerrainFrame::stored_attachments`]) into it (Q571e). The region's
+    /// own witness that the rows it posted are the rows the arrival wore. An
+    /// agent with no presence answers the empty vector, which is the shape an
+    /// arrival that drained nothing leaves.
+    pub fn stored_attachment_rows(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Vec<crate::attachments::StoredAttachment>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::StoredAttachmentRows { agent, reply })?;
+        Ok(answer)
     }
 
     /// One `RegionHandshakeReply`. A missing viewer is left alone. One
@@ -11149,6 +11172,30 @@ fn answer(
             let _ = reply.send(scene.stats_region_flags);
         }
         Request::Stop => return false,
+        Request::StoredAttachmentRows { agent, reply } => {
+            // The presence's own model, projected to the rows the region
+            // posted: a record a service row produced carries a nil asset
+            // (`IAvatarService.cs` 408), the field `StoredAttachment` does not
+            // repeat. An agent with no presence answers empty, which is the
+            // shape an arrival that drained nothing leaves.
+            let _ = reply.send(
+                scene
+                    .presences
+                    .get(&agent)
+                    .map(|avatar| {
+                        avatar
+                            .appearance_attachments
+                            .get_attachments()
+                            .into_iter()
+                            .map(|record| crate::attachments::StoredAttachment {
+                                point: record.point,
+                                item: record.item,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            );
+        }
         Request::StoredAttachments { agent, rows } => {
             // Q571e: the region posts the stored `_ap_` rows between the
             // viewer's attach and its arrival, and the entry waits here until

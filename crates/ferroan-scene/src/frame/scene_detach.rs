@@ -86,11 +86,11 @@ impl AppearanceAttachments {
     /// pin's own doc remark ("There may be duplicate attachpoints", 564) is
     /// the append path's, and the copy keeps it.
     ///
-    /// No caller reaches it at this part — the ground detach reads the model
-    /// through [`Self::detach_attachment`] alone — and P2.13c's attach form
-    /// and the region's `attachments show` walk over it, so the gate keeps a
-    /// non-test build quiet (docs/found/Q571d.md).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`TerrainFrame::stored_attachment_rows`] projects a presence's model
+    /// through it, which is the region's read-back of the rows its arrival
+    /// drained (Q571e). The ground detach still reads the model through
+    /// [`Self::detach_attachment`] alone, and P2.13c's attach form and the
+    /// region's `attachments show` walk over it are owed (docs/found/Q571d.md).
     pub(super) fn get_attachments(&self) -> Vec<AttachmentRecord> {
         self.points.values().flatten().copied().collect()
     }
