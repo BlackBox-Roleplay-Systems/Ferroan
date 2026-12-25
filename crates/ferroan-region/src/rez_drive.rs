@@ -548,6 +548,13 @@ mod tests {
     const FULL_PERMS: u32 = 0x9e000;
     /// `PermissionMask.Move | Modify | Transfer | Export`: no copy.
     const NO_COPY_PERMS: u32 = 0x96000;
+    /// `InventoryItemFlags.ObjectHasMultipleItems`, bit 21 (`0x200000`): a
+    /// coalesced inventory bundle. Held here rather than read from
+    /// `ferroan_scene::take::ITEM_FLAG_HAS_MULTIPLE_ITEMS`, so the mock answers
+    /// the pin's bit and a change to that constant turns this test red instead
+    /// of moving with it; `<Flags>` carries it as the decimal the connector
+    /// writes.
+    const MULTIPLE_ITEMS: u32 = 0x200_000;
 
     #[test]
     fn a_library_item_carries_every_field_the_rez_reads() {
@@ -595,6 +602,10 @@ mod tests {
         Copyable,
         /// The same item without the copy permission.
         NoCopy,
+        /// The copyable item with `ObjectHasMultipleItems` (bit 21) set: a
+        /// coalesced inventory bundle, which `InventoryAccessModule.cs`
+        /// 917–922 refuses as an attachment.
+        Coalesced,
         /// The service has no such item: an empty `ServerResponse`.
         Missing,
         /// The item's asset id is zero.
@@ -685,14 +696,15 @@ mod tests {
     /// 736–772, `ServerUtils.cs` 417–460): the `item type="List"` element
     /// with every field the connector's `BuildItem` reads.
     fn item_reply(mode: ItemMode) -> String {
-        let (current, sale_type, asset) = match mode {
-            ItemMode::NoCopy => (NO_COPY_PERMS, 0, ASSET_ID),
-            ItemMode::ZeroAsset => (FULL_PERMS, 0, Uuid::nil()),
-            ItemMode::BadSale => (FULL_PERMS, 300, ASSET_ID),
-            _ => (FULL_PERMS, 0, ASSET_ID),
+        let (current, sale_type, asset, flags) = match mode {
+            ItemMode::NoCopy => (NO_COPY_PERMS, 0, ASSET_ID, 0),
+            ItemMode::ZeroAsset => (FULL_PERMS, 0, Uuid::nil(), 0),
+            ItemMode::BadSale => (FULL_PERMS, 300, ASSET_ID, 0),
+            ItemMode::Coalesced => (FULL_PERMS, 0, ASSET_ID, MULTIPLE_ITEMS),
+            _ => (FULL_PERMS, 0, ASSET_ID, 0),
         };
         format!(
-            r#"<?xml version="1.0"?><ServerResponse><item type="List"><AssetID>{asset}</AssetID><AssetType>8</AssetType><BasePermissions>{FULL_PERMS}</BasePermissions><CreationDate>1700000000</CreationDate><ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID><CreatorId>00000000-0000-0000-0000-000000000003</CreatorId><CreatorData></CreatorData><CurrentPermissions>{current}</CurrentPermissions><Description>inventory box</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>0</Flags><Folder>{FOLDER_ID}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{ITEM_ID}</ID><InvType>6</InvType><Name>Inv Box</Name><NextPermissions>557056</NextPermissions><Owner>{AGENT}</Owner><SalePrice>0</SalePrice><SaleType>{sale_type}</SaleType></item></ServerResponse>"#
+            r#"<?xml version="1.0"?><ServerResponse><item type="List"><AssetID>{asset}</AssetID><AssetType>8</AssetType><BasePermissions>{FULL_PERMS}</BasePermissions><CreationDate>1700000000</CreationDate><ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID><CreatorId>00000000-0000-0000-0000-000000000003</CreatorId><CreatorData></CreatorData><CurrentPermissions>{current}</CurrentPermissions><Description>inventory box</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>{flags}</Flags><Folder>{FOLDER_ID}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{ITEM_ID}</ID><InvType>6</InvType><Name>Inv Box</Name><NextPermissions>557056</NextPermissions><Owner>{AGENT}</Owner><SalePrice>0</SalePrice><SaleType>{sale_type}</SaleType></item></ServerResponse>"#
         )
     }
 
@@ -1111,6 +1123,145 @@ mod tests {
         // (DoPreRezWhenFromItem, 1163–1170): a no-copy item's prim carries
         // the zero id.
         assert!(second.5.is_nil(), "a no-copy item does not link back");
+    }
+
+    /// The coalesced-attachment refusal on the worker's whole path (Q571e1):
+    /// `GETITEM` answers an item whose `<Flags>` carry `ObjectHasMultipleItems`,
+    /// the request carries an attachment point as `AttachmentsModule.cs` 1303
+    /// builds it, and the plan the worker hands the frame refuses at
+    /// `InventoryAccessModule.cs` 917–922 — so the wearer's feed carries 920's
+    /// `SendAlertMessage` text, no prim reaches the viewer, and the item is
+    /// neither consumed nor deleted.
+    ///
+    /// The control is the same request over an item whose flag is clear, and it
+    /// is what keeps the first half from passing on a worker that never read the
+    /// flags off the wire: that one lands its prim with the seat's point written
+    /// onto it, so the refusal above is the item's and not the request's.
+    ///
+    /// The pin returns null at 921 before it asks the asset service; Ferroan's
+    /// worker fetches first and has no client-send path of its own, so the fetch
+    /// is spent before the plan refuses. Nothing a viewer reads differs, and
+    /// `docs/found/Q571e1.md` records the difference.
+    #[tokio::test]
+    async fn a_coalesced_attachment_is_refused_on_the_workers_path_and_an_ordinary_one_seats() {
+        use ferroan_scene::inventory_rez::AttachmentRez;
+
+        /// The rezzed part's uuid, name, position and shape state: the seat
+        /// writes the attachment point onto the root's `state`, and the drain is
+        /// destructive, so one pass collects every field the control reads.
+        fn seated_parts(feed: &ViewerFeed) -> Vec<(Uuid, String, [f32; 3], u8)> {
+            let mut found: Vec<(Uuid, String, [f32; 3], u8)> = Vec::new();
+            feed.drain_pass(
+                false,
+                &mut found,
+                |_, _| true,
+                |batch, update| {
+                    if let ViewerUpdate::Full { part, .. } = update {
+                        let row = (
+                            part.uuid,
+                            part.name.clone(),
+                            part.group_position,
+                            part.shape.state,
+                        );
+                        if !batch.iter().any(|seen| seen.0 == row.0) {
+                            batch.push(row);
+                        }
+                    }
+                },
+            );
+            found
+        }
+
+        let (base, services) = mock_services(ItemMode::Coalesced).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+        let feed = attach_viewer(&frame, AGENT).await;
+        // 1303's arguments: the bypass set, the intersection true, `RezSelected`
+        // and `RemoveItem` both false, and the seat's own point and append.
+        let wear = RezObjectRequest {
+            attachment: Some(AttachmentRez {
+                point: 4,
+                append: true,
+            }),
+            ..request()
+        };
+
+        rez_job(
+            wear,
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            false,
+            None,
+        )
+        .await;
+
+        let rezzed = seated_parts(&feed);
+        let alerts: Vec<String> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::Alert(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alerts,
+            ["You can't attach multiple objects to one spot"],
+            "920's `SendAlertMessage` is the wearer's only answer"
+        );
+        assert!(
+            rezzed.is_empty(),
+            "921's null rezzes nothing, so no prim reaches the viewer: {rezzed:?}"
+        );
+        assert!(
+            services.bodies("METHOD=DELETEITEMS").is_empty(),
+            "a refused rez consumes nothing whatever the item's copyability"
+        );
+
+        // The control: the same request over the copyable item, which the pin
+        // rezzes and seats.
+        *services
+            .mode
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Copyable;
+        rez_job(
+            RezObjectRequest {
+                attachment: Some(AttachmentRez {
+                    point: 4,
+                    append: true,
+                }),
+                ..request()
+            },
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            false,
+            None,
+        )
+        .await;
+        let seated = seated_parts(&feed);
+        assert_eq!(
+            seated.len(),
+            1,
+            "the ordinary attachment rezzes and seats: {seated:?}"
+        );
+        assert_eq!(seated[0].1, "Inv Box", "the item renames the root");
+        assert_eq!(
+            seated[0].3, 4,
+            "and the seat wrote its point onto the root, which a ground rez \
+             leaves at zero"
+        );
     }
 
     /// The item the user inventory lacks is the library's: `LibraryService

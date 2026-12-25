@@ -92,6 +92,13 @@ const PCODE_TREE: u8 = 255;
 /// plan's `agent_alert` channel already carries for the missing asset.
 const PLANT_ALERT: &str = "You cannot wear system plants. They could grow roots inside your avatar";
 
+/// 920's refusal, which `SendAlertMessage` carries to the wearer: an attachment
+/// item flagged `ObjectHasMultipleItems` is a coalesced bundle, and the pin
+/// rezzes none of it. The plan's `alert` channel carries it, as it carries the
+/// per-object refusal's, because the rez worker that reads the item has no
+/// client-send path of its own.
+const MULTIPLE_ITEMS_ALERT: &str = "You can't attach multiple objects to one spot";
+
 /// The inventory item the rez reads, as `GetItem` returned it. `owner` is
 /// already the rezzing agent: `RezObject` overwrites it (924) before anything
 /// reads it.
@@ -625,13 +632,33 @@ pub(crate) fn matrix_axes(rot: [f32; 4]) -> [[f32; 3]; 3] {
 }
 
 /// `InventoryAccessModule.RezObject` (944–1135) from the asset check on, with
-/// `attachment` false and a non-null item, then `DoPostRezWhenFromItem`.
+/// a non-null item, then `DoPostRezWhenFromItem`; and the item-id overload's
+/// coalesced-attachment refusal (917–922), which the rez worker cannot alert on
+/// for itself and so rides here at the head of the plan.
 pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
     let mut plan = RezPlan::default();
     let item = &rez.item;
     // Q571e's attachment rez, `None` on the packet's own and on the scripted
     // door, neither of which is one of the pin's two `attachment` true calls.
     let attachment = rez.attachment;
+    // The pin's item-id `RezObject` overload refuses a coalesced attachment
+    // before it ever reaches the asset overload (`InventoryAccessModule.cs`
+    // 917–922): `attachment` with `ObjectHasMultipleItems` (bit 21, the same
+    // `ITEM_FLAG_HAS_MULTIPLE_ITEMS` `RezItem::multiple` reads) sends "You
+    // can't attach multiple objects to one spot" (920) and returns null, which
+    // the pin's caller logs as "did not attach"
+    // (AttachmentsModule.cs 1311–1315 — a warning the seat owns and this side
+    // does not add). The rez worker that reads the item has no client-send
+    // path, so the alert rides the plan's `alert` channel the plant and
+    // missing-asset refusals use; the worker's own asset fetch has already run
+    // by then, which the pin's earlier return spares and no viewer can see. The
+    // plan returns before it decodes that asset, runs the seat or consumes the
+    // item. A linkset is many prims on one item with the flag unset and is not
+    // this refusal; a coalesced inventory item is.
+    if attachment.is_some() && item.multiple() {
+        plan.alert = Some(MULTIPLE_ITEMS_ALERT.to_owned());
+        return plan;
+    }
     // `assetID.IsZero()` (InventoryAccessModule.cs 950) answers before the
     // asset service is asked: a zero asset rezzes nothing and says nothing.
     if item.asset_id.is_nil() {
@@ -1586,6 +1613,115 @@ mod tests {
         assert_eq!(plan.groups.len(), 1, "the plant rezzes for the packet");
         assert!(plan.consume, "a no-copy item is consumed on that path");
         assert!(!packet.checks.is_empty(), "the placement check ran");
+    }
+
+    /// Q571e1's review fix: the pin's item-id `RezObject` overload refuses a
+    /// coalesced attachment before the asset overload runs
+    /// (`InventoryAccessModule.cs` 917–922), alerting "You can't attach multiple
+    /// objects to one spot" (920) and returning null, which the internal logs as
+    /// "did not attach" (`AttachmentsModule.cs` 1311–1315). The refusal is the
+    /// pair `attachment` and `ObjectHasMultipleItems`, not either alone, so the
+    /// test answers both other arms: the same coalesced item rezzes for the
+    /// packet, and an ordinary attachment item rezzes. The asset is an ordinary
+    /// object group on purpose — the review's "an item whose asset is an
+    /// ordinary object group still goes on to the seat" — which the refusal now
+    /// stops at the head of the plan.
+    #[test]
+    fn a_coalesced_attachment_is_refused_and_neither_the_packet_nor_an_ordinary_attachment_is() {
+        use crate::xml::{blank_part, to_original_xml};
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0xC0);
+        part.name = "Bundle".into();
+        part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+        part.shape.pcode = PCODE_PRIM;
+        part.shape.scale = [0.5; 3];
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let asset = RezAsset::Data(to_original_xml(&group).into_bytes());
+        let coalesced = RezItem {
+            id: Uuid::from_u128(0xC1),
+            asset_id: Uuid::from_u128(0xC2),
+            folder: Uuid::from_u128(0xC3),
+            owner: Uuid::parse_str(REZZER).expect("rezzer"),
+            name: "Bundle".into(),
+            description: String::new(),
+            current_permissions: PERM_ALL & !PERM_COPY,
+            base_permissions: PERM_ALL & !PERM_COPY,
+            next_permissions: PERM_MOVE,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: ITEM_FLAG_HAS_MULTIPLE_ITEMS,
+            sale_type: 0,
+            sale_price: 0,
+        };
+        let mut ordinary = coalesced.clone();
+        ordinary.flags = 0;
+        let scene = || FixtureScene {
+            rez: RezRay {
+                start: [128.0, 128.0, 40.0],
+                end: [128.0, 128.0, 25.0],
+                intersection: false,
+                target: false,
+                water: 0.0,
+            },
+            deny_at_or_above_x: None,
+            checks: Vec::new(),
+        };
+
+        // The coalesced item rezzed as an attachment: refused at the head of the
+        // plan, before the asset is read, the seat runs or the item is consumed.
+        let mut worn = scene();
+        let plan = plan_rez(
+            &attachment_rez(
+                &coalesced,
+                &asset,
+                Some(AttachmentRez {
+                    point: 4,
+                    append: false,
+                }),
+            ),
+            &mut worn,
+        );
+        assert!(plan.groups.is_empty(), "nothing is rezzed");
+        // The pin's own literal, not `MULTIPLE_ITEMS_ALERT`: the constant is what
+        // the code under test writes, so comparing against it witnesses only that
+        // the constant equals itself. 920 is the `SendAlertMessage` call inside
+        // the 917 `attachment && ObjectHasMultipleItems` test.
+        assert_eq!(
+            plan.alert.as_deref(),
+            Some("You can't attach multiple objects to one spot"),
+            "920's refusal, which SendAlertMessage carries"
+        );
+        assert!(plan.agent_alert.is_none(), "the asset is never read");
+        assert!(!plan.bulk_update, "no put-back runs");
+        assert!(!plan.consume, "a no-copy attachment item is never lost");
+        assert!(worn.checks.is_empty(), "the plan returns before any check");
+
+        // The same coalesced item for the packet: the flag refuses only an
+        // attachment, so this rezzes.
+        let mut packet = scene();
+        let plan = plan_rez(&attachment_rez(&coalesced, &asset, None), &mut packet);
+        assert!(plan.alert.is_none(), "the packet is not refused");
+        assert_eq!(plan.groups.len(), 1, "the coalesced item rezzes for the packet");
+
+        // An ordinary attachment item: not coalesced, so it rezzes.
+        let mut plain = scene();
+        let plan = plan_rez(
+            &attachment_rez(
+                &ordinary,
+                &asset,
+                Some(AttachmentRez {
+                    point: 4,
+                    append: false,
+                }),
+            ),
+            &mut plain,
+        );
+        assert!(plan.alert.is_none(), "an ordinary attachment is not refused");
+        assert_eq!(plan.groups.len(), 1, "the ordinary attachment rezzes");
     }
 
     /// Q571e: an attachment skips the parcel refusal at 1020 (`&& !attachment`),
