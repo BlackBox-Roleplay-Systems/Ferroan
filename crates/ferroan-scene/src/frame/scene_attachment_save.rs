@@ -286,12 +286,15 @@ impl Scene {
     /// (`LLClientView.cs` 4905) — which lands on the same viewer for a worn
     /// attachment, whose owner is its wearer.
     fn kill_derezed_group(&self, root: u32, wearer: Uuid, worn: AttachmentAtDelete) {
-        let others_hud = worn.attached && crate::attachments::is_private_attachment_point(worn.point);
+        let others_hud =
+            worn.attached && crate::attachments::is_private_attachment_point(worn.point);
         for (other, _) in self.viewer_order() {
             if others_hud && other != wearer {
                 continue;
             }
-            if self.is_open(&other) && let Some(viewer) = self.viewers.get(&other) {
+            if self.is_open(&other)
+                && let Some(viewer) = self.viewers.get(&other)
+            {
                 viewer.link.feed.kill_object(root);
             }
         }
