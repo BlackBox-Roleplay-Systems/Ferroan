@@ -182,6 +182,34 @@ pub fn set_snapshot(snapshot: Arc<dyn Fn() -> String + Send + Sync>) {
     lock().snapshot = Some(snapshot);
 }
 
+/// Clear what a start leaves in the readout, so the next start in this process
+/// reports its own numbers and not the one before it.
+///
+/// The whole state above is one process-global cell and nothing in the crate
+/// releases it, so a region that starts again in the same process —
+/// `ferroan_region::region_restart`'s loop, Q819 — would otherwise report both
+/// starts merged: every limit hit of the two under one
+/// `ferroan_limit_hits_total` with no boundary between them, a limit that was
+/// rate-limited near the end of the first start staying suppressed for the rest
+/// of `RATE_INTERVAL` into the second, `high_water` still carrying the first
+/// start's mark, and the runtime section still rendering the first start's
+/// meters for the whole of the restart window, because the snapshot closure
+/// belongs to the start that installed it.
+///
+/// What is kept is what belongs to the process rather than to a start: the
+/// server, region, version and pin in the identity, which the next start writes
+/// over in turn, and the redactor, which [`crate::redact`] installs once for
+/// the process's life. The configured-configuration line goes with the rest,
+/// because it describes the start that wrote it.
+pub fn reset_run() {
+    let mut guard = lock();
+    guard.slots.clear();
+    guard.counters.clear();
+    guard.ring.clear();
+    guard.identity.config.clear();
+    guard.snapshot = None;
+}
+
 pub fn hit(hit: &Hit<'_>) {
     let _reporting = match enter_reporting() {
         Some(guard) => guard,
@@ -744,14 +772,13 @@ mod tests {
         TEST.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// The same clear [`reset_run`] gives a restarting region, plus the
+    /// redactor, which a test replaces and production installs once. Two bodies
+    /// of the same five lines would drift, and the one that drifts is the one no
+    /// caller depends on.
     fn reset() {
-        let mut guard = lock();
-        guard.slots.clear();
-        guard.counters.clear();
-        guard.ring.clear();
-        guard.identity.config.clear();
-        guard.snapshot = None;
-        guard.redactor = default_redact;
+        reset_run();
+        lock().redactor = default_redact;
     }
 
     fn sample(observed: u64) -> Hit<'static> {
@@ -1108,6 +1135,54 @@ mod tests {
                 .get(&("not-a-catalog-id", "refuse"))
                 .copied(),
             Some(1)
+        );
+    }
+
+    /// [`reset_run`] is the production twin of this module's test [`reset`],
+    /// and what `ferroan_region::region_restart` calls between two starts in one
+    /// process (Q819): the counters, the slots and the snapshot go, so the next
+    /// start reports its own numbers and not the one before it, and the
+    /// identity's server, region, version and pin stay, because they belong to
+    /// the process rather than to a start.
+    #[test]
+    fn reset_run_clears_the_readout_and_keeps_the_identity() {
+        let _hold = hold();
+        reset();
+        set_context("the-server", "the-region");
+        set_version("1.2.3");
+        set_configuration("[Network]\nhttp_listener_port=9100\n");
+        set_snapshot(std::sync::Arc::new(|| "region up".to_owned()));
+        hit(&sample(1025));
+        let before = metrics();
+        assert!(
+            before.contains(
+                "ferroan_limit_hits_total{limit=\"http.post-body\",action=\"refuse\"} 1\n"
+            ),
+            "the hit is not in the readout before the clear: {before}"
+        );
+        let rendered = render();
+        assert!(rendered.contains("the-server"));
+        assert!(rendered.contains("region up"));
+
+        reset_run();
+
+        let after = metrics();
+        assert!(
+            !after.contains("http.post-body"),
+            "the ended start's hit is still in the readout: {after}"
+        );
+        let rendered = render();
+        assert!(
+            rendered.contains("the-server") && rendered.contains("1.2.3"),
+            "the identity went with the readout: {rendered}"
+        );
+        assert!(
+            !rendered.contains("region up"),
+            "the ended start's snapshot is still rendering: {rendered}"
+        );
+        assert!(
+            !rendered.contains("http_listener_port=9100"),
+            "the ended start's configuration line is still rendered: {rendered}"
         );
     }
 
