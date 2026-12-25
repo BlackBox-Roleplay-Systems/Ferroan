@@ -586,11 +586,136 @@ async fn a_mute_list_read_past_the_byte_bound_is_refused() {
     dir.assert_removed();
 }
 
+/// How many rows one agent holds, read past the store so that a guard which
+/// let a row through is seen rather than inferred from what a read answers.
+async fn rows_held(pool: &sqlx::sqlite::SqlitePool, agent: Uuid) -> i64 {
+    sqlx::query_scalar("select count(*) from MuteList where `AgentID` = ?")
+        .bind(agent.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// `mutelist.rows` on the write side (Q824): the store that would take one
+/// agent's list past the row bound is refused before it is made, so the list a
+/// later read returns is still the whole of it. Without the guard the row went
+/// in, the list read past the bound, and every later request for that agent
+/// answered Failure — the agent was muted nobody, and the row that caused it
+/// stayed until something deleted it. The table is the row-bound test's, the
+/// shape MySQL and PostgreSQL have, because the pin's SQLite `MuteList` keys on
+/// `AgentID` alone (TB262) and one agent holds one row there.
+///
+/// Four stores are made and each answers for a defect the others cannot see. The
+/// store that fills the list to the bound must answer Success: a guard that
+/// refused every store once the list was full would pass the refusal below and
+/// fail here. The store past the bound must answer `Limit` and leave the row
+/// count where it was. The store of a row already held must still answer Success
+/// at the full bound, which is what the count excludes that row for, and a guard
+/// that counted the agent's whole list would fail here. The read after all of it
+/// must still answer every row, which is the defect the item names.
+#[tokio::test]
+async fn a_mute_list_store_past_the_row_bound_is_refused_and_the_list_still_reads() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-mutelist-write-limit");
+    let path = dir.path().join("MuteListStore.db");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/MuteListStore.db"),
+        &path,
+    )
+    .unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+    let sqlite = pool.sqlite().expect("a SQLite pool");
+    sqlx::query("drop table MuteList")
+        .execute(sqlite)
+        .await
+        .unwrap();
+    sqlx::query(
+        "create table MuteList (
+            AgentID char(36) not null,
+            MuteID char(36) not null default '00000000-0000-0000-0000-000000000000',
+            MuteName varchar(64) not null default '',
+            MuteType int not null default 1,
+            MuteFlags int not null default 0,
+            Stamp int not null,
+            unique (AgentID, MuteID, MuteName)
+        )",
+    )
+    .execute(sqlite)
+    .await
+    .unwrap();
+    let agent = Uuid::parse_str("77777777-7777-4777-8777-777777777777").unwrap();
+    // One row short of the bound, so the store that fills it goes through the
+    // production path and not through an insert this test made itself.
+    const SEED: u32 = 4095;
+    let mut tx = sqlite.begin().await.unwrap();
+    for index in 0..SEED {
+        sqlx::query("insert into MuteList (AgentID, MuteID, Stamp) values (?, ?, 0)")
+            .bind(agent.to_string())
+            .bind(format!("88888888-8888-4888-8888-{index:012x}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    // A second handle on the same file, so the row count below is read while the
+    // store the guard belongs to is alive.
+    let counter = sqlite.clone();
+    let store = ferroan_services::mutelist::MuteListStore::new(pool);
+    let mute = |tail: u32, stamp: i32| ferroan_services::mutelist::MuteData {
+        agent_id: agent,
+        mute_id: Uuid::parse_str(&format!("88888888-8888-4888-8888-{tail:012x}")).unwrap(),
+        mute_name: String::new(),
+        mute_type: 1,
+        mute_flags: 0,
+        stamp,
+    };
+    assert_eq!(
+        store.get(agent).await.unwrap().len(),
+        usize::try_from(SEED).unwrap(),
+        "one row short of the bound reads as the whole list"
+    );
+    assert!(
+        store.store(&mute(SEED, 0)).await.unwrap(),
+        "the store that fills the list to the bound answers Success"
+    );
+    let error = store
+        .store(&mute(SEED + 1, 0))
+        .await
+        .expect_err("a store past the bound is refused before it is made");
+    assert!(
+        matches!(error, ferroan_services::mutelist::StoreError::Limit),
+        "{error:?}"
+    );
+    assert_eq!(
+        rows_held(&counter, agent).await,
+        i64::from(SEED) + 1,
+        "the refused store wrote nothing"
+    );
+    assert!(
+        store.store(&mute(0, 7)).await.unwrap(),
+        "a store of a row already held updates it however full the list is"
+    );
+    assert_eq!(
+        rows_held(&counter, agent).await,
+        i64::from(SEED) + 1,
+        "the update did not add a row"
+    );
+    assert_eq!(
+        store.get(agent).await.unwrap().len(),
+        usize::try_from(i64::from(SEED) + 1).unwrap(),
+        "the list a later read returns is still the whole of it, and not a Failure"
+    );
+    store.close().await;
+    dir.assert_removed();
+}
+
 /// Whether a limit id reported a refusal through ferroan-diag, the readout
-/// `docs/LIMITS.md` promises for every bound. The counter is process-wide and
-/// each of the three ids this executable can report — `mutelist.rows`,
-/// `mutelist.row-bytes` and `http.query-bytes` — is crossed by exactly one test
-/// here, so the id's presence is that test's own.
+/// `docs/LIMITS.md` promises for every bound. The counter is process-wide, and
+/// `mutelist.rows` is now crossed by two tests here — the read past the bound and
+/// the write that would take the list past it — so its presence is that read
+/// test's readout witness only when the two do not run at the same time. What
+/// neither races is each test's own error variant and its own row count, and
+/// those are the assertions the write-side test makes.
 fn refused(id: &str) -> bool {
     ferroan_diag::metrics().contains(&format!(
         "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
