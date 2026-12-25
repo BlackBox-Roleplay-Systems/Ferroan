@@ -98,8 +98,8 @@
 //!   that build through [`crate::estate::estate_list_packets`].
 //!
 //! What a group on the list *lets a member do* is not this file's and is not
-//! ported anywhere in Ferroan: the pin's consumer is `Scene.VerifyUserPresence`'s
-//! estate leg (`Scene.cs` 4745–4795), which after the ban, `PublicAccess` and
+//! ported anywhere in Ferroan: the pin's consumer is `Scene.AuthorizeUser`'s
+//! estate leg (`Scene.cs` 4737–4795), which after the ban, `PublicAccess` and
 //! `HasAccess` tests reads `RegionInfo.EstateSettings.EstateGroups` (4752),
 //! collects the agent's own memberships through `m_groupsModule.GetMembershipData`
 //! (4764) and admits the agent when any estate group is among them, refusing
