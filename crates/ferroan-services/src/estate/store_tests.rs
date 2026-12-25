@@ -8,17 +8,24 @@
 //! one of those statements through `crate::write_fault` and reads the estate
 //! back: after a refusal the estate is the one it was before the save, and the
 //! save that ran to the end lands. Two saves of one estate at the same moment
-//! leave one whole state and not a merge of the two.
+//! leave one whole state and not a merge of the two, and the same seam
+//! arranges that interleaving instead of leaving it to the scheduler: the
+//! first save is held open after its settings row, which is the statement that
+//! takes the write lock, so the second save's settings row cannot run until
+//! the first commits and the estate ends up the second save's whole state.
 //!
 //! SQLite always runs, on a copy of `fixtures/db/sqlite/EstateStore.db`.
 //! MySQL and PostgreSQL run when `FERROAN_MYSQL_URL` or `FERROAN_POSTGRES_URL`
 //! is set, and skip with a printed reason otherwise.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use ferroan_db::Pool;
 use uuid::Uuid;
 
 use super::model::{EstateBan, EstateSettings};
-use super::store::EstateStore;
+use super::store::{EstateStore, StoreError};
 
 static MYSQL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static POSTGRES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -132,40 +139,98 @@ async fn refuse_every_position(store: &EstateStore) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-/// Two saves of one estate at the same moment. The settings row is the first
-/// statement of each, so the second waits for the first to commit and then
-/// deletes what the first wrote; what must not happen is a state that is
+/// Two saves of one estate at the same moment, in the order the test arranges
+/// rather than the order the scheduler picks. The first is held open after its
+/// settings row, which is the statement that takes the database's write lock,
+/// and the second is started while it is held: the second save's own settings
+/// row cannot run until the first commits, so the estate ends up the second
+/// save's whole state — the first save's rows deleted, and nothing that is
 /// neither save.
-async fn two_saves_at_once(store: &EstateStore) -> Result<(), Box<dyn std::error::Error>> {
+///
+/// Held open is what makes this a concurrency test and not two saves in a row.
+/// Left to itself the pair serialises on every backend, the second save's
+/// statements all land after the first has committed, and an assertion that
+/// accepts either whole state then passes whatever the save does.
+async fn two_saves_at_once(store: &Arc<EstateStore>) -> Result<(), Box<dyn std::error::Error>> {
     let base = store
         .load_by_region(region(), true)
         .await?
         .expect("the estate the region maps to");
     let left = state(&base, 4, 400);
     let right = state(&base, 5, 500);
+    let estate_id = left.estate_id;
 
     store.store(&left).await?;
-    let whole_left = read(store, left.estate_id).await?;
+    let whole_left = read(store, estate_id).await?;
     store.store(&right).await?;
-    let whole_right = read(store, right.estate_id).await?;
+    let whole_right = read(store, estate_id).await?;
     assert_ne!(
         whole_left, whole_right,
         "the two saves describe one estate, so a merge would not show"
     );
 
-    let (first, second) = tokio::join!(store.store(&left), store.store(&right));
-    first?;
-    second?;
-
-    let after = read(store, left.estate_id).await?;
+    store.hold_next_write();
+    let first_done = Arc::new(AtomicBool::new(false));
+    let second_done = Arc::new(AtomicBool::new(false));
+    let first = spawn_save(Arc::clone(store), left, Arc::clone(&first_done));
+    reached("the first save to reach its hold", || store.is_held()).await;
+    let second = spawn_save(Arc::clone(store), right, Arc::clone(&second_done));
+    // The second save has to be at the settings row the first one's lock
+    // refuses before the first is released. The hold spent its count when it
+    // was armed, so a count of two is the first save's settings row and the
+    // second save's.
+    reached("the second save to reach its settings row", || {
+        store.statements_run() >= 2
+    })
+    .await;
     assert!(
-        after == whole_left || after == whole_right,
-        "two saves of one estate at the same moment left a state that is neither of them"
+        !second_done.load(Ordering::SeqCst),
+        "the second save finished while the first still held the write lock, so the two saves were never at the database at once"
+    );
+    store.release_held_write();
+
+    let (first, second) = tokio::join!(first, second);
+    first??;
+    second??;
+
+    let after = read(store, estate_id).await?;
+    assert_eq!(
+        after, whole_right,
+        "the save that waited for the other to commit did not leave its own whole state"
     );
     Ok(())
 }
 
-async fn sqlite_store() -> (ferroan_testkit::TempDir, EstateStore) {
+/// Run one save on its own task, and record that it has finished whatever it
+/// answered, so the test can tell a save still in flight from one that is
+/// already over.
+fn spawn_save(
+    store: Arc<EstateStore>,
+    es: EstateSettings,
+    done: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<Result<(), StoreError>> {
+    tokio::spawn(async move {
+        let outcome = store.store(&es).await;
+        done.store(true, Ordering::SeqCst);
+        outcome
+    })
+}
+
+/// Wait for `what` to come true, and fail the test if it does not. The
+/// deadline is a backstop and not the measurement: what these waits are for is
+/// decided by the database's own write lock, and it lands in microseconds.
+async fn reached(what: &str, condition: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what} did not happen"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+async fn sqlite_store() -> (ferroan_testkit::TempDir, Arc<EstateStore>) {
     let dir = ferroan_testkit::TempDir::new("ferroan-estate-atomic");
     let path = dir.path().join("EstateStore.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -174,10 +239,10 @@ async fn sqlite_store() -> (ferroan_testkit::TempDir, EstateStore) {
     let pool = ferroan_db::open_sqlite_file(&path, &["EstateStore"])
         .await
         .expect("open sqlite");
-    (dir, EstateStore::new(pool))
+    (dir, Arc::new(EstateStore::new(pool)))
 }
 
-async fn url_store(var: &str, label: &str) -> Option<EstateStore> {
+async fn url_store(var: &str, label: &str) -> Option<Arc<EstateStore>> {
     let Ok(url) = std::env::var(var) else {
         eprintln!("{var} is unset; the {label} estate save was not run");
         return None;
@@ -192,7 +257,7 @@ async fn url_store(var: &str, label: &str) -> Option<EstateStore> {
     pool.require_stores(&["EstateStore"])
         .await
         .unwrap_or_else(|error| panic!("{label} EstateStore schema: {error}"));
-    Some(EstateStore::new(pool))
+    Some(Arc::new(EstateStore::new(pool)))
 }
 
 #[tokio::test]

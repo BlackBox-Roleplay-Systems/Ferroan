@@ -193,6 +193,28 @@ impl EstateStore {
         self.fault.statements_run()
     }
 
+    /// Test builds only: hold the next write open after its settings row, so a
+    /// second save started while it is held has to wait for it to commit. See
+    /// `crate::write_fault` for why the interleaving is arranged rather than
+    /// waited for.
+    #[cfg(test)]
+    pub(crate) fn hold_next_write(&self) {
+        self.fault.hold();
+    }
+
+    /// Test builds only: whether the held write has reached its hold, and so
+    /// holds the database's write lock.
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        self.fault.is_held()
+    }
+
+    /// Test builds only: let the held write run on.
+    #[cfg(test)]
+    pub(crate) fn release_held_write(&self) {
+        self.fault.hold_release();
+    }
+
     /// Count one statement of the write and refuse the one the test named, so
     /// the whole write rolls back (Q827).
     #[cfg(test)]
@@ -412,6 +434,13 @@ impl EstateStore {
         check_write(es)?;
         let mut tx = self.begin_write().await?;
         self.write_settings(&mut tx, es).await?;
+        // Test builds only. The settings row is the statement that takes the
+        // database's write lock, so a test can hold the save here and make a
+        // second save wait for it to commit instead of leaving their order to
+        // the scheduler. A release build carries neither the hold nor the
+        // field it reads.
+        #[cfg(test)]
+        self.fault.pause().await;
         self.save_bans(&mut tx, es).await?;
         let lists = [
             &es.managers,
