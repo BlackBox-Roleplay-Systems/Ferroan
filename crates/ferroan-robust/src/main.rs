@@ -160,7 +160,8 @@ struct Listener {
 }
 
 /// Every listener this process opens, in the order [`Plan`] gives them:
-/// `[Network] port` first, then each port a connector's entry names.
+/// `[Network] port` first, then each port a connector's entry names, and the
+/// console's.
 #[derive(Default)]
 struct Listeners {
     order: Vec<u16>,
@@ -194,10 +195,16 @@ impl Listeners {
         self.listener(port).routers.push(router);
     }
 
-    /// One `/` arm on `port`'s table. The arms are applied in registration
-    /// order, which is the pin's `[ServiceList]` order, and the XML-RPC table's
-    /// rule is the pin's indexer, so a name two connectors register is answered
-    /// by the later one.
+    /// One `/` arm on `port`'s table. The arms are applied in the order this
+    /// binary registers them — login's two names and its LLSD arm, then the
+    /// profiles connector's registry, then grid info's — and the XML-RPC
+    /// table's rule is the pin's indexer, so a name two connectors register is
+    /// answered by the later one. That is not the pin's `[ServiceList]` order,
+    /// which registers grid info before login: its entry is line 114 of the
+    /// shipped list and login's 119. No two connectors this build serves
+    /// register one XML-RPC name — `get_grid_info` beside `login_to_simulator`
+    /// and `set_login_level`, the profiles connector's names living in the
+    /// JSON-RPC arm — so the two orders answer the same today.
     fn arm(&mut self, port: u16, arm: impl FnOnce(RootDispatch) -> RootDispatch) {
         let listener = self.listener(port);
         let current = std::mem::take(&mut listener.root);
@@ -713,9 +720,12 @@ fn run() -> Result<(), String> {
         if let Some(mount) = grid_info {
             // `GridInfoServerInConnector.cs` 51's registration. Its three
             // simple-stream routes join this listener's status router below;
-            // only the root method joins the merged table, and the pin's
-            // `[ServiceList]` order puts it after the login connector's two
-            // names.
+            // only the root method joins the merged table. The pin registers
+            // that method before the login connector's two names, its entry
+            // being line 114 of the shipped `[ServiceList]` and login's 119,
+            // while this binary registers login's first; the two orders differ
+            // only where one name is shared, and `get_grid_info` is not one of
+            // login's.
             let table = status::grid_info_root_table(config);
             listeners.arm(mount, |root| root.with_xml_rpc(table));
         }

@@ -142,11 +142,19 @@ pub struct Plan {
     /// (`GridHttpServerFactory.cs` 55, 124-127).
     pub console_port: u16,
     /// Every listener this process opens, `[Network] port` first, then each
-    /// port a connector's entry names in the order the list first names one,
-    /// and the console's last: the factory creates the default server, then the
-    /// SSL one, starts every server it has, and only then asks
-    /// `MainServer.GetHttpServer` for the console's
-    /// (`GridHttpServerFactory.cs` 86-127).
+    /// port a connector's entry names in [`SERVICES`] order, and the console's
+    /// last.
+    ///
+    /// The pin opens the same ports in a different order: the factory creates
+    /// and starts the default server and then the console's, and only afterwards
+    /// does `LoadConnectors` walk the list and create each connector's port as
+    /// it reaches it (`GridHttpServerFactory.cs` 86-127, `GridServerRuntime.cs`
+    /// 120-124, whose own comment says the listeners come first "since
+    /// connectors bind to those servers", `MainServer.GetHttpServer` creating a
+    /// server on first sight, `MainServer.cs` 375-400). What differs is the
+    /// order these listeners are bound and logged in, not which ports open or
+    /// what each one serves: every port here is still the one its own entry
+    /// names, and the set is the same because the pin reads the same list.
     pub ports: Vec<u16>,
     /// Every connector's selection, in [`SERVICES`] order.
     pub selections: Vec<(&'static str, Selection)>,
@@ -241,10 +249,10 @@ pub fn plan(config: &Config) -> Result<Plan, String> {
     let mut selections = Vec::with_capacity(SERVICES.len());
     for (name, section, connector) in SERVICES {
         let selection = selected(config, section, connector, network_port)?;
-        if let Some(port) = selection.port() {
-            if !ports.contains(&port) {
-                ports.push(port);
-            }
+        if let Some(port) = selection.port()
+            && !ports.contains(&port)
+        {
+            ports.push(port);
         }
         selections.push((*name, selection));
     }
@@ -326,28 +334,33 @@ mod tests {
     }
 
     #[test]
-    fn the_listeners_come_in_the_order_the_factory_creates_them() {
+    fn the_ports_come_in_the_tables_order_and_not_the_list_s() {
         // `[Network] port` first, then each port a connector's entry names in
-        // the order the list first names one, then the console's: the factory
-        // builds the main server, adds the SSL one, starts every server it has,
-        // and only then asks `GetHttpServer` for the console's
-        // (`GridHttpServerFactory.cs` 62-127). The connector module strings are
-        // the shipped list's own, written out here and not read from the table.
+        // [`SERVICES`] order, then the console's. The list below names grid info
+        // before estate, the reverse of the table's, and puts the two on ports of
+        // their own, so an order that came from the list would answer
+        // `[8003, 8002, 8004, 9100]` and this answers `[8003, 8004, 8002, 9100]`.
+        // The pin reaches the same ports in a third order: the factory builds the
+        // main server, adds the SSL one, starts every server it has and asks
+        // `GetHttpServer` for the console's (`GridHttpServerFactory.cs` 62-127),
+        // and only then does `LoadConnectors` walk the list
+        // (`GridServerRuntime.cs` 120-124). The connector module strings are the
+        // shipped list's own, written out here and not read from the table.
         let config = parsed(
             "[Const]\nPublicPort = 8002\nPrivatePort = 8003\n\
              [Network]\nport = ${Const|PrivatePort}\nConsolePort = 9100\n\
              [EstateService]\nLocalServiceModule = x\n\
              [GridInfoService]\nHandlers = x\n\
              [ServiceList]\n\
-             EstateConnector = ${Const|PublicPort}/OpenSim.Server.Handlers.dll:EstateDataRobustConnector\n\
-             GridInfoConnector = ${Const|PublicPort}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n",
+             GridInfoConnector = ${Const|PublicPort}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n\
+             EstateConnector = 8004/OpenSim.Server.Handlers.dll:EstateDataRobustConnector\n",
         );
         let plan = plan(&config).expect("the ini starts");
-        assert_eq!(plan.ports, vec![8003, 8002, 9100]);
+        assert_eq!(plan.ports, vec![8003, 8004, 8002, 9100]);
         assert_eq!(plan.console_port, 9100);
-        // `SERVICES` order, which is the table's and not the list's: one line
-        // per listener names them in that order.
-        assert_eq!(plan.on(8002), vec!["EstateService", "GridInfoService"]);
+        // One line per listener names the connectors whose entry names it.
+        assert_eq!(plan.on(8004), vec!["EstateService"]);
+        assert_eq!(plan.on(8002), vec!["GridInfoService"]);
         assert_eq!(plan.on(8003), Vec::<&str>::new());
         assert_eq!(plan.section("EstateService"), Some("EstateService"));
     }
