@@ -32571,9 +32571,12 @@ impl Scene {
     /// the [`Scene::terrain_modify`] gate keeps the pin's shape (Q382's note
     /// on this field).
     ///
-    /// The point branch (1380-1431) is [`crate::terrain_brush::point_brush`].
-    /// The flood branch (1433-1534) — a packet whose corners differ — is
-    /// P5.18l (Q728); until it lands, a non-point packet changes nothing.
+    /// The point branch (1380-1431) is [`crate::terrain_brush::point_brush`]
+    /// and the flood branch (1433-1533) — a packet whose corners differ — is
+    /// [`crate::terrain_brush::flood_brush`]. The split is the pin's own
+    /// `if (north == south && east == west)` at 1380; a NaN corner fails every
+    /// comparison, so it takes the flood arm and the flood's own guard at
+    /// 1439-1440 refuses it there.
     fn apply_modify_terrain(
         &mut self,
         agent: Uuid,
@@ -32615,6 +32618,8 @@ impl Scene {
             let god = self.is_god(agent);
             if input.north == input.south && input.east == input.west {
                 self.paint_point_brush(agent, god, input, &mut *map);
+            } else {
+                self.paint_flood_brush(agent, god, input, &mut *map);
             }
             // The `finally` (1537-1541): the stamp reads the clock again
             // after the block ran, and the guard's drop releases the lock on
@@ -32687,6 +32692,129 @@ impl Scene {
         // `m_log.LogDebug("Unknown terrain brush type " + action)` (1430).
         if !outcome.known_action {
             tracing::debug!("Unknown terrain brush type {}", input.action);
+        }
+    }
+
+    /// The flood branch's world (`TerrainModule.cs` 1433-1533): the one
+    /// permission asked for the parcel the packet names, that parcel's own
+    /// cell bitmap, and the same baked baseline and estate limits the point
+    /// branch takes.
+    ///
+    /// `may_parcel_terraform` is `CanTerraformLand(user, new Vector3(-1, -1,
+    /// parcelLocalID))` (1487), asked **once** for the whole selection and not
+    /// per cell as the point branch asks its own (1409). The pin resolves that
+    /// position through its own encoding (`PermissionsModule.cs` 2043-2053):
+    /// an id at or above 0 with both of X and Y below 0 reaches
+    /// `GetLandObject(id)`, and a lower one — every id but the -1, which
+    /// takes the other arm and never reaches this — reaches
+    /// `GetLandObjectClippedXY(-1, -1)`, the parcel at the region's
+    /// south-west cell. [`crate::parcels::ParcelMap::by_local_id`] is the
+    /// first and [`crate::parcels::ParcelMap::at_metres_clipped`] the second, so the fold asks whichever
+    /// parcel each one names; a region with no parcel map answers no parcel,
+    /// which 2055-2056 refuses.
+    ///
+    /// `parcel` is `m_scene.LandChannel.GetLandObject(parcelLocalID)`
+    /// (1490-1492) and nothing clipped: an id the land channel does not hold
+    /// answers `None`, and the branch returns before a single cell is marked.
+    /// Its bitmap is the region's own cell grid filtered to the parcels whose
+    /// local id it names, because `LandObject.LandBitmap` is kept in step with
+    /// that grid by every mutation — `SetLandBitmap` (1342-1346) into
+    /// `ForceUpdateLandInfo` (1188-1192), and the load path's
+    /// `SetLandBitmapFromByteArray` (1195-1198) — so a cell naming this id is
+    /// exactly a set bit of it. The one place the two can part company is a
+    /// bitmap the wire decoded through `ConvertBytesToLandBitmap`'s legacy
+    /// 512-byte branch (1651-1711); docs/found/Q728.md records it.
+    fn paint_flood_brush(
+        &self,
+        agent: Uuid,
+        god: bool,
+        input: &crate::terrain_brush::BrushInput,
+        map: &mut Heightmap,
+    ) {
+        let Some(baked) = self.baked.as_ref() else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let administrator = self.is_administrator(agent);
+        let estate_staff = self
+            .parcels
+            .as_ref()
+            .is_some_and(|parcels| parcels.is_estate_staff(agent));
+        let block_terraform = self.region_info.settings.block_terraform;
+        // The pin's limits are the RegionSettings doubles read straight into
+        // floats (`TerrainModule.cs` 1081-1082).
+        let raise_limit = self.region_info.settings.terrain_raise_limit as f32;
+        let lower_limit = self.region_info.settings.terrain_lower_limit as f32;
+        let parcels = self.parcels.clone();
+        let permissions = self.permission_mode;
+        let local_id = input.parcel_local_id;
+        let ask = |parcel: Option<&crate::parcels::Parcel>| -> bool {
+            crate::parcels::edit::can_terraform_land(
+                agent,
+                &|group| groups.get(&group).copied(),
+                administrator,
+                estate_staff,
+                permissions,
+                parcel,
+                block_terraform,
+            )
+        };
+        // The `parcelLocalID == -1` arm's per-cell ask (1477): the selection's
+        // own metres through the clipped lookup, the same fold
+        // [`Self::paint_point_brush`] takes at 1409.
+        let may_cell_terraform = |x: i32, y: i32| -> bool {
+            ask(parcels
+                .as_ref()
+                .and_then(|map| map.at_metres_clipped(x as f32, y as f32)))
+        };
+        let may_parcel_terraform = |id: i32| -> bool {
+            ask(parcels.as_ref().and_then(|map| {
+                if id >= 0 {
+                    map.by_local_id(id)
+                } else {
+                    map.at_metres_clipped(-1.0, -1.0)
+                }
+            }))
+        };
+        // 1494-1515's `parcel.GetLandBitmap()`, whose two bounds are the
+        // region's grid: `LandObject.cs` 346-360 allocates the bitmap at
+        // `regionSize / LandUnit` on both axes for every parcel, not at the
+        // parcel's own extent, so a parcel's bitmap is the whole region's and
+        // only its cells are set.
+        let (cells_x, cells_y) = parcels.as_ref().map_or((0, 0), |map| map.extents());
+        let filled = |px: i32, py: i32| -> bool {
+            parcels
+                .as_ref()
+                .and_then(|map| map.at_cell(px as usize, py as usize))
+                .is_some_and(|parcel| parcel.local_id == local_id)
+        };
+        let parcel = parcels
+            .as_ref()
+            .and_then(|map| map.by_local_id(local_id))
+            .map(|_| crate::terrain_brush::ParcelCells {
+                cells_x,
+                cells_y,
+                filled: &filled,
+            });
+        let outcome = crate::terrain_brush::flood_brush(
+            input,
+            &mut crate::terrain_brush::BrushWorld {
+                map,
+                baked,
+                may_terraform: &may_cell_terraform,
+                god,
+                raise_limit,
+                lower_limit,
+            },
+            &crate::terrain_brush::FloodWorld {
+                may_terraform: &may_parcel_terraform,
+                parcel,
+            },
+        );
+        // `m_log.LogDebug("Unknown terrain flood type " + action)` (1531):
+        // the flood branch's own line, not the point branch's (1430).
+        if !outcome.known_action {
+            tracing::debug!("Unknown terrain flood type {}", input.action);
         }
     }
 
@@ -70144,7 +70272,8 @@ mod tests {
 
     /// A point raise brush at the fixture's default size: strength 4 (the
     /// pin's `seconds` is the amplitude), size 4, the four corners equal —
-    /// the point branch's test.
+    /// the point branch's test — and the parcel id `-1`, which is what a
+    /// viewer's point block carries and which the point branch never reads.
     fn point_raise(at: f32) -> crate::terrain_brush::BrushInput {
         crate::terrain_brush::BrushInput {
             action: crate::terrain_brush::effects::RAISE,
@@ -70155,6 +70284,7 @@ mod tests {
             west: at,
             south: at,
             east: at,
+            parcel_local_id: -1,
         }
     }
 
@@ -70283,19 +70413,17 @@ mod tests {
         );
     }
 
-    /// The unknown action's debug line (1428-1431): the pin logs
-    /// `"Unknown terrain brush type " + action` and changes nothing. The
-    /// apply runs synchronously on the test thread under a capturing
-    /// subscriber, the way the closed-give-queue test drives its drop, so
-    /// the line is asserted rather than claimed.
-    #[test]
-    fn the_frame_logs_the_unknown_terrain_action_and_paints_nothing() {
+    /// One `ModifyTerrain` post applied synchronously on the test thread under
+    /// a capturing subscriber, the way the closed-give-queue test drives its
+    /// drop, with the lines it emitted and the map it left. The apply runs on
+    /// this thread, so the line is asserted rather than claimed.
+    fn unknown_post(
+        agent: Uuid,
+        blocks: Vec<crate::terrain_brush::BrushInput>,
+    ) -> (String, Heightmap) {
         let mut scene = bare_scene();
         scene.baked = Some(Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]));
-        let agent = Uuid::from_u128(0x624_0005);
         let mut map = Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]);
-        let mut unknown = point_raise(16.0);
-        unknown.action = 7;
         let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -70303,10 +70431,7 @@ mod tests {
             .finish();
         ferroan_testkit::log_capture::with_default(subscriber, || {
             apply_inbound(
-                Inbound::ModifyTerrain {
-                    agent,
-                    blocks: vec![unknown],
-                },
+                Inbound::ModifyTerrain { agent, blocks },
                 &mut scene,
                 Some(&mut map),
             );
@@ -70318,9 +70443,26 @@ mod tests {
                 .clone(),
         )
         .expect("the subscriber formats UTF-8");
+        (out, map)
+    }
+
+    /// The point branch's unknown action (1382 with its `else` at 1428-1431):
+    /// the pin logs `"Unknown terrain brush type " + action` and changes
+    /// nothing. The action is tested before the bounds (1382 before 1388), so a
+    /// brush outside the region still logs its line.
+    #[test]
+    fn the_frame_logs_the_unknown_terrain_action_and_paints_nothing() {
+        let agent = Uuid::from_u128(0x624_0005);
+        let mut unknown = point_raise(16.0);
+        unknown.action = 7;
+        let (out, map) = unknown_post(agent, vec![unknown]);
         assert!(
             out.contains("Unknown terrain brush type 7"),
             "the frame logged the pin's line; what it emitted was: {out}"
+        );
+        assert!(
+            !out.contains("Unknown terrain flood type"),
+            "the point's line is not the flood's; what it emitted was: {out}"
         );
         assert!(
             map.cells().iter().all(|cell| *cell == 20.0),
@@ -70329,25 +70471,53 @@ mod tests {
         assert!(!map.any_patch_tainted(), "and tainted nothing");
     }
 
-    /// The point branch's test (1380) is what sends a packet down the other
-    /// road, and the other road is P5.18l (Q728): until the flood port lands a
-    /// block whose corners differ changes no cell and queues no patch
-    /// (`apply_modify_terrain`). Its stamp is not conditional either — the
-    /// pin's `finally` (1537-1541) re-stamps for every block the handler took
-    /// the lock for, an early return inside the flood branch included (1440,
-    /// 1488, 1492) — so the window the dropped block opened refuses the point
-    /// block that follows it. Both halves are this row's code and both are
-    /// pinned here until Q728 replaces the drop with the flood paint.
+    /// The flood branch's own line for the same action (1435 with its `else` at
+    /// 1529-1532): `"Unknown terrain flood type " + action`. A block whose
+    /// corners differ takes this road, and the action is tested there before the
+    /// selection's bounds too (1435 before 1439-1440), so the line is the
+    /// flood's whichever selection the block carries.
     #[test]
-    fn a_non_point_block_paints_nothing_and_its_window_refuses_the_next() {
+    fn the_frame_logs_the_unknown_flood_and_paints_nothing() {
+        let agent = Uuid::from_u128(0x624_0005);
+        let mut unknown = point_raise(16.0);
+        unknown.north = 20.0;
+        unknown.action = 7;
+        let (out, map) = unknown_post(agent, vec![unknown]);
+        assert!(
+            out.contains("Unknown terrain flood type 7"),
+            "the frame logged the pin's flood line; what it emitted was: {out}"
+        );
+        assert!(
+            !out.contains("Unknown terrain brush type"),
+            "the flood's line is not the point's; what it emitted was: {out}"
+        );
+        assert!(
+            map.cells().iter().all(|cell| *cell == 20.0),
+            "the unknown flood changed nothing"
+        );
+        assert!(!map.any_patch_tainted(), "and tainted nothing");
+    }
+
+    /// The point branch's test (1380) is what sends a packet down the other
+    /// road, and that road is the flood branch (1433-1533), which Q728 ports.
+    /// A block whose corners differ is no longer dropped: it floods its own
+    /// bound box. Its stamp is not conditional either — the pin's `finally`
+    /// (1537-1541) re-stamps for every block the handler took the lock for, an
+    /// early return inside the flood branch included (1440, 1488, 1492) — so
+    /// the window the flood block opened refuses the point block that follows
+    /// it. This row's code is the split, the flood's paint and the stamp; the
+    /// flood's own mask, its six effects and its clamps are the fixture
+    /// replay's, the 21 flood rows of `every_case_matches_the_pin`.
+    #[test]
+    fn a_non_point_block_floods_its_box_and_its_window_refuses_the_next() {
         let estate = Uuid::from_u128(0x624_0006);
         let frame = brush_frame(estate);
         let (_local_id, feed, _seeds) = attach(&frame, estate);
         // The baseline on this same frame: the point brush paints, its four
         // patches reach the feed and the height read sees the raised centre
         // cell (21 + strength, the cos-sphere's centre factor being 1). Without
-        // it the two negative assertions below could pass on a frame that never
-        // paints and a read that never sees a paint.
+        // it the assertions below could pass on a frame that never paints and a
+        // read that never sees a paint.
         frame
             .modify_terrain(estate, vec![point_raise(128.0)])
             .unwrap();
@@ -70367,22 +70537,44 @@ mod tests {
         // window it stamps refuses, one post so the frame applies them
         // microseconds apart as one packet's per-block events are. The single
         // differing axis is what pins the operator: a fold written `||` would
-        // still call this a point brush and paint it.
+        // still call this a point brush and paint a nine-by-nine sphere at 100
+        // instead of a one-column box.
         let mut flood = point_raise(100.0);
         flood.north = 104.0;
         frame
             .modify_terrain(estate, vec![flood, point_raise(60.0)])
             .unwrap();
         wait_frames(&frame, 5);
-        assert!(
-            feed.take_terrain_patches(usize::MAX).is_empty(),
-            "the non-point block painted nothing, and the point block after it \
-             fell inside the window the non-point block stamped"
-        );
+        // The flood's box is `west..=east` by `south..=north` after plain
+        // truncation toward zero (1445-1448) — one column, five rows deep here,
+        // and the brush size plays no part — and `RaiseArea` (RaiseArea.cs
+        // 39-48, the write at 45) adds the strength to every marked cell: 21 + 4.
         assert_eq!(
             frame.ground(100.0, 100.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the flood's box is painted, its first row"
+        );
+        assert_eq!(
+            frame.ground(100.0, 104.0).unwrap().blocking_wait().unwrap(),
+            25.0,
+            "the flood's box runs to its north edge"
+        );
+        assert_eq!(
+            frame.ground(100.0, 105.0).unwrap().blocking_wait().unwrap(),
             21.0,
-            "the non-point block's own centre cell is untouched"
+            "the cell past the flood's north edge is untouched"
+        );
+        assert_eq!(
+            frame.ground(101.0, 100.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the cell past the flood's east edge is untouched"
+        );
+        // One patch holds the whole box — x 100 and y 100..=104 all fall in
+        // (96, 96) — and the point block the window refused taints nothing.
+        assert_eq!(
+            feed.take_terrain_patches(usize::MAX).len(),
+            1,
+            "the flood block taints the one patch its box falls in"
         );
         assert_eq!(
             frame.ground(60.0, 60.0).unwrap().blocking_wait().unwrap(),
@@ -70594,6 +70786,12 @@ mod tests {
         west: f32,
         south: f32,
         east: f32,
+        /// The block's `LocalID`, the event's tenth argument
+        /// (`LLClientView.cs` 9306). The bake rows' brushes are all points and
+        /// the point branch never reads it, so the value is carried and unused;
+        /// it is here so a flood row this test is ever pointed at posts the id
+        /// the pin saw instead of an invented `-1`.
+        local_id: i32,
     }
 
     /// The pin the fixture was generated at, the terrain_brush replay's own
@@ -70693,6 +70891,7 @@ mod tests {
             west: spec.west,
             south: spec.south,
             east: spec.east,
+            parcel_local_id: spec.local_id,
         }
     }
 

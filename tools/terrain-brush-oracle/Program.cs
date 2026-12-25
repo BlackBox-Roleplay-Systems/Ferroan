@@ -21,11 +21,12 @@ using OpenSim.Services.Interfaces;
 namespace Ferroan.TerrainBrushOracle;
 
 /// <summary>
-/// Observations of the pinned terrain point brush: <c>client_OnModifyTerrain</c>
+/// Observations of the pinned terrain brushes: <c>client_OnModifyTerrain</c>
 /// (<c>TerrainModule.cs</c> 1365-1543 at Pin10 7dbaf74dd6) driven through the
-/// module's own event wiring, the six <c>PaintEffect</c> brushes,
-/// <c>CanTerraformLand</c> (<c>PermissionsModule.cs</c> 2029-2072),
-/// <c>EnforceEstateLimits</c> (1052-1071) and <c>LimitChannelChanges</c>
+/// module's own event wiring, the six <c>PaintEffect</c> brushes, the six
+/// <c>FloodEffect</c> brushes, <c>CanTerraformLand</c>
+/// (<c>PermissionsModule.cs</c> 2029-2072), <c>EnforceEstateLimits</c>
+/// (1052-1071) and <c>LimitChannelChanges</c>
 /// (1078-1114), the 20 ms cooldown (1369-1370 with the <c>finally</c> at
 /// 1537-1541), and the terrain check's patch send
 /// (<c>EventManager_TerrainCheckUpdatesAsync</c> 907-943 through the legacy
@@ -40,6 +41,18 @@ namespace Ferroan.TerrainBrushOracle;
 /// <c>UpdateBakedMap</c> ends with (757, <c>Scene.cs</c> 2291-2296) with the
 /// stored map's digest, the live map's fate, and the after-bake brushes that
 /// prove the revert baseline moved.
+///
+/// Q728 (P5.18l) adds the flood branch: <c>client_OnModifyTerrain</c>'s
+/// <c>else</c> (1433-1533), which a packet whose corners differ reaches. It
+/// builds the selection's own mask twice — every cell asked on its own for
+/// <c>parcelLocalID == -1</c> (1471-1484), and the named parcel's
+/// <c>GetLandBitmap()</c> walked a metre at a time through its 4 m cells for
+/// any other id (1487-1515) — and records the six <c>FloodEffect</c> brushes
+/// over it, with the parcel's bitmap filled from the case's own rectangle so
+/// the flood walks real land. The land channel answers both lookups the
+/// branch makes, <c>GetLandObject(int localID)</c> (78) and
+/// <c>GetLandObjectClippedXY</c>, and each branch's unknown-action debug line
+/// is recorded under its own key (1430, 1531).
 /// </summary>
 /// <remarks>
 /// The scene is a real <c>Scene</c> over a real <c>RegionInfo</c> with a real
@@ -116,14 +129,26 @@ static class Program
     /// <summary>
     /// One <c>OnModifyTerrain</c> event's worth of arguments — the packet's
     /// <c>ModifyBlock</c> plus one <c>ParcelData</c> block, as
-    /// <c>HandlerModifyLand</c> fires them (<c>LLClientView.cs</c> 9301-9305).
-    /// Every case fires point brushes only: <c>North == South &amp;&amp; East ==
-    /// West</c> selects the point branch (1380), and the flood branch is Q728.
-    /// The event's <c>height</c> reaches the brushes in the <c>rz</c> slot,
-    /// which only <c>FlattenSphere</c> reads (its target); the event's
-    /// <c>seconds</c> is the <c>strength</c> every brush reads — Raise and
-    /// Lower's amplitude included (RaiseSphere.cs 55, LowerSphere.cs 55), so
-    /// the default brush raises 4 metres.
+    /// <c>HandlerModifyLand</c> fires them (<c>LLClientView.cs</c> 9301-9306).
+    /// <c>North == South &amp;&amp; East == West</c> selects the point branch
+    /// (1380) and anything else the flood branch (1433-1533), so a case picks
+    /// its branch by its own four corners; the Q624 rows are all points and the
+    /// Q728 rows are all floods. The event's <c>height</c> reaches the brushes
+    /// in the <c>rz</c> slot, which only <c>FlattenSphere</c> and
+    /// <c>FlattenArea</c> read (their target); the event's <c>seconds</c> is
+    /// the <c>strength</c> every brush reads — Raise and Lower's amplitude
+    /// included (RaiseSphere.cs 55, LowerSphere.cs 55, RaiseArea.cs 45,
+    /// LowerArea.cs 45), so the default brush raises 4 metres.
+    /// <c>LocalId</c> is the block's own <c>LocalID</c>, the tenth argument and
+    /// the flood branch's <c>parcelLocalID</c> (1365): -1 asks every cell of
+    /// the selection on its own (1471-1484), and any other id asks the
+    /// permission once for the named parcel (1487-1488) and then walks that
+    /// parcel's own bitmap (1494-1515). The point branch reads it nowhere but
+    /// a commented-out debug line (1377), and the bake handler does not take
+    /// it, so the Q624 and Q739 rows leave it at the sentinel and no cell they
+    /// record can move on it. Q624 derived the parcel under the brush instead
+    /// and recorded nothing; this row states the field and records it, and
+    /// docs/found/Q728.md carries the change.
     /// </summary>
     record Brush(
         byte Action = 1,
@@ -135,14 +160,19 @@ static class Program
         float North = 16f,
         float West = 16f,
         float South = 16f,
-        float East = 16f);
+        float East = 16f,
+        int LocalId = -1);
 
     /// <summary>
     /// One parcel of the land channel. <c>Cells</c> is the rectangle the
     /// recording channel answers for: the whole map, its west half or its east
-    /// half. <c>Flags</c> defaults to <c>LandData</c>'s own default flags
-    /// (LandData.cs 60-64), as a stored parcel's do; the terraform rule reads
-    /// only the <c>AllowTerraform</c> bit (PermissionsModule.cs 2062).
+    /// half. It is also the parcel's <c>LandBitmap</c> — the flood branch's own
+    /// read of the parcel (1494-1515) — filled cell by cell at each cell's
+    /// origin metre, so the rectangle the clipped lookup answers and the
+    /// bitmap the flood walks agree on every cell. <c>Flags</c> defaults to
+    /// <c>LandData</c>'s own default flags (LandData.cs 60-64), as a stored
+    /// parcel's do; the terraform rule reads only the <c>AllowTerraform</c>
+    /// bit (PermissionsModule.cs 2062).
     /// </summary>
     record Parcel(
         string Cells = "all",
@@ -572,6 +602,227 @@ static class Program
             Bake: true,
             AfterBake: [new Brush(Action: 1, Seconds: 2f),
                         new Brush(Action: 5, Seconds: 1f)]),
+
+        // ---- Q728 (P5.18l): the terrain flood. `client_OnModifyTerrain`'s
+        // `else` (TerrainModule.cs 1433-1533), which a packet whose corners
+        // differ reaches (1380). The selection is x 8..24, y 8..16 throughout
+        // unless a case says otherwise, so it crosses the x = 16 parcel line
+        // the way the point rows' box does; `LocalId -1` asks every cell of it
+        // on its own (1471-1484) and any other id asks the named parcel once
+        // (1487-1492) and then walks that parcel's `LandBitmap` a metre at a
+        // time through its 4 m cells (1494-1515).
+        new("flood-raise-across-parcels-owner",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"), new Parcel("east", "stranger")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // The same selection from a stranger: neither parcel is the stranger's,
+        // neither carries the flag, so `allowed` stays false (1442, 1518) and
+        // the branch returns before `StoreUndoState` and the effect.
+        new("flood-raise-stranger-refused",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"), new Parcel("east", "landlord")],
+            Actor: "stranger",
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // The estate override (2035-2036) answers before any parcel lookup, so
+        // the manager paints the whole selection whichever parcel each cell
+        // belongs to.
+        new("flood-raise-estate-manager",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"), new Parcel("east", "stranger")],
+            Actor: "manager", EstateManagers: true,
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // The parcel's `AllowTerraform` flag (2062) admits a stranger to that
+        // parcel alone: under `LocalId -1` the east half of the selection
+        // paints and the unflagged west refuses, cell by cell.
+        new("flood-allow-terraform-flag-stranger",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"),
+                      new Parcel("east", "landlord", Flags: BaseFlags | 16)],
+            Actor: "stranger",
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // `BlockTerraform` (2040-2041) refuses everyone but the estate's
+        // managers, whatever the parcel allows.
+        new("flood-block-terraform-owner-refused",
+            BlockTerraform: true,
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // `parcelLocalID` 1 against the same selection: the permission is asked
+        // once for the named parcel (1487) and the bitmap walk then marks only
+        // that parcel's own cells (1494-1515). The selection reaches x 24 and
+        // the west parcel's bitmap stops at x 15, so the east two thirds change
+        // nothing — the same 72 cells `flood-raise-across-parcels-owner` records
+        // for `-1`, but reached by the bitmap rather than by a per-cell refusal.
+        // What separates the two mechanisms is
+        // `flood-parcel-bitmap-outside-the-parcel` below, where the actor is
+        // admitted for the parcel it names and the selection still lies wholly
+        // outside it.
+        new("flood-parcel-id-names-one-parcel",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"), new Parcel("east", "stranger")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f, LocalId: 1,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // The named parcel is a stranger's and the actor owns neither: the
+        // once-asked permission (1487-1488) refuses and the bitmap is never
+        // walked.
+        new("flood-parcel-id-foreign-refused",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"), new Parcel("east", "landlord")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f, LocalId: 2,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // The missing parcel, on the one id where it is reachable. `-5` is
+        // below 0, so `CanTerraformLand`'s own encoding (PermissionsModule.cs
+        // 2048-2053) sends it to `GetLandObjectClippedXY(-1, -1)` — the parcel
+        // at the region's south-west cell, the owner's, which admits — and the
+        // branch's own `GetLandObject(-5)` (1490-1492) then finds nothing and
+        // returns. An id at or above 0 cannot show this return: the same
+        // lookup inside the permission refuses it first (2055-2056), as
+        // `flood-parcel-id-foreign-refused` records.
+        new("flood-parcel-id-missing",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"), new Parcel("east", "stranger")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f, LocalId: -5,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // A selection with no part in the region (1437-1440): every corner past
+        // the map, so the guard's `west < m_channel.Width` fails and the branch
+        // returns. Clamped into the region it would have changed the edge's
+        // row and column, which is the comment above the guard's own reason.
+        new("flood-selection-outside-region",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 50, West: 40, South: 40, East: 50)]),
+        // The same guard on the other side: a selection entirely west of the
+        // region, where `east >= 0` is the comparison that fails.
+        new("flood-selection-west-of-region",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: -10, West: -20, South: -20, East: -10)]),
+        // A selection partly outside and partly in: the guard admits it, and
+        // the bound box's clamps (1450-1468) pull `startX` up to 0 while
+        // `endX`, `startY` and `endY` stand. The plain `(int)` truncation the
+        // flood uses is not the point branch's `+ 0.5` (1388), and it truncates
+        // toward zero rather than down, so all four fractional corners land
+        // where a floor would not: -8.7 at -8 (then clamped), 4.3 at 4, 8.9 at
+        // 8 and 12.5 at 12. A corner rounded up instead opens the box one cell
+        // wider on three of its four sides.
+        new("flood-selection-straddling-negative",
+            Map: new MapSpec("flat", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 12.5f, West: -8.7f, South: 4.3f, East: 8.9f)]),
+        // The six `FloodEffect` bodies over the selection. `Flatten` blends
+        // toward its target at `seconds * 0.04` (FlattenArea.cs 46, 63-70),
+        // the clamp into `[0, MaxTerrainHeightmap]` at 41-44 being this form's
+        // own and `FlattenSphere`'s not.
+        new("flood-flatten-to-height",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 0, Height: 22f, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // And at the strength where the factor reaches 1, the outright
+        // assignment at FlattenArea.cs 47-58. A blend that assigns, or an
+        // assignment that blends, replays green on the row above alone.
+        new("flood-flatten-assigns-at-full-strength",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 0, Height: 22f, Seconds: 32f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // `Lower` subtracts and clamps a result below 0 to exactly 0
+        // (LowerArea.cs 45-47), landing the selection on the same flat 2 m map
+        // `lower-clamps-to-zero` does. Its compare is `< 0f` where the point
+        // branch's `LowerSphere.cs` 56-57 is `<= 0f`, and that is not a
+        // difference any row can see: a result of exactly 0 ends at 0 either
+        // way, so this row witnesses the clamp and not the operator.
+        new("flood-lower-clamps-at-zero",
+            Map: new MapSpec("flat", 2f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 2, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 16)]),
+        // `Smooth` averages over a box of half the selection's own span on each
+        // axis, capped at 4 (SmoothArea.cs 39-45) — not the brush size, which
+        // the flood never reads. At `seconds` 4 the factor is 0.008, above the
+        // 1e-4 floor at 48.
+        new("flood-smooth-nonflat",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 3, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // `Noise` adds the pin's Perlin field at the cell's normalized position
+        // (NoiseArea.cs 49-50), the same call the point branch's `NoiseSphere`
+        // makes, and clamps a result below 0 at 0 (51-52).
+        new("flood-noise-deterministic",
+            Map: new MapSpec("flat", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 4, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // `Revert` doubles its strength (RevertArea.cs 52) where
+        // `RevertSphere` does not, so `seconds` 1 puts it at 2 and the outright
+        // assignment at 53-66 lands every masked cell on the baked map — the
+        // upper clamp `RevertSphere.cs` 49-50 has is not here, and this row's
+        // factor of 2 is past both.
+        new("flood-revert-to-baked",
+            Map: new MapSpec("slope", 16f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 5, Seconds: 1f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // An action outside the six on the flood side (1435, 1529-1532): the
+        // branch's own debug line, `Unknown terrain flood type`, recorded under
+        // its own key beside the point branch's (1430).
+        new("flood-unknown-action",
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 7,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // `if (!god) EnforceEstateLimits(startX, endX, startY, endY)`
+        // (1525-1526): the flood's own bound box, not the selection's metre
+        // range and not the map. With the raise limit at 0.5 the +4 stops at
+        // the baked map's +0.5, and the clamp's own 16 m step from `startX`
+        // (1052-1071) reaches the box's far column.
+        new("flood-limits-clamp-nongod",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner", RaiseLimit: 0.5,
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // The same limit under a god, which skips the clamp entirely
+        // (1525-1526): the raise stays whole.
+        new("flood-god-skips-limits",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "landlord")],
+            Actor: "stranger", UserLevel: 200, RaiseLimit: 0.5,
+            Brushes: [new Brush(Action: 1, Seconds: 4f,
+                North: 16, West: 8, South: 8, East: 24)]),
+        // The bitmap bounds the flood even when the permission passed: the
+        // named parcel is the west one, the selection lies wholly east of it,
+        // so every metre's cell names the other parcel and `allowed` stays
+        // false (1518) with nothing marked. A port that walked the selection
+        // instead of the parcel's bitmap paints all 81 cells here.
+        new("flood-parcel-bitmap-outside-the-parcel",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("west", "owner"), new Parcel("east", "stranger")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f, LocalId: 1,
+                North: 16, West: 20, South: 8, East: 28)]),
     ];
 
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
@@ -681,6 +932,16 @@ static class Program
         }
         scene.LandChannel = InputProxy.For<ILandChannel>((m, a) =>
         {
+            // `ILandChannel.GetLandObject(int localID)` (ILandChannel.cs 78):
+            // the flood branch's named-parcel lookup (TerrainModule.cs
+            // 1490-1492) and `CanTerraformLand`'s own encoding for an id at or
+            // above 0 (PermissionsModule.cs 2048-2049) both reach it. The
+            // interface declares a two-int `GetLandObject(x, y)` too, so the
+            // single-argument form is the one answered here, and an id the
+            // list does not hold answers null — the dictionary miss the pin
+            // returns on (LandManagementModule.cs 957-963).
+            if (m == "GetLandObject" && a.Length == 1 && a[0] is int localId)
+                return parcels.FirstOrDefault(p => p.LandData.LocalID == localId);
             if (m != "GetLandObjectClippedXY" || a.Length != 2)
                 throw Unexpected(m);
             float x = (float)a[0];
@@ -701,6 +962,43 @@ static class Program
         var bakedChannel = new TerrainChannel(new TerrainData(Heights(bakedSpec)));
         scene.Heightmap = channel;
         scene.Bakedmap = bakedChannel;
+
+        // Each parcel's `LandBitmap` — the array the flood branch walks
+        // (1494-1515), one bit per 4 m cell — filled from the case's own
+        // rectangle at each cell's origin metre. That is the same test the
+        // clipped lookup above answers, so the permission walk and the bitmap
+        // walk cannot disagree about which metre belongs to which parcel.
+        //
+        // The `LandObject(LandData, Scene)` constructor these parcels are built
+        // with (920) does not allocate the array; only the owner-and-scene one
+        // does (`LandObject.cs` 346 for a null scene, 357 for a real one), and
+        // the archiver installs one on a `LandData`-built object the same way
+        // (`ArchiveReadRequest.cs` 917-943, which sets the property from a map
+        // it computed). So the dimensions below are the pin's own pair at 357 —
+        // the region's size over `Constants.LandUnit`, read from the
+        // `RegionInfo` the constructor reads at 333-335 — and the array is
+        // handed over through the setter `LandManagementModule` uses for a
+        // stored bitmap (318, 1284, 1295, 1955), which also recomputes the
+        // geometry and repacks `LandData.Bitmap`. `UpdateGeometryValues`
+        // null-checks the heightmap (1306, 1325), so this runs once both maps
+        // are installed above.
+        int cellsX = (int)(scene.RegionInfo.RegionSizeX / Constants.LandUnit);
+        int cellsY = (int)(scene.RegionInfo.RegionSizeY / Constants.LandUnit);
+        for (int i = 0; i < parcels.Count; i++)
+        {
+            var bitmap = new bool[cellsX, cellsY];
+            for (int cx = 0; cx < cellsX; cx++)
+            {
+                for (int cy = 0; cy < cellsY; cy++)
+                {
+                    bitmap[cx, cy] = InCells(
+                        specs[i].Cells,
+                        cx * Constants.LandUnit,
+                        cy * Constants.LandUnit);
+                }
+            }
+            parcels[i].SetLandBitmap(bitmap);
+        }
 
         // The module's static logger rebinds to the ambient factory on first
         // use (DeferredLogger.cs 24-50), so the capture below records the
@@ -742,8 +1040,10 @@ static class Program
         AddClient(scene, client);
 
         // The brushes, each fired exactly as `HandlerModifyLand` fires it
-        // (LLClientView.cs 9301-9305): user, height, seconds, brushSize,
-        // action, north, west, south, east, parcelLocalID.
+        // (LLClientView.cs 9301-9306): user, height, seconds, brushSize,
+        // action, north, west, south, east, parcelLocalID. The pin splits the
+        // two branches on the corners alone (1380), so a case's brush decides
+        // which one it reaches and nothing here does.
         var brushes = c.Brushes ?? [new Brush()];
         var start = Snapshot(channel);
         var steps = new List<object>();
@@ -751,12 +1051,10 @@ static class Program
         for (int i = 0; i < brushes.Length; i++)
         {
             var brush = brushes[i];
-            if (brush.North != brush.South || brush.East != brush.West)
-                throw new InvalidOperationException($"case {c.Id} brush {i} is not a point");
             if (c.WaitMsBefore is { } waits && i < waits.Length && waits[i] > 0)
                 Thread.Sleep(waits[i]);
             fired[0](actor, brush.Height, brush.Seconds, SizeOf(brush), brush.Action,
-                brush.North, brush.West, brush.South, brush.East, LocalIdOf(specs, parcels, brush));
+                brush.North, brush.West, brush.South, brush.East, brush.LocalId);
             var after = Snapshot(channel);
             steps.Add(new
             {
@@ -808,12 +1106,9 @@ static class Program
                     // `WaitMsBefore` does for the pre-bake ones.
                     Thread.Sleep(30);
                     var brush = after[i];
-                    if (brush.North != brush.South || brush.East != brush.West)
-                        throw new InvalidOperationException($"case {c.Id} after-bake brush {i} is not a point");
                     var before = Snapshot(channel);
                     fired[0](actor, brush.Height, brush.Seconds, SizeOf(brush), brush.Action,
-                        brush.North, brush.West, brush.South, brush.East,
-                        LocalIdOf(specs, parcels, brush));
+                        brush.North, brush.West, brush.South, brush.East, brush.LocalId);
                     var afterHeights = Snapshot(channel);
                     afterBrushes.Add(new
                     {
@@ -890,11 +1185,21 @@ static class Program
             });
         }
 
-        // The pin's debug line for an unknown action (1430):
-        // `m_log.LogDebug("Unknown terrain brush type " + action)`.
+        // The pin's debug line for an unknown action, one per branch: the
+        // point branch's `m_log.LogDebug("Unknown terrain brush type " +
+        // action)` (1430) and the flood branch's
+        // `m_log.LogDebug("Unknown terrain flood type " + action)` (1531).
+        // Two prefixes, because the two lines differ in one word and a reader
+        // that took either for the other would not see the branch the case
+        // reached.
         var unknownLines = logs.Lines
             .Where(line => line.Level == LogLevel.Debug
                 && line.Message.StartsWith("Unknown terrain brush type", StringComparison.Ordinal))
+            .Select(line => line.Message)
+            .ToArray();
+        var floodUnknownLines = logs.Lines
+            .Where(line => line.Level == LogLevel.Debug
+                && line.Message.StartsWith("Unknown terrain flood type", StringComparison.Ordinal))
             .Select(line => line.Message)
             .ToArray();
 
@@ -935,6 +1240,7 @@ static class Program
             patches = patches.Select(patch => new[] { patch[0], patch[1] }).ToArray(),
             bodies,
             unknownActionLogs = unknownLines,
+            floodUnknownLogs = floodUnknownLines,
             taintedEvent,
             // Q739: the two gates' verdicts, and the bake block where the
             // case fired the delegate.
@@ -953,21 +1259,6 @@ static class Program
         brush.UseExtended
             ? brush.BrushSize
             : 1 << Math.Min((int)brush.BrushIndex, 2);
-
-    /// <summary>
-    /// The parcel local id the event carries for the brush's point: the parcel
-    /// the clipped lookup answers, or -1 where none does. The point branch
-    /// never reads it (1380-1431); the flood branch that does is Q728.
-    /// </summary>
-    static int LocalIdOf(Parcel[] specs, List<LandObject> parcels, Brush brush)
-    {
-        for (int i = 0; i < specs.Length; i++)
-        {
-            if (InCells(specs[i].Cells, brush.West, brush.North))
-                return parcels[i].LandData.LocalID;
-        }
-        return -1;
-    }
 
     static bool InCells(string cells, float x, float y) => cells switch
     {
