@@ -645,8 +645,9 @@ fn read_hyperlink_region(
         region.external_host_name = Some(text);
     }
     if let Some(text) = string_member(members, "http_port")? {
-        // 313–319: `UInt32.TryParse`, so the value is unsigned and a sign
-        // fails it into the zero.
+        // 313–319: `UInt32.TryParse`, so the value is unsigned and takes the
+        // probed sign rule: a leading `+` parses, and a negative non-zero
+        // magnitude and an overflow fail it into the zero.
         region.http_port = try_parse_u32(&text);
     }
     if let Some(text) = string_member(members, "internal_port")? {
