@@ -6263,11 +6263,11 @@ async fn packet_liveness(health: Arc<ferroan_scene::FrameHealth>) {
     // on the cadence and the age a query reads stays the pin's age.
     inbound.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     outbound.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Each thread's first stamp is the first statement of its first iteration,
-    // before its first blocking wait, so a region that has just attached its
-    // health reads both bits at once and not one interval later.
-    health.note_incoming(ferroan_scene::FrameHealth::now());
-    health.note_outgoing(ferroan_scene::FrameHealth::now());
+    // There is no startup write, and none is needed: tokio's `interval` fires
+    // its first tick at once, so the loop below stamps both directions on its
+    // first poll. That is the pin's own order — `LLUDPServer.cs` 1848 stamps
+    // before the wait at 1851 and 1894 before the one at 1946 — and the pin
+    // makes no write outside its loop for Ferroan to mirror.
     loop {
         tokio::select! {
             _ = inbound.tick() => health.note_incoming(ferroan_scene::FrameHealth::now()),

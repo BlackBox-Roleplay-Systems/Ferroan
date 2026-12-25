@@ -15596,11 +15596,12 @@ async fn the_counting_socket_stamps_both_frame_health_directions() {
 /// attach: a fresh epoch's first reading is 0, which is also what an unwritten
 /// stamp reads as.
 ///
-/// The bound is two seconds, inside the inbound cadence's 4500 ms, because the
-/// pin's two threads stamp as the first statement of their first iteration and
-/// before their first blocking wait: a task that wrote only when a tick came
-/// round would leave the incoming stamp unwritten for 4500 ms and redden here
-/// rather than pass a test that cannot tell the two apart.
+/// The bound is two seconds, and the inbound cadence's 4500 ms is not what sets
+/// it. What reddens here is a task that never started, that stopped writing one
+/// direction, or that never wrote at all. What cannot redden here is a task
+/// that defers its first stamps into its loop: tokio's `interval` fires its
+/// first tick at once, so the loop stamps both directions on its first poll and
+/// no wait tells that apart from a write made before the loop.
 async fn both_packet_stamps_written(
     health: &Arc<ferroan_scene::FrameHealth>,
     epoch: u64,
