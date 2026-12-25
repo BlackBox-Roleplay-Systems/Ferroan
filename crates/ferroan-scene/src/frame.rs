@@ -65109,6 +65109,11 @@ mod tests {
     /// at 1817 and therefore before the object move at 768 and the wrapper's
     /// two sends at 1818-1819, so the queued payload is the sold row: the
     /// buyer as owner, the sale cleared and the claim price the buy paid.
+    ///
+    /// The claim date is compared against the parcel the buy acts on and not
+    /// against zero: the regionstore fixture's own `ClaimDate` is positive, so
+    /// a `> 0` assertion holds with no stamp at 756 at all. The reopened row is
+    /// then required to carry the date the payload stamped.
     #[tokio::test]
     async fn a_parcel_buy_queues_the_store_write() {
         let parcels = for_sale_parcels(500).await;
@@ -65135,24 +65140,33 @@ mod tests {
             queued.removals.is_empty(),
             "a buy stores a row and removes none"
         );
-        let land = queued.land.expect("a land write");
+        let land = queued.land.as_ref().expect("a land write");
+        let id = land.parcel.id;
+        let stamped = land.parcel.claim_date;
+        let before = parcels.by_local_id(local_id).cloned().unwrap().claim_date;
         assert_eq!(land.parcel.local_id, local_id);
         assert_eq!(land.parcel.owner, buyer, "the parcel changed hands");
-        assert_eq!(land.parcel.sale_price, 0, "the sale price clears (760)");
+        assert_eq!(land.parcel.sale_price, 0, "the sale price clears (758)");
         assert_eq!(
             land.parcel.claim_price, 500,
-            "the claim price is the buy (759)"
+            "the claim price is the buy (757)"
         );
         assert!(
-            land.parcel.claim_date > 0,
-            "the claim date is the epoch (757)"
+            stamped > before,
+            "the claim date moved off the parcel's own {} (756)",
+            before
         );
         assert_eq!(
             land.parcel.flags & SALE_BITS,
             0,
-            "the four sale bits clear (761)"
+            "the four sale bits clear (760)"
         );
-        a_generated_parcel_stores_only_its_own_cells(&land);
+        a_generated_parcel_stores_only_its_own_cells(land);
+        let stored = reopened_parcel(&stored_and_reopened(&queued).await, id);
+        assert_eq!(
+            stored.claim_date, stamped,
+            "the store carries the claim date the handler stamped"
+        );
         assert!(take_queued(&mut scene).is_none(), "one buy, one message");
     }
 
