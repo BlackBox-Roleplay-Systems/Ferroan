@@ -5,7 +5,7 @@
 (`Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs`
 2553-2585), `OnEndParcelFrozen` (2586-2593) and
 `ClientOnParcelEjectUser` (2595-2629 at Tranquillity
-`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) do and answer for 22 inputs.
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) do and answer for 23 inputs.
 `tools/parcel-freeze-eject-oracle` produces the file: a real `Scene` over a real
 `RegionInfo`, the real `LandManagementModule` wired the way
 `ServicesConnectorModule` wires it (`Initialise`, `AddRegion`, `RegionLoaded`),
@@ -25,16 +25,21 @@ half is:
 
 - `id`, `eject`, `caller` and `flags` echoed back, so a record says which
   handler ran without a reader going to the case list.
-- `canEdit` and `isAdministratorCaller`, the two readings 2608-2610 tests, taken
-  before the handler runs and recorded on **every** case. No case answers
-  `canEdit` false with `isAdministratorCaller` true, which is the dead disjunct
-  the port keeps: `GenericParcelOwnerPermission` answers true for an
-  administrator at `PermissionsModule.cs` 1149-1150, so the first term is
-  already false and the `&&` never reaches the second.
-- `targetLevel` and `callerLevel`, the account levels. One level is both the
-  `GodController`'s `UserLevel` 2562 tests and the answer `IsAdministrator`
-  reads at 2603 and 2609, because login fills the `GodController` from the
-  account service's own level (`ScenePresence.cs` 1208-1218).
+- `canEdit`, `isAdministratorCaller` and `isAdministratorTarget`, the three
+  readings 2603 and 2608-2610 test, taken before the handler runs and recorded on
+  **every** case. No case answers `canEdit` false with `isAdministratorCaller`
+  true, which is the dead disjunct the port keeps: `GenericParcelOwnerPermission`
+  answers true for an administrator at `PermissionsModule.cs` 1149-1150, so the
+  first term is already false and the `&&` never reaches the second.
+- `targetLevel` and `callerLevel`, the account levels the stand-in account
+  service answers. 2562 tests the target's and nothing else, because login fills
+  the `GodController` from it (`ScenePresence.cs` 1208-1218). `IsAdministrator`,
+  which 2603 and 2609 test, folds the config keys over it, and the two answers
+  part company in both directions on the shipped section: an estate owner under
+  `region_owner_is_god` is an administrator and a god at account level 0 and is
+  frozen, and a grid god at level 200 is refused and no god for 2398.
+  `freeze-an-estate-owner-target-is-frozen` and `freeze-a-god-target-is-refused`
+  are the two seats those sentences name.
 - `timersBefore` and `timersAfter`, the count in the module's private `Timers`
   dictionary (2551). A one-shot `System.Threading.Timer` exposes no due-time
   getter and reports `Interval` as -1, so the count is the only honest reading
@@ -94,9 +99,13 @@ half is:
   alert reaching the target's own client and not on its dictionary entry going,
   which 2589 does before 2591 and 2592 run, so the record below cannot be
   captured between them; running out of the wait fails the run.
-- `settings` is null on every recorded case, so the `[Startup]` and
-  `[Permissions]` keys the permissions module and the `GodController` read come
-  from the record's defaults rather than from a per-case section.
+- Every case carries the `settings` section it was installed with, the record's
+  own defaults resolved into it, so the replay folds the same `[Startup]` and
+  `[Permissions]` keys the permissions module and the `GodController` read. One
+  case overrides the section: `freeze-an-estate-owner-target-is-frozen` puts the
+  estate owner in the target's seat with `region_owner_is_god` and `implicit_gods`
+  on, which makes them an administrator for 2603 and a god for 2398 while their
+  account level stays 0 and 2562 freezes them.
 
 ## Reproduce
 
@@ -115,10 +124,13 @@ Pin10 row of `docs/REFERENCES.md`.
 
 The scene tests replay the file: `cargo test -p ferroan-scene
 parcel_freeze_eject` runs `every_freeze_and_eject_case_matches_the_pin` over
-every case, comparing the two permission readings, the timer count, the movement
-flag, the position, the alerts and their channel, the access list and the
-recorded exception, and checks `numbers`' `landEjectAndFreeze` against
-`LAND_EJECT_AND_FREEZE`. The timer's ends are driven over a real presence
+every case, comparing the three readings the oracle takes before the handler
+runs, the timer count, the movement flag, the position, the alerts and their
+channel, the access list and the recorded exception, and checks `numbers`'
+`landEjectAndFreeze` against `LAND_EJECT_AND_FREEZE`.
+`the_level_and_the_two_folds_disagree_in_both_directions` reads the account level
+and the two folds back off the rules that world installs, on the estate-owner and
+grid-god cases, so a gate reading either fold reddens there and above. The timer's ends are driven over a real presence
 and a real movement half — `a_frozen_avatar_does_not_move_and_moves_when_the_timer_ends`,
 `a_frozen_avatar_that_logs_out_leaves_no_timer` and
 `a_frozen_avatar_that_sits_or_goes_away_leaves_no_timer` — the ban bound's
