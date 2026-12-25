@@ -6615,11 +6615,13 @@ mod p575c_rules {
     /// a child nor an NPC (359–362), so a seated root keeps the wait and a region
     /// hosting nobody shortens it to zero at 371.
     ///
-    /// The lower bound on a wait that stands is not asserted anywhere below: the
-    /// deadline is a wall-clock reading on a host other lanes share, and a round
-    /// that lost a second to a stall would redden a bound that measures the
-    /// host. What is asserted is the ceiling, the kind, and — for the shortened
-    /// wait — that it arrives.
+    /// The lower bound on a wait that stands is one second and not the fifty-five
+    /// the slot's own test uses, because what the seated act below witnesses is
+    /// that the body did not zero the wait and not how long the host took to read
+    /// it: a floor measuring the clock would redden on a stall, and a body that
+    /// zeroed the wait whatever the count said reads as zero either way. The
+    /// ceiling, the kind and — for the shortened wait — that it arrives are
+    /// asserted as they were.
     #[tokio::test]
     async fn an_empty_region_shortens_the_wait_and_a_seated_avatar_keeps_it() {
         let _hold = hold().await;
@@ -6646,7 +6648,10 @@ mod p575c_rules {
         // not, so the count is one and the minute stands. The count is asserted
         // here and not through the delay alone, because the body only asks
         // whether the count is zero: a filter that dropped `!row.child` would
-        // count two, keep the minute and pass every assertion below it.
+        // count two, keep the minute and pass every assertion below it. This
+        // act's body round runs on the default listener, so 341's key is off and
+        // what it witnesses is the filter and not the body's use of the count;
+        // the act after it witnesses that with the key set.
         let seated_frame = seated().await;
         let counted = listener()
             .restart_avatars(Some(&region(Some(Arc::clone(&seated_frame)))))
@@ -6655,7 +6660,7 @@ mod p575c_rules {
             counted, 1,
             "the seated frame counted {counted}, which is not the root alone"
         );
-        let seated = listener().with_region(region(Some(seated_frame)));
+        let seated = listener().with_region(region(Some(Arc::clone(&seated_frame))));
         let reply = call(&seated, &request(ADMIN_RESTART, PASSWORD, &minute)).await;
         assert!(
             reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
@@ -6663,6 +6668,33 @@ mod p575c_rules {
         );
         let (kind, left) = pending().expect("the minute stands with an avatar in the region");
         assert_eq!(kind, Lifecycle::Restart, "{reply}");
+        assert!(left <= Duration::from_secs(60), "{left:?}");
+        forget();
+
+        // The key set and a region hosting one: 368's test is the count and not
+        // the key, so the minute stands here exactly as it stood with the key
+        // off, and this act — and not the direct call above — is what read the
+        // count. Without it the branch is witnessed only from its zero side: a
+        // body that zeroed the wait whatever the count said would keep every
+        // assertion above green while a region full of avatars lost its
+        // countdown, and the round below, which hosts nobody, agrees with it.
+        let seated_skipping = listener()
+            .with_region(region(Some(Arc::clone(&seated_frame))))
+            .with_startup(RestartStartup {
+                restart_shuts_down: false,
+                skip_delay_on_empty_region: true,
+            });
+        let reply = call(&seated_skipping, &request(ADMIN_RESTART, PASSWORD, &minute)).await;
+        assert!(
+            reply.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        let (kind, left) = pending().expect("the minute stands with an avatar in the region");
+        assert_eq!(kind, Lifecycle::Restart, "{reply}");
+        assert!(
+            left > Duration::from_secs(1),
+            "the wait read as {left:?}, so the body zeroed it with an avatar seated"
+        );
         assert!(left <= Duration::from_secs(60), "{left:?}");
         forget();
 
