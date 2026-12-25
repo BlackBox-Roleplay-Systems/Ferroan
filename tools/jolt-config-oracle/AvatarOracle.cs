@@ -1728,6 +1728,62 @@ static partial class RecordOracle
     const uint StairsTreadBLocal = 1004;
     const uint StairsWallLocal = 1005;
 
+    // Q199c (P3.79c): the wide-top landing sample. The sit channel's wide-top
+    // sentence (PHASE3-PHYSICS.md 343) is written against "the avatar's rest
+    // position" and "the landing sample", and no recording carries it: the
+    // harness's own `avatar-sit` (AvatarHitScenarios.cs 286-311) removes the
+    // avatar's actor at 303 and never adds it again, so a seated avatar's rest
+    // is never sampled. This scenario seats an avatar at the recorded wide-top
+    // offset and keeps it in physics, so the landing and the rest both land in
+    // the recording. The seat is the sit-ray recording's `sphere-wide-top` case
+    // (sit-ray.txt 51-53): a radius-1 m sphere (there part 7705) centred 128.5, 128.5,
+    // 40 whose reply offset is -0.35, 0, 2.04 under an identity rotation. Core
+    // seats the avatar at the part position plus that offset
+    // (ScenePresence.cs 3731) and then removes it from physics (3738); this
+    // scenario instead places the avatar's capsule centre at that seat point and
+    // lets it rest. The capsule centre starts at the seat point, clear of the
+    // sphere under it, so the avatar lands within one heartbeat — the avatar
+    // channel's proposed window (PHASE3-PHYSICS.md 341): the recording's state 0
+    // is the before sample, in air at the seat point, and state 1 the after,
+    // landed on the sphere, held at rest from state 2. The local id continues the harness's (actor 1000,
+    // other 1001, child 1002), as the staircase's do; the scene is this
+    // scenario's own, so it reuses 1003.
+    static string AvatarSitWideTopText()
+    {
+        string first = CaptureAvatarScenario(NewSitWideTopScenario(), false);
+        string second = CaptureAvatarScenario(NewSitWideTopScenario(), false);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-sit-wide-top recording differed between two reads");
+        return first;
+    }
+
+    /// <summary>The oracle's own wide-top seat, with a fresh geometry per run:
+    /// the recorded radius-1 m sphere and the avatar's capsule centre at the recorded
+    /// seat point above it, not flying.</summary>
+    static Scenario NewSitWideTopScenario()
+    {
+        return new Scenario
+        {
+            Name = "avatar-sit-wide-top",
+            Description = "An avatar arrives with its capsule centre at the recorded wide-top seat point of the sit-ray sphere-wide-top case and rests on the radius-1 m sphere under it; the recording samples its rest position before and after the one-heartbeat landing.",
+            DefaultDuration = _ => 2f,
+            Setup = run =>
+            {
+                // The sit-ray `sphere-wide-top` seat: a radius-1 m sphere centred here,
+                // and the recorded reply offset from it to the seat point. Core
+                // seats the avatar at part position plus this offset
+                // (ScenePresence.cs 3731); this scenario puts the capsule centre
+                // there and lets the character rest on the sphere.
+                Vector3 centre = new Vector3(128.5f, 128.5f, 40f);
+                Vector3 seatOffset = new Vector3(-0.35f, 0f, 2.04f);
+                run.AddPart(PrimitiveBaseShape.CreateSphere(), new Vector3(2f, 2f, 2f), centre, Quaternion.Identity, false, SitWideTopLocal);
+                run.AddAvatarAt(centre + seatOffset, false);
+            },
+        };
+    }
+
+    const uint SitWideTopLocal = 1003;
+
     static string AvatarLooseGateText()
     {
         string first = CaptureAvatarLooseGate();
