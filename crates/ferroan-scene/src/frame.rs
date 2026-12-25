@@ -82,10 +82,10 @@ use ferroan_diag::{
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
-    REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
-    SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM,
-    hit, refuse,
+    REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
+    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -589,6 +589,14 @@ mod scene_agent_information;
 // `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
 // the Q483 shape above asks.
 mod character;
+// Q658b's (P5.9b) own module, not a Q795 move: the row's set-home path is the
+// frame's first read of a viewer packet that leaves the region for the grid and
+// comes back, so the handler, the apply arm and the queue send live in their own
+// `impl TerrainFrame` and `impl Scene` and this file carries only the
+// declaration, the `SET_HOME_JOBS` bound, the two handle fields, the
+// `Request::SetHomeAlert` variant and its answer arm, and the `set_home_channel`
+// constructor. The decision itself is `crate::parcels::set_home`.
+mod scene_set_home;
 // Q466's target row (P4.G8.3): the four waypoint calls and the region's
 // per-frame target walk. New methods of this row land there and not in this
 // file, which is busy; the declaration, the four dispatch arms, the one test
@@ -2284,6 +2292,14 @@ fn buy_channel() -> (
     tokio::sync::mpsc::channel(BUY_JOBS)
 }
 
+fn set_home_channel() -> (
+    tokio::sync::mpsc::Sender<crate::set_home::SetHomeJob>,
+    tokio::sync::mpsc::Receiver<crate::set_home::SetHomeJob>,
+) {
+    // The same guard for the one set-home worker, sized by [`SET_HOME_JOBS`].
+    tokio::sync::mpsc::channel(SET_HOME_JOBS)
+}
+
 fn appearance_channel() -> (
     tokio::sync::mpsc::Sender<AppearanceSave>,
     tokio::sync::mpsc::Receiver<AppearanceSave>,
@@ -3829,6 +3845,15 @@ pub(crate) enum Request {
         builder: crate::terrain_handshake::HandshakeBuilder,
         reply: oneshot::Sender<()>,
     },
+    /// The set-home worker's alert (Q658b): the one
+    /// `ClientOnSetHome` (`LandManagementModule.cs` 2652, 2678, 2682, 2687,
+    /// 2691, 2695) owes the viewer after the region's worker has read the
+    /// locality, taken the user identifier and made the write. No answer: the
+    /// worker does not wait on the delivery, as `BuyResults` does not.
+    SetHomeAlert {
+        agent: Uuid,
+        text: String,
+    },
     /// `EstateModule.SetLocalCovenant` (Q663): the filter at
     /// `EstateModule.cs` 196 (`s.RegionInfo.EstateSettings.EstateID !=
     /// estateID` continues) and the one assignment at 199
@@ -4030,6 +4055,15 @@ pub(crate) enum Request {
     TargetWalk {
         hold: bool,
         run: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// `RegionInfo.RegionSettings.TelehubObject`, which the set-home chain's
+    /// group arm reads: `ClientOnSetHome` (`LandManagementModule.cs`
+    /// 2659-2660) resolves the uuid to a group and 2673 tests whether that
+    /// group stands on the parcel. Nil until a stored row is installed, so a
+    /// region with no telehub answers no group allow.
+    TelehubObject {
+        uuid: Uuid,
         reply: oneshot::Sender<()>,
     },
     Teleport {
@@ -4494,6 +4528,18 @@ pub const TAKE_JOBS: usize = 16;
 /// snapshot and any service call, and the object stays.
 pub const BUY_JOBS: usize = 16;
 
+/// Set-home requests the frame has accepted and the region's set-home worker
+/// has not taken yet (`region.set-home-jobs`, Q658b). One job is one admitted
+/// `SetStartLocationRequest`; C#'s `ClientOnSetHome` (`LandManagementModule.cs`
+/// 2646-2696) runs on the packet's own handler thread and makes its account,
+/// grid user and write calls itself, so this is a Ferroan bound. A full queue
+/// refuses the request after the parcel and telehub reads and before any
+/// service call, reports here, and answers the viewer the string the pin
+/// answers when a request it admitted cannot be honoured (2691). The refusal is
+/// the one path this handler has that the pin never has to decide, because the
+/// pin has no queue (docs/found/Q658b.md).
+pub const SET_HOME_JOBS: usize = 16;
+
 /// Notecard assets the frame has accepted and the region's asset worker has
 /// not taken yet (`region.notecard-assets`, Q537). One job is one admitted
 /// `osMakeNotecard` whose asset waits on the store; C#'s `SaveNotecard` runs
@@ -4617,6 +4663,10 @@ pub struct TerrainFrame {
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
     buy_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::buy::BuyJob>>>,
+    /// Set-home requests the frame has accepted and the region's set-home
+    /// worker has not taken yet, bounded by [`SET_HOME_JOBS`]. Handed out once
+    /// by [`Self::set_home_inbox`].
+    set_home_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::set_home::SetHomeJob>>>,
     /// Cache-missed notecard fetches the frame has accepted and the region's
     /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
     /// Handed out once by [`Self::notecard_inbox`].
@@ -4730,6 +4780,11 @@ pub struct TerrainFrame {
     /// — the `region.buy-jobs` count, shared with the frame's
     /// [`Scene::buy_waiting`] and handed to [`Self::buy_inbox`].
     buy_waiting: Arc<AtomicUsize>,
+    /// Set-home requests the frame has accepted and the set-home worker has
+    /// not taken yet — the `region.set-home-jobs` count, shared with the
+    /// frame's [`Scene::set_home_waiting`] and handed to
+    /// [`Self::set_home_inbox`].
+    set_home_waiting: Arc<AtomicUsize>,
     /// Notecard fetch jobs the frame has accepted and the notecard worker
     /// has not taken yet — the `region.notecard-fetch-jobs` count, shared
     /// with the frame's [`Scene::notecard_waiting`] and handed to
@@ -5117,6 +5172,17 @@ impl TerrainFrame {
         self.request(Request::BuyRemoveItems { root, item_ids })
     }
 
+    /// The set-home worker's answer (Q658b): the alert
+    /// `ClientOnSetHome` (`LandManagementModule.cs` 2652, 2678, 2682, 2687,
+    /// 2691, 2695) owes the viewer once the worker has read the locality,
+    /// taken the user identifier and made the write. The frame delivers it to
+    /// that viewer; a viewer that is gone drops it, as an `OutPacket` to a
+    /// closed client does. No answer: the worker does not wait on the
+    /// delivery.
+    pub fn set_home_alert(&self, agent: Uuid, text: String) -> Result<(), TerrainError> {
+        self.request(Request::SetHomeAlert { agent, text })
+    }
+
     /// `Scene.PhysicalPrims`: `[Startup] physical_prim`, default true
     /// (`Scene.cs` 1010), as `RegionConfig` checked it. Off, a flag edit
     /// that sets physics leaves the active part count alone. The region
@@ -5215,6 +5281,18 @@ impl TerrainFrame {
     pub fn set_water_height(&self, height: f32) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::WaterHeight { height, reply })?;
+        Ok(answer)
+    }
+
+    /// `RegionInfo.RegionSettings.TelehubObject`, which the set-home chain's
+    /// group arm resolves to a group and then tests against the parcel
+    /// (`LandManagementModule.cs` 2659-2660, 2673; Q658b). The region calls
+    /// this once at startup, before logins, as it does the water height. A
+    /// region with no telehub installs the nil value, which the pin's
+    /// `IsNotZero` guard refuses the same way.
+    pub fn set_telehub_object(&self, uuid: Uuid) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::TelehubObject { uuid, reply })?;
         Ok(answer)
     }
 
@@ -11438,6 +11516,9 @@ fn answer(
             scene.handshake_builder = Some(builder);
             let _ = reply.send(());
         }
+        Request::SetHomeAlert { agent, text } => {
+            scene.send(&agent, AvatarPacket::AgentAlert(text));
+        }
         Request::SetLocalCovenant {
             estate_id,
             covenant,
@@ -11714,6 +11795,13 @@ fn answer(
                 scene.check_targets();
                 scene.targets_walk_held = hold;
             }
+            let _ = reply.send(());
+        }
+        Request::TelehubObject { uuid, reply } => {
+            // The region installs the stored row's telehub before logins, as it
+            // does the water height. What reads it back is the set-home
+            // handler, which freezes `telehub_here` from it.
+            scene.telehub_object = uuid;
             let _ = reply.send(());
         }
         Request::Teleport {
@@ -35716,6 +35804,7 @@ mod tests {
     mod scale_replay;
     mod script_accounting_replay;
     mod script_rez_queue;
+    mod set_home;
     mod simulator_data_replay;
     mod simulator_replay;
     mod speed_replay;
@@ -35811,6 +35900,7 @@ mod tests {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (set_home_tx, set_home_rx) = set_home_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (landmark_tx, landmark_rx) =
@@ -35886,6 +35976,7 @@ mod tests {
             use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            telehub_object: Uuid::nil(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -35975,6 +36066,9 @@ mod tests {
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
+            set_home_tx,
+            _set_home_hold: Some(set_home_rx),
+            set_home_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
@@ -59861,6 +59955,7 @@ mod tests {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (set_home_tx, set_home_rx) = set_home_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (landmark_tx, landmark_rx) =
@@ -59943,6 +60038,7 @@ mod tests {
                 viewer_cache: true,
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            telehub_object: Uuid::nil(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -60032,6 +60128,9 @@ mod tests {
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
+            set_home_tx,
+            _set_home_hold: Some(set_home_rx),
+            set_home_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,

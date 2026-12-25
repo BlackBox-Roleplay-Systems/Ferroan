@@ -344,6 +344,14 @@ pub(super) fn scene_call_with_address(
             entries,
         } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ParcelBuyPass { local_id } => queued(frame.parcel_buy_pass(agent, local_id)),
+        // `SetHome` (324, Q658b): the frame's one inbound slot and no answer,
+        // as `ClientOnSetHome` (`LandManagementModule.cs` 2646-2696) returns
+        // nothing. Every outcome is an alert, and the alert comes back from the
+        // set-home worker through `Request::SetHomeAlert` rather than down this
+        // leg, because the chain's last four reads are service calls.
+        SceneCall::SetHome { position, look_at } => {
+            queued(frame.set_home(agent, position, look_at))
+        }
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,

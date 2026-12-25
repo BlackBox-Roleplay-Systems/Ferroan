@@ -665,6 +665,17 @@ pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
 /// or asset services (a Copy or a Contents buy); an Original buy never queues.
 pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
+/// Set-home requests the frame's queue holds (`region.set-home-jobs`, Q658b).
+/// One request is one admitted `SetStartLocationRequest` (packet 324) whose
+/// parcel and telehub the frame has frozen and whose remaining service calls
+/// the region's worker still owes. The pin runs `ClientOnSetHome`
+/// (`LandManagementModule.cs` 2646-2696) on the viewer's own thread and caps
+/// nothing; Ferroan's frame thread does no I/O (D6), so the hand-off is bounded
+/// and a request past the bound is refused and reported. A refusal is the one
+/// path in that handler the pin has no counterpart for, and it answers the
+/// string the pin answers when a request cannot be honoured (2691) rather than
+/// leaving the viewer with nothing, as the buy pass's refused send does.
+pub const REGION_SET_HOME_JOBS: &str = "region.set-home-jobs";
 /// Notecard assets the frame's queue holds (`region.notecard-assets`, Q537).
 /// One job is one admitted `osMakeNotecard` whose asset is on its way to the
 /// asset service's `Store`. The pin stores synchronously inside the deferred

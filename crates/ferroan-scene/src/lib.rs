@@ -182,6 +182,7 @@ mod script_clock;
 pub mod script_rez;
 pub mod server_teleport;
 pub mod set_appearance;
+pub mod set_home;
 mod settings;
 mod sim_stats;
 pub mod simulator_data;
@@ -355,6 +356,7 @@ pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
+pub use set_home::{SetHomeInbox, SetHomeJob, SetHomeLand};
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,
