@@ -43,10 +43,18 @@
 //!
 //! - The granted `llDetachFromAvatar`. Its tail is `DetachSingleAttachmentToInv`
 //!   (4029), Q571h's in review (lane X), and Ferroan stops where the pin calls
-//!   it — the group stays worn, per [docs/found/Q478.md](../../../../../../docs/found/Q478.md)
+//!   it — the group stays worn, per [docs/found/Q478.md](../../../../../docs/found/Q478.md)
 //!   bullet 1. A recording of that call would compare a state the two servers
 //!   disagree on by design, so the recording holds the not-worn detach only, and
-//!   the gap stays named.
+//!   the gap stays named. The five later gates are held by `attach_gates.rs` in
+//!   this folder instead, which wears a group through the packet door and calls
+//!   the handler directly.
+//! - The options form's positive result. No section makes the list form return an
+//!   entry: `lfo` and `lf3` name points nobody is worn at, `nf2` names a presence
+//!   the rig has none of, and `h4` names the worn HUD's own point, which 10359
+//!   drops before the set is consulted. So replacing 10359's second clause with
+//!   `false` passes every section. `attach_gates.rs` wears two groups at Chest and
+//!   takes the entries and the order from 10356-10360's walk.
 //! - The temp form's non-owner leg. `GiveToTempWearer` (3977-4010) transfers the
 //!   group's owner when the wearer is not it; Ferroan's store has no owner
 //!   transfer to carry, so the handler answers the pin's

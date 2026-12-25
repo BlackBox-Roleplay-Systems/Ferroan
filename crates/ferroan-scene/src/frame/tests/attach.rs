@@ -67,7 +67,8 @@ fn install_attach_module(
 /// gate's false arm, which the already-worn case cannot reach because the pin's
 /// 1973–1975 arm is read ahead of it; the ownership, god, friend and group arms
 /// of the method itself are Q212's take tests and this row does not repeat them.
-fn wearer() -> Uuid {
+/// `pub(super)` because Q478's `attach_gates` seats the same wearer.
+pub(super) fn wearer() -> Uuid {
     Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_0004)
 }
 
@@ -77,13 +78,16 @@ fn other_agent(tail: u128) -> Uuid {
 
 /// The item id a worn group carries. Non-zero, because 720 lifts only a group
 /// that came out of an inventory and a temp attachment's is zero.
-fn worn_item() -> Uuid {
+/// `pub(super)` because Q478's `attach_gates` admits the same groups.
+pub(super) fn worn_item() -> Uuid {
     Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_00a1)
 }
 
 /// One admitted group: a two-prim box the wearer owns. `from_item` is the
-/// inventory item id 720's guard tests and 751 reads.
-fn attach_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
+/// inventory item id 720's guard tests and 751 reads. `pub(super)` because
+/// Q478's `attach_gates` admits the same group and hangs its script row off the
+/// root.
+pub(super) fn attach_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
     let mut root = crate::xml::blank_part();
     root.uuid = Uuid::from_u128(uuid_tail);
     root.name = "Box".to_owned();
@@ -171,8 +175,9 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
 
 /// The attach scene: the wearer seated on land they hold, the module installed
 /// and every group admitted. The save channel is handed out so a case can read
-/// the queue the appearance write arms.
-fn attach_scene(
+/// the queue the appearance write arms. `pub(super)` because Q478's
+/// `attach_gates` opens on the same scene.
+pub(super) fn attach_scene(
     groups: Vec<crate::ObjectGroup>,
 ) -> (
     Scene,
@@ -205,7 +210,8 @@ fn one_group_scene() -> (
 
 /// The packet-112 post, the way the circuit's arm reaches it: the local id, the
 /// packet's point with its append bit still on, and the circuit's agent.
-fn attach_post(scene: &mut Scene, agent: Uuid, local_id: u32, point: u8) {
+/// `pub(super)` because Q478's `attach_gates` wears through the same door.
+pub(super) fn attach_post(scene: &mut Scene, agent: Uuid, local_id: u32, point: u8) {
     apply(
         Inbound::ObjectAttach {
             agent,
@@ -218,8 +224,9 @@ fn attach_post(scene: &mut Scene, agent: Uuid, local_id: u32, point: u8) {
 
 /// A group's root local id, resolved through the scene rather than assumed:
 /// the allocation counter is the scene's own and a case that guessed it would
-/// be reading the allocator and not the attach path.
-fn root_of_uuid(scene: &Scene, uuid: Uuid) -> u32 {
+/// be reading the allocator and not the attach path. `pub(super)` because
+/// Q478's `attach_gates` resolves the same roots.
+pub(super) fn root_of_uuid(scene: &Scene, uuid: Uuid) -> u32 {
     scene
         .objects
         .root_of_uuid(uuid)
