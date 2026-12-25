@@ -520,7 +520,10 @@ async fn run_job(context: &SendContext, job: &SendJob) {
     for url in targets {
         let http = context.http.clone();
         let fields = Arc::clone(&fields);
-        posts.spawn(async move { post_one(http, url, fields).await });
+        // 185 discards `Call`'s answer, so the worker discards `post_one`'s.
+        posts.spawn(async move {
+            let _ = post_one(http, url, fields).await;
+        });
     }
     // Every post finishes — or dies at its 30 s deadline — before the next job
     // is taken, so one slow region does not hold up the others' jobs either.
@@ -635,18 +638,24 @@ async fn estate_regions(context: &SendContext, estate_id: u32) -> Option<Vec<Uui
 }
 
 /// One region's POST (`Call`, 191–222): the form is already built, the reply
-/// bound is `estate.post-reply-bytes`, the deadline is the pin's 30 s. The
-/// verdict is computed and discarded the way 185 discards it; the two failure
-/// shapes log where the pin logs (213–214, 216–219) and answer false.
-async fn post_one(http: reqwest::Client, url: String, fields: Arc<FieldMap>) {
+/// bound is `estate.post-reply-bytes`, the deadline is the pin's 30 s. What it
+/// answers is `Call`'s own `bool` — the verdict at 210–211 when a non-empty
+/// reply came back, and `false` on the empty reply (213–214) and on either
+/// failure shape (216–219), which is where 191–222 falls through to its
+/// `return false` at 221 alike. The worker discards it, as 185 discards
+/// `Call`'s answer; it is returned rather than dropped inside here so a row can
+/// tell a reply that was read from one the bound refused, the two answering
+/// `false` and `true` respectively only when the read happens.
+async fn post_one(http: reqwest::Client, url: String, fields: Arc<FieldMap>) -> bool {
     let options = FormOptions::checked(POST_TIMEOUT, POST_REPLY_BYTES);
     match post_form_with_client_text(&http, &url, &fields, options).await {
         Ok(reply) => {
             if reply.is_empty() {
                 // 213–214: the empty answer is a debug line, not an error.
                 tracing::debug!("ferroan-region: the estate connector received an empty reply");
+                false
             } else {
-                let _ = call_verdict(&reply);
+                call_verdict(&reply)
             }
         }
         Err(HttpError::Limit { .. }) => {
@@ -663,6 +672,7 @@ async fn post_one(http: reqwest::Client, url: String, fields: Arc<FieldMap>) {
             tracing::debug!(
                 "ferroan-region: the estate connector caught an exception contacting a remote region: the reply passed the estate.post-reply-bytes bound"
             );
+            false
         }
         Err(error) => {
             // 216–219: a transport, status or url failure is a debug line in
@@ -670,6 +680,7 @@ async fn post_one(http: reqwest::Client, url: String, fields: Arc<FieldMap>) {
             tracing::debug!(
                 "ferroan-region: the estate connector caught an exception contacting a remote region: {error}"
             );
+            false
         }
     }
 }
@@ -1054,6 +1065,130 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(30), serving)
             .await
             .expect("the listener finished after the five posts")
+            .unwrap();
+    }
+
+    /// The `estate.post-reply-bytes` refusal count, read the way `viewer_bakes.rs`
+    /// reads `bakes.upload-bytes` and `simulation.rs` reads a refusal count:
+    /// [`ferroan_diag::metrics`] prints one line per id and action, and the count
+    /// is the number after it. An id nothing has refused is absent, so the
+    /// reading is zero. The counter is process-global; no other row in the crate
+    /// posts a reply over this bound, so nothing moves it under a row that reads
+    /// it before and after one post.
+    fn reply_bound_refusals() -> u64 {
+        let prefix = format!(
+            "ferroan_limit_hits_total{{limit=\"{ESTATE_POST_REPLY_BYTES}\",action=\"refuse\"}} "
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The reply bound's own row, on the listener the row above uses: a
+    /// neighbour answering past 65,536 bytes is refused with the
+    /// `estate.post-reply-bytes` readout, and one answering exactly at the bound
+    /// is read and answered. The bound is the running body length against
+    /// `next > limit` (`ferroan-http`'s `bounded_response_bytes`), so 65,536 body
+    /// bytes are read and 65,537 are refused, and the two replies here sit on
+    /// either side of that. The second is the pin's `BoolResult` answer padded
+    /// with an ASCII comment to the bound exactly, so the length is the bound and
+    /// not a round number beside it, and its `True` past index 0 is what a read
+    /// answer's verdict is.
+    ///
+    /// The witness for the second half is the verdict [`post_one`] answers,
+    /// because the bound is the only shape that answers `false` *and* leaves a
+    /// readout: the empty reply (213–214) and a transport failure (216–219)
+    /// answer `false` with no readout, and the fall-through at 221 is what all
+    /// three share. So `true` from a 65,536-byte reply is a reply that was read,
+    /// and the counter is what tells the refusal apart from a failure the verdict
+    /// cannot. Both requests are recorded, which is what tells "refused at the
+    /// bound" from "never connected"; a post that never arrived leaves the
+    /// listener waiting, and the timeout at the end reddens the row rather than
+    /// the assertion passing quietly.
+    ///
+    /// The over-budget write is not asserted: the client stops reading at the
+    /// bound and closes, so the peer may be reset after the bytes are already on
+    /// the wire. A write that failed outright would leave the counter at its
+    /// reading and redden the row anyway.
+    #[tokio::test]
+    async fn a_reply_over_the_bound_is_refused_and_one_under_it_is_read() {
+        use tokio::io::AsyncWriteExt;
+
+        const ANSWER: &str =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>True</RESULT>\n</ServerResponse>";
+        // The padding's own delimiters are named so the arithmetic below cannot
+        // drift from what the body actually carries.
+        const OPEN: &str = "<!--";
+        const CLOSE: &str = "-->";
+        let pad = POST_REPLY_BYTES - ANSWER.len() - OPEN.len() - CLOSE.len();
+        let under = format!("{ANSWER}{OPEN}{}{CLOSE}", "x".repeat(pad));
+        let over = format!("{under}x");
+        assert_eq!(under.len(), POST_REPLY_BYTES, "the reply at the bound");
+        assert_eq!(over.len(), POST_REPLY_BYTES + 1, "one byte past it");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&requests);
+        // Over the bound first: the counter reading below is taken before this
+        // post and compared after both, so the order is what makes the one
+        // refusal attributable to the first reply and not the second.
+        let serving = tokio::spawn(async move {
+            for body in [over, under] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (_head, request) = read_one_request(&mut socket).await;
+                seen.lock().unwrap().push(request);
+                let mut wire = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                wire.push_str(&body);
+                let _ = socket.write_all(wire.as_bytes()).await;
+                let _ = socket.flush().await;
+                drop(socket);
+            }
+        });
+
+        let http = reqwest::Client::builder()
+            .timeout(POST_TIMEOUT)
+            .build()
+            .unwrap();
+        let fields = Arc::new(job_fields(
+            "secret",
+            &SendJob::UpdateEstate { estate_id: 120 },
+        ));
+        let before = reply_bound_refusals();
+        let refused = post_one(http.clone(), format!("{base}/estate"), Arc::clone(&fields)).await;
+        let read = post_one(http, format!("{base}/estate"), fields).await;
+        let after = reply_bound_refusals();
+
+        assert!(
+            !refused,
+            "a reply one byte past the bound answers false, as 221 answers the pin's own overflow"
+        );
+        assert!(
+            read,
+            "a reply at the bound is read, and its True past index 0 answers the verdict"
+        );
+        assert_eq!(
+            after,
+            before + 1,
+            "the over-budget reply refused once under estate.post-reply-bytes, and the read one not at all"
+        );
+
+        // Asserted before awaiting the listener, for the reason the row above
+        // gives: a post that never arrived would hang the await instead of
+        // reddening this line.
+        let recorded = requests.lock().unwrap().clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "both posts reached the listener, so the refusal is the bound's and not a connect failure"
+        );
+        tokio::time::timeout(Duration::from_secs(30), serving)
+            .await
+            .expect("the listener finished after the two posts")
             .unwrap();
     }
 
