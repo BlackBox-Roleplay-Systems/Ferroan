@@ -25,12 +25,19 @@
 //!
 //! Two pieces of this file are Q571e's (P2.13e) and not this row's: the seat's
 //! failure cleanup at 1368–1374, which
-//! `a_refused_seat_lifts_the_group_and_leaves_the_scene` reaches without a
-//! refusal, and the stored `_ap_` rows an arrival drains into the presence it
-//! builds, which the foot of the file carries. Both are driven through the
-//! frame's own [`answer`], the dispatch the frame thread runs, because the
-//! presence's appearance model has no door a running [`TerrainFrame`] answers
-//! through and a test that drove the thread could not read what it landed in.
+//! `a_refused_seat_lifts_the_group_and_leaves_the_scene` reaches by calling
+//! `lift_failed_attachment` on the `Scene` directly and not by driving a
+//! refusal through a frame, and the stored `_ap_` rows an arrival drains into
+//! the presence it builds, which the foot of the file carries. Only the
+//! stored-row tests are driven through the frame's own [`answer`], the dispatch
+//! the frame thread runs, because the presence's appearance model has no door a
+//! running [`TerrainFrame`] answers through and a test that drove the thread
+//! could not read what it landed in; the cleanup's subject is a `Scene` method,
+//! and a `Scene` is what this file's other tests build. The cleanup is also
+//! witnessed on the shipped path, by
+//! `an_attachment_rez_seats_its_group_and_nothing_else`'s neighbour
+//! `a_refused_seat_lifts_the_rezzed_group_and_answers_nothing_consumed` in
+//! `crates/ferroan-scene/src/frame.rs`.
 
 use super::*;
 use crate::terse::{ViewerFeed, ViewerUpdate};

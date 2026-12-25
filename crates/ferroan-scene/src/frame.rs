@@ -76534,16 +76534,21 @@ mod tests {
     /// `RemoveItem` false, `AttachmentsModule.cs` 1359's seat). (Q571e)
     ///
     /// The seat's false and the cleanup that follows it
-    /// (`AttachmentsModule.cs` 1368–1374) are witnessed beside them in
+    /// (`AttachmentsModule.cs` 1368–1374) are witnessed on the shipped path by
+    /// `a_refused_seat_lifts_the_rezzed_group_and_answers_nothing_consumed`
+    /// below, and off it in
     /// `frame::tests::attach::a_refused_seat_lifts_the_group_and_leaves_the_scene`,
-    /// which calls it without a rez. Every refusal the seat can make reports a bound,
-    /// and `region.attachment-point`'s ring line is held once a minute by
+    /// which calls `lift_failed_attachment` on the `Scene` directly. Three of
+    /// the seat's `return false` sites report a bound — 698's
+    /// `region.attachment-point`, and 733's and 783's `region.attachments` — and
+    /// `region.attachment-point`'s ring line is held once a minute by
     /// `ferroan_diag::RATE_INTERVAL` on a key that does not name the agent, so a
     /// second driver of that id in this binary would suppress the line
     /// `a_point_above_last_valid_is_refused_and_reports` reads; the duplicate at
     /// 683–691 cannot be reached from a rez either, because the plan's
     /// `reset_ids` gives every rezzed part a random uuid
-    /// (`SceneObjectGroup.ResetIDs` 3971–3983).
+    /// (`SceneObjectGroup.ResetIDs` 3971–3983). The fourth silent site, 849's,
+    /// is the one below drives.
     #[test]
     fn an_attachment_rez_seats_its_group_and_nothing_else() {
         use crate::inventory_rez::{AttachmentRez, RezAsset, RezFromInventory, RezItem};
@@ -76656,6 +76661,152 @@ mod tests {
             "InventoryAccessModule.cs 1307–1308's id, which the seat's inventory \
              add reads back through `group_meta` and would otherwise take a copy \
              of the group instead"
+        );
+    }
+
+    /// The seat's refusal on the shipped path: a rez whose seat answers false
+    /// lifts the group it rezzed and answers nothing consumed
+    /// (`AttachmentsModule.cs` 1368–1374, whose 1373 return is the null answer
+    /// `consumed: false` with no seeds). (Q571e)
+    ///
+    /// The refusal is the no-presence one, and that is chosen for what it does
+    /// not report. `attach_to_agent`'s seat is `add_attachment`, which opens
+    /// with the presence read and answers `None` for an agent the scene holds a
+    /// viewer for and no presence — the shape the region leaves between
+    /// registering the viewer at `circuit_dispatch.rs` 523 and the arrival the
+    /// circuit raises inside `serve_login`. Of the seat's `return false` sites
+    /// three report a limit id and four do not: the three that do would put a
+    /// second driver on `region.attachment-point` or `region.attachments`, and
+    /// `ferroan_diag::RATE_INTERVAL`'s ring line is held once a minute on a key
+    /// that does not name the agent, so that driver would take the line off
+    /// `a_point_above_last_valid_is_refused_and_reports`. This one reports
+    /// nothing, so the test needs no hold of `frame::tests::attach::BOUND_GUARD`
+    /// and cannot be the reason that test goes red.
+    ///
+    /// The second half is the control, and it is what keeps the first half from
+    /// passing on a rez the plan refused before the seat. The plan reads no
+    /// presence: `inventory_rez.rs` calls `scene.place` and, at 689 and 714,
+    /// `scene.can_rez` behind an `attachment.is_none()` guard, so an attachment
+    /// rez reaches `rez_inventory`'s insert and its seat branch whatever the
+    /// presence holds. Re-rezzing the same item on the same frame and the same
+    /// parcel once a presence exists is therefore the witness that the empty
+    /// scene after the first answer is 1368–1374's cleanup and not a plan that
+    /// never produced a group — and a group that had survived the refusal would
+    /// show up there as a second id.
+    #[test]
+    fn a_refused_seat_lifts_the_rezzed_group_and_answers_nothing_consumed() {
+        use crate::inventory_rez::{AttachmentRez, RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+
+        let owner = Uuid::from_u128(79);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _owner_feed, _) = attach(&frame, owner);
+        // No `login` here, and the whole first half depends on that: the scene
+        // holds a viewer and no presence, so the seat answers `None`.
+
+        let item_id = Uuid::from_u128(0x81);
+        let asset = |part: u128| {
+            let mut stored = blank_part();
+            stored.uuid = Uuid::from_u128(part);
+            stored.name = "Cuff".into();
+            stored.owner_id = owner;
+            stored.owner_mask = PERM_ALL_AND_EXPORT;
+            stored.base_mask = PERM_ALL_AND_EXPORT;
+            stored.shape.pcode = 9;
+            stored.shape.scale = [0.5; 3];
+            to_original_xml(&ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![stored],
+            })
+            .into_bytes()
+        };
+        let rez = |point: u8, append: bool, data: Vec<u8>| RezFromInventory {
+            attachment: Some(AttachmentRez { point, append }),
+            item: RezItem {
+                id: item_id,
+                asset_id: Uuid::from_u128(0x82),
+                folder: Uuid::nil(),
+                owner,
+                name: "Cuff".into(),
+                description: String::new(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: 0,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(data),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: true,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: true,
+            region_name: "Fixture".into(),
+        };
+
+        // The refusal. `blocking_wait` returns after the frame has run
+        // `rez_inventory` to its answer, so the insert and the cleanup that
+        // follows a false seat have both happened by the line below.
+        let answer = frame
+            .rez_from_inventory(owner, rez(4, true, asset(0x83)))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            !answer.consumed,
+            "1373's return is the null answer, and a refused rez consumes \
+             nothing whatever the item's copyability"
+        );
+        assert!(
+            answer.seeds.is_empty(),
+            "a refused rez starts nothing, and 1114's `CreateScriptInstances` \
+             sits inside `if (!attachment)` beside it"
+        );
+        assert!(
+            frame.objects.runtime_ids().is_empty(),
+            "1368–1374 lifted the group the seat refused, so the scene holds \
+             neither a worn attachment nor an orphan"
+        );
+
+        // The control: the same frame, the same parcel and the same item once a
+        // presence exists.
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let answer = frame
+            .rez_from_inventory(owner, rez(4, true, asset(0x84)))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!answer.consumed, "790's `attachment.is_none()`");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let ids = frame.objects.runtime_ids();
+        assert_eq!(
+            ids.len(),
+            1,
+            "the plan produced a group all along, and the refused one left no \
+             second behind"
+        );
+        assert!(
+            frame.objects.is_attachment(ids[0]),
+            "and the seat took it this time"
         );
     }
 
