@@ -44,12 +44,21 @@ group having left it. Nothing between the two orders is observable, as
 
 `DeleteAttachmentsFromScene` writes nothing to the inventory and is silent, so
 3034's `if (!silent)` skips its kill block and the kills those two arms owe come
-from `HasMovedAway` itself: 7621's `SendKillTo(p)` hands each other viewer the
-leaver's worn roots in list order and then the leaver's own local id, 7623 hands
-the leaver each other root's local id, and the near arm's 7603 does the same to
-the leaver from the other presence's side and nothing to the other viewer. Both
-are raised before 7590's and 7626's delete, and Ferroan's far arm reads the worn
-roots for that reason, before the delete clears the list they come from.
+from `HasMovedAway` itself, on the two arms in opposite order. The far arm raises
+them before its delete: 7621's `SendKillTo(p)` hands each other viewer the
+leaver's worn roots in list order and then the leaver's own local id, and 7623
+has each other root presence hand the leaver the same list of its own, so
+Ferroan's far arm reads the worn roots before 7626's delete clears the presence
+list they come from. The near arm deletes first — 7590 runs before the gate at
+7592–7593, which returns unless the leaver's parcel hides it or it is a UI god,
+so that loop only ever runs for a hidden leaver, the gate
+`kill_same_parcel_on_leaver` carries — and 7603 then hands the leaver each
+same-parcel presence's list. What both arms' return kills owe and Ferroan does
+not send is the other presence's worn roots: 7634–7638 builds them into every
+`SendKillTo` list. The fixture cannot see the difference, because the rig's
+second presence wears nothing, so both hop cases record one kill naming the
+other and Ferroan's is that same one; `kill_hidden`'s comment and
+[docs/found/Q571h.md](../../../docs/found/Q571h.md) record the gap.
 
 Every write in `UpdateKnownItem` (1028–1108) is a service call, so the frame
 thread runs none of them (D6): it takes the snapshot and hands one

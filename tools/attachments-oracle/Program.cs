@@ -3013,7 +3013,9 @@ static class AttachmentsOracle
         // silent delete, in that order.
         new ExitCase("moved-away-far", "worn", "moved-away-far", "chest", false),
         // `HasMovedAway(true)` past 7592's gate: 7590's delete first, then 7603's
-        // list, which `ClearAttachments` (5999–6008) has already emptied.
+        // list, which `SendKillTo` (7632–7642) builds from the other presence's
+        // worn roots and its own local id, so 7590's `ClearAttachments` on the
+        // leaver does not empty it.
         new ExitCase("moved-away-near-hidden", "worn", "moved-away-near", "chest", true),
     };
 

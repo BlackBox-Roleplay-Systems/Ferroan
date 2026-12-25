@@ -587,11 +587,13 @@ fn a_far_hop_kills_the_worn_roots_before_it_deletes_them() {
 }
 
 /// `HasMovedAway(true)`'s near arm, 7588–7606, in the pin's order: 7590's delete
-/// runs first, and `ClearAttachments` (6002–6008) empties `m_attachments` before
-/// 7603's `SendKillTo` reads it, so the pin's own list there is the avatar's
-/// local id alone. Ferroan keeps that order and does not add the leaver's worn
-/// roots to it. The case reads the list rather than only the delete, so that
-/// symmetrising the two arms is red.
+/// runs first, and 7603's `p.SendKillTo(this)` builds its list from the witness
+/// presence's `m_attachments` and then its own local id, so 7590's
+/// `ClearAttachments` (6002–6008) on the leaver does not empty it. The witness
+/// wears nothing here, which is what leaves the pin's list a local id alone.
+/// Ferroan keeps that order and does not add the leaver's worn roots to it. The
+/// case reads the list rather than only the delete, so that symmetrising the two
+/// arms is red.
 ///
 /// Expectation source: the C# at Pin10 `7dbaf74dd6` — `ScenePresence.cs`
 /// 7588–7606, 5999–6008 and 7632–7641.
@@ -638,7 +640,8 @@ fn a_near_hop_names_no_attachment_root_on_the_kill() {
     assert!(save_rx.try_recv().is_err(), "7590 writes nothing");
     assert!(scene.objects.view(1).is_none(), "7590's delete");
     // 7603's `p.SendKillTo(this)`, through `kill_hidden`: the other root alone.
-    // Root 1 is not on it, as the pin's emptied list makes it.
+    // Root 1 is not on it because the witness wears no attachment here, not
+    // because 7590 emptied anything this list reads.
     assert_eq!(
         kills_of(&feed),
         (vec![witness_local], Vec::new()),

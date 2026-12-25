@@ -18707,12 +18707,13 @@ impl Scene {
     /// `SendKillTo`: attachment root local ids, then the avatar. This sends the
     /// avatar's local id alone. Where the subject still wears attachments the
     /// pin's 7632–7641 names every worn root as well, and that half is missing
-    /// here; it is pre-existing rather than something a removal introduces, and
-    /// `docs/found/Q571h.md` records it for the manager. The near hop is the
-    /// one place the pin's own list is empty too, 7590's delete having run
-    /// before 7603. The subject may be an NPC, which has no viewer entry, so its local id
-    /// is resolved from the seat the way `full_of` does — the pin kills an
-    /// NPC subject for a viewer it hides from all the same
+    /// here — on the near hop and at the frame's other hide sends alike, so it
+    /// is pre-existing rather than something a removal introduces, and
+    /// `docs/found/Q571h.md` records it for the manager. The far hop's return
+    /// kill carries the same gap and says so at its own call site. The subject
+    /// may be an NPC, which has no viewer entry, so its local id is resolved
+    /// from the seat the way `full_of` does — the pin kills an NPC subject for a
+    /// viewer it hides from all the same
     /// (`ScenePresence.cs` 4490–4498, 4513–4515, 7632–7640).
     fn kill_hidden(&self, subject: Uuid, viewer: Uuid) {
         let local_id = self
