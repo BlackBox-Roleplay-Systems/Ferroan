@@ -57,13 +57,15 @@
 //!   `false` passes every section. `attach_gates.rs` wears two groups at Chest and
 //!   takes the entries and the order from 10356-10360's walk.
 //! - The temp form's non-owner leg. `GiveToTempWearer` (3977-4010) transfers the
-//!   group's owner when the wearer is not it; Ferroan's store has no owner
-//!   transfer to carry, so the handler answers the pin's
-//!   `"llAttachToAvatarTemp: No permission to transfer"` for every non-owner
-//!   wearer (found notes bullet 3). No section here runs one: the wearer is the
-//!   part's owner in every section, which is the state the plain form's 3923
-//!   gate requires anyway. `attach_gates.rs` holds it, seating that second agent
-//!   and asserting the shout and the group still unworn.
+//!   group's owner when the wearer is not it; Ferroan carries the transfer as
+//!   `give_to_temp_wearer` (`stored_scene.rs`) behind the pin's transfer gate
+//!   (3979), and a wearer without the right hears the pin's
+//!   `"llAttachToAvatarTemp: No permission to transfer"`. No section here runs
+//!   the leg: the wearer is the part's owner in every section, which is the
+//!   state the plain form's 3923 gate requires anyway. `attach_gates.rs` holds
+//!   both of its branches, seating that second agent and asserting the shout
+//!   with the group still unworn, and the transfer with the owner moved, the
+//!   grants zeroed and the group worn at the point.
 //! - The child-agent branches (3929, 5095 and 10347). This rig has no child
 //!   agent, so the pin never takes them; `frame/tests/attach.rs` holds the
 //!   wearer-side rules they belong to.
@@ -872,8 +874,8 @@ fn the_temp_fresh_section_matches_the_phlox_recording() {
 }
 
 /// The temp-granted section: the temp form under the wearer's grant. The wearer
-/// is the part's owner, so 3962's non-owner leg — `GiveToTempWearer`, whose true
-/// half Ferroan has no machinery for — is not reached, and 3968 passes
+/// is the part's owner, so 3962's non-owner leg — `GiveToTempWearer`, whose
+/// store half Ferroan now carries — is not reached, and 3968 passes
 /// `addToInventory` false, so the only state the attach leaves is the worn group
 /// and the second call meets 3956's gate.
 #[test]

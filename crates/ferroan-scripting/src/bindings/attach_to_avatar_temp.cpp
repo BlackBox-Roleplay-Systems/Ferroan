@@ -16,14 +16,18 @@
 // the scene sells an object "Original": the transfer right on the effective
 // owner perms gates it (3979), `SetOwner` moves the group (3981), the contents
 // follow with next-owner perms and CHANGED_OWNER per part (3982-4000), the
-// grant is reset (4002) and the sale type resets (4004-4008). Ferroan carries
-// no owner-transfer machinery, so the handler takes this corner's pin no-
-// transfer branch — the ScriptShoutError — whenever the wearer is not the
-// owner; the pin's transfer-success corner is the named gap
-// (docs/found/Q478.md). The call ends at `AttachObject(sp, grp, (uint)attachPoint,
-// false, false, true, GetScriptExperienceId())` (3968), the answer ignored and
-// addToInventory **false** — 3967's comment: not added to inventory, because
-// AttachmentsModule deletes an attachment with no FromItemID on detach.
+// grant is reset (3992-3997 and `PermsChange`'s 4002) and the sale type and
+// price reset (4004-4005), the click action left. Ferroan carries the method
+// as `StoredScene::give_to_temp_wearer`
+// (crates/ferroan-scene/src/stored_scene.rs): the handler reads the transfer
+// right off the effective owner perms the way the buy path does, refuses with
+// the pin's shout when the bit is missing, and on the success path commits
+// the transfer, posts `Changed.OWNER` per part, offers the root's properties
+// and full update, and falls through to the door. The call ends at
+// `AttachObject(sp, grp, (uint)attachPoint, false, false, true,
+// GetScriptExperienceId())` (3968), the answer ignored and addToInventory
+// **false** — 3967's comment: not added to inventory, because AttachmentsModule
+// deletes an attachment with no FromItemID on detach.
 //
 // The attach door is Q571c's and this row adds no second one: the frame
 // handler in crates/ferroan-scene/src/frame/scene_script_attach.rs calls

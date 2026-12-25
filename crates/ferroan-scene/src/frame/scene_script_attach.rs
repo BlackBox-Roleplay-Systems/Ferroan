@@ -25,16 +25,17 @@
 //! to every LSLText item of the prim over the channel Q450c's `object_rez`
 //! rides.
 //!
-//! Three of the pin's calls have no counterpart here, and
+//! Two of the pin's calls have no counterpart here, and
 //! [docs/found/Q478.md](../../../../docs/found/Q478.md) records each with
-//! the rest: `GiveToTempWearer`'s transfer half (3981-4008), which Ferroan's
-//! store has no owner-transfer machinery for, so a non-owner wearer always
-//! hears the pin's refusal; the `RequestParcelCheck` the pin's
-//! `PhloxEngine.OnAttach` (1321-1322) raises behind the event, which takes
-//! Q475's Phase-5 stance; and `GetScriptExperienceId` (3932, 3968), whose
-//! experience rides `AttachedExperienceID`, a field the group side does not
-//! carry (Q571c). The detach's `DetachSingleAttachmentToInv` (4029) is no
-//! longer among them: Q571h landed it as
+//! the rest: the `RequestParcelCheck` the pin's `PhloxEngine.OnAttach`
+//! (1321-1322) raises behind the event, which takes Q475's Phase-5 stance;
+//! and `GetScriptExperienceId` (3932, 3968), whose experience rides
+//! `AttachedExperienceID`, a field the group side does not carry (Q571c).
+//! Two more left this list. The temp attach's `GiveToTempWearer` transfer
+//! half (3981-4008) is landed as `give_to_temp_wearer` (`stored_scene.rs`),
+//! which the handler runs for a wearer who is not the owner after it reads
+//! the pin's transfer gate (3979) off the effective owner perms. And the
+//! detach's `DetachSingleAttachmentToInv` (4029): Q571h landed it as
 //! `detach_single_attachment_to_inv` (`scene_attachment_save.rs`), this
 //! row's merge of origin/main brought the method in, and the detach runs
 //! every gate and then calls it with the wearer and the group's root.
@@ -56,6 +57,12 @@ impl Scene {
     // but in each body's own order, because the bodies order them differently:
     // the detach tests `IsAttachment` before the item (4014-4017) and the
     // plain attach tests it after (3924-3925).
+
+    /// `Changed.OWNER` (`SceneObjectPart.cs` 48-65's enum, the member at 57):
+    /// the flag `GiveToTempWearer` fires per part through
+    /// `TriggerScriptChangedEvent` (3999) when a temp wearer takes the group,
+    /// and the only post of it this row makes.
+    const CHANGED_OWNER: i32 = 128;
 
     /// The pin's `GetInventorySelf()` grant (527-555) for one of this row's
     /// calls: the part the call's owner names and the grant its script item
@@ -221,15 +228,18 @@ impl Scene {
     /// not carry. The group's `IsDeleted` (3956) is the part the scene no
     /// longer resolves, which `describe`'s `None` above answers; and the
     /// non-owner leg (3962-3966) asks `GiveToTempWearer` (3977-4010), whose
-    /// transfer half — `SetOwner`, the owner propagation, the `Changed.OWNER`
-    /// event, the grant zeroing and the sale-type reset — has no Ferroan
-    /// counterpart: the store has no owner-transfer machinery at all. Its one
-    /// false cause is the missing transfer right (3979), so a wearer who is
-    /// not the owner always hears the pin's `ScriptShoutError`, which carries
-    /// the throttle's 15 ms (269-273), and nothing changes. The door then runs
-    /// with `addToInventory` false (3968): the pin's comment at 3967 carries
-    /// why — the module deletes an attachment with no `FromItemID` on detach.
-    /// The point narrows as in the plain form above.
+    /// one false cause is the missing transfer right (3979), read here off
+    /// the effective owner perms the way the buy path reads it
+    /// (`frame.rs` 19648-19652). A wearer without the right hears the pin's
+    /// `ScriptShoutError`, which carries the throttle's 15 ms (269-273), and
+    /// nothing changes; a wearer with it takes the group —
+    /// `give_to_temp_wearer` (`stored_scene.rs`) moves the owner, zeroes the
+    /// grants and resets the sale, the `Changed.OWNER` event posts per part
+    /// (3999) and the root's properties and full update are offered
+    /// (4007-4008) — and the leg falls through to the door. The door then
+    /// runs with `addToInventory` false (3968): the pin's comment at 3967
+    /// carries why — the module deletes an attachment with no `FromItemID`
+    /// on detach. The point narrows as in the plain form above.
     pub(super) fn scene_attach_to_avatar_temp(&mut self, call: &SceneCall) -> SceneAnswer {
         let silent = || SceneAnswer::Value(SceneValue::Void);
         // 3947: the null host, and with it the null parent group.
@@ -267,16 +277,51 @@ impl Scene {
         }
         // 3962-3966: the owner leg. The pin short-circuits on `sp.UUID ==
         // grp.OwnerID` and asks `GiveToTempWearer` only for a wearer who is
-        // not the owner; with no transfer machinery here, that wearer always
-        // takes the pin's false branch.
+        // not the owner, and that method's one false is the missing
+        // transfer right (3979), which the gate below reads first.
         if granter != facts.owner_id {
-            return SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: if self.chat_throttle { 15 } else { 0 },
-                shout: Some(script_error_shout(
-                    "llAttachToAvatarTemp: No permission to transfer",
-                )),
+            // 3979: the transfer right on the effective owner perms, the
+            // buy path's own reading (`frame.rs` 19648-19652).
+            let Some((root_part, children)) = self.objects.buy_parts(facts.root_local_id) else {
+                return silent();
             };
+            let masks = LinksetPermissions::from_parts(&root_part, &children);
+            if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
+                return SceneAnswer::ValueDelayed {
+                    value: SceneValue::Void,
+                    sleep_ms: if self.chat_throttle { 15 } else { 0 },
+                    shout: Some(script_error_shout(
+                        "llAttachToAvatarTemp: No permission to transfer",
+                    )),
+                };
+            }
+            // 3981-4008: the store half — the owner, the fold, the grants
+            // and the sale reset — with the packet-less group id and the
+            // region's propagate and bypass, as the buy's commit carries
+            // them (`frame.rs` 19663-19669).
+            let propagated = self.objects.propagate_permissions();
+            let bypass = self.objects.bypass_permissions();
+            if !self.objects.give_to_temp_wearer(
+                facts.root_local_id,
+                granter,
+                Uuid::nil(),
+                propagated,
+                bypass,
+            ) {
+                // The pin's false is the transfer right the gate above
+                // read; the false that remains is Ferroan's own structural
+                // one, a hidden or gone root, which the pin's caller cannot
+                // reach. Nothing committed, so nothing is offered.
+                return silent();
+            }
+            // 3999's `Changed.OWNER` per part, then the root's properties
+            // and full update (4007-4008) — the frame's counterparts of
+            // the event and the schedules, as the buy path's are.
+            for part in std::iter::once(&root_part).chain(children.iter()) {
+                self.post_part_changed(part.local_id, Self::CHANGED_OWNER);
+            }
+            self.offer_properties(granter, facts.root_local_id);
+            self.offer_edit(&[Offer::Full(facts.root_local_id)]);
         }
         let Some(&point) = call.args.ints.first() else {
             return SceneAnswer::Failed(

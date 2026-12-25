@@ -47,9 +47,11 @@
 //! order, and each half of 10359's disjunction beside 10351-10353's key test.
 //! The two attach forms are observable in both directions too, and in a way the
 //! recording cannot be: 3932 and 3968 answer the pin's ignored value either way,
-//! so the wear and the point the group lands on are the witness, and the temp
-//! form's non-owner refusal is a shout no battery reaches, which is why this file
-//! seats the second agent and holds it.
+//! so the wear and the point the group lands on are the witness. The temp form's
+//! non-owner leg is witnessed in both of its branches too — the refusal shout
+//! for a wearer without the transfer right, which is why this file seats the
+//! second agent and holds it, and the transfer for one with it, whose witness
+//! is the owner moved, the grants zeroed and the group worn at the point.
 //!
 //! The dispatch arms are not re-witnessed here — the recording's replay drives
 //! all seven through the engine and the frame's own match table — so each call
@@ -528,15 +530,16 @@ fn the_attach_point_above_the_bound_is_refused_after_the_mask() {
 /// owner and `attach_replay.rs` says so outright, so deleting the leg left the
 /// whole suite green. A grant the second agent made with the permission, that
 /// agent present and not a child agent, and a group whose owner is someone else:
-/// the pin asks `GiveToTempWearer` (3977-4010), whose only false cause is the
-/// missing transfer right at 3979 and whose true half is an owner transfer this
-/// row does not carry, so the wearer hears the pin's own `ScriptShoutError` text
-/// with the throttle's 15 ms (269-273) and nothing changes. The text is written
-/// out from the pin and not built by `script_error_shout`, so a paraphrase fails
-/// here, and the group is asserted unworn after, so a port that shouted and then
-/// wore would fail too.
+/// the pin asks `GiveToTempWearer` (3977-4010), whose one false cause is the
+/// missing transfer right at 3979, and this fixture's group carries none — its
+/// blank `base_mask` masks the transfer bit `from_parts` forces onto the empty
+/// owner masks out of the effective owner perms, so the gate reads false. The
+/// wearer hears the pin's own `ScriptShoutError` text with the throttle's 15 ms
+/// (269-273) and nothing changes. The text is written out from the pin and not
+/// built by `script_error_shout`, so a paraphrase fails here, and the group is
+/// asserted unworn after, so a port that shouted and then wore would fail too.
 #[test]
-fn the_temp_form_refuses_a_wearer_who_is_not_the_owner() {
+fn the_temp_form_refuses_a_wearer_without_the_transfer_right() {
     let granter = Uuid::from_u128(NON_OWNER);
     let (mut scene, _feed, _save) =
         attach_scene(vec![script_group(FIRST_GROUP, granter, ATTACH_PERM)]);
@@ -569,5 +572,87 @@ fn the_temp_form_refuses_a_wearer_who_is_not_the_owner() {
     assert!(
         !scene.objects.is_attachment(root),
         "and the refusal wears nothing"
+    );
+}
+
+/// 3962-3966's other branch: the same leg with the transfer right set, and the
+/// pin's success path end to end — `GiveToTempWearer`'s store half
+/// (`give_to_temp_wearer`, `stored_scene.rs`) commits, the handler posts the
+/// `Changed.OWNER` event per part and offers the root's properties and full
+/// update, and the leg falls through to the door (3968), so the group is worn
+/// at the point the call names. The fixture's root carries the transfer bit on
+/// its `base_mask`, the one word `from_parts` needs to leave the bit in the
+/// effective owner perms, and its click action is set: `GiveToTempWearer`
+/// resets the sale type and price (4004-4005) and leaves the click action,
+/// where the buy's reset zeroes it (148-150), so a port that reused the buy's
+/// commit fails the click-action assertion here. The grant zeroing (3992-3997
+/// and `ChangeInventoryOwner`'s) is witnessed by the fixture's own script row,
+/// whose grant the transfer must leave zeroed, and the item-owner move by the
+/// propagate default. The `Changed.OWNER` posts are not observable here: the
+/// gate scene runs no script thread and `post_part_changed` answers nothing
+/// without one (D39), so the event's witness is the state beside it.
+#[test]
+fn the_temp_form_transfers_the_group_to_a_wearer_with_the_transfer_right() {
+    let granter = Uuid::from_u128(NON_OWNER);
+    let mut group = script_group(FIRST_GROUP, granter, ATTACH_PERM);
+    // 3979's bit: with it in `base_mask`, `from_parts` leaves the forced
+    // transfer in the effective owner perms and the gate reads true.
+    group.parts[0].base_mask |= ferroan_types::PERM_TRANSFER;
+    // The buy's reset zeroes this and `GiveToTempWearer`'s does not
+    // (4004-4005 against 148-150), so the case tells the two commits apart.
+    group.parts[0].click_action = 3;
+    let (mut scene, _feed, _save) = attach_scene(vec![group]);
+    // 3959-3960 reads the granter's presence, as the refusal case above seats.
+    scene.presences.insert(
+        granter,
+        Avatar::new(granter, pose_at([64.0, 64.0, 25.0]), false),
+    );
+    let part = Uuid::from_u128(FIRST_GROUP);
+    let root = root_of_uuid(&scene, part);
+    assert_eq!(
+        scene.scene_attach_to_avatar_temp(&attach_form_call(
+            SCENE_ATTACH_TO_AVATAR_TEMP,
+            part,
+            CHEST as i32
+        )),
+        SceneAnswer::Value(SceneValue::Void),
+        "3962-3966's success path answers the pin's void: the transfer ran, \
+         the door ran and 3968 ignores its answer"
+    );
+    let root_part = scene.objects.parts_of(root).unwrap().0;
+    assert_eq!(root_part.owner_id, granter, "3981 moved the owner");
+    assert_eq!(
+        root_part.group_id,
+        Uuid::nil(),
+        "with the packet-less group"
+    );
+    let script = root_part
+        .items
+        .iter()
+        .find(|item| item.item_id == Uuid::from_u128(GATES_SCRIPT_ITEM))
+        .expect("the fixture's script row");
+    assert_eq!(
+        (script.perms_granter, script.perms_mask),
+        (Uuid::nil(), 0),
+        "the transfer zeroed the grant (3992-3997 and ChangeInventoryOwner's)"
+    );
+    assert_eq!(
+        script.owner_id, granter,
+        "the contents followed with the owner (3987)"
+    );
+    assert_eq!(
+        (root_part.sale_type, root_part.sale_price),
+        (crate::buy::SALE_TYPE_NOT, 10),
+        "4004-4005 reset the sale"
+    );
+    assert_eq!(root_part.click_action, 3, "and left the click action");
+    assert!(
+        scene.objects.is_attachment(root),
+        "3968 then wore the group"
+    );
+    assert_eq!(
+        scene.wearer_of(root),
+        Some(granter),
+        "on the wearer's own list"
     );
 }

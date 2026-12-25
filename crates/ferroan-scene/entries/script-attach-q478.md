@@ -59,8 +59,12 @@ narrowing for a divergence and the wear is the measurement that answers it, sinc
 3932 ignores what the door returns and the point the group lands on is the only
 witness. 3962–3966's non-owner leg is the row's loudest answer and no battery
 reaches it, every recorded group being worn by its own owner, so the frame test
-seats the second agent, hangs the grant on it, and asserts the pin's own
-`ScriptShoutError` text with the throttle's 15 ms beside the group still unworn.
+seats the second agent, hangs the grant on it, and holds both of the leg's
+branches: the pin's own `ScriptShoutError` text with the throttle's 15 ms beside
+the group still unworn for a wearer without the transfer right (3979), and the
+transfer itself for one with it — `give_to_temp_wearer` (`stored_scene.rs`)
+moving the owner, zeroing the grants, resetting the sale and leaving the click
+action — with the group then worn at the point.
 
 Each of the eleven was then mutated against, every leg restoring the handler from a
 pristine copy and re-hashing it afterwards, and the battery splits in two by what
@@ -78,7 +82,7 @@ the 200 case green, because 200 is refused with or without it, so dropping
 671–675's bound is what reddens
 `the_attach_point_above_the_bound_is_refused_after_the_mask`. Dropping 3962–3966's
 leg, and paraphrasing the text it shouts, each redden
-`the_temp_form_refuses_a_wearer_who_is_not_the_owner`, the second of the two
+`the_temp_form_refuses_a_wearer_without_the_transfer_right`, the second of the two
 proving the text is the pin's own and not a string the handler builds for itself.
 
 And two of the eleven prove nothing observable today, which is why the module says
