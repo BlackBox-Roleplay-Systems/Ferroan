@@ -1046,8 +1046,9 @@ fn rez_single_attachment_post(
 /// frame's to split and the save is the frame's to arm, and what comes back here
 /// is one request per pair the gates let through, posted in the packet's order.
 /// `HeaderData.TotalObjects` is not read: the pin's handler loops
-/// `rez.ObjectData` (9396–9397) and never consults the count, and an
-/// over-claimed one fails decode before it reaches either side.
+/// `rez.ObjectData` (9396–9397) and never consults it, and the count byte that
+/// does precede the blocks is decode's own, so an over-claimed one fails decode
+/// and the circuit's arm posts nothing rather than posting a short batch.
 fn rez_multiple_attachments_post(
     frame: Arc<TerrainFrame>,
     agent: Uuid,

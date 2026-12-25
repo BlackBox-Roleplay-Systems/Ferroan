@@ -3877,10 +3877,11 @@ impl State {
             // does that work, and the module's own presence test
             // (`AttachmentsModule.cs` 1435–1440) is the frame's, which answers
             // null for an agent it holds no presence for. Ferroan's circuit
-            // decodes and posts either way and the frame body's own enabled gate
-            // refuses, as the attach arm records. NeedValidateIDs already
-            // checked the packet's agent and session: 395 is `NotTrusted` and
-            // carries both (`message_template.msg` 8540–8545).
+            // decodes and posts either way and the frame body's own presence
+            // test and enabled gate refuse, as the attach arm records.
+            // NeedValidateIDs already checked the packet's agent and session:
+            // 395 is `NotTrusted` and carries both
+            // (`message_template.msg` 8540–8545).
             if let Ok(request) = packet.decode::<RezSingleAttachmentFromInv>() {
                 self.post_scene(
                     expect.agent_id,
@@ -3896,7 +3897,9 @@ impl State {
             // `rez.ObjectData` into one `KeyValuePair<UUID, uint>` list and
             // invokes once, so one post carries every pair and not one per
             // block. `HeaderData.TotalObjects` is not read there and is not
-            // carried here: an over-claimed count fails decode first. The
+            // carried here; the count byte that does precede the blocks is
+            // decode's own, so an over-claimed one fails decode and the `if let
+            // Ok` below posts nothing rather than posting a short batch. The
             // module's presence test (1447–1451) is the frame's, as above.
             // NeedValidateIDs already checked the packet's agent and session:
             // 396 is `NotTrusted` and carries both (`message_template.msg`
