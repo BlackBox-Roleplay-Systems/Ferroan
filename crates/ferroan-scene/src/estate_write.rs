@@ -1,0 +1,534 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The estate write queue: the whole row the frame thread admits, and the
+//! bound on how many may be waiting (Q723).
+//!
+//! The pin's `StoreEstateSettings` has more call sites than this row closes:
+//! the module's `SetEstateOwner` (346, store 363), `SetEstateName` (382, store
+//! 408) and `CreateEstate` (460, store 483), none of which Ferroan implements;
+//! the experience delta worker `execExpDeltaRequests` (1312, store 1339), which
+//! is Q720's; and the remote-admin plugin, the OAR walk and the script API.
+//! The three this row closes are `Scene.EstateDataService.StoreEstateSettings`
+//! at `EstateManagementModule.cs` 2268, the UDP handler, and 2300, the
+//! `EstateChangeInfo` cap, which `TerrainFrame::estate_flag_write` answers from
+//! one door; and the access delta worker's idle flush at 871, which the frame's
+//! `EstateAccessDelta` arm answers with a single admission once every branch —
+//! the manager commit the region's staff gate runs before the frame included —
+//! has run. The pin runs the first two on whichever thread the request arrived
+//! on and the third on a `WorkManager` thread-pool thread (834, 839). Ferroan
+//! answers all three from the frame thread, which runs on its own thread and not
+//! as an async task (D6), holds the scene while circuits do the I/O (D39), and
+//! for which Q803's settings save is this shape for the same reason.
+//!
+//! The job carries the **whole row** and not a patch, because that is what the
+//! pin stores: one live `EstateSettings` object, mutated in place by the
+//! handler and handed to the store as it is. A patch would need the store to
+//! read the row first, and the pin's read is at region load and at
+//! `ReloadEstateData`, not at every write.
+//!
+//! [`estate_row_for_write`] is therefore an overlay and not a merge of two
+//! competing sources. The live model carries twenty-five of the row's
+//! twenty-eight columns and four of its seven lists; the other three columns
+//! (`UseGlobalTime`, `FixedSun`, `SunPosition`) and the other three lists
+//! (`EstateAllowedExperiences`, `EstateKeyExperiences`,
+//! `EstateBlockedExperiences`) have no field on [`EstateInfo`] at all, so
+//! [`crate::region_info::EstateInfo::from_stored`] drops them at load and
+//! nothing in the frame writes them. Building the job from the model alone
+//! would store zeroes and empty lists for all six, which is the one way this
+//! row could have been wrong in a way no viewer sees: the estate floater reads
+//! none of them. The base row the region loaded at startup supplies them, and
+//! every field the model *does* carry is overlaid on top, so each column has
+//! exactly one source and the two never have to agree.
+//!
+//! `regions` is the read side of `estate_map` and is not written by
+//! [`write_estate`](crate::estate_store) at all — that table is
+//! [`link_region`](crate::estate_store)'s — so the base's copy simply rides
+//! along.
+
+use crate::estate_store::StoredEstate;
+use crate::region_info::EstateInfo;
+
+/// How many estate writes the frame thread may admit and the region's writer
+/// may not have stored yet (Q723), reported as `estate.write-queue`. The pin
+/// has no queue — `StoreEstateSettings` is a synchronous call on whichever
+/// thread makes it — so the number is Ferroan's, and its own
+/// [docs/limits/estate.write-queue.md](../../../docs/limits/estate.write-queue.md)
+/// entry gives the reasoning against the two sibling bounds.
+pub const ESTATE_WRITE_JOBS: usize = 8;
+
+/// One admitted estate write: the whole row to store, built on the frame
+/// thread by [`estate_row_for_write`] and stored by the region's writer.
+///
+/// No answer channel. The pin's `StoreEstateSettings` returns `void` and
+/// prints nothing on failure — `SQLiteEstateData.StoreEstateSettings` (230-270)
+/// lets the driver's exception reach the caller, and the two flag handlers and
+/// the access delta worker do not catch it — so there is nothing for a reply to
+/// carry, and no caller that could take one: Ferroan answers all three from the
+/// frame thread, which cannot await. A failed write reaches the operator through the
+/// `tracing` line the region's writer logs and through the row the store is
+/// left in, and the live model keeps the change exactly as the pin's object
+/// does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateWriteJob {
+    /// The row to store, settings and all seven lists.
+    pub row: StoredEstate,
+}
+
+/// The queue the region's estate writer drains. Handed out once by
+/// [`TerrainFrame::estate_write_inbox`](crate::TerrainFrame::estate_write_inbox).
+pub type EstateWriteInbox = tokio::sync::mpsc::Receiver<EstateWriteJob>;
+
+/// The frame's estate-write queue and the handle side of it.
+pub(crate) fn estate_write_channel() -> (tokio::sync::mpsc::Sender<EstateWriteJob>, EstateWriteInbox)
+{
+    // The guard for the one writer task, sized by [`ESTATE_WRITE_JOBS`].
+    tokio::sync::mpsc::channel(ESTATE_WRITE_JOBS)
+}
+
+/// The row one estate write stores: `base` with every field the live model
+/// carries overlaid on it.
+///
+/// `None` when the region loaded no estate row, which is the fresh-grid case
+/// [`open_stored_estate_on`](crate::open_stored_estate_on) answers for a region
+/// with no `estate_map` link. Nothing is queued then, and the divergence is
+/// recorded rather than papered over: the pin's `Scene.LoadEstateSettings`
+/// (`Scene.cs` 940-947) leaves a fresh `EstateSettings` on the model with
+/// `EstateID` 0 when the store has no row, and a viewer's flag change then runs
+/// `StoreEstateSettings` against that 0 — an `UPDATE` that matches nothing on
+/// SQLite and PostgreSQL, and a `REPLACE` that inserts a row keyed 0 on MySQL.
+/// [`write_estate`](crate::estate_store) refuses `EstateID` 0 before it writes,
+/// so Ferroan stores nothing at all here.
+///
+/// The overlay is total over the twenty-five columns and four lists
+/// [`EstateInfo`] carries, `estate_id` included, and leaves the other three
+/// columns, the other three lists and `regions` on the base.
+pub fn estate_row_for_write(base: &StoredEstate, live: &EstateInfo) -> StoredEstate {
+    let mut row = base.clone();
+    row.estate_id = live.estate_id;
+    row.name = live.estate_name.clone();
+    row.owner = live.owner;
+    row.abuse_email = live.abuse_email.clone();
+    row.parent_estate_id = live.parent_estate_id;
+    row.price_per_meter = live.price_per_meter;
+    row.redirect_grid_x = live.redirect_grid_x;
+    row.redirect_grid_y = live.redirect_grid_y;
+    row.billable_factor = live.billable_factor;
+    row.allow_voice = live.allow_voice;
+    row.allow_landmark = live.allow_landmark;
+    row.allow_set_home = live.allow_set_home;
+    row.allow_direct_teleport = live.allow_direct_teleport;
+    row.allow_environment_override = live.allow_environment_override;
+    row.allow_parcel_changes = live.allow_parcel_changes;
+    row.deny_anonymous = live.deny_anonymous;
+    row.deny_identified = live.deny_identified;
+    row.deny_transacted = live.deny_transacted;
+    row.abuse_email_to_estate_owner = live.abuse_email_to_estate_owner;
+    row.block_dwell = live.block_dwell;
+    row.estate_skip_scripts = live.estate_skip_scripts;
+    row.reset_home_on_teleport = live.reset_home_on_teleport;
+    row.tax_free = live.tax_free;
+    row.public_access = live.public_access;
+    row.deny_minors = live.deny_minors;
+    row.managers = live.managers.clone();
+    row.users = live.allowed.clone();
+    row.groups = live.groups.clone();
+    row.bans = live.bans.clone();
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    /// The six columns and lists the live model does not carry keep the base
+    /// row's values, and the twenty-five it does carry take the model's. A
+    /// write built from the model alone would zero all six, and no viewer reads
+    /// any of them, so this is the assertion the module's document exists for.
+    #[test]
+    fn the_overlay_keeps_every_column_the_live_model_does_not_carry() {
+        let base = StoredEstate {
+            estate_id: 120,
+            regions: vec![Uuid::from_u128(7)],
+            name: "stored".to_owned(),
+            owner: Uuid::from_u128(1),
+            abuse_email: "stored@example.test".to_owned(),
+            parent_estate_id: 3,
+            price_per_meter: 11,
+            redirect_grid_x: 12,
+            redirect_grid_y: 13,
+            billable_factor: 1.5,
+            sun_position: 0.75,
+            allow_landmark: true,
+            allow_parcel_changes: true,
+            allow_set_home: true,
+            use_global_time: true,
+            fixed_sun: true,
+            allow_voice: true,
+            allow_direct_teleport: true,
+            deny_anonymous: false,
+            deny_identified: false,
+            deny_transacted: false,
+            abuse_email_to_estate_owner: false,
+            block_dwell: false,
+            estate_skip_scripts: false,
+            reset_home_on_teleport: false,
+            tax_free: false,
+            public_access: true,
+            deny_minors: false,
+            allow_environment_override: false,
+            managers: vec![Uuid::from_u128(2)],
+            users: vec![Uuid::from_u128(3)],
+            groups: vec![Uuid::from_u128(4)],
+            allowed_experiences: vec![Uuid::from_u128(5)],
+            key_experiences: vec![Uuid::from_u128(6)],
+            blocked_experiences: vec![Uuid::from_u128(8)],
+            bans: Vec::new(),
+        };
+        let mut live = EstateInfo::from_stored(&base);
+        live.estate_name = "changed".to_owned();
+        live.allow_voice = false;
+        live.managers.push(Uuid::from_u128(9));
+
+        let row = estate_row_for_write(&base, &live);
+
+        assert_eq!(row.sun_position, 0.75, "SunPosition has no model field");
+        assert!(row.use_global_time, "UseGlobalTime has no model field");
+        assert!(row.fixed_sun, "FixedSun has no model field");
+        assert_eq!(row.allowed_experiences, vec![Uuid::from_u128(5)]);
+        assert_eq!(row.key_experiences, vec![Uuid::from_u128(6)]);
+        assert_eq!(row.blocked_experiences, vec![Uuid::from_u128(8)]);
+        assert_eq!(row.regions, vec![Uuid::from_u128(7)]);
+        assert_eq!(row.estate_id, 120);
+        assert_eq!(row.name, "changed");
+        assert!(!row.allow_voice);
+        assert_eq!(row.managers.len(), 2);
+        // The base is untouched: the job owns its row and the next write still
+        // has the loaded one to overlay onto.
+        assert_eq!(base.name, "stored");
+        assert_eq!(base.managers.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    //! The frame half of the queue, driven over a real frame: the two doors that
+    //! admit — the estate flag write and the access delta — the region with no
+    //! base row, and the bound.
+    //!
+    //! The overlay test in the module above builds a row out of two structures
+    //! and says nothing about whether anything ever calls it. These do.
+
+    use super::*;
+    use crate::estate::{
+        ESTATE_ACCESS_LIMIT, EstateAccessListDelta, EstateDeltaSend, EstateManagersReply,
+    };
+    use crate::estate_flag_write::{EstateFlagInput, EstateFlagWrite};
+    use crate::estate_store::{EstateBan, default_stored};
+    use crate::frame::TerrainFrame;
+    use crate::region_info::RegionInfoModel;
+    use uuid::Uuid;
+
+    /// A base row whose six model-less columns and lists are all off the fresh
+    /// defaults, so a write built from the model alone reddens every assert below
+    /// instead of matching what a zeroed row would carry.
+    fn base() -> StoredEstate {
+        let mut row = default_stored(120);
+        row.regions = vec![Uuid::from_u128(7)];
+        row.name = " North Estate ".to_owned();
+        row.owner = Uuid::from_u128(1);
+        row.sun_position = 1.0 / 3.0;
+        row.use_global_time = true;
+        row.fixed_sun = true;
+        row.allowed_experiences = vec![Uuid::from_u128(5)];
+        row.key_experiences = vec![Uuid::from_u128(6)];
+        row.blocked_experiences = vec![Uuid::from_u128(8)];
+        row.managers = vec![Uuid::from_u128(2)];
+        row.users = vec![Uuid::from_u128(3)];
+        row.groups = vec![Uuid::from_u128(4)];
+        row
+    }
+
+    /// The nine flags `HandleEstateChangeInfo`'s word assigns
+    /// (`EstateManagementModule.cs` 2220-2266), every one of them against the
+    /// fresh default the base row carries, so each assert below can only pass if
+    /// the assignment landed on the model and the overlay carried it.
+    fn write() -> EstateFlagWrite {
+        EstateFlagWrite {
+            public_access: false,
+            tax_free: true,
+            allow_environment_override: true,
+            allow_direct_teleport: false,
+            deny_anonymous: true,
+            deny_identified: Some(true),
+            deny_transacted: Some(true),
+            allow_voice: false,
+            deny_minors: true,
+        }
+    }
+
+    /// One UDP flag write through the frame, waited for the way a delivery
+    /// thread waits: the frame's own thread runs the handler and the admit.
+    fn flag_change(frame: &TerrainFrame) {
+        frame
+            .estate_flag_write(EstateFlagInput::Udp {
+                write: write(),
+                agent: Uuid::from_u128(9),
+                invoice: Uuid::from_u128(10),
+            })
+            .expect("the write posts")
+            .blocking_wait()
+            .expect("the write runs");
+    }
+
+    /// A frame with the base installed and the model built over it, in the
+    /// production order `stage_estate` runs, and the queue taken once the way
+    /// the region's writer takes it.
+    fn frame_with(row: &StoredEstate) -> (TerrainFrame, EstateWriteInbox) {
+        let frame = TerrainFrame::start_without_map().expect("the frame starts");
+        let inbox = frame
+            .estate_write_inbox()
+            .expect("the frame owns one estate queue");
+        frame
+            .set_estate_base(Some(row.clone()))
+            .expect("the base posts")
+            .blocking_wait()
+            .expect("the base installs");
+        frame
+            .set_region_info_model(RegionInfoModel {
+                estate: EstateInfo::from_stored(row),
+                ..Default::default()
+            })
+            .expect("the model posts")
+            .blocking_wait()
+            .expect("the model installs");
+        (frame, inbox)
+    }
+
+    /// The UDP flag write — the pin's `HandleEstateChangeInfo`, whose store is at
+    /// `EstateManagementModule.cs` 2268 — admits one row carrying the nine flags
+    /// the write assigned and every column and list the live model does not
+    /// carry. This is the row's own closing case seen from the frame's side: the
+    /// viewer's change reaches the store, and the three columns and three lists
+    /// no viewer reads survive it.
+    #[test]
+    fn a_viewer_flag_change_admits_one_row_carrying_the_change_and_the_base_s_columns() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+
+        flag_change(&frame);
+
+        let job = inbox
+            .try_recv()
+            .expect("the flag change admitted one write");
+        // The nine, each against the base's fresh default.
+        assert!(!job.row.public_access);
+        assert!(job.row.tax_free);
+        assert!(job.row.allow_environment_override);
+        assert!(!job.row.allow_direct_teleport);
+        assert!(job.row.deny_anonymous);
+        assert!(job.row.deny_identified);
+        assert!(job.row.deny_transacted);
+        assert!(!job.row.allow_voice);
+        assert!(job.row.deny_minors);
+        // The six the model does not carry, and `regions`, which no write moves.
+        assert_eq!(job.row.sun_position, 1.0 / 3.0);
+        assert!(job.row.use_global_time);
+        assert!(job.row.fixed_sun);
+        assert_eq!(job.row.allowed_experiences, vec![Uuid::from_u128(5)]);
+        assert_eq!(job.row.key_experiences, vec![Uuid::from_u128(6)]);
+        assert_eq!(job.row.blocked_experiences, vec![Uuid::from_u128(8)]);
+        assert_eq!(job.row.regions, vec![Uuid::from_u128(7)]);
+        // And the rest of the row, which the model does carry.
+        assert_eq!(job.row.estate_id, 120);
+        assert_eq!(job.row.name, " North Estate ");
+        assert_eq!(job.row.owner, Uuid::from_u128(1));
+        assert_eq!(job.row.parent_estate_id, 1);
+        assert_eq!(job.row.price_per_meter, 1);
+        assert_eq!(job.row.users, vec![Uuid::from_u128(3)]);
+        assert!(inbox.try_recv().is_err(), "one change, one row");
+    }
+
+    /// The manager branch commits the list onto the live model as well as the
+    /// parcel mirror, and admits. The pin needs no such write because its one
+    /// live `EstateSettings` *is* what the gate mutated
+    /// (`EstateManagementModule.cs` 1237, 1258); without it an estate write built
+    /// from the model would store the manager list the region loaded and not the
+    /// one this delta committed, which is the staleness docs/found/Q617.md
+    /// records for Q715's floater and assigns here.
+    #[test]
+    fn a_manager_delta_commits_the_list_onto_the_model_and_admits_one_row() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+        let added = Uuid::from_u128(11);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    managers: Some(EstateManagersReply {
+                        invoice: Uuid::from_u128(77),
+                        managers: vec![Uuid::from_u128(2), added],
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox.try_recv().expect("the delta admitted one write");
+        assert_eq!(job.row.managers, vec![Uuid::from_u128(2), added]);
+        // The base keeps the list it loaded: the next delta overlays onto it and
+        // the two never have to agree.
+        assert_eq!(base.managers, vec![Uuid::from_u128(2)]);
+    }
+
+    /// The allow branch's add admits, and the ban row the add takes away goes
+    /// with it (987): one row carrying both, because the pin stores the one live
+    /// object and not a patch.
+    #[test]
+    fn an_allow_add_admits_one_row_carrying_the_ban_row_it_took_away() {
+        let mut base = base();
+        base.bans = vec![EstateBan {
+            banned: Uuid::from_u128(20),
+            banner: Uuid::from_u128(21),
+            time: 1_700_000_000,
+        }];
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    access: Some(EstateAccessListDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: Uuid::from_u128(20),
+                        add: true,
+                        remove: false,
+                        need_reply: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox.try_recv().expect("the allow add admitted one write");
+        assert_eq!(job.row.users, vec![Uuid::from_u128(3), Uuid::from_u128(20)]);
+        assert!(
+            job.row.bans.is_empty(),
+            "the add took the ban row with it (987)"
+        );
+    }
+
+    /// A region with no estate row admits nothing. The pin would run
+    /// `StoreEstateSettings` against the fresh `EstateSettings`' `EstateID` 0 — an
+    /// `UPDATE` matching nothing on SQLite and PostgreSQL and a `REPLACE`
+    /// inserting a row keyed 0 on MySQL — and [`write_estate`] refuses that id
+    /// before it writes, so the frame queues nothing and reports
+    /// nothing: a region with no estate is not a bound hit.
+    #[test]
+    fn a_region_with_no_base_row_admits_nothing() {
+        let frame = TerrainFrame::start_without_map().expect("the frame starts");
+        let mut inbox = frame
+            .estate_write_inbox()
+            .expect("the frame owns one estate queue");
+        // The model carries an estate id and the frame carries no row: this is
+        // the fresh grid, where `open_stored_estate_on` found no `estate_map`
+        // link and `stage_estate` installed `None`.
+        frame
+            .set_region_info_model(RegionInfoModel {
+                estate: EstateInfo {
+                    estate_id: 120,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .expect("the model posts")
+            .blocking_wait()
+            .expect("the model installs");
+
+        flag_change(&frame);
+
+        assert!(
+            inbox.try_recv().is_err(),
+            "no base row, no admission: the write would carry EstateID 0"
+        );
+        // The model still carries the change, which is the pin's own split seen
+        // from this side: its object is changed and its row is not, and a
+        // viewer's next `RegionInfo` reads the changed one.
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert!(!live.estate.public_access);
+        assert!(live.estate.tax_free);
+    }
+
+    /// The bound. Eight admitted rows fill the queue, the ninth is refused and
+    /// reports `estate.write-queue`, and the eight stay in it in the order they
+    /// were admitted — which is what keeps two writes in a row in the order the
+    /// viewer made them, since all of them arrive on the frame's one queue.
+    #[test]
+    fn a_full_queue_refuses_the_ninth_write_and_reports_the_bound() {
+        // Held for the whole test: `ferroan_limit_hits_total` is process-global
+        // and cargo runs one binary's tests in parallel, so the count below is
+        // only this test's while the lock held is.
+        let _limits = crate::parcels::limits_lock();
+        let refusals = || crate::parcels::limit_hits(ferroan_diag::ESTATE_WRITE_QUEUE, "refuse");
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+
+        let before = refusals();
+        for _ in 0..ESTATE_WRITE_JOBS {
+            flag_change(&frame);
+        }
+        assert_eq!(refusals(), before, "a queue with room reports nothing");
+
+        flag_change(&frame);
+        assert_eq!(refusals(), before + 1, "the ninth admission is the bound");
+
+        let mut held = 0;
+        while inbox.try_recv().is_ok() {
+            held += 1;
+        }
+        assert_eq!(held, ESTATE_WRITE_JOBS, "the eight stay, in order");
+        assert!(inbox.try_recv().is_err(), "the ninth was refused, not held");
+    }
+
+    /// A delta that changes nothing admits nothing. The owner-only gate's refusal
+    /// and the full-list alert are the pin's cases where `changed` stays empty and
+    /// the flush at 871 stores nothing, so an admit here would write a row the
+    /// pin never wrote.
+    #[test]
+    fn a_delta_that_changes_nothing_admits_nothing() {
+        let mut base = base();
+        base.users = (0..ESTATE_ACCESS_LIMIT)
+            .map(|index| Uuid::from_u128(1000 + index as u128))
+            .collect();
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    access: Some(EstateAccessListDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: Uuid::from_u128(20),
+                        add: true,
+                        remove: false,
+                        need_reply: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        assert!(
+            inbox.try_recv().is_err(),
+            "a full list alerts and stores nothing"
+        );
+    }
+}
