@@ -1522,7 +1522,11 @@ pub struct PrimDynamics {
     pub density: f32,
     /// `SceneObjectPart.GravityModifier`.
     pub gravity_modifier: f32,
-    /// `SceneObjectPart.Buoyancy`, after the actor's setter. The body feels
+    /// `SceneObjectPart.Buoyancy`, the part's own stored value, which the
+    /// frame leaves raw as `m_buoyancy` is (`SceneObjectPart.cs` 1730–1758,
+    /// the getter's delegate at 1734–1737, the setter's actor hand-off at
+    /// 1753–1754, its one write to the field declared at 403 and made at
+    /// 1756). The actor's setter folds what arrives. The body feels
     /// `(1 - buoyancy)` of the region's gravity.
     pub buoyancy: f32,
 }
@@ -4899,7 +4903,9 @@ impl RegionScene {
                 _ => 1.0,
             },
             buoyancy: match prim.dynamics {
-                Some(dynamics) if dynamics.buoyancy.is_finite() => dynamics.buoyancy,
+                Some(dynamics) if dynamics.buoyancy.is_finite() => {
+                    self.basic_buoyancy(dynamics.buoyancy)
+                }
                 _ => 0.0,
             },
         };
@@ -4973,8 +4979,17 @@ impl RegionScene {
             let mut body_mass = 0.0;
             let added = match prim.dynamics {
                 Some(dynamics) => {
-                    let density = dynamics.physical_density();
-                    let gravity_factor = dynamics.gravity_factor(gravity_z);
+                    // The weld reads the buoyancy the actor above stored, not
+                    // the part's raw one: the pin's body descriptor takes
+                    // `desc.GravityFactor = ScriptGravityFactor`
+                    // (`JoltPrim.cs` 592), which reads the folded `_buoyancy`
+                    // rather than the field the part was created with.
+                    let folded = PrimDynamics {
+                        buoyancy: self.basic_buoyancy(dynamics.buoyancy),
+                        ..dynamics
+                    };
+                    let density = folded.physical_density();
+                    let gravity_factor = folded.gravity_factor(gravity_z);
                     weld = Some(WeldPart {
                         position: prim.position,
                         prim_rotation: prim.rotation,
@@ -5916,6 +5931,27 @@ impl RegionScene {
         PrimSet::Applied
     }
 
+    /// InWorldz's legacy boundary, where the pin's setter applies it: a
+    /// value from 0.977 inclusive to 1 exclusive becomes 1 under
+    /// `_module.BasicForcesBehaviour == JoltConfig.BasicForces.InWorldz`
+    /// (`JoltPrim.cs` 2007–2009, `HalcyonBasicForces.LegacyBuoyancy` at
+    /// `HalcyonBasicForces.cs` 103–104), and is left alone in the other mode.
+    ///
+    /// Every route that hands a part's buoyancy to an actor goes through
+    /// here, as the pin's does. `_buoyancy` is written only inside `Buoyancy`'s
+    /// setter (`JoltPrim.cs` 2011, the one write in the property), and
+    /// `AddToPhysics` assigns `pa.Buoyancy` through that setter
+    /// (`SceneObjectPart.cs` 5076), so the pin folds on creation and on a
+    /// script set alike. The frame's overlay stays the part's raw `m_buoyancy`:
+    /// the fold is the actor's, not the store's.
+    fn basic_buoyancy(&self, value: f32) -> f32 {
+        if self.settings.basic_forces == BasicForces::InWorldz {
+            crate::gravity::legacy_buoyancy(value)
+        } else {
+            value
+        }
+    }
+
     /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
     /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
     /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
@@ -5936,12 +5972,9 @@ impl RegionScene {
             report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         }
-        // InWorldz: a buoyancy from 0.977 up to 1 is taken as 1 (2007–2009).
-        let clamped = if self.settings.basic_forces == BasicForces::InWorldz {
-            crate::gravity::legacy_buoyancy(value)
-        } else {
-            value
-        };
+        // InWorldz: a buoyancy from 0.977 up to 1 is taken as 1 (2007–2009),
+        // through the one authority every route shares.
+        let clamped = self.basic_buoyancy(value);
         if stored.buoyancy == clamped {
             return PrimSet::Unchanged;
         }
@@ -6674,10 +6707,10 @@ impl RegionScene {
         // Where the frame supplies one, the actor stores it under the
         // setters' own rules — a finite density clamps to 1..=22587 and a
         // finite modifier to −1..=28, a non-finite one is refused and leaves
-        // the stored field (`JoltPrim.cs` 1297, 1441) — so the write-back
-        // below and a later setter's equality guard both compare against the
-        // value the new body holds, and the build reads those same stored
-        // fields.
+        // the stored field (`JoltPrim.cs` 1297, 1441), and a finite buoyancy
+        // takes InWorldz's fold (2007–2009) — so the write-back below and a
+        // later setter's equality guard both compare against the value the new
+        // body holds, and the build reads those same stored fields.
         if let Some(supplied) = dynamics {
             if let Some(clamped) = crate::materials::density_set(supplied.density) {
                 actor.sim_density = clamped;
@@ -6685,8 +6718,12 @@ impl RegionScene {
             if let Some(clamped) = crate::materials::modifier_set(supplied.gravity_modifier) {
                 actor.gravity_modifier = clamped;
             }
+            // A rebuild hands the part's stored buoyancy to the new body the
+            // way creation does: the pin's `AddToPhysics` assigns `pa.Buoyancy`
+            // through the setter, so a body built from a stored 0.98 holds 1
+            // wherever the mode folds it (`SceneObjectPart.cs` 5076).
             if supplied.buoyancy.is_finite() {
-                actor.buoyancy = supplied.buoyancy;
+                actor.buoyancy = self.basic_buoyancy(supplied.buoyancy);
             }
         }
         // The build reads the actor alone, as `CreateBodyInternal` reads the
@@ -49682,6 +49719,180 @@ mod tests {
                 assert_eq!(
                     scene.prims[&7701].actor.buoyancy, 0.98,
                     "SecondLife takes the value as it came"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    /// The create folds as the script route does, which is what the pin's
+    /// `AddToPhysics` gives: it assigns `pa.Buoyancy` through
+    /// `JoltPrim.Buoyancy`'s setter (`SceneObjectPart.cs` 5076), the property's
+    /// one write to `_buoyancy` (`JoltPrim.cs` 2011) and the place its fold sits
+    /// (2007–2009). So a part created from a stored 0.98 arms its actor at 1
+    /// under the shipped InWorldz mode, and a physical toggle rebuilds the body
+    /// from the same stored value and folds there too. The two routes agree on
+    /// the one stored value, and the agreement is observable as the pin's
+    /// equality guard sees it (2010): the set below answers `Unchanged` because
+    /// the create already stored the fold, where an unfolded create would have
+    /// answered `Applied` and moved the actor. The edges are `LegacyBuoyancy`'s
+    /// own (`HalcyonBasicForces.cs` 103–104) — 0.977 inclusive folds, 0.9769 is
+    /// under it, and 1.0 is outside the exclusive upper bound and stands as it
+    /// came. The weld's factor is the folded one's, as the pin's body descriptor
+    /// reads `ScriptGravityFactor` off the folded `_buoyancy` (`JoltPrim.cs`
+    /// 592), with the raw 0.98's different factor as the control that the weld
+    /// is not reading the stored value by luck. The stored overlay stays raw in
+    /// every arm, as the pin's `m_buoyancy` is.
+    #[test]
+    fn the_create_folds_the_legacy_range_and_the_toggle_and_set_agree() {
+        // One physical part placed from a stored buoyancy: `target_box`'s
+        // descriptor at a buoyancy this test chooses, and the frame's own
+        // route, `sync_prims`.
+        fn place(scene: &mut RegionScene, local: u32, buoyancy: f32) -> usize {
+            scene.sync_prims(
+                &[],
+                std::slice::from_ref(&ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.5; 3],
+                    }),
+                    position: [128.0, 128.0, 40.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    shape_none: false,
+                    dynamics: Some(PrimDynamics {
+                        density: BODY_DEFAULT_DENSITY,
+                        gravity_modifier: 1.0,
+                        buoyancy,
+                    }),
+                    link_root: local,
+                    friction: BOX_FRICTION,
+                    restitution: BOX_RESTITUTION,
+                    rotation_axis_locks: 0,
+                }),
+            )
+        }
+        // The fold's edges, each a create of its own under the shipped mode.
+        run_scene(|scene| {
+            for (local, supplied, expected) in [
+                (7801u32, 0.977f32, 1.0f32),
+                (7802, 0.9769, 0.9769),
+                (7803, 1.0, 1.0),
+                (7804, 0.5, 0.5),
+            ] {
+                assert_eq!(place(scene, local, supplied), 1);
+                assert_eq!(
+                    scene
+                        .stored_actor(local)
+                        .expect("the create stored no actor")
+                        .buoyancy,
+                    expected,
+                    "the create took a stored {supplied} to {expected} under InWorldz"
+                );
+                assert_eq!(
+                    scene.prims[&local]
+                        .prim
+                        .dynamics
+                        .expect("the overlay")
+                        .buoyancy,
+                    supplied,
+                    "the stored overlay stays raw as the pin's m_buoyancy is"
+                );
+            }
+            Ok(())
+        });
+        // The three routes on one stored value, and the weld's factor.
+        run_scene(|scene| {
+            assert_eq!(place(scene, 7810, 0.98), 1);
+            let dynamics = scene.prims[&7810].prim.dynamics;
+            let stored = scene
+                .stored_actor(7810)
+                .expect("the create stored no actor");
+            assert_eq!(
+                stored.buoyancy, 1.0,
+                "the create folded the legacy range to 1"
+            );
+            let scale = crate::gravity::GravityScale {
+                max_linear: MAX_LINEAR_SPEED,
+                step_rate: MAX_PHYSICS_STEP_RATE,
+                gravity_length: scene.settings.gravity_z.abs(),
+            };
+            let weld = scene.prims[&7810].weld.expect("the weld").gravity_factor;
+            assert_eq!(
+                weld,
+                crate::gravity::script_gravity_factor(1.0, stored.gravity_modifier, scale),
+                "the weld's factor is the folded buoyancy's"
+            );
+            assert_ne!(
+                weld,
+                crate::gravity::script_gravity_factor(0.98, stored.gravity_modifier, scale),
+                "the control: the stored 0.98 would have given another factor"
+            );
+            assert_eq!(
+                scene.set_prim_buoyancy(7810, 0.98),
+                PrimSet::Unchanged,
+                "the script route arrives at what the create already stored"
+            );
+            // The toggle route: a physical rebuild hands the frame's read of
+            // the part to the new body, and folds it there as the create does.
+            assert!(
+                scene
+                    .set_prim_physical(7810, false, dynamics)
+                    .expect("the toggle to non-physical")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7810, true, dynamics)
+                    .expect("the toggle to physical")
+                    .applied
+            );
+            assert_eq!(
+                scene
+                    .stored_actor(7810)
+                    .expect("the toggle stored no actor")
+                    .buoyancy,
+                1.0,
+                "the rebuild folded the stored value as the create does"
+            );
+            Ok(())
+        });
+        // SecondLife takes it as it came on both routes, the mode's own law.
+        run_scene_with(
+            SceneSettings::SHIPPED.with_basic_forces(BasicForces::SecondLife),
+            |scene| {
+                assert_eq!(place(scene, 7811, 0.98), 1);
+                assert_eq!(
+                    scene
+                        .stored_actor(7811)
+                        .expect("the create stored no actor")
+                        .buoyancy,
+                    0.98,
+                    "SecondLife's create takes the value as it came"
+                );
+                let dynamics = scene.prims[&7811].prim.dynamics;
+                assert!(
+                    scene
+                        .set_prim_physical(7811, false, dynamics)
+                        .expect("the toggle to non-physical")
+                        .applied
+                );
+                assert!(
+                    scene
+                        .set_prim_physical(7811, true, dynamics)
+                        .expect("the toggle to physical")
+                        .applied
+                );
+                assert_eq!(
+                    scene
+                        .stored_actor(7811)
+                        .expect("the toggle stored no actor")
+                        .buoyancy,
+                    0.98,
+                    "and so does its rebuild"
                 );
                 Ok(())
             },
