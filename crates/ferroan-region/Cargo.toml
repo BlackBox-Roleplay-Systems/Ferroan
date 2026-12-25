@@ -18,6 +18,10 @@ ferroan-format = { path = "../ferroan-format" }
 ferroan-http = { path = "../ferroan-http" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-log = { path = "../ferroan-log" }
+# The map tile drawing (P5.58, Q674) that the region's map upload worker (P5.59,
+# Q675) cuts and posts. Already in the graph through `ferroan-scene`, so this
+# adds the edge and no package to it.
+ferroan-modules = { path = "../ferroan-modules" }
 ferroan-outbound = { path = "../ferroan-outbound" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 ferroan-scene = { path = "../ferroan-scene" }

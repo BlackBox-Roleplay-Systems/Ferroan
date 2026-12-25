@@ -101,6 +101,7 @@ use uuid::Uuid;
 use crate::dotnet::{
     parse_bool, parse_byte, parse_i16, parse_i32, parse_u16, parse_u32, parse_uuid, parse_uuid_ctor,
 };
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 use super::service::{
     CollectionView, FolderBase, FolderView, InventoryService, ItemBase, ItemView,
@@ -261,7 +262,11 @@ async fn dispatch(service: &InventoryService, request: &FieldMap) -> Option<Vec<
 async fn get_inventory_skeleton(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let field = request.get("PRINCIPAL")?;
     let principal = parse_uuid(&field_text(field)?)?;
-    let folders = service.get_inventory_skeleton(principal).await.ok()?;
+    let folders = service
+        .get_inventory_skeleton(principal)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETINVENTORYSKELETON", principal))
+        .ok()?;
     let mut skeleton = FieldMap::new();
     if let Some(folders) = folders {
         for (index, folder) in folders.iter().enumerate() {
@@ -277,7 +282,11 @@ async fn get_inventory_skeleton(service: &InventoryService, request: &FieldMap) 
 /// not UUID text reads as the zero UUID.
 async fn get_root_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
-    let root = service.get_root_folder(principal).await.ok()?;
+    let root = service
+        .get_root_folder(principal)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETROOTFOLDER", principal))
+        .ok()?;
     let mut result = FieldMap::new();
     if let Some(root) = root {
         result.insert("folder".into(), Field::Map(encode_folder(&root)));
@@ -293,7 +302,11 @@ async fn get_root_folder(service: &InventoryService, request: &FieldMap) -> Opti
 async fn get_folder_for_type(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
     let kind = parse_folder_type(&required_text(request, "TYPE")?);
-    let folder = service.get_folder_for_type(principal, kind).await.ok()?;
+    let folder = service
+        .get_folder_for_type(principal, kind)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETFOLDERFORTYPE", principal))
+        .ok()?;
     let mut result = FieldMap::new();
     if let Some(folder) = folder {
         result.insert("folder".into(), Field::Map(encode_folder(&folder)));
@@ -333,7 +346,11 @@ fn parse_folder_type(text: &str) -> i32 {
 async fn get_folder_content(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
     let folder = required_uuid(request, "FOLDER")?;
-    let collection = service.get_folder_content(principal, folder).await.ok()?;
+    let collection = service
+        .get_folder_content(principal, folder)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETFOLDERCONTENT", principal))
+        .ok()?;
     reply_rows(collection.folders.len() + collection.items.len())?;
     let mut result = FieldMap::new();
     result.insert("FID".into(), Field::Str(collection.folder_id.to_string()));
@@ -415,7 +432,13 @@ async fn get_multiple_folders_content(
     let mut rows_by_key: HashMap<String, usize> = HashMap::new();
     let mut kept = 0usize;
     for (index, fid) in fids.iter().enumerate() {
-        let collection = service.get_folder_content(principal, *fid).await.ok()?;
+        let collection = service
+            .get_folder_content(principal, *fid)
+            .await
+            .inspect_err(|error| {
+                log_store_error(error, "inventory", "GETMULTIPLEFOLDERSCONTENT", principal)
+            })
+            .ok()?;
         let key = format!("F_{}", fids[index]);
         let rows = collection.folders.len() + collection.items.len();
         kept += rows.saturating_sub(rows_by_key.insert(key.clone(), rows).unwrap_or(0));
@@ -440,7 +463,11 @@ async fn get_multiple_folders_content(
 async fn get_folder_items(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
     let folder = required_uuid(request, "FOLDER")?;
-    let items = service.get_folder_items(principal, folder).await.ok()?;
+    let items = service
+        .get_folder_items(principal, folder)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETFOLDERITEMS", principal))
+        .ok()?;
     let mut result = FieldMap::new();
     result.insert("ITEMS".into(), Field::Map(encode_items(&items)));
     build(&result)
@@ -452,7 +479,13 @@ async fn get_folder_items(service: &InventoryService, request: &FieldMap) -> Opt
 async fn get_item(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let id = required_uuid(request, "ID")?;
     let user = optional_uuid(request, "PRINCIPAL");
-    let item = service.get_item(user, id).await.ok()?;
+    let item = service
+        .get_item(user, id)
+        .await
+        // `user` is what the store was handed: the zero UUID when the request
+        // named no principal, which is also what it logs.
+        .inspect_err(|error| log_store_error(error, "inventory", "GETITEM", user))
+        .ok()?;
     let mut result = FieldMap::new();
     if let Some(item) = item {
         result.insert("item".into(), Field::Map(encode_item(&item)));
@@ -498,7 +531,11 @@ async fn get_multiple_items(service: &InventoryService, request: &FieldMap) -> O
         .iter()
         .map(|id| parse_uuid(id).unwrap_or(Uuid::nil()))
         .collect();
-    let items = service.get_multiple_items(principal, &fids).await.ok()?;
+    let items = service
+        .get_multiple_items(principal, &fids)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETMULTIPLEITEMS", principal))
+        .ok()?;
     let mut result_set = FieldMap::new();
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -518,7 +555,11 @@ async fn get_multiple_items(service: &InventoryService, request: &FieldMap) -> O
 async fn get_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let id = required_uuid(request, "ID")?;
     let user = optional_uuid(request, "PRINCIPAL");
-    let folder = service.get_folder(user, id).await.ok()?;
+    let folder = service
+        .get_folder(user, id)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETFOLDER", user))
+        .ok()?;
     let mut result = FieldMap::new();
     if let Some(folder) = folder {
         result.insert("folder".into(), Field::Map(encode_folder(&folder)));
@@ -530,7 +571,11 @@ async fn get_folder(service: &InventoryService, request: &FieldMap) -> Option<Ve
 /// zero UUID when it is not UUID text. The gestures answer `ITEMS` always.
 async fn get_active_gestures(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
-    let gestures = service.get_active_gestures(principal).await.ok()?;
+    let gestures = service
+        .get_active_gestures(principal)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETACTIVEGESTURES", principal))
+        .ok()?;
     let mut result = FieldMap::new();
     result.insert("ITEMS".into(), Field::Map(encode_items(&gestures)));
     build(&result)
@@ -542,7 +587,11 @@ async fn get_active_gestures(service: &InventoryService, request: &FieldMap) -> 
 async fn get_asset_permissions(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
     let asset = required_uuid(request, "ASSET")?;
-    let permissions = service.get_asset_permissions(principal, asset).await.ok()?;
+    let permissions = service
+        .get_asset_permissions(principal, asset)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "GETASSETPERMISSIONS", principal))
+        .ok()?;
     let mut result = FieldMap::new();
     result.insert("RESULT".into(), Field::Str(permissions.to_string()));
     build(&result)
@@ -567,7 +616,11 @@ fn bool_result(value: bool) -> Vec<u8> {
 async fn create_user_inventory(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let field = request.get("PRINCIPAL")?;
     let principal = parse_uuid_ctor(&field_text(field)?)?;
-    let created = service.create_user_inventory(principal).await.ok()?;
+    let created = service
+        .create_user_inventory(principal)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "CREATEUSERINVENTORY", principal))
+        .ok()?;
     let mut result = FieldMap::new();
     result.insert(
         "RESULT".into(),
@@ -597,13 +650,21 @@ fn build_folder(request: &FieldMap) -> Option<FolderBase> {
 /// folder to the service, and its answer to `BoolResult`.
 async fn add_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let folder = build_folder(request)?;
-    let added = service.add_folder(&folder).await.ok()?;
+    let added = service
+        .add_folder(&folder)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "ADDFOLDER", folder.owner))
+        .ok()?;
     Some(bool_result(added))
 }
 
 async fn update_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let folder = build_folder(request)?;
-    let updated = service.update_folder(&folder).await.ok()?;
+    let updated = service
+        .update_folder(&folder)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "UPDATEFOLDER", folder.owner))
+        .ok()?;
     Some(bool_result(updated))
 }
 
@@ -625,7 +686,11 @@ async fn move_folder(service: &InventoryService, request: &FieldMap) -> Option<V
         owner: principal,
         id,
     };
-    let moved = service.move_folder(&folder).await.ok()?;
+    let moved = service
+        .move_folder(&folder)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "MOVEFOLDER", principal))
+        .ok()?;
     Some(bool_result(moved))
 }
 
@@ -657,6 +722,7 @@ async fn delete_folders(service: &InventoryService, request: &FieldMap) -> Optio
     let deleted = service
         .delete_folders(principal, &ids, only_if_trash)
         .await
+        .inspect_err(|error| log_store_error(error, "inventory", "DELETEFOLDERS", principal))
         .ok()?;
     Some(bool_result(deleted))
 }
@@ -674,7 +740,11 @@ async fn purge_folder(service: &InventoryService, request: &FieldMap) -> Option<
         owner: Uuid::nil(),
         id,
     };
-    let purged = service.purge_folder(&folder).await.ok()?;
+    let purged = service
+        .purge_folder(&folder)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "PURGEFOLDER", NO_PRINCIPAL))
+        .ok()?;
     Some(bool_result(purged))
 }
 
@@ -732,13 +802,24 @@ fn build_item(request: &FieldMap) -> Option<ItemBase> {
 /// `BoolResult`.
 async fn add_item(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let item = build_item(request)?;
-    let added = service.add_item(&item).await.ok()?;
+    let added = service
+        .add_item(&item)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "ADDITEM", item.owner))
+        .ok()?;
     Some(bool_result(added))
 }
 
 async fn update_item(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let mut item = build_item(request)?;
-    let updated = service.update_item(&mut item).await.ok()?;
+    // Copied out before the call: `UpdateItem` takes the item by `&mut`, and a
+    // closure that reads `item.owner` would borrow it while that borrow lives.
+    let owner = item.owner;
+    let updated = service
+        .update_item(&mut item)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "UPDATEITEM", owner))
+        .ok()?;
     Some(bool_result(updated))
 }
 
@@ -771,7 +852,11 @@ async fn move_items(service: &InventoryService, request: &FieldMap) -> Option<Ve
             items.push((id, folder));
         }
     }
-    let moved = service.move_items(principal, &items).await.ok()?;
+    let moved = service
+        .move_items(principal, &items)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "MOVEITEMS", principal))
+        .ok()?;
     Some(bool_result(moved))
 }
 
@@ -790,7 +875,11 @@ async fn delete_items(service: &InventoryService, request: &FieldMap) -> Option<
             ids.push(id);
         }
     }
-    let deleted = service.delete_items(principal, &ids).await.ok()?;
+    let deleted = service
+        .delete_items(principal, &ids)
+        .await
+        .inspect_err(|error| log_store_error(error, "inventory", "DELETEITEMS", principal))
+        .ok()?;
     Some(bool_result(deleted))
 }
 

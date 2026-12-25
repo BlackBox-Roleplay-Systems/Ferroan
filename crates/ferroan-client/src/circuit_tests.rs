@@ -1034,6 +1034,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelAccessRequest { .. }
             | SceneCall::ParcelAccessUpdate { .. }
             | SceneCall::ParcelBuyPass { .. }
+            | SceneCall::SetHome { .. }
             | SceneCall::ModifyTerrain(_)
             | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ParcelGodForceOwner { .. }
@@ -5630,6 +5631,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 home: None,
                 name: None,
                 throttles: None,
+                peers: None,
                 seated: None,
             },
         )
@@ -8167,11 +8169,18 @@ async fn the_modify_land_packet_posts_its_blocks_in_wire_order() {
                 assert_eq!(blocks[0].west, 16.0);
                 assert_eq!(blocks[0].south, 16.0);
                 assert_eq!(blocks[0].east, 16.0);
+                // The block's own `LocalID` (LLClientView.cs 9305), which the
+                // flood's two arms turn on: block 0 names the parcel its
+                // `ParcelData` carries, and a decode that dropped the field
+                // would leave both blocks at the default and every frame test
+                // below would then be reading the `-1` arm by accident.
+                assert_eq!(blocks[0].parcel_local_id, 1);
                 assert_eq!(blocks[1].brush_size, 4.0, "block 1 takes 1 << min(2, 2)");
                 assert_eq!(blocks[1].north, 8.0);
                 assert_eq!(blocks[1].west, 8.0);
                 assert_eq!(blocks[1].south, 8.0);
                 assert_eq!(blocks[1].east, 8.0);
+                assert_eq!(blocks[1].parcel_local_id, 2, "each block carries its own");
             }
             other => panic!("expected a terrain post, got {other:?}"),
         }
@@ -8510,6 +8519,111 @@ async fn the_parcel_buy_pass_posts_the_circuits_own_agent() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+}
+
+/// `HandleSetStartLocationRequest` (LLClientView.cs 9570-9594) invokes
+/// `OnSetStartLocationRequest` with the circuit's own client, the packet's
+/// `LocationPos` and `LocationLookAt`, and its `LocationID` as the event's
+/// `flags`. Ferroan posts the pair raw: the pin's `255.5` sentinel
+/// substitution at 9577-9590 reads the avatar's own position, which only the
+/// frame holds, so the frame substitutes at the pose it froze
+/// (`ferroan-scene`'s `substitute_start_location`). What this test pins is
+/// therefore what the circuit posts — the raw pair beside the circuit's agent
+/// — and that a sentinel axis reaches the frame untouched for it to answer.
+/// A mismatched session drops at the generic id check, as it does for every
+/// id-carrying packet.
+#[tokio::test]
+async fn the_set_home_request_posts_the_pair_the_packet_carried() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut request = ferroan_protocol::msgs::SetStartLocationRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.start_location_data.sim_name = b"home region".to_vec();
+    request.start_location_data.location_id = 9;
+    request.start_location_data.location_pos.x = 32.0;
+    request.start_location_data.location_pos.y = 40.0;
+    request.start_location_data.location_pos.z = 22.0;
+    request.start_location_data.location_look_at.x = 64.0;
+    request.start_location_data.location_look_at.y = 72.0;
+    request.start_location_data.location_look_at.z = 1.57;
+    let bytes = wire(&request, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        let (agent, call) = &calls[0];
+        assert_eq!(*agent, expect.agent_id, "the circuit's own agent");
+        match call {
+            SceneCall::SetHome { position, look_at } => {
+                assert_eq!(*position, [32.0, 40.0, 22.0], "LocationPos rides raw");
+                assert_eq!(
+                    *look_at,
+                    [64.0, 72.0, 1.57],
+                    "LocationLookAt rides raw, and LocationID is not posted: the pin's handler never reads its `flags`"
+                );
+            }
+            other => panic!("expected a set-home post, got {other:?}"),
+        }
+    }
+
+    // The Linden client limitation: a sentinel axis is the viewer saying
+    // "where I stand", and the circuit must not read it as a coordinate.
+    let mut sentinel = ferroan_protocol::msgs::SetStartLocationRequest::default();
+    sentinel.agent_data.agent_id = expect.agent_id;
+    sentinel.agent_data.session_id = expect.session_id;
+    sentinel.start_location_data.location_pos.x = 255.5;
+    sentinel.start_location_data.location_pos.y = 255.5;
+    let bytes = wire(&sentinel, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2, "the sentinel posted a second call");
+        match &calls[1].1 {
+            SceneCall::SetHome { position, .. } => {
+                assert_eq!(
+                    *position,
+                    [255.5, 255.5, 0.0],
+                    "the sentinel reaches the frame for it to substitute"
+                );
+            }
+            other => panic!("expected a set-home post, got {other:?}"),
+        }
+    }
+
+    let mut foreign = ferroan_protocol::msgs::SetStartLocationRequest::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    let bytes = wire(&foreign, 3, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the mismatch posted nothing");
 }
 
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {

@@ -661,6 +661,18 @@ pub(super) enum Inbound {
     XferClockShift {
         ms: i64,
     },
+    /// `SetStartLocationRequest` (packet 324, Q658b): the viewer asked for the
+    /// parcel it stands on to be its home. The circuit decoded the position and
+    /// the look-at and authenticated the agent, so the post carries those three
+    /// and nothing else. `Scene::apply_set_home` freezes the parcel and the
+    /// telehub and queues the job; the pin's own handler
+    /// (`LandManagementModule.cs` 2646-2696) runs on the viewer's thread and
+    /// makes three service calls, which is why the frame does not answer it.
+    SetHome {
+        agent: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -953,6 +965,21 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// The owner viewer's own circuit address, the one
+    /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
+    /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
+    /// viewer's circuit opened from, held whole so the port the circuit saw is
+    /// not lost on the way; the pin's read is the `.Address` half alone, as a
+    /// string. Q374a carries it from the circuit into the presence at the arrival
+    /// (`Request::SetViewerAddress`); it follows the presence through crossing
+    /// and goes with it at logout. The pin's `llSetContentType` HTML case
+    /// re-stores `text/html` only when this equals the request's trimmed
+    /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
+    /// address is the circuit's peer and nothing else. Q374's predicate is the
+    /// first reader, so this part only writes the field and the gate keeps a
+    /// non-test build quiet (docs/found/Q374a.md).
+    pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
 /// The tests' two-argument entry: a post with no heightmap, as every post
@@ -1230,6 +1257,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
+        Inbound::SetHome {
+            agent,
+            position,
+            look_at,
+        } => scene.apply_set_home(agent, position, look_at),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::RequestTerrain {
@@ -1487,6 +1519,7 @@ impl Avatar {
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,
+            viewer_address: None,
         }
     }
 }
