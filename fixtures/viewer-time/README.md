@@ -122,7 +122,7 @@ environment answers the rig got back by reference equality, and
 
 ## Who reads the file
 
-- `ferroan-scene`'s `frame::tests::viewer_time_replay` holds all twelve tests
+- `ferroan-scene`'s `frame::tests::viewer_time_replay` holds all fifteen tests
   that read it, and the file's head is checked before any of them believes a
   number: `the_recording_is_the_pinned_module_at_the_size_it_claims` pins the
   revision, the module the recording came out of, the region id, the gate
@@ -130,7 +130,7 @@ environment answers the rig got back by reference equality, and
   six counts the census lives in — seven rigs by name, fifteen steps,
   twenty-three packets, fifteen wire rows, fifty-eight viewer steps and eleven
   distinct phases — so a fixture regenerated from another pin, or truncated,
-  fails there rather than silently weakening the other eleven.
+  fails there rather than silently weakening the other fourteen.
 - The gate, the walk's filter and the two phase forms are
   `the_two_and_a_half_second_gate_opens_only_past_its_own_literal`,
   `the_walk_reaches_only_the_presence_that_is_root_live_and_not_an_npc` — which
@@ -164,3 +164,25 @@ environment answers the rig got back by reference equality, and
   `the_parcel_entry_handler_queues_the_refresh_only_where_the_pin_queues_it`.
   `a_region_load_resets_the_gate_and_fires_the_delivery_on_the_spot` reads the
   `reset` rig's four steps.
+- The other three of the fifteen run the production doors rather than the
+  arithmetic, and witness reach and refusal and not bytes:
+  `the_gate_is_run_and_answers_every_clock_the_recording_left` feeds
+  `EnvironmentModule::advance_framets` the ten steps that left a `framets_delta`
+  and ran no handler, taking both halves of the answer from the step — the boolean
+  against its own delta, the clock against whether 937 wrote — and closing with the
+  property both resets need;
+  `the_tick_returns_where_the_pin_returns_and_sends_where_it_sends` drives
+  `Scene::update_env_time` through the hoist, the no-wiring and no-module returns,
+  the closed gate, an open gate over a module that has not loaded and an open gate
+  over a cell, seating `legacy` on an open circuit and the rig's handshake of 0,
+  `advanced` on the rig's `0x8000` with its circuit closed — which is what makes its
+  silence a witness of the circuit and not of the phase form — and `skips`'s `child`
+  on a presence the body marks a child; and
+  `the_parcel_entry_handler_queues_the_event_the_entry_rig_recorded` runs
+  `Scene::avatar_entering_new_parcel` over all four presences the `entry` rig names
+  against both of its recorded steps, installing each step's own estate value. The
+  packet's content is already compared against the recording's bytes by the twelve
+  above, so re-deriving it here would only add a second copy of the same
+  expectation. What none of the fifteen runs is the tick's own call site at
+  `frame/run.rs` 754, which needs a frame loop a hand-built scene does not have,
+  and 950's `IsDeleted` and `IsInTransit`, for which this frame holds no state.
