@@ -5743,12 +5743,14 @@ static class Program
 
     /// <summary>
     /// The replies the recorder answers with. The first three are the shapes the
-    /// pinned server's own handler writes
-    /// (<c>AuthenticationServerPostHandler.cs</c> 193-213 for a success); the
-    /// last two are what a service that is not the service answers, and both
-    /// reach the same place: <c>ServerUtils.ParseXmlResponse</c> 509-526
-    /// returns an empty dictionary for either, and the connector's
-    /// <c>replyData["Result"]</c> at 106 then throws rather than answering.
+    /// pinned server's own handler writes: <c>AuthenticationServerPostHandler.cs</c>
+    /// 285-309 for the <c>authenticate</c> success its case at 133 returns,
+    /// 263-282 for a refusal and the parameterless 193-213 for a success
+    /// carrying no token cell; the last two are what a service that is not the
+    /// service answers, and both reach the same place:
+    /// <c>ServerUtils.ParseXmlResponse</c> 509-526 returns an empty dictionary
+    /// for either, and the connector's <c>replyData["Result"]</c> at 106 then
+    /// throws rather than answering.
     /// </summary>
     static IEnumerable<(string Label, string Xml)> AuthServiceReplies()
     {
