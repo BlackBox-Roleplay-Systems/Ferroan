@@ -23,19 +23,23 @@ that recording reaches, against the pin's text.
 The recording reaches one of the detach's seven gates. All three batteries hold
 exactly one `llDetachFromAvatar()`, at `attach.lsl` 48, and it runs while nothing
 is worn — that file's first `llAttachToAvatar(CHEST)` is line 50, and the other two
-batteries never detach — so the not-worn gate (4014–4015) is the only one any
+batteries never detach — so the not-worn gate (4015) is the only one any
 section takes, and the battery says so itself at 46–47.
 
-The frame tests reach the other six through the two doors the LSL one will not
-open. `llAttachToAvatar`'s own permission gate (3917–3921) reads the same
+The frame tests drive the four later gates — the item, the permission, the granter
+and the wearer — and the landed tail, through the two doors the LSL one will not
+open. The module's own null gate (4025–4026) has no counterpart, the module always
+being installed, and the null host (4014) is driven by no battery.
+`llAttachToAvatar`'s own permission gate (3917–3921) reads the same
 `PermsMask` bit 4018 reads, so a group whose grant lacks `PERMISSION_ATTACH` cannot
 be worn by the call the recording runs; `Client_OnObjectAttach` (1454–1503) checks
 `CanTakeObject` (1479) and calls `AttachObject` (1489) without reading the item's
 mask at all, and Q571c's `frame/tests/attach.rs` lends `attach_post`, which applies
 that post, and `root_of_uuid`, which resolves the root's local id, with the other
 fixture builders and the bound guard widened to `pub(super)` for this. The wearer
-gate needs no door at all: `Request::Remove` removes a presence and lifts no
-attachment, which is 4027–4028's worn group with no wearer, and `wearer_of` reads
+gate needs no door: the no-wearer state is synthetic today — `Request::Remove`
+derezes attachments since Q571h's landing — so the wearer case removes the presence
+directly, which is 4027–4028's worn group with no wearer, and `wearer_of` reads
 the presence-side lists because the group side carries no wearer (Q571a), so
 removing the presence is what makes the read answer none.
 
@@ -66,9 +70,10 @@ transfer itself for one with it — `give_to_temp_wearer` (`stored_scene.rs`)
 moving the owner, zeroing the grants, resetting the sale and leaving the click
 action — with the group then worn at the point.
 
-Each of the eleven was then mutated against, every leg restoring the handler from a
-pristine copy and re-hashing it afterwards, and the battery splits in two by what
-the handler's answers can show. Dropping the shout reddens
+The handler's mutations ran in three batteries — the row's own eleven, the three the
+detach tail's landing owed and the four the transfer leg's landing owed — every leg
+restoring its file from a pristine copy and re-hashing it afterwards, and they split
+by what the handler's answers can show. Dropping the shout reddens
 `the_detach_shouts_when_the_grant_holds_no_attach_permission`, and moving 4023–4024
 ahead of 4018–4022 reddens the same test, because that case's zero granter is not
 the owner. Removing the point set's `points.Contains` half reddens
@@ -81,14 +86,23 @@ mask reddens `the_attach_point_reaches_the_mask_the_way_the_pins_does` and leave
 the 200 case green, because 200 is refused with or without it, so dropping
 671–675's bound is what reddens
 `the_attach_point_above_the_bound_is_refused_after_the_mask`. Dropping 3962–3966's
-leg, and paraphrasing the text it shouts, each redden
+leg and paraphrasing the text it shouts — both run under the leg's earlier
+unconditional-shout form — each redden
 `the_temp_form_refuses_a_wearer_without_the_transfer_right`, the second of the two
 proving the text is the pin's own and not a string the handler builds for itself.
 
-And two of the eleven prove nothing observable today, which is why the module says
-so in its own doc rather than leaving it to be discovered. Dropping 4023–4024's
-granter gate or 4027–4028's wearer gate leaves all eleven green: every refusal in
-that body answers the same silent void, so no answer distinguishes one of those
-states from another and the shout is the only one that does. They are
-characterization pins for the landing that makes 4029's tail do something, and that
-landing owes them unchanged until its method is called there.
+The tail's landing added three, each reddening its test: dropping the 4029 call
+reddens `the_detach_answers_the_pins_void_and_the_group_leaves_the_wearer`, and
+neutralizing the granter gate (4023–4024) or the null-item gate (4016–4017) reddens
+the matching silence case, because the landed tail would lift the group the case
+asserts is still worn. The transfer leg's landing added four: the transfer gate
+(3979) never firing reddens the refusal case, and dropping the grant zeroing,
+adding the click action the buy's reset zeroes — the word `GiveToTempWearer`
+leaves — or dropping the fall-through to the door each redden
+`the_temp_form_transfers_the_group_to_a_wearer_with_the_transfer_right`.
+
+One silence case still proves nothing observable: the wearer gate (4027–4028). The
+gate is the wearer read itself, the group side carrying no wearer, so no drop keeps
+the tail callable, and the state is defended twice over, by the gate and by the
+inventory form's own presence guard — the module's doc registers it. The granter
+gate shared that fate until the tail's landing gave it a witness.
