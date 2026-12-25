@@ -25,18 +25,19 @@
 //! to every LSLText item of the prim over the channel Q450c's `object_rez`
 //! rides.
 //!
-//! Four of the pin's calls have no counterpart here, and
+//! Three of the pin's calls have no counterpart here, and
 //! [docs/found/Q478.md](../../../../docs/found/Q478.md) records each with
 //! the rest: `GiveToTempWearer`'s transfer half (3981-4008), which Ferroan's
 //! store has no owner-transfer machinery for, so a non-owner wearer always
-//! hears the pin's refusal; `DetachSingleAttachmentToInv` (4029), the
-//! detach's inventory form, which is Q571h's and in review —
-//! `scene_detach.rs`'s doc calls it the detach path's second part — so the
-//! detach runs every gate and answers the pin's void with the group still
-//! worn; the `RequestParcelCheck` the pin's `PhloxEngine.OnAttach`
-//! (1321-1322) raises behind the event, which takes Q475's Phase-5 stance;
-//! and `GetScriptExperienceId` (3932, 3968), whose experience rides
-//! `AttachedExperienceID`, a field the group side does not carry (Q571c).
+//! hears the pin's refusal; the `RequestParcelCheck` the pin's
+//! `PhloxEngine.OnAttach` (1321-1322) raises behind the event, which takes
+//! Q475's Phase-5 stance; and `GetScriptExperienceId` (3932, 3968), whose
+//! experience rides `AttachedExperienceID`, a field the group side does not
+//! carry (Q571c). The detach's `DetachSingleAttachmentToInv` (4029) is no
+//! longer among them: Q571h landed it as
+//! `detach_single_attachment_to_inv` (`scene_attachment_save.rs`), this
+//! row's merge of origin/main brought the method in, and the detach runs
+//! every gate and then calls it with the wearer and the group's root.
 //! The pin's `RequestModuleInterface<IAttachmentsModule>` null gates
 //! (3926-3927, 3957-3958 and 4025-4026) have none either: the module is
 //! always installed here, and a disabled one answers false through the
@@ -296,20 +297,19 @@ impl Scene {
 
     /// `llDetachFromAvatar` (`LSLSystemAPI.cs` 4012-4030 at Pin10): the
     /// gates in the body's own order — `IsAttachment` first (4014-4015), then
-    /// the item, the permission and the owner — and then the pin's tail, which is
-    /// this row's named gap. Every gate runs; where the pin would call
-    /// `DetachSingleAttachmentToInv` (4029) the answer is the pin's void and
-    /// the group stays worn, because the inventory form is Q571h's and in
-    /// review (`scene_detach.rs`'s doc calls it the detach path's second
-    /// part) and a lift without it would leave the group floating at the
-    /// attach position. The wearer test at 4027-4028 carries no child-agent
-    /// gate, unlike the three list reads (5095, 5113 and 10347), and the
-    /// group's `AttachedAvatar` field has no Ferroan home (Q571a), so
-    /// `wearer_of` scans the presence lists — the stand-in the pin's
-    /// `OnScriptStopped` read (`AttachmentsModule.cs` 305-306) gets.
-    /// [docs/found/Q478.md] records the tail; the row that lands the method
-    /// calls it here with the wearer and the group's root.
-    pub(super) fn scene_detach_from_avatar(&self, call: &SceneCall) -> SceneAnswer {
+    /// the item, the permission and the owner — and then the pin's tail, the
+    /// inventory form `DetachSingleAttachmentToInv` (4029), which the pin
+    /// calls with the wearer's presence and the group. Q571h landed the
+    /// method as `detach_single_attachment_to_inv`
+    /// (`scene_attachment_save.rs`), and this row's merge of origin/main
+    /// brought it in; this handler calls it with the wearer and the group's
+    /// root and keeps the pin's void answer. The wearer test at 4027-4028
+    /// carries no child-agent gate, unlike the three list reads (5095, 5113
+    /// and 10347), and the group's `AttachedAvatar` field has no Ferroan home
+    /// (Q571a), so `wearer_of` scans the presence lists — the stand-in the
+    /// pin's `OnScriptStopped` read (`AttachmentsModule.cs` 305-306) gets —
+    /// and its answer is the wearer the inventory form detaches.
+    pub(super) fn scene_detach_from_avatar(&mut self, call: &SceneCall) -> SceneAnswer {
         let silent = || SceneAnswer::Value(SceneValue::Void);
         // 4014: the null host.
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -341,15 +341,14 @@ impl Scene {
         if granter != facts.owner_id {
             return silent();
         }
-        // 4027-4028: the wearer, and a null one answers the pin's silent
-        // return. The gate runs even though its answer selects nothing here:
-        // it is this body's own, and the row that lands the inventory form
-        // needs it as it stands.
-        if self.wearer_of(facts.root_local_id).is_none() {
+        // 4027-4028: the wearer, read off the presence lists as the doc
+        // gives, and a null one answers the pin's silent return.
+        let Some(wearer) = self.wearer_of(facts.root_local_id) else {
             return silent();
-        }
-        // 4029: `DetachSingleAttachmentToInv` — Q571h's, not landed. The
-        // group stays worn and nothing in the scene changes.
+        };
+        // 4029: `DetachSingleAttachmentToInv`, Q571h's method with the
+        // wearer and the group's root. The answer stays the pin's void.
+        self.detach_single_attachment_to_inv(wearer, facts.root_local_id, Instant::now());
         silent()
     }
 

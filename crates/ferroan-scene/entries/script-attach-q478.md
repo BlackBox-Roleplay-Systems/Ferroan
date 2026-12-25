@@ -7,8 +7,9 @@ one `pub(super)` handler each, with the seven dispatch arms and the module
 declaration in `src/frame.rs`. They ride Q571c's `AttachObject` door
 (`AttachmentsModule.cs` 594–601 at Pin10 `7dbaf74dd6`) rather than adding a second
 way to attach, carry the detach's gates to the pin's `DetachSingleAttachmentToInv`
-(`AttachmentsModule.cs` 916) and stop there as Q571h's named gap, and post the
-`attach` event over Q450c's channel once the seat has answered. The `PERM_ATTACH`
+(`AttachmentsModule.cs` 916) — Q571h's, landed and brought in by this row's merge
+of origin/main — which the handler calls with the wearer and the group's root, and
+post the `attach` event over Q450c's channel once the seat has answered. The `PERM_ATTACH`
 bit the three permission gates read is Q809's, and `scene_permissions.rs` widened
 it to `pub(super)` for them (3917, 3950 and 4018). This paragraph is the
 architecture row's own Q478 clause: that row is one table line every item used to

@@ -42,13 +42,14 @@
 //! What no recording can carry, and where it lives instead:
 //!
 //! - The granted `llDetachFromAvatar`. Its tail is `DetachSingleAttachmentToInv`
-//!   (4029), Q571h's in review (lane X), and Ferroan stops where the pin calls
-//!   it — the group stays worn, per [docs/found/Q478.md](../../../../../docs/found/Q478.md)
-//!   bullet 1. A recording of that call would compare a state the two servers
-//!   disagree on by design, so the recording holds the not-worn detach only, and
-//!   the gap stays named. The five later gates are held by `attach_gates.rs` in
-//!   this folder instead, which wears a group through the packet door and calls
-//!   the handler directly.
+//!   (4029), Q571h's inventory form — landed in `scene_attachment_save.rs`,
+//!   brought in by this row's merge of origin/main and called by the handler
+//!   with the wearer and the group's root. The recording holds the not-worn
+//!   detach only, because its one `llDetachFromAvatar()` runs before the first
+//!   attach, and a granted detach leaves the inventory save the region's worker
+//!   takes beside it. The granted form is held by `attach_gates.rs` in this
+//!   folder instead, which wears a group through the packet door, calls the
+//!   handler directly and reads the four later gates beside the tail.
 //! - The options form's positive result. No section makes the list form return an
 //!   entry: `lfo` and `lf3` name points nobody is worn at, `nf2` names a presence
 //!   the rig has none of, and `h4` names the worn HUD's own point, which 10359

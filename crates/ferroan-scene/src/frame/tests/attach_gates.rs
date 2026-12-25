@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Q478's (P4.G9.4) attach gates and list answers the recording's rig cannot
-//! reach, driven at the handler: the detach's five later gates, the options
-//! form's positive entries, and the two attach forms' own arguments and
-//! refusals.
+//! reach, driven at the handler: the detach's four later gates and its 4029
+//! tail, the options form's positive entries, and the two attach forms' own
+//! arguments and refusals.
 //!
 //! Every case here answers a review finding against
 //! `src/frame/scene_script_attach.rs`, and each is measured against the
@@ -34,11 +34,15 @@
 //!
 //! What these tests witness, and what they cannot. The shout is the one answer
 //! that tells the detach's later states apart: 4016-4017, 4023-4024, 4027-4028
-//! and 4029 all answer the pin's silent void, so the three silence cases are
-//! characterization pins — they prove the gate runs and that the state is
-//! reachable, and a port that dropped one of them would answer the same today.
-//! The shout and the tail's "the group stays worn" are observable now, in both
-//! directions, and the tail is the pin Q571h's landing has to keep. The options
+//! and 4029 all answer the pin's silent void, so the three silence cases prove
+//! the gate runs and that the state is reachable — and since the tail now calls
+//! Q571h's inventory form, all three read the group as still worn afterwards: a
+//! port that dropped the null-item or the granter gate would lift the group the
+//! assertion sees, while the wearer case's state is defended twice over, by the
+//! gate and by the inventory form's own presence guard. The shout and the
+//! tail's detach are observable now, in both directions: the tail lifts the
+//! group off the wearer's list and the scene deletes it, and a port that kept
+//! it worn would fail the case at the foot of the file. The options
 //! form's three reads are observable in both directions too: the entries, their
 //! order, and each half of 10359's disjunction beside 10351-10353's key test.
 //! The two attach forms are observable in both directions too, and in a way the
@@ -245,7 +249,7 @@ fn keys(uuids: &[Uuid]) -> SceneAnswer {
 /// this case the silence the next case carries.
 #[test]
 fn the_detach_shouts_when_the_grant_holds_no_attach_permission() {
-    let (scene, parts, _roots) = worn(vec![(
+    let (mut scene, parts, _roots) = worn(vec![(
         FIRST_GROUP,
         script_group(FIRST_GROUP, Uuid::nil(), 0),
     )]);
@@ -266,10 +270,11 @@ fn the_detach_shouts_when_the_grant_holds_no_attach_permission() {
 /// `SceneCall`'s own `item` documents — answers the pin's null item and its
 /// silent return. The group is worn and its grant is the owner's with the permission, so
 /// every other gate this file drives would pass, and the null row is the only
-/// thing between the call and 4029.
+/// thing between the call and 4029 — which now detaches, so the case reads the
+/// group as still worn and a port that dropped the gate reddens.
 #[test]
 fn the_detach_is_silent_for_a_call_that_names_no_item() {
-    let (scene, parts, _roots) = worn(vec![(
+    let (mut scene, parts, roots) = worn(vec![(
         FIRST_GROUP,
         script_group(FIRST_GROUP, wearer(), ATTACH_PERM),
     )]);
@@ -278,19 +283,21 @@ fn the_detach_is_silent_for_a_call_that_names_no_item() {
         SceneAnswer::Value(SceneValue::Void),
         "4016-4017 answers nothing for the pin's null item"
     );
+    assert!(
+        scene.objects.is_attachment(roots[0]),
+        "and the null row lifts nothing ahead of 4029"
+    );
 }
 
 /// 4023-4024: a grant the owner did not make answers the pin's silent return. The
 /// grant is the recording's `other-granter` row — the second agent with 32 — and
-/// the group is worn, so the call passes 4014-4017 and reaches 4024. This is a
-/// characterization pin and not a mutation witness: 4024's answer and the tail at
-/// 4029 are the same void today, so dropping the comparison would answer the same
-/// here. What it carries is that the state is reachable and that the gate runs,
-/// which is what Q571h's landing — the row whose inventory form makes the two
-/// answers differ — has to keep.
+/// the group is worn, so the call passes 4014-4017 and reaches 4024. Since the
+/// tail now calls Q571h's inventory form, this case is a mutation witness and
+/// not only a characterization pin: dropping the comparison would let the call
+/// run to the tail and lift the group the assertion reads as still worn.
 #[test]
 fn the_detach_is_silent_for_a_granter_who_is_not_the_owner() {
-    let (scene, parts, _roots) = worn(vec![(
+    let (mut scene, parts, roots) = worn(vec![(
         FIRST_GROUP,
         script_group(FIRST_GROUP, Uuid::from_u128(NON_OWNER), ATTACH_PERM),
     )]);
@@ -299,19 +306,23 @@ fn the_detach_is_silent_for_a_granter_who_is_not_the_owner() {
         SceneAnswer::Value(SceneValue::Void),
         "4023-4024 answers nothing for a granter who is not the owner"
     );
+    assert!(
+        scene.objects.is_attachment(roots[0]),
+        "and the gate ahead of 4029 lifts nothing"
+    );
 }
 
 /// 4027-4028: a worn group whose wearer the region does not hold answers the
-/// pin's silent return. This is the state
-/// [`docs/found/Q478.md`](../../../../../docs/found/Q478.md)'s open paragraph
-/// records as reachable, and the departure door reaches it:
-/// `Request::Remove` removes the presence and lifts no attachment,
-/// `kill_everywhere` sending Kill packets and derezzing nothing, so a group left on
-/// by an avatar that has gone is marked attached with no presence holding it. That
-/// is what the pin's own null check at 4028 reads off `AttachedAvatar`, and what
-/// `OnScriptStopped`'s read (`AttachmentsModule.cs` 305-306) reads the same way.
-/// The mark is asserted before and after, so the case is the state and not a group
-/// never worn.
+/// pin's silent return. The departure door no longer produces the state:
+/// Q571h's landing runs the pin's `DeRezAttachments` (`Scene.cs` 4083) at
+/// `Request::Remove`, so the group leaves with the wearer and nothing is
+/// marked. What remains is the state the pin's own null check at 4028
+/// defends — a group the presence-side lists no longer name while the
+/// registry still marks it worn, which is what `OnScriptStopped`'s read
+/// (`AttachmentsModule.cs` 305-306) reads the same way — so the case builds
+/// it directly: the wearer's presence leaves the map with its list, and no
+/// other door runs. The mark is asserted before and after, so the case is the
+/// state and not a group never worn.
 #[test]
 fn the_detach_is_silent_for_a_worn_group_whose_wearer_is_gone() {
     let (mut scene, parts, roots) = worn(vec![(
@@ -324,27 +335,10 @@ fn the_detach_is_silent_for_a_worn_group_whose_wearer_is_gone() {
         Some(wearer()),
         "the fixture wears the group before it takes the wearer"
     );
-    let (reply, done) = pending();
-    assert!(
-        answer(
-            Request::Remove {
-                agent: wearer(),
-                owner: None,
-                reply,
-            },
-            &mut scene,
-            None,
-            &[],
-            0,
-            no_physics(),
-            None,
-        ),
-        "the frame stopped on the departure"
-    );
-    let _ = done.blocking_wait().unwrap();
+    scene.presences.remove(&wearer());
     assert!(
         scene.objects.is_attachment(root),
-        "the departure lifts no attachment, so the group is still marked worn"
+        "taking the wearer lifts nothing, so the group is still marked worn"
     );
     assert_eq!(scene.wearer_of(root), None, "and no presence holds it");
     assert_eq!(
@@ -358,18 +352,21 @@ fn the_detach_is_silent_for_a_worn_group_whose_wearer_is_gone() {
     );
 }
 
-/// 4029: the tail. A grant the owner made with the permission, a group worn and a
-/// wearer present — every gate passed — answers the pin's void, and the group
-/// stays worn: `DetachSingleAttachmentToInv` is Q571h's (lane X, in review) and
-/// Ferroan stops where the pin calls it, per
-/// [`docs/found/Q478.md`](../../../../../docs/found/Q478.md) bullet 1. This is the
-/// assertion a wrong implementation fails today, in both directions: a port that
-/// lifted the group here would leave the wearer's list, and one that answered a
-/// value would fail the answer. Q571h's landing owes this pair unchanged until
-/// its method is called at this line.
+/// 4029's tail: a grant the owner made with the permission, a group worn and a
+/// wearer present — every gate passed — calls Q571h's
+/// `detach_single_attachment_to_inv` (`scene_attachment_save.rs`, landed by
+/// this row's merge of origin/main) with the wearer and the group's root, and
+/// answers the pin's void. The group leaves the way the inventory form takes
+/// it: off the wearer's list and out of the scene, which is what separates
+/// this tail from the three silences above — a port that kept the group worn
+/// would fail here, and one that answered anything but the void would fail
+/// the answer. The fixture's group came from the inventory (`worn_item()`),
+/// so the method takes its save branch and posts the inventory save; the gate
+/// scene wires no save worker, and the post drops with the warning
+/// `post_attachment_save` records for that shape.
 #[test]
-fn the_detach_answers_the_pins_void_and_leaves_the_group_worn() {
-    let (scene, parts, roots) = worn(vec![(
+fn the_detach_answers_the_pins_void_and_the_group_leaves_the_wearer() {
+    let (mut scene, parts, roots) = worn(vec![(
         FIRST_GROUP,
         script_group(FIRST_GROUP, wearer(), ATTACH_PERM),
     )]);
@@ -381,17 +378,16 @@ fn the_detach_answers_the_pins_void_and_leaves_the_group_worn() {
     );
     assert_eq!(
         scene.wearer_of(root),
-        Some(wearer()),
-        "the group is still on the wearer"
+        None,
+        "the inventory form lifts the group off the wearer's list"
     );
     assert!(
-        scene.objects.is_attachment(root),
-        "the registry mark still stands"
+        scene.objects.view(root).is_none(),
+        "and the scene deletes the group"
     );
-    assert_eq!(
-        scene.objects.attachment_point(root),
-        CHEST,
-        "and the point is the one the fixture wore it at"
+    assert!(
+        !scene.objects.is_attachment(root),
+        "the attachment registry has retired it"
     );
 }
 
