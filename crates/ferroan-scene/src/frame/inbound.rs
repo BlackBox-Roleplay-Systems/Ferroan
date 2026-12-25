@@ -873,10 +873,10 @@ pub(super) struct Avatar {
     /// viewer link holds) carries no attachment: the two lists are separate
     /// at the pin too, `m_attachments` on the appearance and `m_attachments`
     /// on the presence (ScenePresence.cs 300), and this field is the first.
-    /// P2.13c's attach form and the login replay are its writers; this part's
-    /// is the ground detach's `DetachAttachment` (`AttachmentsModule.cs`
-    /// 859), so nothing fills it yet and the gate keeps a non-test build
-    /// quiet (docs/found/Q571d.md).
+    /// P2.13c's attach form and the login replay are its writers; the login replay
+    /// has landed, the stored `_ap_` rows an arriving avatar carries draining into
+    /// the presence the frame builds on arrival (Q571e), and the lift is the ground
+    /// detach's `DetachAttachment` (`AttachmentsModule.cs` 859).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
     #[cfg_attr(not(test), allow(dead_code))]
