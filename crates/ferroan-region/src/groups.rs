@@ -8556,7 +8556,8 @@ mod tests {
                 .expect("the membership")
                 .group_title,
             "Officer",
-            "assigning a role changed the title the member shows"
+            "assigning a role changed the title the member shows, which the pin's false select \
+             leaves at Land's"
         );
 
         // 8. `RemoveAgentFromGroupRole` (654-697): Everyone is refused before
