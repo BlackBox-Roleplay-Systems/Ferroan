@@ -2101,12 +2101,20 @@ async fn stage_register(
     let grid = GridClient::new(&config);
     // Q675: `Scene.RegisterRegionWithGrid` (2401-2426) reaches
     // `RegenerateMaptile` (6427-6431) before it registers with the grid, and
-    // `WorldMapModule.GenerateMaptile` (1547) uploads the tile it drew. The
-    // request is a permit on the worker's own notify, so nothing here waits for
-    // a tile and the grid registration does not; a refusal is logged by
-    // `request` itself, and a module that is off has nothing to log, as the
-    // pin's `AddRegion` gate (132-133) returns before any line.
-    config.map_image.request();
+    // `WorldMapModule.GenerateMaptile` (1547) uploads the tile it drew, but only
+    // inside `if (m_generateMaptiles)` (2409): a region that does not generate
+    // tiles posts nothing at registration. `RegionConfig` resolves that same
+    // key, so the permit is raised under the pin's condition and not
+    // unconditionally. The post the pin would not make is also a request a
+    // capture sees between the registration request and its reply, and the
+    // login fixture's pairing refuses one that is not alone. The request is a
+    // permit on the worker's own notify, so nothing here waits for a tile and
+    // the grid registration does not; a refusal is logged by `request` itself,
+    // and a module that is off has nothing to log, as the pin's `AddRegion`
+    // gate (132-133) returns before any line.
+    if config.generate_maptiles {
+        config.map_image.request();
+    }
     if let Err(error) = grid.register(&config).await {
         // The map upload worker goes with it: a tile in flight is abandoned the
         // way the pin's timer thread dies with the process.

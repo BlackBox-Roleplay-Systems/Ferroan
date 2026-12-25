@@ -72,9 +72,10 @@
 //! `stage_register` before it registers with the grid, as the pin does. The
 //! gate the pin puts in front of the second — `m_generateMaptiles`,
 //! `Scene.cs` 2409 — is a key Ferroan's configuration refuses to accept as
-//! anything but `false`, so the registration upload here is gated on the
-//! module being enabled and the divergence is recorded in
-//! [found/Q675.md](../../../docs/found/Q675.md).
+//! anything but `false` until P5.58 (Q674) lands, so `stage_register` raises
+//! that permit under the condition and no configuration this build starts posts
+//! a tile at registration. The refresh trigger is not gated: the pin's timer
+//! posts whatever the key says (164–189), and so does this one.
 //!
 //! **Where the frame stops and this file starts.** The pin draws on whatever
 //! thread calls it, and its own timer runs `Elapsed` on a thread-pool thread.
