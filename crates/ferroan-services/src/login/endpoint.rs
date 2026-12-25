@@ -180,9 +180,16 @@ enum Remembered {
 enum Outcome {
     /// The lookup has not answered yet.
     Pending,
-    /// What the resolver answered: every address it named, and none when it
-    /// named none.
+    /// What the resolver answered: every address it named, never an empty list
+    /// ([`Outcome::Missed`] carries that).
     Answers(Vec<IpAddr>),
+    /// The resolver answered no address for the name, so the question is
+    /// decided and every login sharing it has its answer. Sent because the
+    /// decision is the joiners' too: without it they would wait out the
+    /// remainder of [`DNS_WAIT`] on a question already answered, which is the
+    /// dead-name case this module exists to bound. The wait running out needs
+    /// no send of its own — by then every joiner's own `left` is spent.
+    Missed,
 }
 
 /// One host's lookup, in flight. The map holds one reference per name and the
@@ -388,8 +395,14 @@ where
             // 1864–1865: an empty list is the pin's null, and 1861 and 1865
             // both return before the write, so the pin remembers nothing here.
             // This module remembers the miss, because the question is already
-            // out and cannot be taken back.
+            // out and cannot be taken back. The send comes first: a resolver
+            // that names no address has decided the question, so the logins
+            // sharing it leave on this and not on the wait running out. This
+            // is the dead-name path and not an edge of it — the system lookup
+            // answers an empty list for a name the resolver cannot resolve at
+            // all, its own catch folding the resolver's exception into null.
             Some(_) => {
+                let _ = flight.done.send(Outcome::Missed);
                 tracing::warn!("the login's endpoint lookup answered no address for {host}");
                 self.forget(host);
                 LookedUp::Null
@@ -424,8 +437,13 @@ where
             // `borrow_and_update` marks the value read, so a send landing
             // between this and `changed()` still wakes it: nothing is missed
             // and nothing is waited for twice.
-            if let Outcome::Answers(answers) = waiting.borrow_and_update().clone() {
-                return LookedUp::Answers(answers);
+            match waiting.borrow_and_update().clone() {
+                Outcome::Answers(answers) => return LookedUp::Answers(answers),
+                // The driver's resolver named no address, so the question is
+                // decided and this login's answer is decided with it. It
+                // leaves here and not when its own wait runs out.
+                Outcome::Missed => return LookedUp::Null,
+                Outcome::Pending => {}
             }
             let left = DNS_WAIT.saturating_sub(flight.started.elapsed());
             match tokio::time::timeout(left, waiting.changed()).await {
@@ -741,13 +759,28 @@ mod tests {
     /// instant the way a real resolver's are.
     struct Delayed {
         wait: Duration,
+        answers: Vec<IpAddr>,
         asks: Mutex<Vec<String>>,
     }
 
     impl Delayed {
+        /// A lookup that answers one address `wait` later.
         fn new(wait: Duration) -> Self {
             Self {
                 wait,
+                answers: vec![ipv4(7)],
+                asks: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The same lookup answering a list a test names. An empty one is the
+        /// resolver that cannot resolve the name, whose exception the system
+        /// lookup folds into an empty list, and it drives the driver's
+        /// empty-answer arm.
+        fn answering(wait: Duration, answers: &[IpAddr]) -> Self {
+            Self {
+                wait,
+                answers: answers.to_vec(),
                 asks: Mutex::new(Vec::new()),
             }
         }
@@ -764,13 +797,14 @@ mod tests {
         fn lookup(&self, host: &str) -> LoginFuture<'_, Vec<IpAddr>> {
             let owned = host.to_owned();
             let wait = self.wait;
+            let answers = self.answers.clone();
             Box::pin(async move {
                 self.asks
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .push(owned);
                 tokio::time::sleep(wait).await;
-                vec![ipv4(7)]
+                answers
             })
         }
     }
@@ -1085,6 +1119,41 @@ mod tests {
             count(ferroan_diag::LOGIN_ENDPOINT_DNS, "refuse"),
             before + 1,
             "four logins shared one question and one refusal"
+        );
+    }
+
+    /// One question, one decision: the logins that joined a name whose lookup
+    /// names no address leave when the driver answers and not when the wait
+    /// runs out. A resolver that cannot resolve a name answers an empty list,
+    /// so this is the dead-name path a grid reaches whenever a region row
+    /// registers a name nobody serves, and the wait it would otherwise run out
+    /// is the whole [`DNS_WAIT`] — the bound this module exists to hold.
+    #[tokio::test]
+    async fn logins_sharing_a_question_leave_when_the_driver_names_no_address() {
+        let nameless = Delayed::answering(Duration::from_millis(100), &[]);
+        let endpoints = EndpointResolver::with(&nameless, Hand::default());
+        let logins = (0..4)
+            .map(|_| endpoints.endpoint("dead.example.org", Some(9001)))
+            .collect::<Vec<_>>();
+        // Driven together the way the runtime drives them, so all four are in
+        // flight before the lookup answers. The cap sits well above the lookup
+        // and well below the wait: an answer that reached the four only when
+        // the wait ran out fails it, and one that reached them when the driver
+        // named no address cannot.
+        let answered = tokio::time::timeout(
+            Duration::from_millis(1200),
+            futures_util::future::join_all(logins),
+        )
+        .await
+        .expect("the four left when the driver named no address, not when the wait ran out");
+        assert!(
+            answered.iter().all(|answer| answer.is_none()),
+            "every login sharing the question answers the pin's null"
+        );
+        assert_eq!(
+            nameless.asked(),
+            vec!["dead.example.org".to_string()],
+            "four logins, one question"
         );
     }
 
