@@ -271,7 +271,11 @@ fn the_duplicate_add_commits_nothing_but_still_answers() {
         sends.alerts.is_empty(),
         "the group path raises no duplicate alert"
     );
-    assert_eq!(scene.region_info.estate.groups, vec![STRANGER], "one, not two");
+    assert_eq!(
+        scene.region_info.estate.groups,
+        vec![STRANGER],
+        "one, not two"
+    );
     assert!(sends.queued, "1041 and 1043 sit outside the method's tests");
     let (_, _, ids) = packet_parts(&sends.replies[0]);
     assert_eq!(ids, vec![STRANGER.as_bytes().to_vec()]);
@@ -410,9 +414,16 @@ fn the_remove_miss_is_silent_and_still_answers() {
 fn the_remove_at_the_cap_has_no_cap() {
     let mut scene = group_scene();
     scene.region_info.estate.groups = full_groups();
-    let sends = run_group(&mut scene, OWNER, &group_delta(false, true, seeded_group(0)));
+    let sends = run_group(
+        &mut scene,
+        OWNER,
+        &group_delta(false, true, seeded_group(0)),
+    );
     assert!(sends.alerts.is_empty(), "the remove branch reads no cap");
-    assert_eq!(scene.region_info.estate.groups.len(), ESTATE_GROUP_LIMIT - 1);
+    assert_eq!(
+        scene.region_info.estate.groups.len(),
+        ESTATE_GROUP_LIMIT - 1
+    );
     assert!(sends.queued);
     let (_, _, ids) = packet_parts(&sends.replies[0]);
     assert_eq!(ids.len(), ESTATE_GROUP_LIMIT - 1);
@@ -440,7 +451,11 @@ fn the_no_reply_bit_changes_nothing_on_this_path() {
         bans: None,
         managers: None,
     };
-    assert_eq!(NO_REPLY | GROUP_ADD, 1040, "the bits the recorded row carries");
+    assert_eq!(
+        NO_REPLY | GROUP_ADD,
+        1040,
+        "the bits the recorded row carries"
+    );
     let sends = run_group_replay(&mut scene, OWNER, &send);
     assert!(sends.queued, "1043 reads no `needReply`");
     assert_eq!(sends.replies.len(), 1);
@@ -737,8 +752,7 @@ fn recorded_ids(field: &str, line: &str) -> Vec<Uuid> {
         let (base, count) = rest
             .split_once(",count=")
             .unwrap_or_else(|| panic!("{line}: the base form"));
-        let base =
-            u128::from_str_radix(base, 16).unwrap_or_else(|error| panic!("{line}: {error}"));
+        let base = u128::from_str_radix(base, 16).unwrap_or_else(|error| panic!("{line}: {error}"));
         let count: usize = count
             .parse()
             .unwrap_or_else(|error| panic!("{line}: {error}"));
@@ -973,8 +987,9 @@ fn the_recorded_group_rows_replay_through_the_frame() {
             let (entry_head, estate_part) = entry
                 .split_once(" estate=")
                 .unwrap_or_else(|| panic!("{line}: the entry carries no estate"));
-            let estate: u32 =
-                estate_part.parse().unwrap_or_else(|error| panic!("{line}: {error}"));
+            let estate: u32 = estate_part
+                .parse()
+                .unwrap_or_else(|error| panic!("{line}: {error}"));
             let invoice_part = entry_head
                 .strip_prefix("invoice=")
                 .and_then(|rest| rest.split(' ').next())
@@ -983,8 +998,9 @@ fn the_recorded_group_rows_replay_through_the_frame() {
             if let Some((_, rest)) = entry_head.split_once(" code=") {
                 let (code_text, ids_text) =
                     rest.split_once(" ids=").unwrap_or_else(|| panic!("{line}"));
-                let code: i32 =
-                    code_text.parse().unwrap_or_else(|error| panic!("{line}: {error}"));
+                let code: i32 = code_text
+                    .parse()
+                    .unwrap_or_else(|error| panic!("{line}: {error}"));
                 if code == crate::estate::ESTATE_CODE_MANAGERS {
                     continue;
                 }

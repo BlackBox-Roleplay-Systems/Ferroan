@@ -90,8 +90,8 @@ use uuid::Uuid;
 
 use crate::config::{RegionConfig, StaffPermissions};
 use ferroan_scene::{
-    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateGroupsDelta, EstateManagersReply,
-    MAX_ESTATE_MANAGERS,
+    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateGroupsDelta,
+    EstateManagersReply, MAX_ESTATE_MANAGERS,
 };
 use tokio::time::{Duration, Instant};
 
@@ -1600,7 +1600,10 @@ mod tests {
             target,
         );
         let groups = send.groups.expect("both bits route one delta");
-        assert!(groups.add && groups.remove, "the pin's order in one payload");
+        assert!(
+            groups.add && groups.remove,
+            "the pin's order in one payload"
+        );
 
         // The four are separate arms of the pin's worker (960, 1015, 1067,
         // 1212), not one: no other bit carries a groups payload.
@@ -1642,7 +1645,10 @@ mod tests {
             send.access.is_none() && send.bans.is_none(),
             "the refusal carries no allow or ban payload"
         );
-        assert!(send.managers.is_none(), "the refused manager bit commits nothing");
+        assert!(
+            send.managers.is_none(),
+            "the refused manager bit commits nothing"
+        );
 
         // The owner drop (816–817) is not a gate and runs before the bits, so
         // naming the estate owner as the target answers nothing on either
