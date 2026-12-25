@@ -430,10 +430,21 @@ pub struct RegionConfig {
     /// (`fixtures/config/region-shipped/resolved.txt` 286-288 lists the three
     /// keys it does carry), so a stock region keeps the two zero ids and the
     /// `"Admin Parcel"` name, and the mark's ini alert is its only outcome.
-    /// The section's other keys belong to rows that have not landed: the layer
-    /// update distance and view distance (138-139) are the parcel overlay's and
-    /// the three ban keys (143-148) are P5.4c's.
+    /// The section's layer update distance and view distance (138-139) still
+    /// belong to rows that have not landed, the parcel overlay's; the three
+    /// ban keys (143-148) are read into `ban_lines` beneath this field (Q704).
     pub land_management: ferroan_scene::parcels::god::LandManagementConfig,
+    /// The three `[LandManagement]` ban keys `LandManagementModule.Initialise`
+    /// (143-148) reads (Q704, P5.12d): `ShowParcelBansLines`,
+    /// `DisableParcelBans` and `BanLineSafeHeight`. Resolved as the pin
+    /// resolves them: the two booleans are case-insensitive `true`/`false`
+    /// with no trim, at the module's field defaults (92-93), and the height is
+    /// Nini `GetFloat`'s measured shape, kept as read — the ini write at 146
+    /// bypasses the property's dead (20, 5000] snap (111-120). The 147-148
+    /// fold is applied here: `DisableParcelBans` forces the show flag off. A
+    /// value that is not `true`/`false` or not a number stops startup, as the
+    /// pin's `GetBoolean`/`GetFloat` throwing out of `Initialise` does.
+    pub ban_lines: ferroan_scene::BanLines,
     /// `[BotPersistence]`: the bot persistence file, its three caps and its
     /// default TTL (Q632). The section is absent from the shipped defaults, so
     /// a region that does not name it leaves persistence off, and `Enabled`
@@ -975,6 +986,7 @@ impl RegionConfig {
                 == Some("BasicInventoryAccessModule"),
             world_map_module: world_map_module(server),
             land_management: land_management_config(server)?,
+            ban_lines: ban_lines(server)?,
             bot_persistence: bot_persistence_config(server)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1719,6 +1731,73 @@ fn land_management_config(
         god_parcel_name: name
             .unwrap_or_else(|| ferroan_scene::parcels::god::GOD_PARCEL_NAME_DEFAULT.to_owned()),
     })
+}
+
+/// The three `[LandManagement]` ban keys `LandManagementModule.Initialise`
+/// (143-148) reads, resolved as the pin resolves them (Q704, P5.12d): the
+/// 147-148 fold forces the show flag off when `DisableParcelBans` is on, and
+/// the height is kept as read, because the ini write at 146 writes the field
+/// directly and bypasses the property's private setter — the setter snaps a
+/// value outside (20, 5000] back to 100 (111-120) but has no call site
+/// anywhere in `Source/`, so the snap is dead at the pin.
+/// [docs/found/Q704.md](../../../docs/found/Q704.md) records the dead setter,
+/// the `LandChannel` copy's wider `>= 20` divergence and the fold.
+fn ban_lines(server: &Config) -> Result<ferroan_scene::BanLines, RegionConfigError> {
+    // 143's default is `!m_allowedForcefulBans`, still the field initial true
+    // (92) at the read, so an absent key leaves forceful bans on.
+    let disable = boolean_or(server, "LandManagement", "DisableParcelBans", false)?;
+    // 145: the show flag's own field initial (93) is the default.
+    let show = boolean_or(server, "LandManagement", "ShowParcelBansLines", true)?;
+    // 146: the height's default is the field initial (111), and a configured
+    // value is kept as read — no range here, the dead setter's is not this
+    // path's ([`ban_line_safe_height`]).
+    let safe_height = ban_line_safe_height(
+        server,
+        "LandManagement",
+        "BanLineSafeHeight",
+        ferroan_scene::BanLines::default().safe_height,
+    )?;
+    // 147-148: forceful bans off forces the show flag off.
+    let forceful = !disable;
+    Ok(ferroan_scene::BanLines {
+        show_lines: show && forceful,
+        forceful,
+        safe_height,
+    })
+}
+
+/// Nini `GetFloat` over `[LandManagement] BanLineSafeHeight` (146), the
+/// measured shape [`sounds_max_distance`] records for the same call: leading
+/// ASCII white trimmed, trailing Unicode white and NUL trimmed, the bare
+/// "inf" spellings refused (docs/found/Q610.md F8), thousands-grouping commas
+/// in the integer part accepted, and everything else the parse answers the pin
+/// answers, non-finite included. An absent key keeps `default`, the module's
+/// field initial (111). The result is kept as read: unlike the property's dead
+/// setter (111-120) there is no range here.
+fn ban_line_safe_height(
+    server: &Config,
+    section: &str,
+    key: &'static str,
+    default: f32,
+) -> Result<f32, RegionConfigError> {
+    match server.get(section, key) {
+        None => Ok(default),
+        Some(text) => {
+            let text = sounds_value_trailing_trim(sounds_leading_trim(text));
+            let bare_inf = ["inf", "+inf", "-inf"]
+                .iter()
+                .any(|token| text.eq_ignore_ascii_case(token));
+            if bare_inf {
+                return Err(value(section, key, "expected a number"));
+            }
+            let numeric = sounds_strip_thousands(text)
+                .ok_or_else(|| value(section, key, "expected a number"))?;
+            numeric
+                .parse::<f32>()
+                .ok()
+                .ok_or_else(|| value(section, key, "expected a number"))
+        }
+    }
 }
 
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
@@ -2511,7 +2590,8 @@ fn sounds_module_enabled(server: &Config) -> bool {
     }
 }
 
-/// The leading white set both `[Sounds]` readers trim, measured at the pin:
+/// The leading white set Nini's value readers trim — both `[Sounds]` readers
+/// and the `[LandManagement]` height reader (Q704) — measured at the pin:
 /// U+0009 through U+000D and U+0020 — the set D243 recorded for the integer
 /// path and the float path's own spellings confirm (`vt_prefix`, `tab_prefix`
 /// and `leading_space` read 42.5, while `nbsp_prefix`, `nul_prefix`,
@@ -2527,7 +2607,8 @@ fn sounds_leading_trim(text: &str) -> &str {
     &text[start..]
 }
 
-/// The trailing white set the `MaxDistance` reader trims: Unicode whitespace
+/// The trailing white set the float readers trim — `MaxDistance` and the
+/// `[LandManagement]` height reader (Q704): Unicode whitespace
 /// plus NUL, both measured. Nini's own value trim answers the Unicode half —
 /// the `module_*` shapes run the `Module` key through a bare `==` with no
 /// parser behind it, and `module_nbsp_suffix` and `module_en_space_suffix`
@@ -6636,6 +6717,111 @@ mod tests {
                 .is_empty(),
             "an empty key stores the empty name, not the default (141)"
         );
+    }
+
+    /// The three `[LandManagement]` ban keys (143-148) as the pin's
+    /// `Initialise` resolves them (Q704): the defaults are the module's field
+    /// initialisers, the 147-148 fold forces the show flag off when
+    /// `DisableParcelBans` is on, and the height is kept as read — no range
+    /// snap, because the ini write at 146 bypasses the dead property setter
+    /// (111-120).
+    #[test]
+    fn ban_lines_read_the_three_land_management_keys() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+
+        // Absent keys: the field initials (92-93, 111). The shipped section
+        // carries `ShowParcelBansLines = true` and neither of the other two
+        // (`fixtures/config/region-shipped/resolved.txt`), so a stock region
+        // resolves the same way.
+        let bans = read(&server).unwrap().ban_lines.clone();
+        assert_eq!(bans, ferroan_scene::BanLines::default());
+
+        // The fold in both directions: `DisableParcelBans` on forces the show
+        // flag off (147-148) even where the show key is on, and forceful bans
+        // left on leaves the show key standing.
+        server.set("LandManagement", "DisableParcelBans", "true");
+        server.set("LandManagement", "ShowParcelBansLines", "true");
+        let bans = read(&server).unwrap().ban_lines.clone();
+        assert!(!bans.forceful, "143-144: disable turns forceful bans off");
+        assert!(!bans.show_lines, "147-148: the fold forces the show off");
+
+        server.set("LandManagement", "DisableParcelBans", "false");
+        let bans = read(&server).unwrap().ban_lines.clone();
+        assert!(bans.forceful);
+        assert!(bans.show_lines, "the fold does not fire, the key stands");
+
+        server.set("LandManagement", "ShowParcelBansLines", "false");
+        let bans = read(&server).unwrap().ban_lines.clone();
+        assert!(bans.forceful);
+        assert!(!bans.show_lines, "145: the show key off");
+
+        // The height is kept as read: the values outside the dead setter's
+        // (20, 5000] range are kept, and so are the values inside it.
+        for value in ["5", "20", "9999", "250.5"] {
+            server.set("LandManagement", "BanLineSafeHeight", value);
+            let bans = read(&server).unwrap().ban_lines.clone();
+            assert_eq!(
+                bans.safe_height,
+                value.parse::<f32>().unwrap(),
+                "146 writes the field directly: the kept value is the configured one"
+            );
+        }
+
+        // The keys live in `[LandManagement]` and nowhere else: a read that
+        // also picked them up from an unrelated section would pass every case
+        // above and fail here.
+        server.set("LandManagement", "BanLineSafeHeight", "40");
+        server.set("Startup", "BanLineSafeHeight", "70");
+        assert_eq!(
+            read(&server).unwrap().ban_lines.safe_height,
+            40.0,
+            "the section is the pin's own (135)"
+        );
+    }
+
+    /// The refusal side of the same read: the pin's `GetBoolean` and
+    /// `GetFloat` throw out of `Initialise` on a value that is not
+    /// `true`/`false` or not a number, and Ferroan stops startup for all of
+    /// them. The float shapes are the measured Nini ones the `[Sounds]`
+    /// reader records — the same `GetFloat` call — which
+    /// `sounds_max_distance_matches_the_measured_nini_answers` replays for
+    /// that key.
+    #[test]
+    fn ban_lines_refuse_what_the_pins_nini_refuses() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+
+        server.set("LandManagement", "DisableParcelBans", "yes");
+        assert!(read(&server).is_err(), "143's GetBoolean throws");
+        server.set("LandManagement", "DisableParcelBans", "false");
+
+        server.set("LandManagement", "ShowParcelBansLines", "1");
+        assert!(read(&server).is_err(), "145's GetBoolean throws");
+        server.set("LandManagement", "ShowParcelBansLines", "true");
+
+        for bad in ["not-a-number", "", "inf", "+inf", "-inf", "1.5,5", ",5"] {
+            server.set("LandManagement", "BanLineSafeHeight", bad);
+            assert!(read(&server).is_err(), "146's GetFloat throws on {bad:?}");
+        }
+
+        // The measured spellings the pin answers: leading ASCII and trailing
+        // Unicode white trim, the thousands-grouping comma groups, the
+        // exponent reads, and a non-finite value is kept as read — the reader
+        // has no finite filter, as the pin's has none.
+        for (text, expected) in [
+            (" 42.5 ", 42.5),
+            ("1,000", 1000.0),
+            ("1e2", 100.0),
+            ("Infinity", f32::INFINITY),
+        ] {
+            server.set("LandManagement", "BanLineSafeHeight", text);
+            assert_eq!(
+                read(&server).unwrap().ban_lines.safe_height,
+                expected,
+                "the pin's Nini answers {text:?} as {expected}"
+            );
+        }
     }
 
     /// Every answer `fixtures/remote-admin/ini.json` records from the pin's own

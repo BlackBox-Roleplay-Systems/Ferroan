@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q653's ban and access enforcement rows, replayed from the access-list
-//! oracle's fixture at the pin
+//! Q653's and Q704's ban and access enforcement rows, replayed from the
+//! access-list oracle's fixture at the pin
 //! 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 //!
 //! `tools/access-list-oracle` drives the pin's own `LandManagementModule` and
@@ -129,14 +129,14 @@ const CELLS: usize = 65_536;
 
 /// The rows the fixture carries and the steps they hold. A row that stops being
 /// recorded reddens here before it can pass unnoticed.
-const ROWS: usize = 43;
-const STEPS: usize = 52;
+const ROWS: usize = 50;
+const STEPS: usize = 59;
 const JUDGE_STEPS: usize = 21;
 const PROPERTY_RECORDS: usize = 4;
 const PRESENCE_RECORDS: usize = 3;
-/// The seventeen `enforce` steps' recorded `EnforceBans` return, split.
-const ENFORCED_TRUE: usize = 7;
-const ENFORCED_FALSE: usize = 10;
+/// The nineteen `enforce` steps' recorded `EnforceBans` return, split.
+const ENFORCED_TRUE: usize = 8;
+const ENFORCED_FALSE: usize = 11;
 
 /// A millimetre: the fixture writes the C# `Vector3` components and the port
 /// answers in `f32`, and every value either row produces here is exact in
@@ -682,9 +682,9 @@ fn every_enforcement_row_matches_the_pin() {
     assert_eq!(judged, JUDGE_STEPS, "the judgement steps");
     assert_eq!(properties, PROPERTY_RECORDS, "the properties records");
     assert_eq!(presence, PRESENCE_RECORDS, "the presence sends");
-    // 357's return on the seventeen `enforce` steps, and `null` on the
-    // thirty-five that are not. A regeneration that dropped the field would
-    // read as thirty-five more nulls and redden here.
+    // 357's return on the nineteen `enforce` steps, and `null` on the
+    // forty that are not. A regeneration that dropped the field would
+    // read as forty more nulls and redden here.
     assert_eq!(enforced, ENFORCED_TRUE, "the rows EnforceBans enforced");
     assert_eq!(not_enforced, ENFORCED_FALSE, "the rows it did not");
     assert_eq!(

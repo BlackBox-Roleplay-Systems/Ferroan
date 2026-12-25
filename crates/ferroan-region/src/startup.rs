@@ -147,6 +147,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &object_backup,
     )
     .await?;
+    let mut environment_store_drive = None;
     let (mut region_write_drive, mut estate_write_drive) = stage_estate(
         &config,
         &mut simulation,
@@ -159,6 +160,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &experience_caps,
         region_info_inbox,
         region_write_drive,
+        &mut environment_store_drive,
     )
     .await?;
     let (
@@ -201,6 +203,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut rez_drive,
         &mut script_rez_drive,
         &mut region_write_drive,
+        &mut environment_store_drive,
         &mut estate_write_drive,
         &mut give_drive,
         &mut remote_load_drive,
@@ -250,6 +253,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut rez_drive,
         &mut script_rez_drive,
         &mut region_write_drive,
+        &mut environment_store_drive,
         &mut estate_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
@@ -1616,8 +1620,8 @@ async fn stage_workers(
 
 /// The estate rows and the frame's installs: the parcel
 /// administrator, the region values, the region-info model, the
-/// terrain row, the handshake builder, the write worker and the
-/// water height.
+/// terrain row, the handshake builder, the write worker, the
+/// environment worker and the water height.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_estate(
@@ -1632,6 +1636,7 @@ async fn stage_estate(
     experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
+    environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
 ) -> Result<
     (
         Option<tokio::task::JoinHandle<()>>,
@@ -1878,6 +1883,31 @@ async fn stage_estate(
                 ));
             }
         }
+        // The region's environment worker (Q462): the frame's script-driven
+        // environment-store queue, drained by its own task over the same object
+        // store and the same module and caps registry the frame writes. It is a
+        // second task and not a third leg of the write worker above, because the
+        // two hold different handles — `light_share_push.rs`'s own note gives the
+        // reason — and it starts here, after the module is installed on the frame
+        // and before the listener serves, so no job can precede either.
+        match frame.environment_store_inbox() {
+            Some(inbox) => {
+                *environment_store_drive = Some(
+                    ferroan_region::light_share_push::spawn_environment_store_worker(
+                        Arc::clone(frame),
+                        caps.clone(),
+                        simulation.environment(),
+                        inbox,
+                        config.object_store.clone(),
+                    ),
+                );
+            }
+            None => {
+                tracing::warn!(
+                    "ferroan-region: the environment-store queue was already taken, so a script's llSetEnvironment changes the module and the viewers but never stores the row"
+                );
+            }
+        }
         // The estate writer (Q723): the frame thread admits a whole
         // `StoredEstate` row into its own bounded queue and this task stores it,
         // off the frame thread, in the order they were admitted. It takes the
@@ -2115,6 +2145,7 @@ async fn stage_register(
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2206,6 +2237,15 @@ async fn stage_register(
         // A region-info write in flight dies here with its worker: the cap's
         // answer channel drops and the request answers 500.
         if let Some(task) = region_write_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // A script-driven environment store in flight dies here with its
+        // worker (Q462): the row it was to write is not written, the queued
+        // jobs' answer channels drop, and the module keeps whatever the setters
+        // wrote — the one window, which the pin has none of, in which the
+        // module and the row can disagree.
+        if let Some(task) = environment_store_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -2499,6 +2539,7 @@ async fn stage_shutdown(
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2592,6 +2633,15 @@ async fn stage_shutdown(
     // row or fan-out — is abandoned the way the appearance save worker's row
     // write is, and the queued jobs' answer channels drop.
     if let Some(task) = region_write_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The environment worker goes with it (Q462): a store in flight — the row
+    // or the walk — is abandoned the way the write worker's is, and the queued
+    // jobs' answer channels drop. The module keeps whatever the setters wrote;
+    // the row behind it is the store's to write and this is the one window,
+    // which the pin has no, in which the two can disagree.
+    if let Some(task) = environment_store_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

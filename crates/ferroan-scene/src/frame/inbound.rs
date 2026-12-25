@@ -201,6 +201,29 @@ pub(super) enum Inbound {
         east: i32,
         north: i32,
     },
+    /// `ParcelFreeze` (Q658a): the packet's `Data.Flags` and `Data.TargetID`,
+    /// as `LLClientView.HandleFreezeUser` (8922-8932) reads them beside the
+    /// circuit's own agent. The lowest bit picks the branch (2567): the frame
+    /// writes `AllowMovement`, sends the two alerts and starts or ends the
+    /// thirty-second deadline (`LandManagementModule.cs` 2553-2593). One post,
+    /// no answer — a refusal sends nothing either.
+    ParcelFreeze {
+        agent: Uuid,
+        flags: u32,
+        target: Uuid,
+    },
+    /// `ParcelEject` (Q658a): the same two fields, as
+    /// `LLClientView.HandleEjectUser` (8934-8944) reads them. The frame refuses
+    /// an administrator target (2603), walks the nearest allowed parcel
+    /// excluding the one the target stands on (2612), moves the target (2614),
+    /// sends the two alerts (2615-2616) and, on the lowest bit (2618), bans the
+    /// target from the parcel it stood on (2627)
+    /// (`LandManagementModule.cs` 2595-2629). One post, no answer.
+    ParcelEject {
+        agent: Uuid,
+        flags: u32,
+        target: Uuid,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -784,6 +807,22 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
+    /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
+    /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
+    /// which is what [`crate::terse::UNIT_W`] is, and the pin's writers are
+    /// `PhysicsCollisionUpdate` — the lowest `CharacterFeet` contact of the
+    /// frame's set, its normal reversed, W the position dotted with it (5718-5743
+    /// at Pin10, 5708-5733 at Pin9) — and `MakeChildAgent`, which puts it back
+    /// (1802 at Pin10, 1792 at Pin9).
+    ///
+    /// Q153e's writer is the character leg: [`super::character::apply`] takes the
+    /// plane the worker's dispatch answered for this presence, and
+    /// [`super::character::acknowledge`] puts the constant back when the seat
+    /// goes. The stand-in owns no character, is answered no plane and keeps the
+    /// constant, which is what it wrote before this row and what its own comment
+    /// said.
+    pub(super) collision_plane: [f32; 4],
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -854,6 +893,20 @@ pub(super) struct Avatar {
     /// and drops it, so the anchor stays the pre-force position across the
     /// tick; `None` while no enforcement has moved the avatar. Q653.
     pub(super) forced_from: Option<[f32; 3]>,
+    /// `LandManagementModule.Timers`'s (2551) entry for this avatar: the instant
+    /// its thirty-second freeze deadline falls (2573), `Some` while a freeze runs
+    /// and `None` otherwise. [`Scene::freeze_due`] drains it.
+    ///
+    /// The pin's dictionary is module-level and keyed by the target's UUID, so
+    /// its timer outlives the presence: an avatar that logs out while frozen
+    /// leaves a timer that fires on the abandoned presence and alerts its
+    /// disconnected client (2592), and one that sits or crosses a border keeps
+    /// its deadline, which then releases movement it never took away and sends an
+    /// alert nobody asked for. A per-presence deadline leaves with the presence,
+    /// so the logout needs no leg of its own, and [`Scene::freeze_due`] drops
+    /// one whose avatar has sat or gone to another region. Both divergences are
+    /// recorded in docs/found/Q658a.md. Q658a.
+    pub(super) frozen_until: Option<Instant>,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1134,6 +1187,16 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             east,
             north,
         } => scene.apply_parcel_join(agent, west, south, east, north),
+        Inbound::ParcelFreeze {
+            agent,
+            flags,
+            target,
+        } => scene.apply_parcel_freeze(agent, flags, target, Instant::now()),
+        Inbound::ParcelEject {
+            agent,
+            flags,
+            target,
+        } => scene.apply_parcel_eject(agent, flags, target, map.as_deref()),
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -1376,6 +1439,9 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
+            // Vector4.UnitW;`. Only the character leg writes anything else.
+            collision_plane: crate::terse::UNIT_W,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
@@ -1394,6 +1460,8 @@ impl Avatar {
             last_known_allowed: [0.0; 3],
             forced: false,
             forced_from: None,
+            // 1184 leaves a fresh presence movable, and no freeze has run.
+            frozen_until: None,
             interest,
             owner: Uuid::nil(),
             seat: None,
