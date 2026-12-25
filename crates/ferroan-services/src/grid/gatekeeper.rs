@@ -75,6 +75,7 @@ use ferroan_config::grid_info::{HostUri, Parsed};
 use ferroan_http::XmlValue;
 use uuid::Uuid;
 
+use crate::dotnet::{parse_uuid, parse_uuid_ctor};
 use crate::regions::RegionStore;
 use crate::root::{RootCall, RootTable, RootXmlRpcMethod};
 
@@ -216,12 +217,12 @@ impl<D: RegionStore + ?Sized, C: GridClock> Gatekeeper<D, C> {
             return Err(GatekeeperError::Incomplete);
         }
 
-        let scope = match uuid::Uuid::parse_str(&text("ScopeID")) {
-            Ok(scope) => scope,
-            // `UUID.TryParse(scope, out m_ScopeID)` leaves the `out` at the
-            // zero UUID when the value does not parse.
-            Err(_) => Uuid::nil(),
-        };
+        // `UUID.TryParse(scope, out m_ScopeID)` (110) leaves the `out` at the
+        // zero UUID when the value does not parse, and its grammar is
+        // [`crate::dotnet::parse_uuid`]'s — the pin's measured rule, not Rust's
+        // `Uuid::parse_str`, which refuses a space-padded value the pin
+        // resolves and accepts a brace or URN form the pin refuses.
+        let scope = parse_uuid(&text("ScopeID")).unwrap_or_else(Uuid::nil);
         let allow_teleports_to_any_region = match config.get(section, "AllowTeleportsToAnyRegion") {
             Some(value) => parse_bool(section, "AllowTeleportsToAnyRegion", value)
                 .map_err(|error| GatekeeperError::Config(error.to_string()))?,
@@ -545,19 +546,25 @@ fn request_struct(call: &RootCall) -> Result<&XmlValue, String> {
 fn request_get_region(call: &RootCall) -> Result<GetRegionRequest, String> {
     let request = request_struct(call)?;
     // 164–166: `UUID.TryParse` leaves the zero UUID on a value that does not
-    // parse, and a missing member is the same as a null one.
+    // parse, and a missing member is the same as a null one. The grammar is
+    // [`crate::dotnet::parse_uuid`]'s, the pin's measured rule and not Rust's
+    // `Uuid::parse_str`.
     let region_uuid = match request.member("region_uuid") {
-        Some(XmlValue::Text(text)) => Uuid::parse_str(text).unwrap_or_else(|_| Uuid::nil()),
+        Some(XmlValue::Text(text)) => parse_uuid(text).unwrap_or_else(Uuid::nil),
         _ => Uuid::nil(),
     };
     // 168–173: `agent_id` is `UUID.Parse`, which throws on a value that does
     // not parse, and is read only when the member is present; `agent_home_uri`
-    // is read only when its member is present.
+    // is read only when its member is present. `UUID.Parse` is the
+    // constructor's grammar, [`crate::dotnet::parse_uuid_ctor`]'s: it skips
+    // leading spaces, reads the 36- or 32-character body and ignores whatever
+    // follows, where `TryParse` refuses a tail that is not spaces.
     let mut agent_id = Uuid::nil();
     if request.has("agent_id") {
         agent_id = match request.member("agent_id") {
-            Some(XmlValue::Text(text)) => Uuid::parse_str(text)
-                .map_err(|_| "System.FormatException: agent_id is not a UUID".to_owned())?,
+            Some(XmlValue::Text(text)) => parse_uuid_ctor(text).ok_or_else(|| {
+                "System.FormatException: agent_id is not a UUID".to_owned()
+            })?,
             _ => Uuid::nil(),
         };
     }

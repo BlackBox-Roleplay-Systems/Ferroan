@@ -241,10 +241,12 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
             LinkerSettings {
                 enabled: Self::enabled(config)?,
                 asset_service: config.get("GridService", "AssetService").map(str::to_owned),
-                // 85–87: `UUID.TryParse` leaves the zero standing on a failure.
+                // 85–87: `UUID.TryParse` leaves the zero standing on a
+                // failure, under [`crate::dotnet::parse_uuid`]'s grammar —
+                // the pin's measured rule, not Rust's `Uuid::parse_str`.
                 scope_id: config
                     .get("GridService", "ScopeID")
-                    .and_then(|text| Uuid::parse_str(text).ok())
+                    .and_then(crate::dotnet::parse_uuid)
                     .unwrap_or_else(Uuid::nil),
                 map_tile_directory: config
                     .get("GridService", "MapTileDirectory")

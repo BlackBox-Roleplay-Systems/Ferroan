@@ -1307,6 +1307,32 @@ fn the_gate_and_the_four_keys() {
     assert!(linker.scope_id().is_nil());
     assert_eq!(linker.map_tile_directory(), "");
 
+    // The pin's `UUID.TryParse` strips surrounding ASCII spaces, so a padded
+    // value resolves where Rust's `Uuid::parse_str` refuses and the zero
+    // would stand. The parser skips an unquoted value's leading spaces, so
+    // the padding is set directly, the string a quoted ini value carries.
+    let mut padded = Config::parse(&format!(
+        "[GridService]\nHypergridLinker = true\n[Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(0)
+    ))
+    .expect("parses");
+    padded.set(
+        "GridService",
+        "ScopeID",
+        " 3f2b1c40-9d5e-4a71-8c26-0b9e4d7f1a55 ",
+    );
+    let linker = HypergridLinker::<RowStore>::open(
+        &padded,
+        Arc::new(RowStore::default()),
+        Arc::new(Recording::new(Vec::new())),
+    )
+    .expect("the gate is open")
+    .expect("the linker was built");
+    assert_eq!(
+        linker.scope_id(),
+        Uuid::parse_str("3f2b1c40-9d5e-4a71-8c26-0b9e4d7f1a55").expect("a uuid")
+    );
+
     let plain = Config::parse(&format!(
         "[GridService]\nHypergridLinker = true\n[Hypergrid]\nGatekeeperURI = {}\n",
         gatekeeper_uri(0)

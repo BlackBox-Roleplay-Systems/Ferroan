@@ -665,3 +665,23 @@ fn a_scope_id_that_does_not_parse_leaves_the_zero_uuid() {
     let gatekeeper = open(&parsed, service());
     assert_ne!(gatekeeper.scope, Uuid::nil());
 }
+
+/// The pin's `UUID.TryParse` strips surrounding ASCII spaces, so a padded
+/// value resolves under it; Rust's `Uuid::parse_str` refuses the same value,
+/// which would leave the zero UUID standing and the lookup go on under the
+/// wrong scope. The helper's own trim cannot carry the padding, so the value
+/// is set directly, the string a quoted ini value reaches the read as.
+#[test]
+fn a_space_padded_scope_id_resolves_under_the_pins_rule() {
+    let mut padded = config(GATEKEEPER, "");
+    padded.set(
+        "GatekeeperService",
+        "ScopeID",
+        " 00000000-0000-0000-0000-000000000001 ",
+    );
+    let gatekeeper = open(&padded, service());
+    assert_eq!(
+        gatekeeper.scope,
+        Uuid::parse_str("00000000-0000-0000-0000-000000000001").expect("a uuid")
+    );
+}

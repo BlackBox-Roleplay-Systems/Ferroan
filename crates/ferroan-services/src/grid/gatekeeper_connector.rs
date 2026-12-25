@@ -71,8 +71,8 @@
 //!   reason. `Boolean.TryParse` and `UUID.TryParse` write the value their
 //!   caller's local already held (120 and 75 initialise `success` to false and
 //!   `regionID` to the zero UUID), so for those two the write is not observable
-//!   and [`dotnet_bool_parse`]'s false and [`Uuid::parse_str`]'s error both
-//!   leave the default.
+//!   and [`dotnet_bool_parse`]'s false and [`crate::dotnet::parse_uuid`]'s
+//!   None both leave the default.
 //! * **The message precedence runs before the success branch** (265–270), so
 //!   the null-region answer carries a message and the reply's own `message`
 //!   member outranks both defaults.
@@ -483,8 +483,10 @@ fn read_link_table(members: &[(String, XmlValue)], link: &mut RemoteLink) -> Res
     }
     if let Some(text) = string_member(members, "uuid")? {
         // 124: `UUID.TryParse` leaves the zero standing on a failure, which is
-        // what `regionID` already holds.
-        if let Ok(id) = Uuid::parse_str(&text) {
+        // what `regionID` already holds. The grammar is
+        // [`crate::dotnet::parse_uuid`]'s, the pin's measured rule and not
+        // Rust's `Uuid::parse_str`.
+        if let Some(id) = crate::dotnet::parse_uuid(&text) {
             link.region_id = id;
         }
     }
@@ -621,8 +623,10 @@ fn read_hyperlink_region(
     region: &mut GridRegion,
 ) -> Result<(), String> {
     if let Some(text) = string_member(members, "uuid")? {
-        // 276: `UUID.TryParse` leaves the zero standing on a failure.
-        if let Ok(id) = Uuid::parse_str(&text) {
+        // 276: `UUID.TryParse` leaves the zero standing on a failure, under
+        // [`crate::dotnet::parse_uuid`]'s grammar — the pin's measured rule
+        // and not Rust's `Uuid::parse_str`.
+        if let Some(id) = crate::dotnet::parse_uuid(&text) {
             region.region_id = id;
         }
     }
