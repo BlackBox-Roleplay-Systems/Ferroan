@@ -651,8 +651,12 @@ INSERT INTO os_groups_invites(InviteID,GroupID,RoleID,PrincipalID) VALUES
 /// its name carries none of the nine queries the phase searches for.
 ///
 /// It carries an owner who holds the role the group names and so every power
-/// (`powers_of` 153-154), a member who holds Everyone and nothing else, and a
-/// guest who is not a member and has one pending invitation naming Helpers.
+/// (`powers_of` 153-154) while selecting Everyone, whose title is `Member`:
+/// `MembershipOf` shows the title of the role the membership selects, not of the
+/// role the group names (`GroupsService.cs` 789-790, 804-805), so the two
+/// readings differ here on purpose and the assertion below asks for both. A
+/// member holds Everyone and nothing else, and a guest is not a member and has
+/// one pending invitation naming Helpers.
 /// Everyone carries 8, which is `ChangeOptions` and neither `INVITE` (1<<1),
 /// `EJECT` (1<<2), `REMOVE_MEMBER` (1<<9) nor `ASSIGN_MEMBER` (1<<8), so the
 /// member is the avatar every refusal by power is cast on. No principal row is
@@ -1560,13 +1564,15 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
         )?
         .ok_or_else(|| "the band's owner has no membership".to_string())?;
         if owner_membership.group_name != "Q751 Band"
-            || owner_membership.group_title != "Owner"
+            || owner_membership.group_title != "Member"
             || owner_membership.group_powers != u64::MAX
             || owner_membership.active_role != Uuid::nil()
         {
             return fail(format!(
-                "the band's owner read back as {owner_membership:?}; the owner role is the one \
-                 the group names and carries no powers of its own"
+                "the band's owner read back as {owner_membership:?}; the title is the selected \
+                 role's and the seed selects Everyone for the owner, so it names a Member \
+                 whatever else the owner holds, while the powers are every bit because the \
+                 owner holds the role the group names, whose own stored mask is 0"
             ));
         }
         if alike(
