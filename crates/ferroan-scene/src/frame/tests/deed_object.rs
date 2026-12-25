@@ -207,6 +207,19 @@ fn part_of(scene: &Scene, local_id: u32) -> (Arc<ObjectPart>, u32) {
     (Arc::clone(&view.part), crc)
 }
 
+/// The roots the store has marked for the next save, which is what carries a
+/// new owner across a restart: `OwnerID`, `GroupID` and `LastOwnerID` are
+/// columns the existing save writes (`persist.rs` 1160, 1200, 1202), and
+/// `stamp_changed` (`stored_scene.rs` 5333–5345) is the mark that puts the root
+/// on the list the save reads. `StoredScene::admit` leaves that set empty, as
+/// `a_removed_group_is_dirty_and_has_no_bodies` (`stored_scene.rs` 12440)
+/// asserts before it removes anything, so every element here is this row's and
+/// nothing the fixture left behind can stand in for it. The frame's physics
+/// sync drains the same set and no test here runs one.
+fn marked(scene: &Scene) -> Vec<u32> {
+    scene.objects.take_physics_dirty()
+}
+
 /// The parts the feed's queued full updates carry, in dequeue order:
 /// `ScheduleGroupForFullUpdate` (3617, 3635) offers one per part of the
 /// group, the root included.
@@ -316,6 +329,10 @@ fn a_member_deeds_a_linked_prim_and_the_group_owns_every_part() {
 
     // 3646–3652: the asker hears the new properties for every id it listed.
     assert_eq!(properties(&feed), vec![201, 200], "3651 answered the asker");
+
+    // The mark the next save reads, so the deeded owner survives a restart;
+    // the save itself is existing code this row does not change.
+    assert_eq!(marked(&scene), vec![200], "the deeded root is marked");
 }
 
 /// A refusal leaves the object where it was — and still answers the asker,
@@ -349,6 +366,12 @@ fn a_refused_deed_leaves_the_object_but_still_answers_the_asker() {
     assert!(full_updates(&feed).is_empty(), "no group was scheduled");
     // The refusal still answers: 3651 ran over the raw list.
     assert_eq!(properties(&feed), vec![200], "3646–3652 ran anyway");
+    // And a refusal marks nothing: the gate's `continue` at 3621–3622 skips the
+    // store's branch body, and that body's stamp is the only mark there is.
+    assert!(
+        marked(&scene).is_empty(),
+        "the gate's continue skipped the store"
+    );
 }
 
 /// An administrator naming a new owner (3604–3618), and everyone else who
@@ -376,6 +399,8 @@ fn a_caller_who_is_not_an_administrator_gets_nothing_at_all() {
     // The pin's `return` at 3587, not a `continue`: the second walk never
     // reaches 3651 either.
     assert!(properties(&feed).is_empty(), "3587 returns before 3646");
+    // A `return`, not a `continue`: neither walk ran, so nothing is marked.
+    assert!(marked(&scene).is_empty(), "3587 returns before any write");
 }
 
 /// The administrator's branch: the owner and the group both move, the
@@ -436,6 +461,9 @@ fn an_administrator_naming_an_owner_moves_owner_group_and_contents() {
         "and the full update carries the new owner"
     );
     assert_eq!(properties(&feed), vec![200, 201], "3651 answered the asker");
+    // The administrator's branch marks the same root the deed's does: the
+    // stamp is the store's, and both branches reach it once per group.
+    assert_eq!(marked(&scene), vec![200], "the new owner is marked");
 }
 
 /// The packet's list comes from outside. The dedupe walk (3592–3600)
@@ -477,6 +505,8 @@ fn two_prims_of_one_linkset_count_once_and_an_id_the_region_lacks_is_skipped() {
     let mut heard = properties(&feed);
     heard.sort_unstable();
     assert_eq!(heard, vec![200, 201], "the duplicate coalesced");
+    // One group, so one mark: a repeated id does not stamp the root twice.
+    assert_eq!(marked(&scene), vec![200], "the branch ran once");
 }
 
 /// The gate's own order, on the two conditions a member with the power still
@@ -506,4 +536,6 @@ fn the_gate_refuses_a_foreign_group_and_a_missing_membership() {
     let (part, crc) = part_of(&scene, 200);
     assert_eq!(part.owner_id, MEMBER, "1225–1228 refused");
     assert_eq!(crc, old_crc, "3635 did not run");
+    // Both refusals left the object where it was, so neither marked anything.
+    assert!(marked(&scene).is_empty(), "neither refusal wrote");
 }
