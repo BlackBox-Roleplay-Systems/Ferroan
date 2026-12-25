@@ -175,6 +175,30 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchFailure> {
     .await
 }
 
+/// Whether `text` is an absolute URL, read by the `LoadHeightmap` helper's
+/// `Uri.IsWellFormedUriString(file, UriKind.Absolute)` gate (`RemoteAdminPlugin.cs`
+/// 2679). The two grammars diverge at the edges: .NET accepts any scheme —
+/// `file:` included — while this parser answers `http`, `https`, `ws` and
+/// `wss` only, so a `file:` name the pin would fetch (and its `HttpClient`
+/// would then refuse) reads here as a path and takes the file branch's texts.
+/// `docs/found/Q734.md` records the reading.
+pub fn is_absolute_url(text: &str) -> bool {
+    reqwest::Url::parse(text).is_ok()
+}
+
+/// Whether `text` carries an `http` or `https` scheme — the two the v2 XML
+/// reader's own fetch answers (`SceneXmlLoader.cs` 235–240: `XmlTextReader`
+/// fetches those schemes and reads every other name as a path). The v1 gate
+/// (49) is narrower still — a case-sensitive `http:` prefix, which `https:` is
+/// not — and [`is_absolute_url`] is not it either; the XML body reads the
+/// prefix itself, as the pin does.
+pub fn is_http_url(text: &str) -> bool {
+    match reqwest::Url::parse(text) {
+        Ok(url) => matches!(url.scheme(), "http" | "https"),
+        Err(_) => false,
+    }
+}
+
 /// [`fetch`] with the bounds as parameters, so a test fires each bound without
 /// a 250 MB body or a 100 s wait. The deadline covers the whole fetch and read
 /// in one `tokio::time::timeout`, where the pin's client timeout covers the
