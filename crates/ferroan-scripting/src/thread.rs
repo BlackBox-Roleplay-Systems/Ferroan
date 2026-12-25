@@ -124,9 +124,9 @@ use ferroan_diag::{
     SCRIPT_LINK_MESSAGE_POST, SCRIPT_LINKSET_DATA_POST, SCRIPT_MIN_DELAY_EVENTS,
     SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
     SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
-    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SCENE_KEY_BYTES,
-    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
-    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND,
+    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -487,15 +487,75 @@ pub type RegionSink = Box<dyn FnMut(RegionNote) + Send>;
 /// and the thread blob. Host state (listens, the timer, the queue, the
 /// grants, the sensor repeat and the start parameter) is P4.27b and is not
 /// in it. The asset the payload restores onto is the item's own compiled
-/// bytecode, which the region reads again at the restart; the payload does
-/// not carry it.
+/// bytecode, which the region reads again at the restart; `asset` is the id
+/// the session was held under, so the restart's walk can tell a payload that
+/// still answers the stored item from one the item's change moved past
+/// (Q802): the pin's row carries its asset id beside its blob and
+/// `LoadState` discards the row when the two do not match
+/// (`StateManager.cs` 518-530, `ScriptEngines/Phlox/state`), and Ferroan's
+/// walk drops a mismatched entry and starts the script fresh instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedScript {
     /// The item id the session is held by.
     pub item: Uuid,
+    /// The script asset id the session was held under (Q802): the restart's
+    /// walk compares it against the stored item's asset and drops the entry
+    /// when they differ, as the pin discards a row saved under another asset.
+    pub asset: Uuid,
     /// The engine's saved-thread payload, at most
     /// [`STATE_BYTES`](crate::STATE_BYTES) bytes.
     pub state: Vec<u8>,
+}
+
+/// The routing a region's restart hands [`ScriptThread::restore_script`]
+/// (Q802): the part the item lives in, the OSSL gate's host and item facts
+/// for the session, and the part's local id — the three a fresh start
+/// carries beside its [`StartRouting`](crate::routing::StartRouting) (Q294,
+/// Q347, Q372). The pin's restored script keeps its host for its life: the
+/// interpreter comes back registered on the scheduler with the part's API
+/// entry beside it, and a restored script's scene calls run on it exactly as
+/// a fresh start's do. `None` rides a restore outside a region restart — the
+/// thread's own tests, and any caller that holds a session without a part —
+/// and the session then answers no scene call, as the routing-less restore
+/// always has.
+pub struct RestoreRouting {
+    /// The part uuid that stores the item, the session's scene-call owner.
+    pub object: Uuid,
+    /// The OSSL gate's host and item facts (Q347), `None` for a rootless
+    /// member whose group no layer holds.
+    pub facts: Option<GateFacts>,
+    /// The part's local id the scene resolved at the restart (Q372), `None`
+    /// when the scene no longer holds the part.
+    pub local: Option<u32>,
+}
+
+/// The region stop's bound on the script save (Q802): the pin's shutdown
+/// gives its master scheduler one 5 s join before the final save takes its
+/// give-up path — `m_Thread.Join(5000)` (`PhloxMasterScheduler.cs` 93-97) —
+/// and a scheduler that did not stop leaves the script inside its call
+/// running, "whose last saved state is kept" (`PhloxEngine.cs` 958-981).
+/// Ferroan's stop has one command loop, so the whole save is one bounded
+/// answer; the bound reports as `script.save-bound`.
+pub const SAVE_BOUND: Duration = Duration::from_millis(5_000);
+
+/// What [`ScriptThread::save_scripts_within`] answered at the region stop
+/// (Q802).
+pub enum BoundedSave {
+    /// The save ran: every held session's payload, items sorted by id,
+    /// exactly what [`ScriptThread::save_scripts`] answers.
+    Saved(Vec<SavedScript>),
+    /// The thread refused the save before its command loop ran it — closed,
+    /// queue-full, an engine refusal — carrying the error
+    /// [`ScriptThread::save_scripts`] would have returned.
+    Refused(ScheduleError),
+    /// The bound expired with the command loop still inside a drive: a
+    /// script inside an execute call holds the loop until its call returns,
+    /// so this save carried nothing new. Entries an earlier answering save
+    /// left in the store stand and the next restart's walk restores them; an
+    /// item the store holds no entry for begins fresh. The wait that crossed
+    /// the bound is reported as `script.save-bound` with its elapsed
+    /// milliseconds.
+    Expired,
 }
 
 /// Permission-grant sessions the thread keeps (P4.12).
@@ -825,7 +885,18 @@ enum Command {
         asset: Uuid,
         body: Receiver<(Vec<u8>, Vec<u8>)>,
         sink: RegionSink,
-        reply: Sender<Result<RegionStart, ScheduleError>>,
+        /// The routing a region's restart carries for the session (Q802):
+        /// the part, the gate facts and the local id the session seats its
+        /// scene calls and service bodies on. `None` rides a restore outside
+        /// a region restart, and the session answers no scene call.
+        routing: Option<RestoreRouting>,
+        /// Runs on this worker with the record, after the restore ran or was
+        /// refused. A completion, not a reply channel, for the reason Q432c
+        /// set for the fresh start — applied to the restore by Q802: the
+        /// restart's frame loop answers its own requests while the restore
+        /// waits its turn, and a session another drive parked in a scene
+        /// call is answered instead of deadlocking the frame that waits.
+        done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
     },
     /// Run one LSL script with its snapshot globals written in. The source
     /// and the encoded globals arrive together, after the queue accepts them.
@@ -1753,8 +1824,9 @@ pub struct DocumentStart {
     pub current_state: i32,
 }
 
-/// One loaded prim script the thread keeps from a fresh region start.
-/// `held_id` is its key on the region sessions' run queue and sleep heap;
+/// One loaded prim script the thread keeps from a fresh region start or a
+/// region restart's restore (Q802). `held_id` is its key on the region
+/// sessions' run queue and sleep heap;
 /// `paused` is the parcel's pause, kept for the session's whole lifetime;
 /// `state` is the record the last drive reported; `posted` is the session's
 /// queued events (P4.6), whose front each drive is handed to deliver;
@@ -1767,26 +1839,28 @@ struct RegionHeld {
     /// (`ScriptAsset.AssetId`, `PhloxExecutionScheduler.cs` 3475).
     asset: Uuid,
     /// The part the session's script belongs to, the owner its scene calls
-    /// name (Q432c). `None` on a restored session: the restore does not
-    /// carry the routing a fresh start does (Q294), and P4.27c wires it; a
-    /// restored script's scene calls are refused until then.
+    /// name (Q432c). A region's restart carries it for the restored session
+    /// (Q802), the pin's restored script keeping its host for its life;
+    /// `None` is a restore outside a region restart, whose scene calls stay
+    /// refused (Q432c).
     owner: Option<SceneOwner>,
     /// The part's local id, resolved by the frame at the admission (Q372's
     /// review FIX) and carried for the reset's HTTP release: the pin's API
     /// object keeps `m_localID` for the instance's life
     /// (`LSLSystemAPI.cs` at Pin10 `7dbaf74dd6`), and the reset's release
-    /// hands the same identity to the door's `forget`. `None` on a restored
-    /// session and on a part the scene no longer holds: a restored session
-    /// holds no request — its scene calls are refused — and a part that is
-    /// gone answers no scene call the request would ride in.
+    /// hands the same identity to the door's `forget`. `None` on a restore
+    /// that carries no routing and on a part the scene no longer holds: an
+    /// unrouted restore holds no request — its scene calls are refused — and
+    /// a part that is gone answers no scene call the request would ride in.
     local: Option<u32>,
     sink: RegionSink,
     state: RegionStart,
     /// The host and item facts the OSSL gate reads for this session's gated
-    /// calls (Q347), set around every drive. `None` is a restored thread,
-    /// whose payload carries no facts: it drives with the nil host and no
-    /// item, which refuses the owner and creator grants those reads would
-    /// have answered.
+    /// calls (Q347), set around every drive. A region's restart carries the
+    /// facts the frame resolved for the restored session (Q802); `None` is a
+    /// restore that carries no routing and a rootless member, which drive
+    /// with the nil host and no item, refusing the owner and creator grants
+    /// those reads would have answered.
     facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
@@ -2573,10 +2647,10 @@ fn apply_reset(
 ) {
     host.forget(held.held_id);
     held.timer = TimerState::default();
-    // A restored session holds no mark until P4.27c wires host state into the
-    // save payload (Q510), so there is nothing to restart there and its
-    // `llGetTime` keeps the refusal it answers today; every other path holds
-    // the mark the region start's admission or the rez run published.
+    // Q802's restore publishes a fresh run-time mark, so a restored session
+    // is restarted here as every started session is; the region start's
+    // admission or the rez run published the others, and the `let _` drops
+    // the answer for a session that holds no mark to restart.
     let _ = runtime.reset(SessionId::Item(item));
     // The reset's HTTP release (Q372's review FIX), in the pin's own place:
     // `script.Reset()` runs `OnScriptReset`, whose
@@ -4094,8 +4168,9 @@ fn lane_step(
 /// thread's own lane step, which is where this runs, and the caller's part is
 /// the one its session records as its owner (Q432c): the held sessions are the
 /// region's starts, so the prim is a part id and not the pin's local id, and a
-/// session the thread holds no owner for — a restored one, until P4.27c wires
-/// it — posts to nobody, as the pin's `GetSceneObjectPart` null returns.
+/// session the thread holds no owner for — a restore outside a region, whose
+/// routing Q802 wires only for a region restart — posts to nobody, as the
+/// pin's `GetSceneObjectPart` null returns.
 ///
 /// A mail past [`EMAIL_POST_BYTES`] is dropped and reported on
 /// `script.email-post-bytes`, never cut: the pin cuts nothing on this path, and
@@ -6056,6 +6131,46 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
+    /// The region stop's bounded [`Self::save_scripts`] (Q802).
+    ///
+    /// The frame's exit hook runs this with [`SAVE_BOUND`] as the stop waits
+    /// for the command loop to answer. The pin's shutdown waits the same way
+    /// before its final save — the master scheduler's 5 s join
+    /// (`PhloxMasterScheduler.cs` 93-97) — and takes its give-up path when
+    /// the join expires: the script inside the call keeps its last saved row
+    /// and every other script is saved (`PhloxEngine.cs` 958-981). The two
+    /// differ in what the wait costs: the pin's rows are written continuously
+    /// by the state manager's own thread, so a stuck script holds only its
+    /// own row, while this command loop answers the whole save at once, so an
+    /// expired wait carries nothing new — entries an earlier answering save
+    /// left in the store stand and the next restart's walk restores them, and
+    /// only an item the store holds no entry for begins fresh. The expiry
+    /// reports as `script.save-bound` with the elapsed milliseconds, the same
+    /// readout as `script.lane-join`'s.
+    pub fn save_scripts_within(&self, bound: Duration) -> BoundedSave {
+        let (reply, rx) = mpsc::channel();
+        if let Err(error) = self.submit(Command::SaveAll { reply }) {
+            return BoundedSave::Refused(error);
+        }
+        let started = Instant::now();
+        match rx.recv_timeout(bound) {
+            Ok(Ok(saved)) => BoundedSave::Saved(saved),
+            Ok(Err(error)) => BoundedSave::Refused(error),
+            Err(RecvTimeoutError::Disconnected) => BoundedSave::Refused(ScheduleError::Closed),
+            Err(RecvTimeoutError::Timeout) => {
+                let waited = started.elapsed();
+                drop_bound(
+                    SCRIPT_SAVE_BOUND,
+                    Kind::Hard,
+                    u64::try_from(bound.as_millis()).unwrap_or(u64::MAX),
+                    u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                    "region stop save",
+                );
+                BoundedSave::Expired
+            }
+        }
+    }
+
     /// Restore one saved script as a held session the scheduler drives.
     ///
     /// `source` is the item's own LSL text, compiled the way the fresh start
@@ -6072,11 +6187,20 @@ impl ScriptThread {
     /// the item's place in the held set, so it counts against
     /// [`REGION_HELD`] and a held item is refused. Both lengths are checked
     /// before the bytes are copied, on `script.chunk-bytes` or
-    /// `script.state-bytes`. The compile is the fresh start's own, but the
-    /// routing a fresh start carries (Q294, D125) does not ride the restore:
-    /// a compile refusal here is an ordinary error rather than the
-    /// YEngine-only refusal, and the routing inputs are region-lifecycle data
-    /// P4.27c wires.
+    /// `script.state-bytes`. The compile is the fresh start's own, but a
+    /// compile refusal here is an ordinary error rather than the YEngine-only
+    /// refusal: the region's walk resolves the engine before it attempts a
+    /// restore (Q802), so an item only YEngine can compile never reaches
+    /// this path. `routing` is the region restart's host facts (Q802): with
+    /// `Some`, the session keeps the part as its scene-call owner, seats the
+    /// service bodies a fresh start seats, and carries the gate facts and
+    /// the part's local, the pin's restored script keeping its host for its
+    /// life; with `None` — a restore outside a region restart — the session
+    /// keeps no owner and its scene calls are refused, as the routing-less
+    /// restore always has. Host state stays P4.27b either way: a restored
+    /// session's timer, queue, listens and touch sequence open fresh.
+    /// Q432c made the restore asynchronous for the frame's restart (Q802),
+    /// so this synchronous form rides the same completion and waits for it.
     pub fn restore_script(
         &self,
         item: Uuid,
@@ -6084,22 +6208,65 @@ impl ScriptThread {
         source: &[u8],
         state: &[u8],
         sink: RegionSink,
+        routing: Option<RestoreRouting>,
     ) -> Result<RegionStart, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.restore_script_async(
+            item,
+            asset,
+            source,
+            state,
+            sink,
+            routing,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        )?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// [`Self::restore_script`] as a completion: the restore runs on the
+    /// script thread's command loop, and `done` runs there with the record
+    /// once the restore ran or was refused. Queue-full and stopped-thread
+    /// refusals come back as the `Err` of the call and `done` does not run;
+    /// once the command is queued, `done` runs whichever way the restore
+    /// goes. The frame's restart arm takes this form so the frame loop keeps
+    /// answering its own requests — including the scene calls a parked
+    /// drive of another session waits on — while the restore waits its turn
+    /// behind the drives in flight (Q432c's reason for the fresh start,
+    /// Q802's application to the restore).
+    pub fn restore_script_async(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        state: &[u8],
+        sink: RegionSink,
+        routing: Option<RestoreRouting>,
+        done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
+    ) -> Result<(), ScheduleError> {
         admit_source_len(source.len()).map_err(from_exec)?;
         admit_state_len(state.len()).map_err(from_exec)?;
-        let (reply, rx) = mpsc::channel();
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::Restore {
             item,
             asset,
             body: body_rx,
             sink,
-            reply,
+            routing,
+            done,
         })?;
-        body_tx
-            .send((source.to_vec(), state.to_vec()))
-            .map_err(|_| ScheduleError::Closed)?;
-        rx.recv().map_err(|_| ScheduleError::Closed)?
+        // The send fails only once the receiver — which rides inside the
+        // queued command — has been dropped, so the command and its `done`
+        // are gone and no worker ever answers it; a stopped thread dropping
+        // the queue is the common way that happens
+        // ([`Self::region_start_async`]'s note). Return the error rather
+        // than swallowing it, so the frame answers its own hold with the
+        // refusal instead of leaving the reply to be dropped.
+        if body_tx.send((source.to_vec(), state.to_vec())).is_err() {
+            return Err(ScheduleError::Closed);
+        }
+        Ok(())
     }
 
     /// The timer state of the held region-start session `item`, or `None`
@@ -6675,6 +6842,102 @@ fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
     }
 }
 
+/// Seat the service bodies one held session's lane runs on (Q273a, Q474,
+/// Q370, Q445): the email family's `llGetNextEmail`, the damage row's two
+/// `RunAsync` bodies, the mail family's three calls and the six experience
+/// key-value bodies, over one per-session [`ServiceHost`] and door. A fresh
+/// start and a region's restart seat the same bodies (Q802): the pin's
+/// restored script keeps its host for its life — the scheduler's `m_Apis`
+/// entry stays beside the interpreter — so its email family resolves the
+/// same door and its key-value bodies the same experience. A thread the
+/// region handed no services boxes the no-services door, which answers the
+/// pin's missing-module returns; a thread the region frame did not wire
+/// registers neither damage body, and a script calling one faults with the
+/// lane's own message.
+fn seat_service_bodies(
+    lane: &mut Lane,
+    item: Uuid,
+    object: Uuid,
+    facts: Option<GateFacts>,
+    service_source: &Option<Arc<dyn ServiceDoorSource>>,
+    damage_lane_factory: &Option<DamageLaneFactory>,
+    part_facts_ask: &Option<Arc<dyn PartFactsAsk>>,
+) {
+    // The service wiring's per-session body (Q273a), registered before the
+    // session's first drive: a call that yields parks in the body, and the
+    // park is handed to the lane below. The body's own context is one per
+    // script — the pin's `LSLSystemAPI` reads `m_host` and `m_itemID` off
+    // itself (`LSLSystemAPI.cs` 15440, 15458) — so it goes under this item
+    // and not in the thread-level map.
+    let host = ServiceHost {
+        prim: object,
+        owner: facts.map_or(Uuid::nil(), |facts| facts.host_owner),
+        item,
+    };
+    let door = service_source
+        .as_ref()
+        .map_or_else(|| no_services_door(host), |source| source.door(host));
+    lane.register_for(
+        item,
+        "llGetNextEmail".to_owned(),
+        LaneRegistration {
+            // The pin's shim routes `llGetNextEmail` through `RunAsync`
+            // (`SyscallShim.cs` 2345-2357), so the call runs on the async
+            // lane: no deadline, and the failure value is never used.
+            kind: LaneKind::Async,
+            failure: LaneAnswer::Void,
+            body: email_next_body(door.clone()),
+        },
+    );
+    // Q474's two `RunAsync` calls (`SyscallShim.cs` 6825 and 7168-7174): the
+    // region frame's factory builds each body over the frame's request
+    // channel, per session, because each carries the host the script runs
+    // on — the pin's bodies read `m_host` off the per-script `LSLSystemAPI`
+    // (`LSLSystemAPI.cs` 20170 and 21748 at Pin10).
+    if let Some(factory) = damage_lane_factory.as_ref() {
+        for name in ["llDamage", "llSetHealth"] {
+            if let Some(registration) = factory(name, &host) {
+                lane.register_for(item, (*name).to_owned(), registration);
+            }
+        }
+    }
+    // Q370's three calls, over the same door and the frame's part-facts
+    // seat: `llEmail` on the async lane as `Shim_llEmail` routes it
+    // (`SyscallShim.cs` 2331-2343) and both `llTargetedEmail` forms on the
+    // service lane as their two `Defer` shims do (6350-6356 and 7148-7155),
+    // one registration serving both overloads as the pin's one LSL name
+    // does. The facts they send and the recipient rules they read come from
+    // the frame, not from this thread (D-Q370), so a session with no ask
+    // boxes the bodies with `None` and they answer the pin's
+    // `World == null`.
+    for (function, registration) in email_registrations(door.clone(), part_facts_ask.clone()) {
+        lane.register_for(item, function, registration);
+    }
+    // The six experience key-value bodies (Q445), registered under this item
+    // whether or not the session carries gate facts: the door is the
+    // session's own box and the experience id the item's own fact — the pin
+    // reads both at the call itself (`LSLSystemAPI.cs` 20535-20559 with
+    // `PhloxExperienceAdapter.cs` 230-237), and the bodies hold neither. A
+    // session the frame started without facts — a rootless link member —
+    // seats them with the nil experience id: the wiki names answer the pin's
+    // `0,5` no-experience code (or `0,12` with no store) and the SL names
+    // take the owner fallback over the session's nil host owner, the
+    // divergences `docs/found/Q445.md` records. The pin resolves its adapter
+    // and the item's experience per call and carries no path that closes a
+    // script on these calls (KeyValueRequest 20535-20559; the Sync family
+    // 20443-20517 with its wrappers 20712-20745), so the lane's no-body
+    // fault — which closes the session — is not an answer the pin gives for
+    // any of the six. A restore outside a region restart seats no body at
+    // all — its `routing` is `None` and its calls fault as they always have
+    // (Q802) — while a region's restart seats this same set.
+    let experience = facts.map_or(Uuid::nil(), |facts| {
+        facts.item.map_or(Uuid::nil(), |item| item.experience_id)
+    });
+    for (name, registration) in crate::key_value::registrations(Arc::clone(&door), experience) {
+        lane.register_for(item, name.to_owned(), registration);
+    }
+}
+
 fn script_main(
     ready_tx: Sender<Ready>,
     rx: Receiver<Command>,
@@ -6910,107 +7173,19 @@ fn script_main(
                             // hang off, and the target the pin's remote-data
                             // bodies name for the event.
                             let owner = SceneOwner::Part(routing.object);
-                            // The service wiring's per-session body (Q273a),
-                            // registered before the first drive: a
-                            // `state_entry` that makes a yielding call parks in
-                            // it, and the park is handed to the lane below. The
-                            // body's own context is one per script — the pin's
-                            // `LSLSystemAPI` reads `m_host` and `m_itemID` off
-                            // itself (`LSLSystemAPI.cs` 15440, 15458) — so it
-                            // goes under this item and not in the thread-level
-                            // map. A thread the region handed no services boxes
-                            // the no-services door, which answers the pin's
-                            // missing-module returns.
-                            let host = ServiceHost {
-                                prim: routing.object,
-                                owner: facts.map_or(Uuid::nil(), |facts| facts.host_owner),
+                            // The service bodies the session's lane runs on,
+                            // seated before the first drive: a `state_entry`
+                            // that makes a yielding call parks in one, and the
+                            // park is handed to the lane below.
+                            seat_service_bodies(
+                                &mut lane,
                                 item,
-                            };
-                            let door = service_source
-                                .as_ref()
-                                .map_or_else(|| no_services_door(host), |source| source.door(host));
-                            lane.register_for(
-                                item,
-                                "llGetNextEmail".to_owned(),
-                                LaneRegistration {
-                                    // The pin's shim routes `llGetNextEmail`
-                                    // through `RunAsync`
-                                    // (`SyscallShim.cs` 2345-2357), so the call
-                                    // runs on the async lane: no deadline, and
-                                    // the failure value is never used.
-                                    kind: LaneKind::Async,
-                                    failure: LaneAnswer::Void,
-                                    body: email_next_body(door.clone()),
-                                },
+                                routing.object,
+                                facts,
+                                &service_source,
+                                &damage_lane_factory,
+                                &part_facts_ask,
                             );
-                            // Q474's two `RunAsync` calls
-                            // (`SyscallShim.cs` 6825 and 7168-7174): the
-                            // region frame's factory builds each body over the
-                            // frame's request channel, per session, because
-                            // each carries the host the script runs on — the
-                            // pin's bodies read `m_host` off the per-script
-                            // `LSLSystemAPI` (`LSLSystemAPI.cs` 20170 and
-                            // 21748 at Pin10). A thread the region frame did
-                            // not wire registers neither, and a script calling
-                            // one faults with the lane's own message.
-                            if let Some(factory) = damage_lane_factory.as_ref() {
-                                for name in ["llDamage", "llSetHealth"] {
-                                    if let Some(registration) = factory(name, &host) {
-                                        lane.register_for(item, (*name).to_owned(), registration);
-                                    }
-                                }
-                            }
-                            // Q370's three calls, over the same door and the
-                            // frame's part-facts seat: `llEmail` on the async
-                            // lane as `Shim_llEmail` routes it
-                            // (`SyscallShim.cs` 2331-2343) and both
-                            // `llTargetedEmail` forms on the service lane as
-                            // their two `Defer` shims do (6350-6356 and
-                            // 7148-7155), one registration serving both
-                            // overloads as the pin's one LSL name does. The
-                            // facts they send and the recipient rules they read
-                            // come from the frame, not from this thread
-                            // (D-Q370), so a start with no ask boxes the bodies
-                            // with `None` and they answer the pin's
-                            // `World == null`.
-                            for (function, registration) in
-                                email_registrations(door.clone(), part_facts_ask.clone())
-                            {
-                                lane.register_for(item, function, registration);
-                            }
-                            // The six experience key-value bodies (Q445),
-                            // registered under this item whether or not the
-                            // session carries gate facts: the door is the
-                            // session's own box and the experience id the
-                            // item's own fact — the pin reads both at the call
-                            // itself (`LSLSystemAPI.cs` 20535-20559 with
-                            // `PhloxExperienceAdapter.cs` 230-237), and the
-                            // bodies hold neither. A session the frame started
-                            // without facts — a rootless link member — seats
-                            // them with the nil experience id: the wiki names
-                            // answer the pin's `0,5` no-experience code (or
-                            // `0,12` with no store) and the SL names take the
-                            // owner fallback over the session's nil host
-                            // owner, the divergences `docs/found/Q445.md`
-                            // records. The pin resolves its adapter and the
-                            // item's experience per call and carries no path
-                            // that closes a script on these calls
-                            // (KeyValueRequest 20535-20559; the Sync family
-                            // 20443-20517 with its wrappers 20712-20745), so
-                            // the lane's no-body fault — which closes the
-                            // session — is not an answer the pin gives for any
-                            // of the six. A restored session is the wider gap:
-                            // the restore path seats no lane body at all until
-                            // P4.27c wires the host facts its payload does not
-                            // carry, and its calls fault as they always have.
-                            let experience = facts.map_or(Uuid::nil(), |facts| {
-                                facts.item.map_or(Uuid::nil(), |item| item.experience_id)
-                            });
-                            for (name, registration) in
-                                crate::key_value::registrations(Arc::clone(&door), experience)
-                            {
-                                lane.register_for(item, name.to_owned(), registration);
-                            }
                             // The run-time mark goes in before the first
                             // drive, as the pin's fresh `RuntimeState` is
                             // built with its start reading before
@@ -7787,6 +7962,7 @@ fn script_main(
                     match executor::region_save(&held.session, &mut buf) {
                         Ok(()) => saved.push(SavedScript {
                             item,
+                            asset: held.asset,
                             state: buf.clone(),
                         }),
                         Err(error) => {
@@ -7805,7 +7981,8 @@ fn script_main(
                 asset,
                 body,
                 sink,
-                reply,
+                routing,
+                done,
             } => {
                 let result = match body.recv() {
                     Ok((source, state)) => {
@@ -7831,6 +8008,31 @@ fn script_main(
                                 Ok((session, state)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
+                                    // The region's restart seats the restored
+                                    // session the way a fresh start seats its
+                                    // own (Q802): the service bodies its lane
+                                    // runs on, and the run-time mark the
+                                    // `llGetTime` family reads before the
+                                    // first drive after the restore
+                                    // (`RuntimeState.cs` 403, Q510). The pin's
+                                    // restored script keeps its host for its
+                                    // life, so both belong to it from the
+                                    // moment it comes back. A restore outside
+                                    // a region restart carries no routing and
+                                    // seats neither, its scene calls refused
+                                    // as they always were (Q432c).
+                                    if let Some(routing) = routing.as_ref() {
+                                        seat_service_bodies(
+                                            &mut lane,
+                                            item,
+                                            routing.object,
+                                            routing.facts,
+                                            &service_source,
+                                            &damage_lane_factory,
+                                            &part_facts_ask,
+                                        );
+                                        runtime.mark(SessionId::Item(item), runtime.now_ms());
+                                    }
                                     // The scheduler drives the restored
                                     // session from where its payload left
                                     // it: a sleep parks on the heap, work
@@ -7854,30 +8056,32 @@ fn script_main(
                                             held_id,
                                             paused: false,
                                             asset,
-                                            // A restored session carries no
-                                            // owner until P4.27c wires the
-                                            // routing a fresh start does
-                                            // (Q294): its scene calls are
-                                            // refused until then (Q432c),
-                                            // run-time marks included
-                                            // (Q510) — the save payload
-                                            // carries no host state for a
-                                            // mark to restore from yet.
-                                            owner: None,
-                                            // The restore carries no part
-                                            // local either (Q372's review
-                                            // FIX): a restored session
-                                            // holds no request, its scene
-                                            // calls being refused, so its
-                                            // reset releases nothing.
-                                            local: None,
+                                            // The routing a region's restart
+                                            // carries (Q802): the part the
+                                            // item lives in, as the fresh
+                                            // start's owner (Q294), and
+                                            // `None` for a restore with no
+                                            // routing, whose scene calls stay
+                                            // refused (Q432c).
+                                            owner: routing
+                                                .as_ref()
+                                                .map(|routing| SceneOwner::Part(routing.object)),
+                                            // The part's local id the restart
+                                            // resolved (Q372's review FIX),
+                                            // for the reset's HTTP release;
+                                            // `None` when the scene no longer
+                                            // holds the part or the restore
+                                            // carries no routing.
+                                            local: routing.as_ref().and_then(|r| r.local),
                                             sink,
                                             state: state.clone(),
-                                            // A restored thread carries no
-                                            // facts: its payload holds the
-                                            // engine state, not the prim's
-                                            // identity (Q347).
-                                            facts: None,
+                                            // The gate facts the restart
+                                            // resolved for the session's
+                                            // gated calls (Q347), and `None`
+                                            // for a restore with no routing or
+                                            // a rootless member, which drives
+                                            // with the nil host and no item.
+                                            facts: routing.as_ref().and_then(|r| r.facts),
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
                                             // The restored session starts
@@ -7927,7 +8131,7 @@ fn script_main(
                     Err(_) => Err(ScheduleError::Closed),
                 };
                 note(&ran);
-                let _ = reply.send(result);
+                done(result);
             }
             Command::Snapshot { body, reply } => {
                 let id = std::thread::current().id();

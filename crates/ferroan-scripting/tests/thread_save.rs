@@ -13,15 +13,26 @@
 //! it inside that handler, not at `state_entry` again. The payload is the
 //! executor state only (sleep, memory limit, fault, the state registers and
 //! the thread blob); host state is P4.27b and is not carried here.
+//!
+//! Q802 (P4.27c) adds the stop's bounded save — `save_scripts_within`, the
+//! region stop's 5 s join (`PhloxMasterScheduler.cs` 93-97) — and the
+//! restore's completion form, `restore_script_async`, the shape the frame's
+//! restart arm rides so a parked drive cannot deadlock the loop that owes it
+//! an answer. The tests at the file's end cover both halves' answers: the
+//! free loop, the stopped thread, the bound that runs out, and the restore
+//! that returns while the loop is parked.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ferroan_scripting::scene_ids::SCENE_GET_TIME;
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEFAULT_MEMORY_LIMIT, EngineLayout, HostSay, RegionNote, RegionSink,
-    STATE_BYTES, ScheduleError, ScriptThread, StartRouting,
+    BoundedSave, CHANGED_REGION_START, DEFAULT_MEMORY_LIMIT, EngineLayout, HostSay, RegionNote,
+    RegionSink, STATE_BYTES, SceneAnswer, SceneBridge, SceneCall, SceneValue, ScheduleError,
+    ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -115,6 +126,36 @@ fn wait_finished(thread: &ScriptThread, item: Uuid) -> ferroan_scripting::Region
     }
 }
 
+/// A bridge whose first scene call stands in the drive until the test
+/// releases it — the window Q802's bounded save names, a script still inside
+/// an execute call holding the command loop — and whose later calls answer at
+/// once, so a script that reads the time twice cannot wedge the thread the
+/// test is about to stop. `llGetTime` is the call (Q510's binding answers it
+/// through the bridge, as `int_conv.rs`'s kill bridge does); the released
+/// answer is the pin's fresh-script reading, and any other call is a shape
+/// these tests do not run and answers the refusal.
+struct BlockingBridge {
+    gate: Mutex<Option<Receiver<()>>>,
+}
+
+impl SceneBridge for BlockingBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        let gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
+        if call.func == SCENE_GET_TIME {
+            SceneAnswer::Value(SceneValue::Float(0.0))
+        } else {
+            SceneAnswer::Failed(format!("the blocking bridge has no {}", call.func).into())
+        }
+    }
+}
+
 /// A script asleep inside a handler resumes inside that handler.
 ///
 /// `state_entry` says `a`, sleeps, and would say `b`. The save captures the
@@ -166,7 +207,7 @@ fn a_script_asleep_inside_a_handler_resumes_inside_that_handler() {
     let item2 = Uuid::from_u128(0x28602);
     let (sink2, notes2) = channel_sink();
     let restored = thread
-        .restore_script(item2, asset(1), &src, &saved[0].state, sink2)
+        .restore_script(item2, asset(1), &src, &saved[0].state, sink2, None)
         .unwrap();
     assert!(
         restored.sleep > 0.0,
@@ -273,10 +314,10 @@ fn save_scripts_saves_every_held_scripts_thread() {
     let (sink_a2, notes_a2) = channel_sink();
     let (sink_b2, notes_b2) = channel_sink();
     thread
-        .restore_script(item_a2, asset(2), &src_a, &payload_a.state, sink_a2)
+        .restore_script(item_a2, asset(2), &src_a, &payload_a.state, sink_a2, None)
         .unwrap();
     thread
-        .restore_script(item_b2, asset(3), &src_b, &payload_b.state, sink_b2)
+        .restore_script(item_b2, asset(3), &src_b, &payload_b.state, sink_b2, None)
         .unwrap();
 
     wait_finished(&thread, item_a2);
@@ -337,7 +378,7 @@ fn a_save_while_the_thread_is_busy_restores_cleanly() {
     let item2 = Uuid::from_u128(0x28607);
     let (sink2, notes2) = channel_sink();
     thread
-        .restore_script(item2, asset(4), &src, &saved[0].state, sink2)
+        .restore_script(item2, asset(4), &src, &saved[0].state, sink2, None)
         .unwrap();
     assert!(
         thread.region_state(item2).unwrap().is_some(),
@@ -382,7 +423,7 @@ fn restore_refuses_an_item_already_held() {
 
     let (sink2, _notes2) = channel_sink();
     let error = thread
-        .restore_script(item, asset(5), &src, &saved[0].state, sink2)
+        .restore_script(item, asset(5), &src, &saved[0].state, sink2, None)
         .expect_err("the held item's restore is refused");
     assert_eq!(
         error,
@@ -396,7 +437,7 @@ fn restore_refuses_an_item_already_held() {
     let other = Uuid::from_u128(0x2860a);
     let (sink3, _notes3) = channel_sink();
     thread
-        .restore_script(other, asset(6), &src, &saved[0].state, sink3)
+        .restore_script(other, asset(6), &src, &saved[0].state, sink3, None)
         .expect("an item the thread does not hold restores");
 
     thread.stop().unwrap();
@@ -411,7 +452,7 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
 
     let long_source = vec![b'x'; 1_048_577];
     let error = thread
-        .restore_script(item, asset(7), &long_source, &state, channel_sink().0)
+        .restore_script(item, asset(7), &long_source, &state, channel_sink().0, None)
         .expect_err("the source is past the chunk cap");
     assert_eq!(
         error,
@@ -421,7 +462,7 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
 
     let long_state = vec![0u8; STATE_BYTES as usize + 1];
     let error = thread
-        .restore_script(item, asset(8), b"default {}", &long_state, channel_sink().0)
+        .restore_script(item, asset(8), b"default {}", &long_state, channel_sink().0, None)
         .expect_err("the state is past the cap");
     assert_eq!(
         error,
@@ -497,7 +538,7 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
     let item2 = Uuid::from_u128(0x2860c);
     let (sink2, _notes2) = channel_sink();
     let error = thread
-        .restore_script(item2, asset(15), &src, &raised, sink2)
+        .restore_script(item2, asset(15), &src, &raised, sink2, None)
         .expect_err("the payload's limit is above the default");
     assert_eq!(
         error,
@@ -524,12 +565,232 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
     let item3 = Uuid::from_u128(0x2860d);
     let (sink3, _notes3) = channel_sink();
     thread
-        .restore_script(item3, asset(16), &src, &saved[0].state, sink3)
+        .restore_script(item3, asset(16), &src, &saved[0].state, sink3, None)
         .expect("the payload with the default limit restores");
     assert!(
         thread.region_state(item3).unwrap().is_some(),
         "the restored session is held"
     );
+
+    thread.stop().unwrap();
+}
+
+/// The bounded save of a free command loop answers the way the unbounded
+/// save does: the held scripts' threads come back sorted and whole, and the
+/// bound never runs out (Q802's stop save with the pin's own 5 s join,
+/// `PhloxMasterScheduler.cs` 93-97).
+#[test]
+fn a_bounded_save_answers_when_the_command_loop_is_free() {
+    let src = source(&format!(
+        "{{ integer tag = 101; llSleep({SLEEP}); llSay(0, (string)tag); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28701);
+    let (sink, _notes) = channel_sink();
+    thread
+        .region_start(
+            item,
+            asset(20),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+
+    match thread.save_scripts_within(Duration::from_secs(30)) {
+        BoundedSave::Saved(entries) => {
+            assert_eq!(entries.len(), 1, "the one held script is saved");
+            assert_eq!(entries[0].item, item);
+            assert_eq!(entries[0].asset, asset(20));
+            assert!(!entries[0].state.is_empty(), "the payload is not empty");
+        }
+        BoundedSave::Refused(error) => panic!("the free loop refused the save: {error}"),
+        BoundedSave::Expired => panic!("the free loop crossed a 30 s bound"),
+    }
+
+    thread.stop().unwrap();
+}
+
+/// The bounded save of a stopped thread answers the refusal the caller's own
+/// stop would: the command cannot be queued, and the error comes back as
+/// `Refused` rather than a wait that crosses the bound (Q802's closed-thread
+/// answer, the same error `save_scripts` returns).
+#[test]
+fn a_bounded_save_of_a_stopped_thread_is_refused() {
+    let mut thread = ScriptThread::start().unwrap();
+    thread.stop().unwrap();
+    match thread.save_scripts_within(Duration::from_secs(30)) {
+        BoundedSave::Refused(_) => {}
+        BoundedSave::Saved(entries) => panic!("a stopped thread saved {} entries", entries.len()),
+        BoundedSave::Expired => panic!("a stopped thread crossed the bound instead of refusing"),
+    }
+}
+
+/// The bound runs out when a script still inside an execute call holds the
+/// command loop (Q802's expiry): the save stands in the queue behind the
+/// drive, the script's one `llGetTime` scene call blocks the drive until the
+/// test releases it, and `save_scripts_within` answers `Expired` — carrying
+/// nothing new, the entries an earlier save left stand. The release lets the
+/// drive finish, the start's completion runs on the worker, and the thread
+/// stops cleanly; the expired save's own reply rides a channel the wait has
+/// already dropped.
+#[test]
+fn a_bounded_save_that_crosses_its_bound_expires() {
+    let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(1);
+    let mut thread = ScriptThread::start().unwrap();
+    thread
+        .set_scene_bridge(Arc::new(BlockingBridge {
+            gate: Mutex::new(Some(gate_rx)),
+        }))
+        .unwrap();
+
+    // The first drive reads the time and stands in the bridge's call, so the
+    // start's completion cannot run either; the async form is the one that
+    // returns while the drive is in flight.
+    let src = source("{ integer t = (integer)(llGetTime() * 0.0); llSay(0, (string)t); }");
+    let item = Uuid::from_u128(0x28702);
+    let (sink, _notes) = channel_sink();
+    let (done_tx, done_rx) = mpsc::channel();
+    thread
+        .region_start_async(
+            item,
+            asset(21),
+            &src,
+            CHANGED_REGION_START,
+            false,
+            0,
+            true,
+            sink,
+            test_routing(),
+            None,
+            None,
+            None,
+            Box::new(move |result| {
+                let _ = done_tx.send(result);
+            }),
+        )
+        .unwrap();
+
+    match thread.save_scripts_within(Duration::from_millis(200)) {
+        BoundedSave::Expired => {}
+        BoundedSave::Saved(entries) => panic!(
+            "the save answered {} entries while its drive was still in flight",
+            entries.len()
+        ),
+        BoundedSave::Refused(error) => {
+            panic!("the parked loop refused the save instead of expiring: {error}")
+        }
+    }
+
+    // Release the bridge: the drive finishes and the start's completion runs
+    // on the worker, ahead of the expired save still queued behind it.
+    gate_tx.send(()).unwrap();
+    done_rx
+        .recv_timeout(WAIT)
+        .expect("the start's completion ran once the drive finished")
+        .expect("the start ran");
+
+    thread.stop().unwrap();
+}
+
+/// The restore's completion form returns at once while the command loop is
+/// parked, and `done` runs on the worker once it frees — the property the
+/// frame's restart arm rides (Q802's deadlock fix: a loop blocked on the
+/// restore's answer freezes the very thread that would answer, because the
+/// command loop takes commands only between drive passes). The payload is
+/// saved while the loop is still free; then a fresh start's drive is parked
+/// in the bridge's blocking call; the restore's command queues behind it;
+/// `restore_script_async` answers `Ok` without waiting and `done` has not
+/// run; after the release the parked drive finishes and the restore's record
+/// arrives on the worker.
+#[test]
+fn an_async_restore_returns_while_the_command_loop_is_parked() {
+    // The payload, saved while the loop is free.
+    let src = source(&format!(
+        "{{ integer tag = 101; llSleep({SLEEP}); llSay(0, (string)tag); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item_a = Uuid::from_u128(0x28703);
+    let (sink_a, _notes_a) = channel_sink();
+    thread
+        .region_start(
+            item_a,
+            asset(30),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink_a,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script's payload saves");
+
+    // Park the loop: the bridge installed, a fresh start whose first drive
+    // reads the time and stands in the call.
+    let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(1);
+    thread
+        .set_scene_bridge(Arc::new(BlockingBridge {
+            gate: Mutex::new(Some(gate_rx)),
+        }))
+        .unwrap();
+    let item_b = Uuid::from_u128(0x28704);
+    let src_b = source("{ integer t = (integer)(llGetTime() * 0.0); llSay(0, (string)t); }");
+    let (sink_b, _notes_b) = channel_sink();
+    thread
+        .region_start_async(
+            item_b,
+            asset(31),
+            &src_b,
+            CHANGED_REGION_START,
+            false,
+            0,
+            true,
+            sink_b,
+            test_routing(),
+            None,
+            None,
+            None,
+            Box::new(|_| {}),
+        )
+        .unwrap();
+
+    // The restore, on the completion form: it queues behind the parked drive
+    // and returns at once.
+    let item_c = Uuid::from_u128(0x28705);
+    let (sink_c, _notes_c) = channel_sink();
+    let (done_tx, done_rx) = mpsc::channel();
+    let sent = thread.restore_script_async(
+        item_c,
+        asset(30),
+        &src,
+        &saved[0].state,
+        sink_c,
+        None,
+        Box::new(move |result| {
+            let _ = done_tx.send(result);
+        }),
+    );
+    assert!(
+        sent.is_ok(),
+        "the restore's command queued while the loop was parked"
+    );
+    assert!(
+        done_rx.try_recv().is_err(),
+        "the restore answered while its command loop was still parked"
+    );
+
+    // Release the bridge: the parked drive finishes, the loop takes the
+    // restore, and the record arrives on the worker.
+    gate_tx.send(()).unwrap();
+    done_rx
+        .recv_timeout(WAIT)
+        .expect("the restore's completion ran once the loop freed")
+        .expect("the restore ran");
 
     thread.stop().unwrap();
 }

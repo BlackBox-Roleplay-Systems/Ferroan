@@ -314,12 +314,13 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS,
-    PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD,
-    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
-    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
-    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
-    TOUCH_INTERVAL_MS, ThreadError, Wake,
+    BoundedSave, DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS,
+    MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent,
+    PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
+    RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
+    RunState, SAVE_BOUND, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
+    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
+    ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{

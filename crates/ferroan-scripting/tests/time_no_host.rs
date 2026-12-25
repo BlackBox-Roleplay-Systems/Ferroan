@@ -13,8 +13,9 @@
 //! reaches `ferroan_scene_call` with the thread-local empty and is refused at
 //! `executor.rs` 4062-4069 with Q432c's text rather than answered from
 //! nowhere. The comment above that refusal names these drives already: "A
-//! script the region did not start on a part — an eval, a quanta session, a
-//! restored script until P4.27c wires its routing — runs without one".
+//! script the region did not start on a part — an eval, a quanta session, or
+//! a restore outside a region (Q802 wires a region restart's routing) — runs
+//! without one".
 //!
 //! `Command::Resume` is the fourth context-less command and is not pinned
 //! here: a resume needs a script that outlives its first window, and the
