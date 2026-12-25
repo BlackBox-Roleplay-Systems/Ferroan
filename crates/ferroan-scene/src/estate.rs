@@ -566,7 +566,7 @@ pub struct EstateBranchSends {
     /// says the loop ran, not that a list moved.
     pub ran_add: bool,
     /// Whether the branch's remove ran past its refusal, as [`ran_add`] does
-    /// for the add: none for the allow (995–1006) and group (1047–1058)
+    /// for the add: none for the allow (997–1006) and group (1049–1058)
     /// removes, and for the ban remove the duplicate's hit (1177–1192 — the
     /// loop at 1179–1188 runs inside the found row's branch; a miss raises
     /// only 1195).

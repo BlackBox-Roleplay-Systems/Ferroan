@@ -783,9 +783,9 @@ fn the_frame_answers_a_verdict_carrying_the_facts_and_the_six_flags() {
         "the gate's facts ride through to the worker untouched (925, 927)"
     );
     assert!(verdict.access_add, "bit 4 past no refusal (972–984)");
-    assert!(verdict.access_remove, "bit 8 has no refusal (995–1006)");
+    assert!(verdict.access_remove, "bit 8 has no refusal (997–1006)");
     assert!(verdict.group_add, "bit 16 past the group cap (1027–1038)");
-    assert!(verdict.group_remove, "bit 32 has no refusal (1047–1058)");
+    assert!(verdict.group_remove, "bit 32 has no refusal (1049–1058)");
     assert!(
         verdict.ban_add,
         "bit 64 past the three refusals (1097–1121)"
@@ -804,7 +804,7 @@ fn the_frame_answers_a_verdict_carrying_the_facts_and_the_six_flags() {
 
 /// A refused add beside a found row, which is the pair that tells a flag read
 /// off the branch apart from one read off the bit: the cap (962–970) takes the
-/// allow add's loop while the allow remove's runs whatever the cap did (995–
+/// allow add's loop while the allow remove's runs whatever the cap did (997–
 /// 1006 sits outside its `else`), and the ban add's is taken by the duplicate
 /// (1084–1092) while the ban remove's runs on the row it finds (1177, so
 /// 1179–1188). The delta carries neither modifier bit, so the gate attached no
@@ -864,7 +864,7 @@ fn the_verdict_records_a_refused_add_and_a_found_row_apart() {
     );
     assert!(
         verdict.access_remove,
-        "995–1006 sits outside the cap's `else`, so the remove's loop runs whatever it did"
+        "997–1006 sits outside the cap's `else`, so the remove's loop runs whatever it did"
     );
     assert!(
         !verdict.group_add && !verdict.group_remove,
