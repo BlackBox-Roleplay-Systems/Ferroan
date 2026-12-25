@@ -81,6 +81,14 @@ use crate::griduser::{GridUser, GridUserStore};
 /// `groups.reply-rows`: rows in one groups reply. The pin has no cap.
 pub const REPLY_ROWS: usize = 4096;
 
+/// `groups.notice-list-rows`: the notices one `GETNOTICES` reply answers before
+/// Ferroan keeps its newest and reports the hit (Q824). The pin has no cap —
+/// `GetGroupNotices` answers every notice `RetrieveNotices` returned, in the
+/// order the store gave it — so this is the one groups reply that answers past
+/// its bound instead of failing, and the reason it is not [`REPLY_ROWS`]: one
+/// id carries one kind and one action, and this one is soft and truncates.
+const NOTICE_ROWS: usize = 4096;
+
 /// `UUID.Zero.ToString()`, which `GetGroupMembers` 328 compares the requester
 /// with to decide whether to check visibility.
 const ZERO_AGENT: &str = "00000000-0000-0000-0000-000000000000";
@@ -763,18 +771,30 @@ impl GroupsService {
         }))
     }
 
-    /// `GetGroupNotices` (907-922).
+    /// `GetGroupNotices` (907-922), which answers the group's notices and, past
+    /// [`NOTICE_ROWS`], the newest of them with a readout instead of the failure
+    /// document the other five numbered reads answer (Q824).
     pub async fn notices(&self, group_id: Uuid) -> Result<Vec<NoticeRecord>, GroupsError> {
-        let rows = bound(
-            self.store.retrieve_notices(group_id).await?,
-            "group-notices",
-        )?;
+        let rows = self.store.retrieve_notices(group_id).await?;
         let mut out = Vec::with_capacity(rows.len());
-        for data in rows {
-            out.push(notice_record(&data)?);
+        for data in &rows {
+            out.push(notice_record(data)?);
         }
-        bound_rows(out.len(), "group-notices")?;
-        Ok(out)
+        if out.len() <= NOTICE_ROWS {
+            return Ok(out);
+        }
+        let observed = out.len();
+        let kept = newest_notices(out, NOTICE_ROWS);
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::GROUPS_NOTICE_LIST_ROWS,
+            kind: ferroan_diag::Kind::Soft,
+            configured: NOTICE_ROWS as u64,
+            observed: observed as u64,
+            action: ferroan_diag::Action::Truncate,
+            route: "group-notices",
+            agent_id: None,
+        });
+        Ok(kept)
     }
 
     // ------------------------------------------------------------ the writes
@@ -2227,7 +2247,9 @@ fn count(value: i64) -> Result<i32, GroupsError> {
 }
 
 /// `groups.reply-rows`: refuse a reply that would carry more than the cap,
-/// before its rows are built.
+/// before its rows are built. The notice list does not come through here (Q824):
+/// `notices` truncates and reports under `groups.notice-list-rows` instead, so
+/// what this covers is the five reads that answer the failure document.
 pub(crate) fn bound_rows(len: usize, context: &'static str) -> Result<(), GroupsError> {
     if len > REPLY_ROWS {
         ferroan_diag::refuse(
@@ -2242,6 +2264,30 @@ pub(crate) fn bound_rows(len: usize, context: &'static str) -> Result<(), Groups
         )));
     }
     Ok(())
+}
+
+/// The `limit` newest of `records`, in the order the store returned them.
+///
+/// Newest is the notice's own `TMStamp`, the Unix seconds [`NoticeRecord`]
+/// carries as `timestamp`. The pin sorts nothing: `GetGroupNotices` walks the
+/// `NoticeData[]` `RetrieveNotices` returned and numbers it in that order, and
+/// no backend's `RetrieveNotices` carries an `ORDER BY`, so that order is the
+/// database's. A tie — two notices stored in the same second, which a `uint`
+/// stamp makes ordinary — is broken on the store's own index, so the answer
+/// never depends on the sort being stable.
+fn newest_notices(records: Vec<NoticeRecord>, limit: usize) -> Vec<NoticeRecord> {
+    let mut order: Vec<usize> = (0..records.len()).collect();
+    order.sort_unstable_by(|&left, &right| {
+        records[right]
+            .timestamp
+            .cmp(&records[left].timestamp)
+            .then(left.cmp(&right))
+    });
+    order.truncate(limit);
+    // Back into the store's order, which is the order a list at or under the
+    // cap is answered in and the order the pin's list would have been in.
+    order.sort_unstable();
+    order.iter().map(|&index| records[index].clone()).collect()
 }
 
 /// The rows one store read answered, bounded before the reply is built from

@@ -512,6 +512,12 @@ pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
+/// The notices one `GETNOTICES` reply answers before Ferroan keeps its newest
+/// and reports the rest (Q824). [`GROUPS_REPLY_ROWS`] bounds the same 4,096 and
+/// refuses past it; this id is separate because what the notice list does past
+/// its cap is not a refusal but a readout beside a list of the newest notices,
+/// and one id carries one kind and one action.
+pub const GROUPS_NOTICE_LIST_ROWS: &str = "groups.notice-list-rows";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
 /// appends to the live list (Q651). The pin places no cap on this path:
