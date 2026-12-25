@@ -184,9 +184,14 @@ fn captured_messages(lines: &[u8]) -> Vec<String> {
 /// which logs its own at the crate target from [`RegionStop::stop`], and are
 /// dropped: `[SCENE]: `, `[GRID SERVICE]: `, `[EVENT MANAGER]: `, and — only in
 /// the two avatar cases — `[PRESENCE SERVICE]: ` and the unbracketed-colon
-/// `[Scene] ` login notice. Both avatar lines belong to the kick, which has no
-/// counterpart in the port's order; [docs/found/Q690.md](../../../docs/found/Q690.md)
-/// records that and the seat-the-agent door the recording would need.
+/// `[Scene] ` login notice. Both avatar lines belong to the kick, and this port
+/// does have one: [`RegionStop::stop`]'s no-watch branch runs
+/// `SimulationState::kick_every_circuit`, and it is the branch this world's stop
+/// takes because it is built with no `kick` watch. But a mirrored region seats no
+/// avatar, so that leg tells nobody and writes nothing, and the two prefixes have
+/// nothing in the port's output to answer them.
+/// [docs/found/Q690.md](../../../docs/found/Q690.md) records that and the
+/// seat-the-agent door the recording would need.
 fn plugin_lines(case: &Value, label: &str) -> Vec<String> {
     let recorded = case["logs"]
         .as_array()
