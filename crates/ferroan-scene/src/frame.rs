@@ -318,8 +318,12 @@ mod scene_identity_getters;
 mod scene_linkset_data_write_read;
 mod scene_state;
 // Q653: the ban and access enforcement's frame half, in its own file per the
-// row's busy-file rule, beside the scene's own state it reads.
+// row's busy-file rule, beside the scene's own state it reads. Q704 (P5.12d)
+// resolves the module's three `[LandManagement]` ban keys on the config side
+// and installs them through the `set_ban_lines` door below, so this file
+// carries the `mod` line and the re-export beneath it.
 mod scene_ban_enforcement;
+pub use scene_ban_enforcement::BanLines;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
@@ -2472,6 +2476,20 @@ pub(crate) enum Request {
     /// `load_terrain` is observable, the way `Layers` reads the terrain.
     BakedTerrain {
         reply: oneshot::Sender<Option<Heightmap>>,
+    },
+    /// The `[LandManagement]` ban keys as `LandManagementModule.Initialise`
+    /// (143–148) resolved them (Q704): the show flag after the 147–148
+    /// `DisableParcelBans` fold, forceful bans, and the ceiling kept as read.
+    /// The install lands on the scene's `ban_lines` before logins.
+    BanLines {
+        lines: BanLines,
+        reply: oneshot::Sender<()>,
+    },
+    /// The three ban keys the scene holds (Q704): a read-back so the
+    /// region-side install in `load_terrain` is observable, the way
+    /// `BakedTerrain` reads the terrain back.
+    BanLinesRead {
+        reply: oneshot::Sender<BanLines>,
     },
     /// The outfit names saved under one owner from the session's reverse map
     /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
@@ -5321,6 +5339,30 @@ impl TerrainFrame {
     pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `LandManagementModule.Initialise`'s three ban keys (143–148), as the
+    /// region's config resolved them (Q704): the show flag after the 147–148
+    /// `DisableParcelBans` fold, forceful bans, and the ceiling kept as read
+    /// — the ini write at 146 bypasses the property's dead snap (111–120).
+    /// The region calls this once at startup, before logins, as the pin's
+    /// `Initialise` runs before the first client; the module's field
+    /// initialisers (92–93, 111) are the defaults until then.
+    pub fn set_ban_lines(&self, lines: BanLines) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BanLines { lines, reply })?;
+        Ok(answer)
+    }
+
+    /// The ban keys the frame holds (Q704) — the three `load_terrain`
+    /// installed through [`Self::set_ban_lines`], or the module's field
+    /// initials (92-93, 111) before the region has. A read-back the way
+    /// [`Self::baked_terrain`] reads the terrain, so the install the region
+    /// performs at startup has something to assert against.
+    pub fn ban_lines(&self) -> Result<Pending<BanLines>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BanLinesRead { reply })?;
         Ok(answer)
     }
 
@@ -9543,6 +9585,14 @@ fn answer(
         }
         Request::BakedTerrain { reply } => {
             let _ = reply.send(scene.baked.clone());
+        }
+        Request::BanLines { lines, reply } => {
+            // The three resolved keys (Q704), on the scene before logins.
+            scene.ban_lines = lines;
+            let _ = reply.send(());
+        }
+        Request::BanLinesRead { reply } => {
+            let _ = reply.send(scene.ban_lines.clone());
         }
         Request::BotOutfits { owner, reply } => {
             // The reverse map's names for one owner (Q631), sorted.
