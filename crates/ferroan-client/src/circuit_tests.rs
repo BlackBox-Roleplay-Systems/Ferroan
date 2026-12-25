@@ -5567,6 +5567,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 home: None,
                 name: None,
                 throttles: None,
+                peers: None,
                 seated: None,
             },
         )
