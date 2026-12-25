@@ -17,8 +17,8 @@ use uuid::Uuid;
 use super::RESERVED_FIELDS;
 use super::pgsql::{Bind, COLUMNS, STRUCTURAL, dotnet_parse_i32, dotnet_parse_i64, field_bind};
 use super::{
-    CEILING_LOCK, MAX_RESULTS, MAX_ROW_BYTES, PgsqlRegionData, RegionData, RegionStore,
-    RegionStoreError, bulk_fills, bulk_lists, compare_bulk, drops, parse_bulk,
+    CEILING_LOCK, MAX_ROW_BYTES, PgsqlRegionData, RegionData, RegionStore, RegionStoreError,
+    bulk_fills, bulk_lists, compare_bulk, drops, parse_bulk,
 };
 
 const HANDLE: &str = "4398046513152";
@@ -31,6 +31,17 @@ const BULK_LARGE: usize = 5_000;
 /// and each regions row binds nine, so a seed of more than 7,281 rows goes in
 /// batches.
 const SEED_BATCH: usize = 2_000;
+
+/// The figure `docs/limits/regions.results.md` publishes for `regions.results`,
+/// written out so the lookup-bound test sizes its seed and its expected answer
+/// from the published number and not from `MAX_RESULTS`: a test that reads the
+/// constant it tests follows the constant wherever it moves, so nothing reddens
+/// when the ceiling drifts from the published figure. The test seeds one row
+/// past this figure and expects exactly this many rows back, so a raised
+/// constant answers one row over the figure and a lowered one answers below
+/// it, and either drift reddens the test (Q823).
+const PUBLISHED_RESULTS: usize = 16 * 1024;
+
 const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const COMPACT_UUID: &str = "6BA7B8109DAD11D180B400C04FD430C8";
 const HYPHENATED_UUID: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
@@ -977,7 +988,10 @@ fn the_pg_column_list_is_the_pinned_schema() {
 /// A lookup past the ceiling answers the rows up to it and reports the cut
 /// rather than refusing (Q823). This needs no C#: the ceiling is Ferroan's. It
 /// writes a private copy of the migrated schema, so it neither reads nor
-/// disturbs the cross-read's table and the two run in either order.
+/// disturbs the cross-read's table and the two run in either order. The seed
+/// and the expected answer are sized from the published figure written out in
+/// this file, not from `MAX_RESULTS`, so a ceiling that drifts from
+/// `docs/limits/regions.results.md` reddens this test.
 #[tokio::test]
 async fn postgres_regions_lookup_bound_answers_what_it_read() {
     let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
@@ -1013,7 +1027,7 @@ async fn postgres_regions_lookup_bound_answers_what_it_read() {
     // One row past the ceiling, so the lookup below meets the cut. A statement
     // carries at most 65,535 bind parameters and each row binds nine, so the
     // seed goes in batches.
-    let rows = MAX_RESULTS + 1;
+    let rows = PUBLISHED_RESULTS + 1;
     let mut start = 0usize;
     while start < rows {
         let end = (start + SEED_BATCH).min(rows);
@@ -1045,7 +1059,7 @@ async fn postgres_regions_lookup_bound_answers_what_it_read() {
         .expect("a name search that matches answers a list");
     assert_eq!(
         found.len(),
-        MAX_RESULTS,
+        PUBLISHED_RESULTS,
         "the lookup answers every row up to the ceiling instead of refusing"
     );
     assert_eq!(
@@ -1068,7 +1082,7 @@ async fn postgres_regions_lookup_bound_answers_what_it_read() {
             .iter()
             .all(|name| name.strip_prefix("bound-").is_some_and(|rest| {
                 rest.parse::<usize>()
-                    .is_ok_and(|index| index <= MAX_RESULTS)
+                    .is_ok_and(|index| index <= PUBLISHED_RESULTS)
             })),
         "every answered row is one the seed wrote"
     );
@@ -1091,7 +1105,7 @@ async fn postgres_regions_lookup_bound_answers_what_it_read() {
     // left behind is still readable on its own. Which index that is follows from
     // the answer rather than being written down, and exactly one name is missing,
     // the seed having written one row more than the answer holds.
-    let left_behind = (0..=MAX_RESULTS)
+    let left_behind = (0..=PUBLISHED_RESULTS)
         .map(|index| format!("bound-{index}"))
         .find(|name| names.binary_search(name).is_err())
         .expect("the seed wrote one row more than the answer holds");
