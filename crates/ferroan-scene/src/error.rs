@@ -47,6 +47,32 @@ pub enum TerrainError {
     /// reports `terrain.edge` before the allocation the pin makes.
     #[error("LLRAW terrain could not be decoded")]
     Llraw,
+    /// The file-level load's path held no file. `TerrainModule.LoadFromFile`
+    /// (355-400 at Pin10) opens through the loaders' `LoadFile` — `RAW32.cs`
+    /// 48-57's `FileInfo.Open`, and the Terragen and LLRAW rows likewise — so
+    /// a missing name is a `FileNotFoundException`, which the catch at 382-386
+    /// logs and wraps as
+    /// `TerrainException("unable to load heightmap: file {filename} not found
+    /// (or permissions do not allow access")`. The image rows never reach that
+    /// catch: `SKBitmap.Decode(filename)` answers null on a missing file
+    /// (`GenericSystemDrawing.cs` 62-70, measured on net10.0 at the pin's
+    /// SkiaSharp 4.157.0), so the loader throws its own `IOException` — which
+    /// none of the three catches covers and the dispatch reports verbatim —
+    /// and [`TerrainError::ImageDecode`] is that row's answer. The
+    /// remote-admin body formats the wrapped text; this variant only says the
+    /// file was not there (Q734).
+    #[error("terrain file was not found")]
+    FileMissing,
+    /// An open or write failure the pin's catches let through with .NET's own
+    /// message: `UnauthorizedAccessException("Access to the path '{0}' is
+    /// denied.")` and `DirectoryNotFoundException("Could not find a part of
+    /// the path '{0}'.")` on the load and save paths, and the `strerror` text
+    /// of any other `IOException`. The payload is the finished message, with
+    /// the filename already interpolated and Rust's ` (os error N)` suffix
+    /// already cut, because the pin interpolates neither — the bodies throw
+    /// it as the reply's `error` verbatim (Q734).
+    #[error("{0}")]
+    IoText(String),
     /// The body decoded as no format the pin's Skia carries a codec for. The
     /// pin throws `IOException("Failed to decode image from stream")` here
     /// (`GenericSystemDrawing.cs` 106-107), and that is what a conformant
