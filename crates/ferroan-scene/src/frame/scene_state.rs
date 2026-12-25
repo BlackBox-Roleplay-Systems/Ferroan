@@ -428,6 +428,12 @@ pub(super) struct Scene {
     pub(super) interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
     pub(super) water_height: f32,
+    /// `RegionInfo.RegionSettings.TelehubObject` (Q658b), which the set-home
+    /// chain's group arm resolves to a group before it tests whether that group
+    /// stands on the parcel (`LandManagementModule.cs` 2659-2660, 2673). Nil
+    /// until a stored row is installed, so a region with no telehub answers no
+    /// group allow, as the pin's `IsNotZero` guard does.
+    pub(super) telehub_object: Uuid,
     /// `RegionInfo.RegionSettings.AllowLandResell`, which
     /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
     /// a stored row is installed: the pin's field initializer is true
@@ -555,6 +561,23 @@ pub(super) struct Scene {
     /// that puts its message on the wire (P4.30 leaves both pending, and
     /// `docs/found/Q369.md` records the deferral).
     pub(super) instant_message: Option<Arc<dyn InstantMessageDoor>>,
+    /// The door the give's off-region branch hands a stored copy's message to
+    /// (Q666, `InventoryTransferModule.cs` 260-271). `None` is the pin's
+    /// null-module case at 263: the branch sends nothing and raises no alert,
+    /// because the copy is already stored and nothing can tell the giver
+    /// otherwise. It wraps the same region transfer module
+    /// [`Self::instant_message`] reaches, and the region installs it through
+    /// [`TerrainFrame::set_off_region_send_door`]; nothing installs one until a
+    /// row mounts a region-wide transfer module (Q331 left both pending, and
+    /// `docs/found/Q666.md` records the gap).
+    pub(super) off_region_send: Option<Arc<dyn OffRegionSendDoor>>,
+    /// The frame's own request channel (Q666), so the off-region hand-off can
+    /// give the door a completion that posts back onto this frame from whatever
+    /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,
+    /// 455-464). Nothing else here answers on it: the seat
+    /// [`Self::hand_off_region`] builds is the only caller, and a scene built by
+    /// hand holds a channel nobody drains.
+    pub(super) frame_tx: Sender<Request>,
     /// The dialog door the `llDialog`, `llTextBox`, `llLoadURL` and
     /// `llMapDestination` handlers reach the region's dialog module and the
     /// avatar circuits through (Q367). `None` is the pin's null-module case
@@ -769,6 +792,18 @@ pub(super) struct Scene {
     /// snapshots anything; [`crate::buy::BuyInbox`] frees one as the worker
     /// takes the job.
     pub(super) buy_waiting: Arc<AtomicUsize>,
+    /// Admitted set-home requests bound for the region's set-home worker
+    /// (Q658b).
+    pub(super) set_home_tx: tokio::sync::mpsc::Sender<crate::set_home::SetHomeJob>,
+    /// Keeps the set-home channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _set_home_hold: Option<tokio::sync::mpsc::Receiver<crate::set_home::SetHomeJob>>,
+    /// Set-home requests accepted and not yet taken by the set-home worker —
+    /// the `region.set-home-jobs` count. A [`SetHomeSlot`] is reserved *after*
+    /// the frame has read the parcel at the request's position and tested for
+    /// a telehub, so a request the pin turns away spends none;
+    /// [`crate::set_home::SetHomeInbox`] frees one as the worker takes the job.
+    pub(super) set_home_waiting: Arc<AtomicUsize>,
     /// Cache-missed notecard fetches bound for the region's notecard worker
     /// (Q375).
     pub(super) notecard_tx: tokio::sync::mpsc::Sender<NotecardJob>,
@@ -1187,6 +1222,50 @@ impl BuySlot {
 }
 
 impl Drop for BuySlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// One `region.set-home-jobs` slot, the [`BuySlot`] pattern for the set-home
+/// queue (Q658b). The frame reserves it after the parcel lookup and the
+/// telehub test at the request's position, so a request the pin turns away
+/// allocates nothing and spends no slot. Dropping it — the request refused, or
+/// the queue dropped the job — frees the slot;
+/// [`SetHomeSlot::keep`] hands it to the queued job, whose
+/// [`crate::set_home::SetHomeInbox`] frees it when the set-home worker takes
+/// the job.
+pub(super) struct SetHomeSlot(Option<Arc<AtomicUsize>>);
+
+impl SetHomeSlot {
+    /// Take a slot, or refuse and report when [`SET_HOME_JOBS`] requests are
+    /// already accepted and untaken.
+    pub(super) fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < SET_HOME_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_SET_HOME_JOBS,
+            Kind::Hard,
+            SET_HOME_JOBS as u64,
+            held as u64 + 1,
+            "set home",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the set-home worker's inbox frees it on
+    /// receipt, so the frame keeps nothing.
+    pub(super) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for SetHomeSlot {
     fn drop(&mut self) {
         if let Some(waiting) = self.0.as_ref() {
             waiting.fetch_sub(1, Ordering::AcqRel);

@@ -25,36 +25,46 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
-//     (StandardTerrainEffects 50-66, client_OnModifyTerrain's point branch
-//     1365-1431, its finally 1537-1541, EnforceEstateLimits 1052-1071,
-//     LimitChannelChanges 1078-1114 and the empty StoreUndoState 1564-1566)
+//     (StandardTerrainEffects 50-66, client_OnModifyTerrain 1365-1543 — its
+//     point branch 1380-1431, its flood branch 1433-1533, its finally
+//     1537-1541, EnforceEstateLimits 1052-1071, LimitChannelChanges
+//     1078-1114, InstallDefaultEffects 706-746 and the empty StoreUndoState
+//     1564-1566)
 //   Source/OpenSim.Region.CoreModules/World/Terrain/PaintBrushes/
 //     (FlattenSphere.cs, RaiseSphere.cs, LowerSphere.cs, SmoothSphere.cs,
 //     NoiseSphere.cs and RevertSphere.cs, each PaintEffect)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FloodBrushes/
+//     (FlattenArea.cs, RaiseArea.cs, LowerArea.cs, SmoothArea.cs,
+//     NoiseArea.cs and RevertArea.cs, each FloodEffect)
 //   Source/OpenSim.Region.Framework/Scenes/TerrainUtil.cs
 //     (PerlinNoise2D 110-122 and the noise family it sums: InterpolatedNoise,
 //     SmoothedNoise1, Noise, Interpolate)
+//   Source/OpenSim.Framework/Constants.cs (MaxTerrainHeightmap 61, LandUnit 56)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Every file above is byte-identical at Pin9 41f18f983bb2bfc82e033fed410d361ba57d5aa4
-// (measured with cmp for this row), which is the pin the closing evidence
-// compares against. The flood branch of client_OnModifyTerrain (1433-1534) is
-// P5.18l (Q728) and is not ported here.
+// (measured with cmp for this row, the six FloodBrushes files included), which
+// is the pin the closing evidence compares against.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The viewer's terrain point brush (P5.18k, Q624): the six
-//! `StandardTerrainEffects` paint effects, the estate-limit enforcement a
-//! non-god brush runs, and the Perlin noise the `Noise` brush sums.
+//! The viewer's terrain brushes (P5.18k Q624 and P5.18l Q728): the six
+//! `StandardTerrainEffects` in both of their forms — the paint sphere a point
+//! brush runs and the flood area a rectangle runs — the estate-limit
+//! enforcement a non-god brush runs, and the Perlin noise the `Noise` brushes
+//! sum.
 //!
 //! The frame's handler (`Scene::apply_modify_terrain`) owns the cooldown, the
 //! `_modifyLock` gate and the per-block walk; this module owns what the pin's
-//! point branch (1380-1431) computes once the lock is held. Every effect
-//! writes through [`write_cell`], which refuses what the pin's channel
-//! refuses and otherwise goes through [`Heightmap::assign_cell`], the port of
-//! `TerrainData`'s indexer (TerrainData.cs 99-112), so a changed cell taints
-//! its 16 m patch exactly where the pin's `m_taints.Set` does, and an
-//! unchanged cell — the `distancefactor > 0` refusals, the masked-out cells,
-//! the `newz <= 0` clamps — writes nothing and taints nothing.
+//! two branches compute once the lock is held — the point branch
+//! (1380-1431) through [`point_brush`] and the flood branch (1433-1533)
+//! through [`flood_brush`]. Every effect writes through [`write_cell`], which
+//! refuses what the pin's channel refuses and otherwise goes through
+//! [`Heightmap::assign_cell`], the port of `TerrainData`'s indexer
+//! (TerrainData.cs 99-112), so a changed cell taints its 16 m patch exactly
+//! where the pin's `m_taints.Set` does, and an unchanged cell — the
+//! `distancefactor > 0` refusals, the masked-out cells, the `newz <= 0`
+//! clamps, a NaN or an infinity the channel's indexer refuses (TerrainChannel.cs
+//! 150-155) — writes nothing and taints nothing.
 
 use crate::height::Heightmap;
 
@@ -87,11 +97,15 @@ pub mod effects {
 
 /// One `ModifyBlock`'s worth of brush input, as
 /// `client_OnModifyTerrain` receives it (TerrainModule.cs 1365): the packet's
-/// `ModifyBlock` fields and the `ParcelData` block's four corners. `height`
-/// is the pin's `rz` (the flatten target), `strength` the pin's `seconds` —
-/// the viewer's brush strength rides the `Seconds` field — and the point's
-/// corners are `west`/`north` and `south`/`east`; the point branch tests
-/// `north == south && east == west` before any of this runs.
+/// `ModifyBlock` fields, the `ParcelData` block's four corners and its
+/// `LocalID`. `height` is the pin's `rz` (the flatten target), `strength` the
+/// pin's `seconds` — the viewer's brush strength rides the `Seconds` field —
+/// the point's corners are `west`/`north` and `south`/`east`, and
+/// `parcel_local_id` is the pin's `parcelLocalID` (`LLClientView.cs`
+/// 9305). The point branch tests `north == south && east == west` before any
+/// of this runs and never reads `parcel_local_id`; the flood branch (1471)
+/// splits on it, `-1` asking every cell of the selection and any other id
+/// asking that one parcel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrushInput {
     pub action: u8,
@@ -102,18 +116,28 @@ pub struct BrushInput {
     pub west: f32,
     pub south: f32,
     pub east: f32,
+    pub parcel_local_id: i32,
 }
 
-/// What the point branch computed, for the frame's log and tests.
+/// `Constants.MaxTerrainHeightmap` (Constants.cs 61): the flatten target's
+/// upper clamp, which `FlattenArea.cs` 41-44 applies before it blends. The
+/// point branch's `FlattenSphere` has no such clamp — the two forms of the
+/// effect are not the same code.
+pub const MAX_TERRAIN_HEIGHT: f32 = 4000.0;
+
+/// What a branch computed, for the frame's log and tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BrushOutcome {
-    /// A known action: the pin reached the mask walk (1382-1427). An unknown
-    /// action logs its debug line and changes nothing (1428-1431); a walk with
-    /// no admitted cell paints nothing and runs no estate limit (the pin's
-    /// `if (allowed)`, 1416).
+    /// A known action: the pin reached the mask walk (1382-1427 for the point
+    /// branch, 1435-1528 for the flood). An unknown action logs its own debug
+    /// line — the brush's at 1428-1431, the flood's at 1529-1532 — and changes
+    /// nothing; a walk with no admitted cell paints nothing and runs no estate
+    /// limit (the pin's `if (allowed)`, 1416 and 1518).
     pub known_action: bool,
-    /// At least one cell answered `CanTerraformLand`, so the pin painted and
-    /// enforced (1416-1426).
+    /// At least one cell was admitted — `CanTerraformLand` on the point
+    /// branch's per-cell walk (1409-1413), the named parcel's bitmap on the
+    /// flood's (1477-1513) — so the pin painted and enforced (1416-1426,
+    /// 1518-1527).
     pub painted: bool,
 }
 
@@ -147,7 +171,7 @@ pub struct BrushWorld<'a> {
 /// one block, with the lock and the cooldown already taken by the caller.
 ///
 /// The caller has established `north == south && east == west`; a packet that
-/// is not a point belongs to the flood branch (1433-1534), which is Q728.
+/// is not a point belongs to [`flood_brush`] (1433-1533).
 pub fn point_brush(input: &BrushInput, world: &mut BrushWorld<'_>) -> BrushOutcome {
     let effect = match input.action {
         effects::FLATTEN => Effect::Flatten,
@@ -254,6 +278,499 @@ pub fn point_brush(input: &BrushInput, world: &mut BrushWorld<'_>) -> BrushOutco
     BrushOutcome {
         known_action: true,
         painted: true,
+    }
+}
+
+/// `parcel.GetLandBitmap()` (TerrainModule.cs 1496-1498) as the flood's walk
+/// reads it: the bitmap's two bounds and the per-cell membership
+/// `parcelmap[px, py]`.
+///
+/// The pin's bitmap is the parcel's own `bool[regionSizeX / LandUnit,
+/// regionSizeY / LandUnit]` (`LandObject.cs` 346 and 357, the null-scene and
+/// the real branch of one constructor; the `LandObject(LandData, Scene)` one at
+/// 323-337 allocates no bitmap at all), filled from
+/// `LandData.Bitmap` on load (`SetLandBitmapFromByteArray` 1195-1198, reached
+/// from `LandManagementModule.IncomingLandObjectFromStorage` 1986-1992) and
+/// kept in step with the region's cell grid by every mutation. Ferroan holds
+/// one grid for the whole region — [`crate::parcels::ParcelMap`]'s cells, each
+/// naming the local id of the parcel that owns it — so the caller answers this
+/// from there: the two bounds are the grid's, and a cell belongs to the
+/// parcel when the grid names it. A parcel no cell names marks nothing, which
+/// is what an all-false bitmap answers too.
+pub struct ParcelCells<'a> {
+    /// `parcelmap.GetLength(0)` (1497): the bitmap's x bound in cells.
+    pub cells_x: i32,
+    /// `parcelmap.GetLength(1)` (1498): the bitmap's y bound in cells.
+    pub cells_y: i32,
+    /// `parcelmap[px, py]` (1509), for the bounds the caller read above.
+    pub filled: &'a dyn Fn(i32, i32) -> bool,
+}
+
+/// The flood branch's own reads (TerrainModule.cs 1487-1515), beside the
+/// [`BrushWorld`] both branches share.
+pub struct FloodWorld<'a> {
+    /// `m_scene.Permissions.CanTerraformLand(user, new Vector3(-1, -1,
+    /// parcelLocalID))` (1487), asked **once** for the parcel the packet names;
+    /// the selection's own cells never enter it. The pin resolves that position
+    /// through its own encoding (`PermissionsModule.cs` 2043-2053): an id at or
+    /// above 0 reaches `GetLandObject(id)`, and a lower one — every id but the
+    /// -1 the other arm answers — reaches `GetLandObjectClippedXY(-1, -1)`, the
+    /// parcel at the region's south-west cell.
+    pub may_terraform: &'a dyn Fn(i32) -> bool,
+    /// `m_scene.LandChannel.GetLandObject(parcelLocalID)` (1490-1492), the
+    /// interface member `ILandChannel.cs` 78 declares and `LandChannel.cs`
+    /// 109-112 hands to the land management module: the
+    /// named parcel by its id alone and never clipped, and nothing for an id
+    /// the land channel does not hold — which returns the branch before a
+    /// single cell is marked.
+    pub parcel: Option<ParcelCells<'a>>,
+}
+
+/// `client_OnModifyTerrain`'s flood branch (TerrainModule.cs 1433-1533) for
+/// one block, with the lock and the cooldown already taken by the caller.
+///
+/// The caller has established the corners differ (`north != south || east !=
+/// west`), which is the pin's own split at 1380.
+pub fn flood_brush(
+    input: &BrushInput,
+    world: &mut BrushWorld<'_>,
+    flood: &FloodWorld<'_>,
+) -> BrushOutcome {
+    let effect = match input.action {
+        effects::FLATTEN => Effect::Flatten,
+        effects::RAISE => Effect::Raise,
+        effects::LOWER => Effect::Lower,
+        effects::SMOOTH => Effect::Smooth,
+        effects::NOISE => Effect::Noise,
+        effects::REVERT => Effect::Revert,
+        _ => {
+            // `m_log.LogDebug("Unknown terrain flood type " + action)`
+            // (1531): the flood branch's own line, not the point branch's
+            // (1430). The frame logs it; nothing here changes.
+            return BrushOutcome {
+                known_action: false,
+                painted: false,
+            };
+        }
+    };
+
+    let width = world.map.width();
+    let height = world.map.height();
+
+    // The refusal at 1437-1440: a selection with no part in the region changes
+    // nothing, because clamped into it the pin would have changed the edge's
+    // row or column. Four comparisons, and a NaN corner fails every one of
+    // them, so it refuses too — the same nothing the pin's `!(...)` answers.
+    // Every return in this branch passes through the `finally` (1535-1542),
+    // whose cooldown stamp and lock release the caller's loop already took.
+    if !(input.east >= 0.0
+        && input.north >= 0.0
+        && input.west < width as f32
+        && input.south < height as f32)
+    {
+        return BrushOutcome {
+            known_action: true,
+            painted: false,
+        };
+    }
+
+    // The bound box (1445-1468): each corner truncated to an int — `(int)` on a
+    // float truncates toward zero and saturates, and answers 0 for a NaN
+    // (docs/found/Q570.md), the rule Rust's `as i32` already answers — then
+    // clamped into the map, the low corner first and the high second, the
+    // pin's if/else-if. This is the plain truncation and not the point
+    // branch's `+ 0.5` (1388), so a corner at 12.9 opens the box at 12. The X
+    // pair reads `west`/`east`, the Y pair `south`/`north`, as the pin's do.
+    let mut start_x = input.west as i32;
+    if start_x < 0 {
+        start_x = 0;
+    } else if start_x >= width {
+        start_x = width - 1;
+    }
+    let mut end_x = input.east as i32;
+    if end_x < 0 {
+        end_x = 0;
+    } else if end_x >= width {
+        end_x = width - 1;
+    }
+    let mut start_y = input.south as i32;
+    if start_y < 0 {
+        start_y = 0;
+    } else if start_y >= height {
+        start_y = height - 1;
+    }
+    let mut end_y = input.north as i32;
+    if end_y < 0 {
+        end_y = 0;
+    } else if end_y >= height {
+        end_y = height - 1;
+    }
+
+    // The allow mask (1442-1443 and 1470-1516): the pin allocates a full-map
+    // `bool[,]` and marks each admitted cell of the bound box; the box-local
+    // vector is the same mask, and `allowed` is its any-bit. The allocation is
+    // bounded by the box, which the clamps above keep inside the map, so it
+    // never exceeds the region's own cell count — one byte per cell, the same
+    // bound the point branch's mask takes at 1384-1386. An inverted box
+    // (`west` past `east`) allocates nothing and admits nothing, as the pin's
+    // empty loops do.
+    let mut mask = Vec::new();
+    let mut allowed = false;
+    if start_x <= end_x && start_y <= end_y {
+        let box_w = (end_x - start_x + 1) as usize;
+        let box_h = (end_y - start_y + 1) as usize;
+        mask = vec![false; box_w * box_h];
+        if input.parcel_local_id == -1 {
+            // 1471-1484: `parcelLocalID == -1` asks every cell of the selection
+            // on its own, and the region's parcels answer it through the
+            // clipped lookup — the same fold the point branch runs (1409).
+            for x in start_x..=end_x {
+                for y in start_y..=end_y {
+                    if (world.may_terraform)(x, y) {
+                        mask[(y - start_y) as usize * box_w + (x - start_x) as usize] = true;
+                        allowed = true;
+                    }
+                }
+            }
+        } else {
+            // 1487-1492: any other id asks the permission **once**, for the
+            // parcel it names, and a refusal — or a parcel the land channel
+            // does not hold — returns the whole branch.
+            if !(flood.may_terraform)(input.parcel_local_id) {
+                return BrushOutcome {
+                    known_action: true,
+                    painted: false,
+                };
+            }
+            let Some(parcel) = flood.parcel.as_ref() else {
+                return BrushOutcome {
+                    known_action: true,
+                    painted: false,
+                };
+            };
+            // 1494-1515: each metre of the selection by the 4 m cell it is in,
+            // so only the parcel's own land changes whatever the selection's
+            // alignment. The two `break`s are the pin's: the outer leaves the
+            // walk on the first column past the bitmap, the inner the row walk
+            // on the first row past it. `x` and `y` are non-negative here, so
+            // the shift is the pin's `>> 2` and not an arithmetic one.
+            for x in start_x..=end_x {
+                let px = x >> 2;
+                if px >= parcel.cells_x {
+                    break;
+                }
+                for y in start_y..=end_y {
+                    let py = y >> 2;
+                    if py >= parcel.cells_y {
+                        break;
+                    }
+                    if (parcel.filled)(px, py) {
+                        mask[(y - start_y) as usize * box_w + (x - start_x) as usize] = true;
+                        allowed = true;
+                    }
+                }
+            }
+        }
+    }
+    if !allowed {
+        return BrushOutcome {
+            known_action: true,
+            painted: false,
+        };
+    }
+
+    // `StoreUndoState()` (1520) is empty at the pin (1564-1566), as it is for
+    // the point branch: `RevertArea` blends toward the revert map it took at
+    // construction (722, rebuilt at 756), not toward an undo snapshot.
+
+    let ctx = FloodCtx {
+        height: input.height,
+        strength: input.strength,
+        start_x,
+        end_x,
+        start_y,
+        end_y,
+    };
+    match effect {
+        Effect::Flatten => flood_flatten(&ctx, world.map, &mask),
+        Effect::Raise => flood_raise(&ctx, world.map, &mask),
+        Effect::Lower => flood_lower(&ctx, world.map, &mask),
+        Effect::Smooth => flood_smooth(&ctx, world.map, &mask),
+        Effect::Noise => flood_noise(&ctx, world.map, &mask),
+        Effect::Revert => flood_revert(&ctx, world, &mask),
+    }
+
+    // `if (!god) EnforceEstateLimits(startX, endX, startY, endY)`
+    // (1525-1526), over the flood's own bound box and behind the same
+    // `IsGod` fold the point branch reads (1378).
+    if !world.god {
+        enforce_estate_limits(world, start_x, end_x, start_y, end_y);
+    }
+
+    BrushOutcome {
+        known_action: true,
+        painted: true,
+    }
+}
+
+/// The `FloodEffect` argument bundle (TerrainModule.cs 1521-1522): the flatten
+/// target `height`, the strength the event's `seconds` carries, and the bound
+/// box the mask is indexed by. The map and the mask travel beside it, as they
+/// do for the point branch's [`PaintCtx`], because `Revert` reads the world's
+/// baked map too.
+struct FloodCtx {
+    height: f32,
+    strength: f32,
+    start_x: i32,
+    end_x: i32,
+    start_y: i32,
+    end_y: i32,
+}
+
+impl FloodCtx {
+    fn masked(&self, mask: &[bool], x: i32, y: i32) -> bool {
+        let box_w = (self.end_x - self.start_x + 1) as usize;
+        mask[(y - self.start_y) as usize * box_w + (x - self.start_x) as usize]
+    }
+}
+
+/// `RaiseArea.FloodEffect` (RaiseArea.cs 36-49): the strength added where the
+/// mask admits — `map[x, y] += strength;` at 45, with no clamp of either end.
+/// There is no cos-sphere falloff and no brush size here — the selection's
+/// shape is the mask, and the estate limits are the caller's.
+fn flood_raise(ctx: &FloodCtx, map: &mut Heightmap, mask: &[bool]) {
+    let strength = ctx.strength;
+    for x in ctx.start_x..=ctx.end_x {
+        for y in ctx.start_y..=ctx.end_y {
+            if !ctx.masked(mask, x, y) {
+                continue;
+            }
+            let current = map.cell_height(x, y);
+            write_cell(map, x, y, current + strength);
+        }
+    }
+}
+
+/// `LowerArea.FloodEffect` (LowerArea.cs 36-51): the strength subtracted
+/// (45), and a result **below** 0 written as exactly 0 (46-47). There is no
+/// cos-sphere falloff and no `distancefactor > 0` gate here, which is the
+/// difference from the point branch's `LowerSphere`; the fixture's
+/// `flood-lower-clamps-at-zero` records the clamp.
+///
+/// The compare reads `< 0f` where `LowerSphere.cs` 56 reads `<= 0f`. That is
+/// **not** an observable difference and is not recorded as one: a result of
+/// exactly 0 ends at 0 either way, because the `< 0f` branch leaves the cell
+/// already holding 0 and the `<= 0f` branch writes 0 over it. The only input
+/// that could separate them is a `-0.0` result, which the subtraction reaches
+/// only if the cell already holds one. [`flood_write_clamped`] keeps the pin's
+/// own `< 0.0` rather than the point brush's `<= 0.0` for that reason.
+///
+/// The pin writes and then re-reads the cell (45-47), so a value the channel's
+/// indexer refuses (TerrainChannel.cs 150-155) leaves the cell where it was and
+/// the compare reads that: [`flood_write_clamped`] is the read-back.
+fn flood_lower(ctx: &FloodCtx, map: &mut Heightmap, mask: &[bool]) {
+    let strength = ctx.strength;
+    for x in ctx.start_x..=ctx.end_x {
+        for y in ctx.start_y..=ctx.end_y {
+            if !ctx.masked(mask, x, y) {
+                continue;
+            }
+            let current = map.cell_height(x, y);
+            flood_write_clamped(map, x, y, current - strength);
+        }
+    }
+}
+
+/// `FlattenArea.FloodEffect` (FlattenArea.cs 38-71): the target clamped into
+/// `[0, Constants.MaxTerrainHeightmap]` (41-44), the strength scaled by 0.04
+/// (46), then the outright assignment at a factor of 1 or above (47-58, the
+/// write at 54 and the `return` at 57), nothing below the 1e-3 floor (60-61),
+/// or the linear blend between the two (63-70, the write at 68). The clamp is
+/// this form's own: the point branch's `FlattenSphere` has none, and its
+/// `distancefactor` falloff is not here.
+fn flood_flatten(ctx: &FloodCtx, map: &mut Heightmap, mask: &[bool]) {
+    // The pin's two assignments (41-44) rather than a chain kept beside them:
+    // at these bounds `clamp` answers bit for bit the same — `-0.0` is not
+    // below `0.0` and a NaN fails both tests, so both forms hand each back
+    // unchanged, measured over `-0.0`, `0.0`, NaN, `-1.0` and `5000.0`.
+    let height = ctx.height.clamp(0.0, MAX_TERRAIN_HEIGHT);
+    let strength = ctx.strength * 0.04;
+    // `.999f` (47): the pin's literal is suffixed, so the comparison runs at
+    // float width and the unsuffixed `0.999` here is inferred as f32 to match.
+    // Of the six flood brushes the pin leaves one threshold unsuffixed,
+    // `1e-3` (60), and it is widened below.
+    if strength >= 0.999 {
+        for x in ctx.start_x..=ctx.end_x {
+            for y in ctx.start_y..=ctx.end_y {
+                if ctx.masked(mask, x, y) {
+                    write_cell(map, x, y, height);
+                }
+            }
+        }
+        return;
+    }
+    // `if(strength < 1e-3)` (60): the unsuffixed literal is a double, so the
+    // comparison widens the float exactly rather than narrowing the literal.
+    if f64::from(strength) < 1e-3 {
+        return;
+    }
+    for x in ctx.start_x..=ctx.end_x {
+        for y in ctx.start_y..=ctx.end_y {
+            if !ctx.masked(mask, x, y) {
+                continue;
+            }
+            let current = map.cell_height(x, y);
+            write_cell(
+                map,
+                x,
+                y,
+                (current * (1.0 - strength)) + (height * strength),
+            );
+        }
+    }
+}
+
+/// `SmoothArea.FloodEffect` (SmoothArea.cs 36-81): the averaging box is half
+/// the selection's own span on each axis, capped at 4 (39-45) — not the brush
+/// size the point branch's `SmoothSphere` uses — the strength scaled by 0.002
+/// (47) and refused below 1e-4 (48-49), clamped at 1 above (50-51), and each
+/// admitted cell blended toward the box average (54-79, the write at 78). The
+/// box always contains the cell itself, which is in range, so `avgsteps`
+/// cannot be 0 here; a selection whose span is empty never reaches this effect
+/// at all, because its mask is empty and `allowed` stays false.
+fn flood_smooth(ctx: &FloodCtx, map: &mut Heightmap, mask: &[bool]) {
+    let mut sx = (ctx.end_x - ctx.start_x + 1) / 2;
+    if sx > 4 {
+        sx = 4;
+    }
+    let mut sy = (ctx.end_y - ctx.start_y + 1) / 2;
+    if sy > 4 {
+        sy = 4;
+    }
+    let mut strength = ctx.strength * 0.002;
+    if strength < 1e-4_f32 {
+        return;
+    }
+    if strength > 1.0 {
+        strength = 1.0;
+    }
+    let one_minus = 1.0 - strength;
+    for x in ctx.start_x..=ctx.end_x {
+        for y in ctx.start_y..=ctx.end_y {
+            if !ctx.masked(mask, x, y) {
+                continue;
+            }
+            let mut average = 0.0_f32;
+            let mut avgsteps = 0_i32;
+            let mut n = x - sx;
+            while n <= x + sx {
+                if n >= 0 && n < map.width() {
+                    let mut l = y - sy;
+                    while l <= y + sy {
+                        if l >= 0 && l < map.height() {
+                            avgsteps += 1;
+                            average += map.cell_height(n, l);
+                        }
+                        l += 1;
+                    }
+                }
+                n += 1;
+            }
+            let current = map.cell_height(x, y);
+            write_cell(
+                map,
+                x,
+                y,
+                one_minus * current + strength * average / avgsteps as f32,
+            );
+        }
+    }
+}
+
+/// `NoiseArea.FloodEffect` (NoiseArea.cs 37-56): the strength scaled by 0.08
+/// (40) and refused below 1e-4 (41-42), then the pin's Perlin field at the
+/// cell's normalized position — `PerlinNoise2D(x / (double)Width,
+/// y / (double)Height, 8, 1.0)` at 49, the same call the point branch's
+/// `NoiseSphere` makes — added through a float cast (50), and the cell's own
+/// read-back clamp at 0 (51-52) as `LowerArea` takes it.
+fn flood_noise(ctx: &FloodCtx, map: &mut Heightmap, mask: &[bool]) {
+    let strength = ctx.strength * 0.08;
+    if strength < 1e-4_f32 {
+        return;
+    }
+    let width = f64::from(map.width());
+    let height = f64::from(map.height());
+    for x in ctx.start_x..=ctx.end_x {
+        for y in ctx.start_y..=ctx.end_y {
+            if !ctx.masked(mask, x, y) {
+                continue;
+            }
+            let n = perlin_noise_2d(f64::from(x) / width, f64::from(y) / height, 8, 1.0);
+            let noise_value = n as f32;
+            let current = map.cell_height(x, y);
+            flood_write_clamped(map, x, y, current + noise_value * strength);
+        }
+    }
+}
+
+/// `RevertArea.FloodEffect` (RevertArea.cs 49-82): the strength **doubled**
+/// (52) — the point branch's `RevertSphere` does not double it — then the
+/// outright assignment at a factor of 1 or above (53-66, the write at 61 and
+/// the `return` at 65), nothing below the 1e-4 floor (68-69), or the blend
+/// toward the revert map (71-81, the write at 78). There is no clamp on the
+/// strength here either: `RevertSphere.cs` 46-47 refuses a negative one and
+/// 49-50 caps it at 1, and this does neither, so a strength of 4 assigns
+/// outright where the point brush blends at 1.
+fn flood_revert(ctx: &FloodCtx, world: &mut BrushWorld<'_>, mask: &[bool]) {
+    let strength = ctx.strength * 2.0;
+    // `.999f` (53) is suffixed in the pin, as is the `1e-4f` floor (68) below,
+    // so both comparisons run at float width; the unsuffixed `0.999` here is
+    // inferred as f32 to match.
+    if strength >= 0.999 {
+        for x in ctx.start_x..=ctx.end_x {
+            for y in ctx.start_y..=ctx.end_y {
+                if ctx.masked(mask, x, y) {
+                    let reverted = world.baked.cell_height(x, y);
+                    write_cell(world.map, x, y, reverted);
+                }
+            }
+        }
+        return;
+    }
+    if strength < 1e-4_f32 {
+        return;
+    }
+    let one_minus = 1.0 - strength;
+    for x in ctx.start_x..=ctx.end_x {
+        for y in ctx.start_y..=ctx.end_y {
+            if !ctx.masked(mask, x, y) {
+                continue;
+            }
+            let current = world.map.cell_height(x, y);
+            let reverted = world.baked.cell_height(x, y);
+            write_cell(world.map, x, y, current * one_minus + reverted * strength);
+        }
+    }
+}
+
+/// The write-then-read-back a `LowerArea` (45-47) and a `NoiseArea` (50-52)
+/// cell takes, and then the clamp at 0 both end with: `requested` goes in, and
+/// when the channel's indexer refuses it — a NaN or an infinity
+/// (TerrainChannel.cs 150-155) — the cell keeps what it held, which is the
+/// value the clamp below compares. A write of the cell's own current value is
+/// the no-op [`Heightmap::assign_cell`] already is, so the pin's "do nothing"
+/// branch and this one agree on the taints too.
+fn flood_write_clamped(map: &mut Heightmap, x: i32, y: i32, requested: f32) {
+    let current = map.cell_height(x, y);
+    let stored = if requested.is_finite() {
+        requested
+    } else {
+        current
+    };
+    if stored < 0.0 {
+        write_cell(map, x, y, 0.0);
+    } else {
+        write_cell(map, x, y, stored);
     }
 }
 
@@ -676,6 +1193,12 @@ mod tests {
         true
     }
 
+    /// `FloodWorld::may_terraform`'s own signature, the parcel id alone (1487)
+    /// rather than a cell's.
+    fn allow_parcel(_id: i32) -> bool {
+        true
+    }
+
     fn raise_input() -> BrushInput {
         BrushInput {
             action: effects::RAISE,
@@ -686,6 +1209,7 @@ mod tests {
             west: 16.0,
             south: 16.0,
             east: 16.0,
+            parcel_local_id: -1,
         }
     }
 
@@ -726,6 +1250,129 @@ mod tests {
         let centre = map.cell_height(16, 16);
         assert!(centre > 20.0, "the centre rose: {centre}");
         assert!(map.any_patch_tainted());
+    }
+
+    /// The flood's four corners are the packet's own floats, so the extremes of
+    /// the range reach this branch and not only the in-region metres the 21
+    /// recorded rows carry, and no recorded row carries one. The guard (1439-
+    /// 1440) refuses a NaN corner on all four of its comparisons at once — `>=`
+    /// and `<` are both false of a NaN, so the pin's `!(...)` is true — and the
+    /// truncations (1445-1448) saturate at both ends of the int range, Rust's
+    /// `as i32` answering `i32::MAX`, `i32::MIN` and 0 for a NaN exactly where
+    /// the pin's `(int)` cast does (docs/found/Q570.md, measured on the pinned
+    /// runtime), so the clamps that follow hold the box inside the map and the
+    /// mask allocation at or below the region's own cell count. What this test
+    /// asserts is the painted result and those clamps, not the size of the mask:
+    /// an unclamped box would saturate each corner at an end of the int range,
+    /// so one axis alone spans 2^32 cells and the two multiply to 2^64 bytes.
+    #[test]
+    fn a_flood_selection_at_the_extremes_of_the_float_range_is_clamped_not_allocated() {
+        let flood = FloodWorld {
+            may_terraform: &allow_parcel,
+            parcel: None,
+        };
+
+        // A NaN in any one corner refuses the whole selection: that corner's
+        // comparison is false of a NaN, so the guard takes and nothing is
+        // marked, no cell moves and no patch is tainted. The action is known,
+        // so this is not the unknown-action road.
+        for corner in 0..4 {
+            let mut map = flat();
+            let baked = flat();
+            let mut world = BrushWorld {
+                map: &mut map,
+                baked: &baked,
+                may_terraform: &allow_all,
+                god: false,
+                raise_limit: 100.0,
+                lower_limit: -100.0,
+            };
+            let mut input = raise_input();
+            match corner {
+                0 => input.west = f32::NAN,
+                1 => input.east = f32::NAN,
+                2 => input.south = f32::NAN,
+                _ => input.north = f32::NAN,
+            }
+            let outcome = flood_brush(&input, &mut world, &flood);
+            assert!(
+                outcome.known_action && !outcome.painted,
+                "a NaN in the {corner}th corner refuses the selection"
+            );
+            assert!(
+                map.cells().iter().all(|cell| *cell == 20.0),
+                "a NaN in the {corner}th corner changed a cell"
+            );
+            assert!(
+                !map.any_patch_tainted(),
+                "a NaN in the {corner}th corner tainted a patch"
+            );
+        }
+
+        // The far end of both axes at once: the guard admits an infinity on each
+        // side it reads as non-negative or below the map, the truncations
+        // saturate to both ends of the int range and the clamps bring them back
+        // to 0 and to the last row and column, so the box is the whole map. The
+        // mask is then the region's own 1024 cells, one byte each, and every
+        // cell rises by the strength.
+        {
+            let mut map = flat();
+            let baked = flat();
+            let mut world = BrushWorld {
+                map: &mut map,
+                baked: &baked,
+                may_terraform: &allow_all,
+                god: false,
+                raise_limit: 100.0,
+                lower_limit: -100.0,
+            };
+            let mut input = raise_input();
+            input.west = f32::NEG_INFINITY;
+            input.east = f32::INFINITY;
+            input.south = f32::NEG_INFINITY;
+            input.north = f32::INFINITY;
+            let outcome = flood_brush(&input, &mut world, &flood);
+            assert!(
+                outcome.known_action && outcome.painted,
+                "a selection spanning every float paints"
+            );
+            assert!(
+                map.cells().iter().all(|cell| *cell == 22.0),
+                "the saturating corners clamp to the whole map, each cell raised by the strength"
+            );
+        }
+
+        // The same saturation on one axis alone: `west` inside the region and
+        // `east` past every float the map can hold, so the box is the last
+        // column and its 32 cells and not the region's 1024. `f32::MAX` on
+        // `west` instead would fail the guard's `west < width` and refuse.
+        {
+            let mut map = flat();
+            let baked = flat();
+            let mut world = BrushWorld {
+                map: &mut map,
+                baked: &baked,
+                may_terraform: &allow_all,
+                god: false,
+                raise_limit: 100.0,
+                lower_limit: -100.0,
+            };
+            let mut input = raise_input();
+            input.west = 31.5;
+            input.east = f32::MAX;
+            input.south = 0.0;
+            input.north = 31.0;
+            let outcome = flood_brush(&input, &mut world, &flood);
+            assert!(
+                outcome.known_action && outcome.painted,
+                "a high-side saturation inside the guard paints"
+            );
+            assert_eq!(
+                map.cells().iter().filter(|cell| **cell != 20.0).count(),
+                32,
+                "the saturating east corner opens one column of 32 cells"
+            );
+        }
     }
 
     // ---- The fixture replay: fixtures/terrain-brush/observations.json ----
@@ -814,6 +1461,11 @@ mod tests {
         patches: Vec<[i32; 2]>,
         bodies: Vec<Body>,
         unknown_action_logs: Vec<String>,
+        /// The flood branch's own unknown-action line (`TerrainModule.cs`
+        /// 1531), recorded under its own key because the two branches' lines
+        /// differ in one word and a reader that took either for the other would
+        /// not see which branch the case reached.
+        flood_unknown_logs: Vec<String>,
         tainted_event: bool,
         /// Q739: the bake block, recorded where the case's `Bake` fired the
         /// delegate and null where it did not. The two `CanIssueEstateCommand`
@@ -882,6 +1534,12 @@ mod tests {
         west: f32,
         south: f32,
         east: f32,
+        /// The packet block's `LocalID`, the event's tenth argument
+        /// (`LLClientView.cs` 9306) and the flood branch's `parcelLocalID`.
+        /// The point branch never reads it, so a point row's value is recorded
+        /// and unused; a flood row's decides which of the branch's two mask
+        /// walks runs (`TerrainModule.cs` 1471 against 1487-1515).
+        local_id: i32,
     }
 
     #[derive(Deserialize)]
@@ -1031,7 +1689,78 @@ mod tests {
             west: spec.west,
             south: spec.south,
             east: spec.east,
+            parcel_local_id: spec.local_id,
         }
+    }
+
+    /// The pin's own split between the two branches (`TerrainModule.cs` 1380):
+    /// equal corners are a point, anything else a flood. A NaN corner fails
+    /// every comparison, so it is a flood and the flood's own guard at
+    /// 1437-1440 refuses it.
+    fn is_point(spec: &BrushSpec) -> bool {
+        spec.north == spec.south && spec.east == spec.west
+    }
+
+    /// What the flood branch reads from a recorded case: the parcels the
+    /// recording channel handed back and their rectangles, the region's grid in
+    /// cells, and the ask the branch makes for a named parcel.
+    ///
+    /// `cells` is the region's size over `Constants.LandUnit`, the pair
+    /// `LandObject.cs` 357 allocates every parcel's `LandBitmap` at from the
+    /// sizes 355-356 read, so the replay's two bounds are the pin's own and not
+    /// a number this test chose.
+    struct Replay<'a> {
+        parcels: &'a [Parcel],
+        specs: &'a [ParcelSpec],
+        size: i32,
+        cells: i32,
+        /// `CanTerraformLand` for the parcel the flood branch names (1487-1488),
+        /// through the pin's own id encoding (PermissionsModule.cs 2043-2053).
+        parcel_ask: &'a dyn Fn(i32) -> bool,
+    }
+
+    /// One recorded brush, dispatched the way the pin splits the two branches
+    /// (`TerrainModule.cs` 1380).
+    ///
+    /// The flood's named parcel is resolved per brush and not once for the case,
+    /// because one packet's blocks may name different parcels: `GetLandObject`
+    /// (1490-1492) answers nothing for an id the channel does not hold, and the
+    /// branch returns before a single cell is marked.
+    fn replay_brush(
+        spec: &BrushSpec,
+        world: &mut BrushWorld<'_>,
+        replay: &Replay<'_>,
+    ) -> BrushOutcome {
+        let input = brush_input(spec);
+        if is_point(spec) {
+            return point_brush(&input, world);
+        }
+        let named = replay
+            .parcels
+            .iter()
+            .position(|parcel| parcel.local_id == spec.local_id);
+        // The named parcel's `LandBitmap` (1494-1515). The oracle fills it cell
+        // by cell from the case's own rectangle at each cell's origin metre
+        // (`tools/terrain-brush-oracle/Program.cs`), so the replay answers the
+        // same test at the same metre; the rectangle splits on x alone
+        // (`in_cells`), which is why `py` goes unread.
+        let filled = move |px: i32, _py: i32| -> bool {
+            named.is_some_and(|position| {
+                in_cells(&replay.specs[position].cells, (px * 4) as f32, replay.size)
+            })
+        };
+        flood_brush(
+            &input,
+            world,
+            &FloodWorld {
+                may_terraform: replay.parcel_ask,
+                parcel: named.map(|_| ParcelCells {
+                    cells_x: replay.cells,
+                    cells_y: replay.cells,
+                    filled: &filled,
+                }),
+            },
+        )
     }
 
     /// Every fixture case, end to end: the generators rebuild the pin's map,
@@ -1050,11 +1779,23 @@ mod tests {
         );
         assert_eq!(fixture.map_size, 32);
         assert_eq!(fixture.patch_size, 16);
+        // The census the oracle's case list carries: the 43 point rows Q624 and
+        // Q739 recorded and the 21 flood rows Q728 adds. The floor is a
+        // truncation guard — every case is replayed below whatever the count
+        // turns out to be — and the flood count is what proves the flood branch
+        // is walked against the pin at all, and not only by the unit tests
+        // beside this one.
         assert!(
-            fixture.cases.len() >= 31,
+            fixture.cases.len() >= 64,
             "the fixture carries {} cases",
             fixture.cases.len()
         );
+        let floods = fixture
+            .cases
+            .iter()
+            .filter(|row| row.observed.brushes.iter().any(|brush| !is_point(brush)))
+            .count();
+        assert!(floods >= 21, "the fixture carries {floods} flood rows");
         for row in &fixture.cases {
             check_case(&fixture, row);
         }
@@ -1122,27 +1863,40 @@ mod tests {
 
         // The parcels: the recording channel's rectangles as real parcels, in
         // the channel's order, the first match answering the clipped lookup
-        // (PermissionsModule.cs 2052).
+        // (PermissionsModule.cs 2052). Each carries the local id the oracle's
+        // own `LandData` gives it (`LocalID = i + 1`), which is what the
+        // flood's named-parcel lookup answers.
         let parcels: Vec<Parcel> = obs
             .parcels
             .iter()
-            .map(|spec| {
-                crate::parcels::edit::terraform_parcel(
+            .enumerate()
+            .map(|(index, spec)| {
+                let mut parcel = crate::parcels::edit::terraform_parcel(
                     actor_id(&fixture.users, &spec.owner),
                     spec.group_id.as_deref().map(uuid).unwrap_or_default(),
                     spec.group_owned,
                     spec.flags,
-                )
+                );
+                parcel.local_id = index as i32 + 1;
+                parcel
             })
             .collect();
 
-        let may_terraform = |x: i32, _y: i32| -> bool {
-            let parcel = obs
-                .parcels
+        // `GetLandObjectClippedXY`, which `LandChannel.cs` 133-136 hands to the
+        // land management module (985-1018) and which rounds the metre and
+        // clips a negative one to 0: the recording channel answers the first
+        // rectangle that covers the metre, so the replay's parcels are read in
+        // the same order and the first match answers. The y argument is not
+        // read because the pin's rectangles split on x alone
+        // (`InCells`, `tools/terrain-brush-oracle/Program.cs`).
+        let clipped = |x: f32| -> Option<&Parcel> {
+            obs.parcels
                 .iter()
                 .zip(&parcels)
-                .find(|(spec, _)| in_cells(&spec.cells, x as f32, size))
-                .map(|(_, parcel)| parcel);
+                .find(|(spec, _)| in_cells(&spec.cells, x, size))
+                .map(|(_, parcel)| parcel)
+        };
+        let ask = |parcel: Option<&Parcel>| -> bool {
             crate::parcels::edit::can_terraform_land(
                 actor,
                 &|group: Uuid| (obs.member && group == member_group).then_some(obs.powers),
@@ -1152,6 +1906,34 @@ mod tests {
                 parcel,
                 obs.block_terraform,
             )
+        };
+        // The `parcelLocalID == -1` arm's per-cell ask (1477), and the named
+        // arm's single ask (1487) — the latter through the pin's own encoding
+        // (PermissionsModule.cs 2043-2053), which sends an id at or above 0 to
+        // `GetLandObject(id)` and a lower one to `GetLandObjectClippedXY(-1,
+        // -1)`, the region's south-west cell.
+        let may_terraform = |x: i32, _y: i32| -> bool { ask(clipped(x as f32)) };
+        let may_terraform_parcel = |local_id: i32| -> bool {
+            let parcel = if local_id >= 0 {
+                parcels.iter().find(|parcel| parcel.local_id == local_id)
+            } else {
+                clipped(-1.0)
+            };
+            ask(parcel)
+        };
+        // The named parcel's `LandBitmap` (1494-1515): the replay answers the
+        // oracle's own fill, cell by cell from the case's rectangle at each
+        // cell's origin metre, over the region's grid. `LandObject.cs` 357
+        // allocates every parcel's bitmap at `regionSize /
+        // Constants.LandUnit` on both axes, from the sizes 355-356 read, and
+        // `Constants.LandUnit` is 4 (Constants.cs 56), so the region's own size
+        // is the bitmap's bound.
+        let replay = Replay {
+            parcels: &parcels,
+            specs: &obs.parcels,
+            size,
+            cells: size / 4,
+            parcel_ask: &may_terraform_parcel,
         };
 
         let mut world = BrushWorld {
@@ -1187,7 +1969,7 @@ mod tests {
                     .unwrap_or(0)
                     == 0;
             if !skipped {
-                let outcome = point_brush(&brush_input(spec), &mut world);
+                let outcome = replay_brush(spec, &mut world, &replay);
                 assert_eq!(
                     outcome.known_action,
                     spec.action <= effects::REVERT,
@@ -1273,7 +2055,7 @@ mod tests {
             let mut before_after = world_after.map.cells().to_vec();
             for (index, spec) in after_bake.iter().enumerate() {
                 let step = &bake.after_brushes[index];
-                let outcome = point_brush(&brush_input(spec), &mut world_after);
+                let outcome = replay_brush(spec, &mut world_after, &replay);
                 assert_eq!(
                     outcome.known_action,
                     spec.action <= effects::REVERT,
@@ -1368,24 +2150,35 @@ mod tests {
             );
         }
 
-        // The unknown action's captured debug line (1430), and the taint event
-        // only the wiring case's public trigger fires (932-935).
+        // The unknown action's captured debug line, and the taint event only
+        // the wiring case's public trigger fires (932-935). Each branch logs its
+        // own line for the same action: the point's at 1430, the flood's at
+        // 1531, and a brush that is not a point never reaches the point's.
         let unknown: Vec<&BrushSpec> = obs
             .brushes
             .iter()
             .filter(|brush| brush.action > effects::REVERT)
             .collect();
         for brush in &unknown {
-            let line = format!("Unknown terrain brush type {}", brush.action);
+            let (logs, kind) = if is_point(brush) {
+                (&obs.unknown_action_logs, "brush")
+            } else {
+                (&obs.flood_unknown_logs, "flood")
+            };
+            let line = format!("Unknown terrain {kind} type {}", brush.action);
             assert!(
-                obs.unknown_action_logs.contains(&line),
+                logs.contains(&line),
                 "{id}: the pin logged the unknown action"
             );
         }
         if unknown.is_empty() {
             assert!(
                 obs.unknown_action_logs.is_empty(),
-                "{id}: no unknown action, no debug line"
+                "{id}: no unknown action, no point debug line"
+            );
+            assert!(
+                obs.flood_unknown_logs.is_empty(),
+                "{id}: no unknown action, no flood debug line"
             );
         }
         assert_eq!(obs.tainted_event, obs.wiring, "{id}: the taint event");

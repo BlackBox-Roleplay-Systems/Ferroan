@@ -59,6 +59,7 @@ mod owners;
 pub mod ownership;
 mod properties;
 pub mod returning;
+pub mod set_home;
 pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
