@@ -9917,7 +9917,25 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
-            let pose = avatar.pose;
+            let mut pose = avatar.pose;
+            // The answer is `AbsolutePosition`: the pin logs it while
+            // `PhysicsActor` is still null and so logs `StartPos`, hands that
+            // to `MakeRootAgent`, and then re-reads it for
+            // `MoveAgentIntoRegion`, by which time the getter has written
+            // `m_pos = PhysicsActor.Position` and returned it
+            // (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so
+            // the packet carries the centre `CreateAvatar` spawns the actor at,
+            // which is the number the create loop derives from the pose the
+            // frame keeps. A region that seats the avatar before it serves the
+            // login holds that seat here, and the packet has to carry the
+            // centre or the wire and `GridUser` report two numbers (Q829). The
+            // record keeps its own pose and the next drain writes the actor
+            // onto it, as the getter writes the actor onto `m_pos` at that same
+            // re-read. A frame with no heightmap answers no centre, where
+            // `TerrainFrame::arrival_centre` refuses too.
+            if let Some(terrain) = map {
+                pose.position = character::arrival_centre_for(Some(terrain), pose.position);
+            }
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);

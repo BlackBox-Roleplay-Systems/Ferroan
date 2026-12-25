@@ -474,11 +474,17 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // character at, not the seat `terrain_login` lifted to. The pin builds the
     // actor at the arrival centre in `JoltScene.CreateAvatar` (1164-1204) and
     // `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so its
-    // arrival is the centre on all three axes while the presence it keeps sits
-    // at the seat. The packet, the `GridUser` row and the spawn therefore carry
-    // one number, and the pose the region steps from stays the seat. A region
-    // with no map, or a frame that cannot answer, reports the seat it has, as
-    // `terrain_login` does.
+    // arrival is the centre on all three axes: that getter writes
+    // `m_pos = PhysicsActor.Position` and returns it once `MakeRootAgent` has
+    // created the actor (`ScenePresence.cs` 784-790), and `CompleteMovement`
+    // re-reads it for `MoveAgentIntoRegion` (2325-2331, 2375, 2451), so the
+    // packet carries the centre over the `StartPos` that method logged at its
+    // head. This
+    // region's half of that is the `GridUser` row and the spawn; the packet's
+    // half is the frame's `Arrive` answer, which runs the same arithmetic over
+    // the pose the record keeps, so all three carry one number. The pose the
+    // region steps from stays the seat. A region with no map, or a frame that
+    // cannot answer, reports the seat it has, as `terrain_login` does.
     let arrival_centre = match terrain.as_deref() {
         Some(frame) => match frame.arrival_centre(position) {
             Ok(pending) => match pending.wait().await {

@@ -342,11 +342,18 @@ pub(crate) fn arrival_centre(
 /// `JoltScene.CreateAvatar` (`JoltScene.cs` 1164-1204) puts the actor at.
 ///
 /// The door a region asks through when it has to say where an arrival lands
-/// before the character exists (Q829). The create loop runs the same arithmetic
-/// over the pose the frame holds to build the descriptor it posts, so the two
-/// agree; the frame's own arrival reply is left at the seat the region lifted
-/// to, as the pin leaves `ScenePresence` at the seat while its physics actor is
-/// at the centre.
+/// before the character exists (Q829), and the door the frame's `Arrive` answer
+/// goes through. The create loop runs this arithmetic over the pose the frame
+/// keeps to build the descriptor it posts, so the answer has to run it over the
+/// same pose or the packet and the spawn disagree. The pin reads the same number
+/// the same way round: `CompleteMovement` logs `AbsolutePosition` while
+/// `PhysicsActor` is still null and so logs `StartPos`, hands that to
+/// `MakeRootAgent`, and then re-reads the getter for `MoveAgentIntoRegion`, by
+/// which time it has written `m_pos = PhysicsActor.Position` and returned it
+/// (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so the packet
+/// carries the centre and not the field it logged. A frame with no heightmap is
+/// left out of the lift, where `TerrainFrame::arrival_centre` refuses with
+/// `NoMap` too.
 pub(crate) fn arrival_centre_for(map: Option<&Heightmap>, position: [f32; 3]) -> [f32; 3] {
     let (extent_x, extent_y) = region_extent(map);
     let terrain = walk::terrain_height(map, position, extent_x, extent_y);
