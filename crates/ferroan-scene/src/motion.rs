@@ -530,14 +530,15 @@ impl Body {
     }
 
     /// What the animator reads now. The actor is the physics actor: none
-    /// while sitting on the ground, away, or before the arrival.
+    /// while sitting on the ground, away, or before the arrival. The predicate
+    /// is [`Body::steps`], the same one the tick guards on and Q153c's pose
+    /// owner reads.
     fn animator_inputs(&self, now_ms: u64) -> Inputs {
-        let actor =
-            (!self.seated && !self.object_seat && !self.child && self.actor).then_some(Actor {
-                flying: self.motion.flying,
-                colliding: self.colliding,
-                velocity_z: self.physics_velocity[2],
-            });
+        let actor = self.steps().then_some(Actor {
+            flying: self.motion.flying,
+            colliding: self.colliding,
+            velocity_z: self.physics_velocity[2],
+        });
         Inputs {
             sit_ground: self.motion.sit_ground,
             sitting_on_object: self.sit.is_some(),
@@ -1327,6 +1328,69 @@ impl Body {
         self.animate(now_ms);
     }
 
+    /// Whether the stand-in steps this body: the one predicate the tick guards
+    /// on, the animator's `Actor` reads, and Q153c's pose owner reads to decide
+    /// who writes an avatar's position. Three readers and one answer, so the
+    /// two writers cannot disagree about which presence is a walker (Q153c).
+    pub(crate) fn steps(&self) -> bool {
+        !self.seated && !self.object_seat && !self.child && self.actor
+    }
+
+    /// The movement request `ScenePresence` wrote: the target velocity before
+    /// any `[Jolt]` speed factor, which is the `target` `DesiredVelocity`
+    /// scales (`JoltCharacter.cs` 254-265). Q153c's character owner feeds this
+    /// to `SetCharacterMovement`, through the same factor table and the same
+    /// arithmetic the Q574 replay in this file's tests checks against the
+    /// recorded `intent_desired`; the tick integrates it instead.
+    pub(crate) fn request_velocity(&self) -> [f32; 3] {
+        self.motion.target_velocity
+    }
+
+    /// The last step's result, which the animator reads `velocity_z` from and
+    /// a later command copies over (field doc above). The stand-in writes it
+    /// from `walk::integrate`; Q153c's character owner writes it from the
+    /// drained `SceneCharacterState`, so the animator's vertical velocity comes
+    /// from the same source as the pose (Q153c).
+    pub(crate) fn set_step_velocity(&mut self, velocity: [f32; 3]) {
+        self.physics_velocity = velocity;
+    }
+
+    /// The step velocity read whole, for a test outside this file. Both
+    /// production readers take part of it — the animator's `velocity_z` and
+    /// [`Self::step_physics`]' integrator — so nothing else sees all three
+    /// components, and [`Self::finish_step`] zeroes all three. `#[cfg(test)]`
+    /// and `pub(crate)` as `avatars.rs`'s `is_empty` is, so no production build
+    /// carries it.
+    #[cfg(test)]
+    pub(crate) fn step_velocity(&self) -> [f32; 3] {
+        self.physics_velocity
+    }
+
+    /// The ground contact of the last step. The stand-in writes it from
+    /// `walk::integrate`; Q153c's character owner writes it from the drained
+    /// `SceneCharacterState`, which is the same source the pose comes from, so
+    /// "on ground" for the animator and the position are one fact (Q153c).
+    pub(crate) fn set_colliding(&mut self, colliding: bool) {
+        self.colliding = colliding;
+    }
+
+    /// The delayed stop, applied after the move, so the deadline's frame still
+    /// travels and the next one rests. Split out of [`Self::step_physics`] by
+    /// Q153c so the character leg runs the same stop after it writes a pose the
+    /// drain answered; a caller runs it only for a presence that stepped, which
+    /// is what [`Body::steps`] answers, as the tick's own guard does.
+    pub(crate) fn finish_step(&mut self, pose: &mut Presence, now_ms: u64) {
+        let deadline = self.motion.delayed_stop_ms;
+        if deadline > 0 && now_ms as i64 > deadline {
+            self.motion.delayed_stop_ms = -1;
+            self.motion.target_velocity = [0.0, 0.0, 0.0];
+            self.physics_velocity = [0.0, 0.0, 0.0];
+            pose.velocity = [0.0, 0.0, 0.0];
+            // `AddNewMovement(Vector3.Zero, 0)` ends in the animator.
+            self.animate(now_ms);
+        }
+    }
+
     /// One tick. A seated avatar, a child, and a pose that the arrival packet
     /// has not sampled yet are skipped. The delayed stop is applied after the
     /// move, so the deadline's frame still travels and the next one rests.
@@ -1339,7 +1403,7 @@ impl Body {
         dt: f32,
         now_ms: u64,
     ) {
-        if self.seated || self.object_seat || self.child || !self.actor {
+        if !self.steps() {
             return;
         }
         let step = crate::walk::integrate(
@@ -1362,15 +1426,7 @@ impl Body {
         self.physics_velocity = velocity;
         self.colliding = step.colliding;
         self.last_finite = position;
-        let deadline = self.motion.delayed_stop_ms;
-        if deadline > 0 && now_ms as i64 > deadline {
-            self.motion.delayed_stop_ms = -1;
-            self.motion.target_velocity = [0.0, 0.0, 0.0];
-            self.physics_velocity = [0.0, 0.0, 0.0];
-            pose.velocity = [0.0, 0.0, 0.0];
-            // `AddNewMovement(Vector3.Zero, 0)` ends in the animator.
-            self.animate(now_ms);
-        }
+        self.finish_step(pose, now_ms);
     }
 }
 

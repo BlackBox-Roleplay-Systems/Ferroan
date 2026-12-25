@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Checked form calls fail on the final HTTP status before reading the body.
-//! Unchecked calls parse that body. The policy is chosen per call.
+//! Unchecked calls parse that body. The policy is chosen per call. The text
+//! helper answers the reply before the parse, an empty body as the empty
+//! string.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -10,7 +12,7 @@
 use axum::{Router, http::StatusCode, routing::any};
 use ferroan_http::{
     Field, FieldMap, FormOptions, FormStatusPolicy, HttpError, post_form, post_form_with,
-    post_form_with_client,
+    post_form_with_client, post_form_with_client_text,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -159,6 +161,43 @@ async fn successful_chunked_body_is_bounded_before_the_stream_finishes() {
         Err(HttpError::Limit { limit: 16, .. })
     ));
     server.abort();
+}
+
+#[tokio::test]
+async fn the_text_helper_answers_the_reply_before_the_parse() {
+    // A 200 whose body is empty: `SynchronousRestFormsRequester` leaves
+    // `respstring` empty when `ContentLength` is absent or zero
+    // (`WebUtil.cs` 1280-1286) and returns it (1312), and the pin's groups
+    // connector checks that length before parsing
+    // (`GroupsServiceRemoteConnector.cs` 720-721). The text helper answers
+    // that empty string, and a non-empty body comes back as its text rather
+    // than as a parsed map.
+    let empty = Router::new().route("/", any(|| async { (StatusCode::OK, "") }));
+    let (empty_url, empty_server) = serve(empty).await;
+    let document = Router::new().route("/", any(|| async { (StatusCode::OK, XML) }));
+    let (document_url, document_server) = serve(document).await;
+    let client = reqwest::Client::new();
+    let fields = FieldMap::new();
+    let text = post_form_with_client_text(
+        &client,
+        &empty_url,
+        &fields,
+        checked(Duration::from_secs(5), 1024),
+    )
+    .await
+    .unwrap();
+    assert_eq!(text, "");
+    let text = post_form_with_client_text(
+        &client,
+        &document_url,
+        &fields,
+        checked(Duration::from_secs(5), 1024),
+    )
+    .await
+    .unwrap();
+    assert_eq!(text, XML);
+    empty_server.abort();
+    document_server.abort();
 }
 
 #[tokio::test]
