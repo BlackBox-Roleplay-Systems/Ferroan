@@ -15608,6 +15608,145 @@ async fn the_preload_capture_round_trips_through_the_circuit() {
     assert_eq!(raw.len(), pinned.len(), "the whole packet");
 }
 
+/// Q569e: the viewer-time packet leaves through the circuit's own arm, and the
+/// two header fields the pin sets by hand are on the wire because of them.
+/// `SendViewerTime` clears `Header.Reliable` and sets `Header.Zerocoded`
+/// (`LLClientView.cs` 3362-3363) over a template row marking message 150
+/// `Trusted Unencoded` (`message_template.msg` 3404), so `encode_payload`'s own
+/// answer — `Coding::Plain` and `reliable: true` — is the opposite of the pin's,
+/// and the `AvatarPacket::ViewerTime` arm (2243-2248) is the only place that
+/// turns it round. The replay in `ferroan-scene` does not reach it: it builds
+/// with `build_packet`, which takes the template's answer and leaves the bit
+/// clear, so before this test neither override had an exercise.
+///
+/// The witness is the pin's recording, and the comparison is not byte for byte.
+/// Each row's `bytes_hex` is what the pinned module's `ToBytes` produced — a
+/// 6-byte header carrying both hand-set flags, the `Low 150` number and the
+/// 44-byte body **raw**. The coding happens after that, in `SendPacketData`,
+/// which zero-encodes while the flag is set and the coded form is not longer
+/// (767-784), the not-longer rule `build_raw` mirrors (`packet.rs` 342). So
+/// ferroan's wire datagram is the coded one and is shorter than the recorded 54,
+/// and what the recording fixes is the flags byte and the message's content.
+/// That is also why this test does not copy the two above it: their captures are
+/// post-coding, the `PreloadSound` one with the bit cleared at 15559-15560, so a
+/// whole-body comparison works there and not here. Every row is driven through
+/// the arm and compared on both halves — the flags byte against the recorded
+/// byte, 0x80 in all fifteen, and the phase against the row's own
+/// `sun_phase_bits`, read back out of the coded body.
+///
+/// The second override's consequence is asserted with it. An unreliable packet
+/// takes no retry slot, so `send_payload` skips the reliable-room check and the
+/// unacked insert (2945-2967), and the window is empty after the datagram has
+/// left.
+#[tokio::test]
+async fn the_viewer_time_datagram_leaves_unreliable_and_zero_coded() {
+    use ferroan_protocol::msgs::SimulatorViewerTimeMessage;
+    use ferroan_scene::viewer_time::viewer_time_message;
+
+    let document: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/viewer-time/walk.json"))
+            .expect("the viewer-time recording");
+    let rigs = document["rigs"].as_array().expect("the rigs array");
+    let rows: usize = rigs
+        .iter()
+        .filter_map(|rig| rig["wire"].as_array())
+        .map(|wire| wire.len())
+        .sum();
+    assert!(
+        rows >= 15,
+        "the recording carries the fifteen wire rows the replay pins, found {rows}"
+    );
+
+    let mut seen = 0usize;
+    for rig in rigs {
+        let rig_name = rig["name"].as_str().unwrap_or("?");
+        for row in rig["wire"].as_array().into_iter().flatten() {
+            let where_ = format!("{rig_name}/wire");
+            let bits = row["sun_phase_bits"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{where_}: sun_phase_bits"))
+                as u32;
+            let pinned = hex_bytes(
+                row["bytes_hex"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{where_}: bytes_hex")),
+            );
+
+            let source = Arc::new(BlockFeed::default());
+            source
+                .packets
+                .lock()
+                .unwrap()
+                .push(crate::AvatarPacket::ViewerTime(Box::new(
+                    viewer_time_message(0, f32::from_bits(bits)),
+                )));
+            let arrival = ArrivalConfig {
+                updates: Some(crate::EntityFeed {
+                    updates: source,
+                    wake: Arc::new(Notify::new()),
+                }),
+                ..ArrivalConfig::default()
+            };
+            let mut state = State::new(captured_config(), arrival);
+            state.peer = Some(peer());
+            let blob = ferroan_bot::throttle::initial_throttle_bytes();
+            state.throttle.set_throttles(&blob, 1.0);
+            let io = FakeIo::default();
+            state.maintain(&io).await.unwrap();
+            release_throttled(&mut state, &io).await;
+
+            let sent = io.sent.lock().unwrap();
+            let datagrams: Vec<&Vec<u8>> = sent
+                .iter()
+                .filter(|bytes| parse_packet(bytes).unwrap().id == SimulatorViewerTimeMessage::ID)
+                .collect();
+            assert_eq!(datagrams.len(), 1, "{where_}: the packet leaves once");
+            let raw = datagrams[0];
+
+            // 3362 and 3363, and the recording's own byte for both.
+            assert_eq!(raw[0], pinned[0], "{where_}: the flags byte is the pin's");
+            assert_ne!(
+                raw[0] & ferroan_protocol::PacketFlags::ZEROCODED,
+                0,
+                "{where_}: 3363's bit, which only the arm's `Coding::Zero` sets"
+            );
+            assert_eq!(
+                raw[0] & ferroan_protocol::PacketFlags::RELIABLE,
+                0,
+                "{where_}: 3362's cleared bit, which only `reliable = false` gives"
+            );
+
+            // The coding ran and not only the flag: a `Plain` arm leaves the
+            // body raw and the datagram at the recorded length.
+            assert!(
+                raw.len() < pinned.len(),
+                "{where_}: the body is coded, {} against the recorded {}",
+                raw.len(),
+                pinned.len()
+            );
+
+            // What the coding carried is the row's own phase, read back out.
+            let packet = parse_packet(raw).unwrap_or_else(|err| panic!("{where_}: {err}"));
+            let decoded = packet
+                .decode::<SimulatorViewerTimeMessage>()
+                .unwrap_or_else(|err| panic!("{where_}: {err}"));
+            assert_eq!(
+                decoded.time_info.sun_phase.to_bits(),
+                bits,
+                "{where_}: the phase the row recorded"
+            );
+
+            assert_eq!(
+                state.unacked.len(),
+                0,
+                "{where_}: an unreliable packet enters no retry window"
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, rows, "every recorded row was driven through the arm");
+}
+
 /// The same replay for `fixtures/oracle/packet/AttachedSound.bin` (61 bytes,
 /// flag 64): the capture parses, decodes to the five `DataBlock` fields, and
 /// the packet rebuilt from them leaves with the capture's flag byte, body and
