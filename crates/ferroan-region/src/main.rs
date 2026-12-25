@@ -13140,14 +13140,14 @@ mod tests {
     /// starts one walk for the avatar, the walk fetches every stored row in one
     /// `GETMULTIPLEITEMS` call, rezzes the two items the inventory answers for
     /// this avatar — two of them on one point — and lifts the row it answers
-    /// with nothing and the row it answers for another owner. The arrival the
-    /// circuit answers is not behind any of it, which is what `wait_arrival`
-    /// below witnesses: that packet is on the socket before the fetch has been
-    /// sent.
+    /// with nothing and the row it answers for another owner. `wait_arrival`
+    /// below sees the arrival's own packet, and the one fetch below carries the
+    /// four rows the avatar service had installed at that arrival, in the rows'
+    /// own order, so what the walk read is the appearance the arrival wrote.
     ///
-    /// Expectation source: the C# at Pin10 — `AttachmentsModule.RezAttachments`
-    /// 495–542 (the fetch at 495, the null slot's removal at 505, the wrong
-    /// owner's at 511 and the internal at 534) and
+    /// Expectation source: the C# at Pin10 — `AttachmentsModule.RezAttachments`'s
+    /// fetch and loop, 495–542 (the fetch at 495, the null slot's removal at 505,
+    /// the wrong owner's at 511 and the internal at 534) and
     /// `XInventoryInConnector.HandleGetMultipleItems` 622–659 (the `item_<n>`
     /// slots and the literal `NULL` at 652).
     #[tokio::test]
