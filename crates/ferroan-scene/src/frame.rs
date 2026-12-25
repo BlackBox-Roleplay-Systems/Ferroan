@@ -65669,14 +65669,14 @@ mod tests {
             stored.owner, buyer,
             "the buy path: the parcel changed hands"
         );
-        assert_eq!(stored.sale_price, 0, "the buy path: the sale cleared (760)");
+        assert_eq!(stored.sale_price, 0, "the buy path: the sale cleared (758)");
         assert_eq!(
             stored.claim_price, 500,
-            "the buy path: the price paid (759)"
+            "the buy path: the price paid (757)"
         );
         assert!(
             stamped > before,
-            "the buy path: the claim date moved off the parcel's own (757)"
+            "the buy path: the claim date moved off the parcel's own (756)"
         );
         assert_eq!(
             stored.claim_date, stamped,
@@ -65685,7 +65685,7 @@ mod tests {
         assert_eq!(
             stored.flags & SALE_BITS,
             0,
-            "the buy path: the four sale bits clear (761)"
+            "the buy path: the four sale bits clear (760)"
         );
         assert_eq!(
             map.stored_bitmap(stored.local_id).map(<[u8]>::to_vec),
