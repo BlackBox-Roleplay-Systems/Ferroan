@@ -65395,7 +65395,7 @@ mod tests {
 
     /// The five paths' writes past the queued row: each one is a row the store
     /// takes and a reopen answers with that path's own change in it, and not
-    /// with the fixture's row under it. The five tests above stop at the
+    /// with the fixture's row under it. The tests above stop at the
     /// payload; this runs every payload through the store's own write and
     /// reopens, which is what catches a field a handler sets that
     /// `store_land_object` does not carry, and a list it rewrites.
