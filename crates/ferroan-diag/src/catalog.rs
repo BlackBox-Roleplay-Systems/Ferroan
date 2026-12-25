@@ -939,6 +939,10 @@ pub const LIVE_HG_REPLY_BYTES: &str = "live.hg-reply-bytes";
 /// schema server's `mysql` client (Q37a1b): the read stops at the bound and
 /// refuses past it.
 pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
+/// One `global.json` blob the hypergrid cross leg reads out of the pin to
+/// override the NGC 1.2 revision's `sdk` stanza (Q37a1c): the read refuses
+/// past the bound, so nothing oversized reaches the clone.
+pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 pub const GATE_MANIFEST: &str = "gate.manifest";
@@ -1019,6 +1023,27 @@ pub const OAR_OBJECTS: &str = "oar.objects";
 /// Bytes in all the `objects/` members of one OAR load (Q219). Pin8 has no
 /// bound.
 pub const OAR_OBJECT_XML_BYTES: &str = "oar.object-xml-bytes";
+/// Events one OAR object load may leave for the frame before the walk has to
+/// wait for it (Q219b). The pin places every object it has read inside the
+/// calling thread's one run, so it has no queue and no bound; this is
+/// Ferroan's, and it is the back-pressure between the two threads.
+pub const OAR_OBJECT_QUEUE: &str = "oar.objects-queue";
+/// Events one frame applies from an OAR object load (Q219b). The pin's
+/// `LoadObjects` loop is not bounded per frame.
+pub const OAR_OBJECTS_PER_FRAME: &str = "oar.objects-per-frame";
+/// Roots one frame deletes for an OAR load's clear (Q219b), standing in for
+/// the pin's synchronous `DeleteAllSceneObjects`.
+pub const OAR_OBJECTS_CLEAR_PER_FRAME: &str = "oar.objects-clear-per-frame";
+/// OAR object loads one region may hold at once (Q219b). The pin's console
+/// command is what serialises two of them, and this row's driver answers a
+/// second one itself.
+pub const OAR_OBJECTS_CONCURRENT: &str = "oar.objects-concurrent";
+/// An OAR object load abandoned when its queue closed under it (Q219b), which
+/// the region's reader reports when the frame is gone.
+pub const OAR_OBJECTS_STOPPED: &str = "oar.objects-stopped";
+/// Scenes one OAR object load may name (Q219b). The pin's clear is scoped
+/// because each dearchive context carries its own `Scene`; the frame owns one.
+pub const OAR_OBJECTS_SCENES: &str = "oar.objects-scenes";
 pub const YENGINE_SOURCE_CHARS: &str = "yengine.source-chars";
 pub const YENGINE_NAME_CHARS: &str = "yengine.name-chars";
 pub const YENGINE_STRING_CHARS: &str = "yengine.string-chars";
