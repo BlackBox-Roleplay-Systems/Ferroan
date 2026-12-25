@@ -1,0 +1,2162 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "rig": {
+    "region_name": "Fixture",
+    "agent": "00000000-0000-4000-8000-000000000001",
+    "region": "00000000-0000-4000-8000-0000000000a1",
+    "telehub": "00000000-0000-4000-8000-0000000000a2",
+    "invoice": "00000000-0000-4000-8000-0000000000b1",
+    "hub_name": "telehub",
+    "arm_name": "arm",
+    "absent_part": 987654,
+    "at_rest": [
+      64,
+      96,
+      30
+    ],
+    "moved": [
+      200.5,
+      100.25,
+      44.75
+    ],
+    "arm": [
+      30,
+      0,
+      0
+    ],
+    "turned": [
+      0,
+      0,
+      0.3428978,
+      0.9393727
+    ]
+  },
+  "cases": [
+    {
+      "input": {
+        "name": "info-ui-no-telehub",
+        "command": "info ui",
+        "group": "none",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "unknown-word-no-telehub",
+        "command": "telehub status",
+        "group": "none",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "info-ui-connected",
+        "command": "info ui",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          },
+          {
+            "yaw": 1.5707964,
+            "pitch": -0.7853982,
+            "distance": 3
+          }
+        ]
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                10,
+                0,
+                0
+              ],
+              [
+                1.2644054E-07,
+                2.12132,
+                2.1213205
+              ]
+            ]
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          },
+          {
+            "yaw": 1.5707964,
+            "pitch": -0.7853982,
+            "distance": 3
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "connect-null-part",
+        "command": "connect",
+        "group": "none",
+        "stored": "nil",
+        "part": "absent",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": false,
+        "infos": [],
+        "saves": 0,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "connect-root-part",
+        "command": "connect",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "connect-arm-part",
+        "command": "connect",
+        "group": "rest",
+        "stored": "nil",
+        "part": "arm",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "connect-replaces",
+        "command": "connect",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ]
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "delete-no-telehub",
+        "command": "delete",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "delete-connected",
+        "command": "delete",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          },
+          {
+            "yaw": 0,
+            "pitch": 0.5,
+            "distance": 4
+          }
+        ]
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "delete-turned",
+        "command": "delete",
+        "group": "turned",
+        "stored": "hub",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "move",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ]
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-no-telehub",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-null-part",
+        "command": "spawnpoint add",
+        "group": "none",
+        "stored": "nil",
+        "part": "absent",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": false,
+        "infos": [],
+        "saves": 0,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-root-part",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                0,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 0
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-arm-part",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "hub",
+        "part": "arm",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                30,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-arm-part-turned",
+        "command": "spawnpoint add",
+        "group": "turned",
+        "stored": "hub",
+        "part": "arm",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0.3428978,
+              0.9393727
+            ],
+            "spawnPoints": [
+              [
+                30.000002,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30.000002
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-arm-part-moved",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "hub",
+        "part": "arm",
+        "index": 0,
+        "prelude": "none",
+        "after": "move",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              200.5,
+              100.25,
+              44.75
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                30,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-arm-after-turn",
+        "command": "spawnpoint add",
+        "group": "turned",
+        "stored": "hub",
+        "part": "arm",
+        "index": 0,
+        "prelude": "connect",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0.3428978,
+              0.9393727
+            ],
+            "spawnPoints": [
+              [
+                30.000002,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30.000002
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-group-removed",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "connect",
+        "after": "remove",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": false,
+        "infos": [],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-remove-no-telehub",
+        "command": "spawnpoint remove",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-0000-0000-000000000000",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-remove-first",
+        "command": "spawnpoint remove",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          },
+          {
+            "yaw": 1,
+            "pitch": 0,
+            "distance": 4
+          }
+        ]
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                2.161209,
+                3.365884,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 1,
+            "pitch": 0,
+            "distance": 4
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-remove-last",
+        "command": "spawnpoint remove",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 1,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          },
+          {
+            "yaw": 1,
+            "pitch": 0,
+            "distance": 4
+          }
+        ]
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                10,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-remove-past-end",
+        "command": "spawnpoint remove",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 5,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ]
+      },
+      "expected": {
+        "replied": false,
+        "infos": [],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ],
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-remove-equal-count",
+        "command": "spawnpoint remove",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 1,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ]
+      },
+      "expected": {
+        "replied": false,
+        "infos": [],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ],
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-remove-empty",
+        "command": "spawnpoint remove",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": false,
+        "infos": [],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [],
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-remove-negative",
+        "command": "spawnpoint remove",
+        "group": "rest",
+        "stored": "hub",
+        "part": "root",
+        "index": 4294967295,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ]
+      },
+      "expected": {
+        "replied": false,
+        "infos": [],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": 0,
+            "distance": 10
+          }
+        ],
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "info-ui-after-moved",
+        "command": "info ui",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "connect-add-arm",
+        "after": "move",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              200.5,
+              100.25,
+              44.75
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                30,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "info-ui-after-turned",
+        "command": "info ui",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "connect-add-arm",
+        "after": "turn",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0.3428978,
+              0.9393727
+            ],
+            "spawnPoints": [
+              [
+                30,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "info-ui-after-move-and-turn",
+        "command": "info ui",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "connect-add-arm",
+        "after": "move-turn",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              200.5,
+              100.25,
+              44.75
+            ],
+            "rot": [
+              0,
+              0,
+              0.3428978,
+              0.9393727
+            ],
+            "spawnPoints": [
+              [
+                30,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "info-ui-after-removed",
+        "command": "info ui",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "connect-add-arm",
+        "after": "remove",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 30
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-after-turned",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "nil",
+        "part": "root",
+        "index": 0,
+        "prelude": "connect",
+        "after": "turn",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0.3428978,
+              0.9393727
+            ],
+            "spawnPoints": [
+              [
+                0,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": 0,
+            "pitch": -0.0,
+            "distance": 0
+          }
+        ],
+        "thrown": null
+      }
+    }
+  ],
+  "conversions": [
+    {
+      "input": {
+        "name": "set-plus-x",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          65,
+          96,
+          30
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0,
+          "pitch": -0.0,
+          "distance": 1
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-plus-y",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          64,
+          97,
+          30
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 1.5707964,
+          "pitch": -0.0,
+          "distance": 1
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-minus-x",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          63,
+          96,
+          30
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 3.1415927,
+          "pitch": -0.0,
+          "distance": 1
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-minus-y",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          64,
+          95,
+          30
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": -1.5707964,
+          "pitch": -0.0,
+          "distance": 1
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-up",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          64,
+          96,
+          33
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0,
+          "pitch": -1.5707964,
+          "distance": 3
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-down",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          64,
+          96,
+          27
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0,
+          "pitch": 1.5707964,
+          "distance": 3
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-diagonal",
+        "pos": [
+          12.5,
+          -3.25,
+          74
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          14.5,
+          -1.25,
+          76.5
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0.7853982,
+          "pitch": -0.7238393,
+          "distance": 3.7749171
+        },
+        "get": [
+          12.5,
+          -3.25,
+          74
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-yawed",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0.3428978,
+          0.9393727
+        ],
+        "point": [
+          94,
+          96,
+          30
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 12.5
+      },
+      "expected": {
+        "set": {
+          "yaw": -0.7,
+          "pitch": -0.0,
+          "distance": 30
+        },
+        "get": [
+          73.56053,
+          104.05272,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-pitched",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0.38268346,
+          0,
+          0.9238795
+        ],
+        "point": [
+          94,
+          96,
+          30
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 8
+      },
+      "expected": {
+        "set": {
+          "yaw": 0,
+          "pitch": -0.78539824,
+          "distance": 30
+        },
+        "get": [
+          69.65685,
+          96,
+          24.343145
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-combined",
+        "pos": [
+          200.5,
+          100.25,
+          44.75
+        ],
+        "rot": [
+          0.38834965,
+          0.250827,
+          0.5696168,
+          0.67956394
+        ],
+        "point": [
+          230.5,
+          100.25,
+          44.75
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": -1.2000003,
+          "pitch": -0.9,
+          "distance": 30
+        },
+        "get": [
+          200.5,
+          100.25,
+          44.75
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-below-the-guard",
+        "pos": [
+          0,
+          0,
+          0
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0.0001,
+          0,
+          0
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0,
+          "pitch": -0.0,
+          "distance": 0.0001
+        },
+        "get": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-zero-offset",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0.3428978,
+          0.9393727
+        ],
+        "point": [
+          64,
+          96,
+          30
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0,
+          "pitch": -0.0,
+          "distance": 0
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-plus-x",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 10
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.158799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          74,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-plus-y",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 1.5707964,
+        "pitch": 0,
+        "distance": 10
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.158799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          64,
+          106,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-minus-x",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 3.1415927,
+        "pitch": 0,
+        "distance": 10
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.158799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          54,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-up",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0,
+        "pitch": -1.5707964,
+        "distance": 10
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.158799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          64,
+          96,
+          40
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-down",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0,
+        "pitch": 0.7853982,
+        "distance": 10
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.158799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          71.07107,
+          96,
+          22.928932
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-yawed",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0.3428978,
+          0.9393727
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 12.5
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.858799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          73.56053,
+          104.05272,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-pitched",
+        "pos": [
+          12.5,
+          -3.25,
+          74
+        ],
+        "rot": [
+          0,
+          0.38268346,
+          0,
+          0.9238795
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0.5235988,
+        "pitch": -0.2617994,
+        "distance": 8
+      },
+      "expected": {
+        "set": {
+          "yaw": 0.07459618,
+          "pitch": 0.95142156,
+          "distance": 75.11865
+        },
+        "get": [
+          18.696152,
+          0.61370325,
+          70.73205
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-combined",
+        "pos": [
+          200.5,
+          100.25,
+          44.75
+        ],
+        "rot": [
+          0.38834965,
+          0.250827,
+          0.5696168,
+          0.67956394
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": -1.0471976,
+        "pitch": 0.5235988,
+        "distance": 30
+      },
+      "expected": {
+        "set": {
+          "yaw": 2.670479,
+          "pitch": 0.765636,
+          "distance": 228.58888
+        },
+        "get": [
+          204.71182,
+          115.35621,
+          19.175339
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-negative-distance",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": -10
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.158799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          54,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-zero-distance",
+        "pos": [
+          64,
+          96,
+          30
+        ],
+        "rot": [
+          0,
+          0,
+          0.3428978,
+          0.9393727
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0,
+        "pitch": -0.0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": -2.858799,
+          "pitch": 0.2543828,
+          "distance": 119.214096
+        },
+        "get": [
+          64,
+          96,
+          30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "get-degenerate",
+        "pos": [
+          12.5,
+          -3.25,
+          74
+        ],
+        "rot": [
+          0.38834965,
+          0.250827,
+          0.5696168,
+          0.67956394
+        ],
+        "point": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 2,
+        "pitch": -1,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": -1.7059197,
+          "pitch": 0.7821915,
+          "distance": 75.11865
+        },
+        "get": [
+          12.5,
+          -3.25,
+          74
+        ]
+      }
+    }
+  ]
+}
