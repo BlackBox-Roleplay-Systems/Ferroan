@@ -371,6 +371,11 @@ mod scene_estate_bans;
 // the same rule and the same reason — the two branches are one worker's
 // 960–993 and 1067–1157 and one delta can carry both.
 mod scene_estate_access;
+// Q620: the estate allowed-groups delta's frame half, beside the other two for
+// the same rule and the same reason — the three pairs are one worker's
+// 960–1013, 1015–1064 and 1067–1200, and one delta can carry any of the six
+// bits, the group pair running between the allow pair and the ban pair.
+mod scene_estate_groups;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -2696,12 +2701,14 @@ pub(crate) enum Request {
         reply: oneshot::Sender<Option<i32>>,
     },
     /// One estate access delta's frame half (Q617): the alert the pin sends
-    /// at once and the `setaccess` manager list reply, queued on the
-    /// requesting viewer's feed in that order, and the parcel map's estate
-    /// row mirror carrying the changed list. The region decides — the gates,
-    /// the owner drop and the manager list are `StaffGate`'s
-    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and this
-    /// carries the decision to the viewer and the mirror.
+    /// at once and the `setaccess` replies the flush owes, queued on the
+    /// requesting viewer's feed in the flush's order — the manager list
+    /// (Q617), the allow-and-ban pair (Q618, Q619) and the allowed-groups list
+    /// (Q620) — and the parcel map's estate row mirror carrying the changed
+    /// manager list. The region decides — the gates, the owner drop and the
+    /// manager list are `StaffGate`'s (`EstateManagementModule.cs` 816–817,
+    /// 927–933, 1202–1262) — and this carries the decision to the viewer and
+    /// the mirror.
     EstateAccessDelta {
         agent: Uuid,
         send: crate::estate::EstateDeltaSend,
@@ -9840,25 +9847,36 @@ fn answer(
         }
         Request::EstateAccessDelta { agent, send, reply } => {
             // The pin's worker sends the allow branch's alert inline (967,
-            // Q619), the ban branch's (1067 onward, Q618) and the owner-only
-            // gate's (1208) before it reaches the flush, and the flush answers
-            // the allow-and-ban lists (877–884) before the manager list
-            // (886–889): the same order on the viewer's feed. The two list
+            // Q619), the group branch's (1022, Q620), the ban branch's (1067
+            // onward, Q618) and the owner-only gate's (1208) before it reaches
+            // the flush, and the flush answers the allow-and-ban lists
+            // (877–884), then the manager list (886–889), then the group list
+            // (891–895): the same order on the viewer's feed. The three list
             // branches run against the live estate model in
-            // `scene_estate_access.rs` and `scene_estate_bans.rs`, in the
-            // pin's order — the allow branch at 960 before the ban branch at
+            // `scene_estate_access.rs`, `scene_estate_groups.rs` and
+            // `scene_estate_bans.rs`, in the pin's worker's order — the allow
+            // branch at 960, the group branch at 1015 and the ban branch at
             // 1067 — and each answers its own alerts and the flag for the
-            // flush's pair. The mirror takes the changed manager list, so the
+            // flush reply it owes. The pair and the group list are two
+            // dictionaries of the pin's (846 and 848), so the two flags are
+            // separate here and the group list is the third `SendEstateList`,
+            // sent last. The mirror takes the changed manager list, so the
             // parcel edits' `IsEstateManagerOrOwner` read sees the new
             // manager; the pin's single live `EstateSettings` needs no mirror
             // because every read goes through the one object.
             let invoice = send.invoice();
             let mut alerts = Vec::new();
             let mut queued = false;
+            let mut groups_queued = false;
             if let Some(access) = &send.access {
                 let sends = scene.estate_access_list_delta(access);
                 alerts.extend(sends.alerts);
                 queued |= sends.queued;
+            }
+            if let Some(groups) = &send.groups {
+                let sends = scene.estate_group_delta(groups);
+                alerts.extend(sends.alerts);
+                groups_queued |= sends.queued;
             }
             let bans = send
                 .bans
@@ -9874,7 +9892,7 @@ fn answer(
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
             }
-            // The pair the flush sends once per client (845, 877–884), built
+            // The pair the flush sends once per client (846, 877–884), built
             // here and not in either branch: the second branch changes the
             // lists the pair reads, and the pin's dictionary entry holds the
             // client and not the packets. `queued` cannot be true without a
@@ -9902,6 +9920,23 @@ fn answer(
                     scene.region_info.estate.estate_id,
                     crate::estate::ESTATE_CODE_MANAGERS,
                     &list.managers,
+                ) {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
+                }
+            }
+            // The group list the flush sends last (848, 891–895), under its own
+            // codex bit and from `es.EstateGroups`. Its flag is the branch's
+            // write at 1043 and 1063, which reads no `needReply`, so a delta
+            // carrying bit 1024 with a group bit and no allow or ban bit still
+            // answers here and nowhere else.
+            if let Some(invoice) = groups_queued.then_some(invoice).flatten() {
+                let estate = &scene.region_info.estate;
+                for packet in crate::estate::estate_list_packets(
+                    agent,
+                    invoice,
+                    estate.estate_id,
+                    crate::estate::ESTATE_CODE_GROUPS,
+                    &estate.groups,
                 ) {
                     scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
@@ -34802,6 +34837,7 @@ mod tests {
     mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
+    mod estate_groups;
     mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
@@ -57869,6 +57905,7 @@ mod tests {
         let manager = Uuid::from_u128(2);
         let added = Uuid::from_u128(10);
         let send = crate::estate::EstateDeltaSend {
+            groups: None,
             alert: Some("Estate Managers list is full".to_owned()),
             access: None,
             managers: Some(crate::estate::EstateManagersReply {
@@ -57940,6 +57977,7 @@ mod tests {
         // (the stats report, the coarse minimap) share the feed, so the
         // answer is read by variant, the way `packet_kinds` reads it.
         let send = crate::estate::EstateDeltaSend {
+            groups: None,
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
             access: None,
             managers: None,
