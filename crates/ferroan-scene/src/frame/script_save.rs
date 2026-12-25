@@ -109,10 +109,7 @@ impl TerrainFrame {
     /// with the item ids of every LSL item the stored groups hold, so an
     /// entry for an item the region no longer holds does not outlive the
     /// restart that passed over it.
-    pub fn prune_saved_scripts(
-        &self,
-        keep: HashSet<Uuid>,
-    ) -> Result<Pending<usize>, TerrainError> {
+    pub fn prune_saved_scripts(&self, keep: HashSet<Uuid>) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::PruneSavedScripts { keep, reply })?;
         Ok(answer)

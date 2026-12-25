@@ -293,10 +293,7 @@ pub enum RegionScriptOutcome {
     /// payload's script had run to its end. A restore the engine refuses is
     /// [`Self::Refused`], and an item only YEngine can compile is started
     /// fresh, which answers as a fresh start does.
-    Restored {
-        sleep: f32,
-        finished: bool,
-    },
+    Restored { sleep: f32, finished: bool },
     /// The parcel does not allow the script here. The script is paused,
     /// never stopped or reset, with those events queued: `queued_state_entry`,
     /// when the state has `changed()` and the start brings an arrival change,

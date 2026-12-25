@@ -489,7 +489,9 @@ async fn stage_environment(
         match frame.set_script_store(store) {
             Ok(pending) => {
                 if let Err(error) = pending.wait().await {
-                    tracing::warn!("ferroan-region: the saved-script store was not installed: {error}");
+                    tracing::warn!(
+                        "ferroan-region: the saved-script store was not installed: {error}"
+                    );
                 }
             }
             Err(error) => {

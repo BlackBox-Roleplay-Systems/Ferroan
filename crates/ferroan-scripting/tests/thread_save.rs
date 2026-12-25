@@ -462,7 +462,14 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
 
     let long_state = vec![0u8; STATE_BYTES as usize + 1];
     let error = thread
-        .restore_script(item, asset(8), b"default {}", &long_state, channel_sink().0, None)
+        .restore_script(
+            item,
+            asset(8),
+            b"default {}",
+            &long_state,
+            channel_sink().0,
+            None,
+        )
         .expect_err("the state is past the cap");
     assert_eq!(
         error,
