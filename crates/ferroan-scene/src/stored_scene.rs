@@ -3359,9 +3359,23 @@ impl StoredScene {
     /// group is leaving, and dropping a hidden part's seat would leave the
     /// sitter the pin stands up (`DeleteGroupFromScene` 3014-3032) seated on a
     /// part that has gone.
+    ///
+    /// A stored row that describes nothing — a group a delete left the region
+    /// with, its mark [`Self::remove_group`] writes — falls through to the
+    /// runtime branch instead of answering `None` beside it. [`Self::admit`]
+    /// is the map's only insert, so the row outlives the group, where the
+    /// pin's own map sheds the uuid at the delete (`SceneGraph.cs` 593's
+    /// `m_scenePartsByID.Remove`). A uuid the scene graph holds again under a
+    /// runtime twin — the crossing back Q571i lands, where 356's delete-first
+    /// takes the old dress out and the new group arrives with the same uuid —
+    /// would otherwise answer absent while the runtime layer carries it, and
+    /// the duplicate gate that reads this beside the landing would miss the
+    /// twin it just took and let a second element of the same batch land.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
-        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
-            return self.describe(local_id).map(|facts| facts.root_local_id);
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied()
+            && let Some(facts) = self.describe(local_id)
+        {
+            return Some(facts.root_local_id);
         }
         let runtime = self.runtime();
         let local_id = runtime
