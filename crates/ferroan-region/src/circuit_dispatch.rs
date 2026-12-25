@@ -74,6 +74,11 @@ pub(super) async fn dispatch_circuits(
     // raise's event has no subscriber, exactly as the pin's
     // `EstateModule.RegionLoaded` leaves it unsubscribed.
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    // The estate fan-out queue (Q719): when the gate's send carries the
+    // `doOtherEstates` facts, the frame's pending verdict joins it here and
+    // the region's worker walks the owner's other estates. `None` is no
+    // estate store to walk, and the delta stays with this estate alone.
+    estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -268,7 +273,13 @@ pub(super) async fn dispatch_circuits(
                 );
             }
             if let SceneCall::EstateAccessDelta(delta) = call {
-                return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
+                return estate_access_delta(
+                    &frame,
+                    estate_gate.clone(),
+                    agent,
+                    delta,
+                    estate_fanout.as_ref(),
+                );
             }
             scene_call(&frame, agent, call)
         }));

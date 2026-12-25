@@ -41,7 +41,8 @@
 //! region's gate routes here runs against the live estate model — the cap,
 //! `EstateSettings.AddEstateUser`'s own skips, the ban row the add takes away
 //! and the remove — and answers the branch's alert, the flag that queues the
-//! flush's allow-and-ban lists.
+//! flush's allow-and-ban lists, and the two fan-out flags Q719's verdict
+//! reduces.
 //!
 //! The pin's worker mutates its one live `EstateSettings` object
 //! (`Scene.RegionInfo.EstateSettings`, `EstateManagementModule.cs` 915) and
@@ -93,13 +94,17 @@
 //!   one build through
 //!   [`crate::estate::estate_allowed_or_ban_packets`].
 //!
-//! The all-estates fan-out is not this row's: bits 1 and 2 (919–920) make the
-//! same two branches walk `Scene.EstateDataService.GetEstatesByOwner` over
-//! the owner's other estates (972–984, 997–1006), which is Q719's; this
-//! branch runs against this estate alone. Nor is the store swap: the pin's
+//! The all-estates fan-out (Q719) rides this branch's flags: bits 1 and 2
+//! (920, `doOtherEstates`) make the pin's worker walk
+//! `Scene.EstateDataService.GetEstatesByOwner` over the owner's other estates
+//! with the same two ops per estate (972–984 add, 997–1006 remove), and
+//! [`EstateBranchSends::ran_add`] and [`EstateBranchSends::ran_remove`] say
+//! whether each loop would run. The live model stays this branch's alone;
+//! the region's fan-out worker applies the two ops store-side, one bounded
+//! write per touched estate. Nor is the store swap this branch's: the pin's
 //! flush persists the changed settings (871) before it sends, and Ferroan
-//! writes no store row — the estate store's write path is the P2.0e4.w4
-//! row's and the reopen P5.16e's (docs/found/Q619.md records it, as
+//! writes no store row for this estate — the estate store's write path is the
+//! P2.0e4.w4 row's and the reopen P5.16e's (docs/found/Q619.md records it, as
 //! docs/found/Q618.md records the same for the ban lists and docs/found/
 //! Q617.md for the manager list).
 
@@ -114,8 +119,9 @@ impl Scene {
     /// live [`crate::region_info::EstateInfo`] the region installed at
     /// startup. The gate has already answered the outer gate (11149), the
     /// owner drop (816–817) and the loop recheck (927–933); what remains
-    /// reads and writes the model, and the answer is the branch's alert and
-    /// the flag that queues the flush's pair — [`EstateBranchSends`].
+    /// reads and writes the model, and the answer is the branch's alert, the
+    /// flag that queues the flush's pair and the two fan-out flags (Q719) —
+    /// [`EstateBranchSends`].
     ///
     /// The branch reads no permission of the target's, unlike the ban add's
     /// administrator read (1068), so it needs nothing from the gate's
@@ -128,6 +134,13 @@ impl Scene {
     ) -> EstateBranchSends {
         let mut alerts = Vec::new();
         let mut queued = false;
+        // The fan-out flags (Q719): the pin's `doOtherEstates` loops (972–
+        // 984 add, 997–1006 remove) sit inside the structures below, so the
+        // flags say whether each loop would run for the owner's other
+        // estates — that the loop ran, not that a list moved: `changed[...]`
+        // (982, 1004) is written whatever the two list ops stored.
+        let mut ran_add = false;
+        let mut ran_remove = false;
         let estate = &mut self.region_info.estate;
         if delta.add {
             if estate.allowed.len() >= ESTATE_ACCESS_LIMIT {
@@ -148,6 +161,10 @@ impl Scene {
                 );
                 alerts.push(ALLOW_FULL_ALERT.to_owned());
             } else {
+                // 972: the pin's fan-out loop runs here, before this
+                // estate's own ops (986–987) — the flag says the loop ran
+                // (Q719).
+                ran_add = true;
                 // `AddEstateUser` (324–331) at 986: the zero id and the
                 // duplicate are both skipped, silently, and the cap needs no
                 // re-read — this branch's structure passed it a moment ago on
@@ -165,6 +182,10 @@ impl Scene {
             }
         }
         if delta.remove {
+            // 997: the pin's fan-out loop runs here too (997–1006, before
+            // this estate's own op at 1008), with no refusal ahead of it —
+            // the flag says the loop ran (Q719).
+            ran_remove = true;
             // `RemoveEstateUser` (333–336) at 1008: `List.Remove` takes the
             // first occurrence and a miss is silent. The add's duplicate rule
             // keeps at most one, so the first is the only.
@@ -175,6 +196,11 @@ impl Scene {
             // found or not.
             queued = delta.need_reply;
         }
-        EstateBranchSends { alerts, queued }
+        EstateBranchSends {
+            alerts,
+            queued,
+            ran_add,
+            ran_remove,
+        }
     }
 }

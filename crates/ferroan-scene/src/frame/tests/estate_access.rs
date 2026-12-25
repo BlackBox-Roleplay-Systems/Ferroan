@@ -561,6 +561,7 @@ fn the_allow_delta_alone_sends_the_pair_through_the_request_door() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                fan_out: None,
                 groups: None,
                 alert: None,
                 access: Some(EstateAccessListDelta {
@@ -637,6 +638,7 @@ fn the_allow_and_ban_delta_in_one_request_runs_in_the_pins_order() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                fan_out: None,
                 groups: None,
                 alert: None,
                 access: Some(EstateAccessListDelta {
@@ -961,6 +963,7 @@ fn the_recorded_access_rows_replay_through_the_frame() {
             ..Default::default()
         };
         let send = EstateDeltaSend {
+            fan_out: None,
             groups: None,
             alert: None,
             access: (bits & (4 | 8) != 0).then_some(EstateAccessListDelta {

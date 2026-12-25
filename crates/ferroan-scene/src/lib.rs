@@ -253,14 +253,14 @@ pub use error::{ObjectError, TerrainError};
 pub use estate::{
     ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_GROUPS,
     ESTATE_CODE_MANAGERS, ESTATE_GROUP_LIMIT, EstateAccess, EstateAccessListDelta, EstateBansDelta,
-    EstateDeltaSend, EstateError, EstateGroupsDelta, EstateManagersReply, MAX_ESTATE_MANAGERS,
-    estate_list_packets, estate_region_flags, open_create_pool, open_estate, open_estate_on,
-    open_stored_estate_on,
+    EstateDeltaSend, EstateDeltaVerdict, EstateError, EstateFanOut, EstateGroupsDelta,
+    EstateManagersReply, MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags,
+    open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{
-    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
-    load_estate, load_estate_by_id, write_estate,
+    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, estates_by_owner,
+    link_region, load_estate, load_estate_by_id, write_estate,
 };
 pub use ferroan_physics::CameraReply;
 pub use region_info::{

@@ -1874,11 +1874,24 @@ fn set_region_debug(
 /// reads goes through the one live object. `estate_access_delta_posted` calls
 /// the callback with the identities lock still held, so the frame queue's
 /// order is the commit's order.
+///
+/// The fan-out parameter is Q719's: when the gate's send carries the
+/// `doOtherEstates` facts, the frame's pending verdict joins the region's
+/// fan-out queue here — inside the acquisition, so the walk waits for the
+/// commit this closure has just ordered. The pin runs that walk inline
+/// (936–956) because every estate it touches is already loaded; here each one
+/// is a store round trip and the frame answers the viewer first. `None` — no
+/// estate store to walk — leaves the delta to this estate alone, and a full
+/// queue drops the walk with the readout
+/// ([`ferroan_region::estate_fanout::admit_fanout`]); either way this estate
+/// is committed and answered, the pin's own packet queue dropping a job the
+/// same way when its worker falls behind.
 fn estate_access_delta(
     frame: &TerrainFrame,
     staff: StaffGate,
     agent: Uuid,
     delta: ferroan_client::EstateAccessDeltaMessage,
+    estate_fanout: Option<&mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
 ) -> SceneAnswer {
     staff.estate_access_delta_posted(
         agent,
@@ -1890,11 +1903,20 @@ fn estate_access_delta(
                 // The pin's drop: the outer gate, the owner drop, or no bit
                 // this region routes — Q618 added the ban bits, Q619 the allow
                 // bits and Q620 the group bits to the routed set. No alert, no
-                // list, no change.
+                // list, no change. The fan-out facts ride a non-drop send only:
+                // the gate builds them after its routed-bits test, so a drop
+                // never carries them (Q719).
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             match frame.estate_access_delta(agent, send) {
-                Ok(_) => {}
+                Ok(pending) => {
+                    if let Some(sender) = estate_fanout {
+                        ferroan_region::estate_fanout::admit_fanout(
+                            sender,
+                            ferroan_region::estate_fanout::EstateFanOutJob { pending },
+                        );
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(
                         "ferroan-region: the estate access delta was not queued: {error}"
@@ -5820,7 +5842,7 @@ mod tests {
         // the stranger's request would queue lands in the same drain as the
         // owner's reply below, ahead of its packet, and the silence is read
         // from that drain.
-        let answer = estate_access_delta(&frame, gate.clone(), stranger, delta.clone());
+        let answer = estate_access_delta(&frame, gate.clone(), stranger, delta.clone(), None);
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -5828,7 +5850,7 @@ mod tests {
 
         // The owner's delta: the changed list queues as the setaccess reply
         // on the owner's feed, and the mirror took the list.
-        let answer = estate_access_delta(&frame, gate.clone(), owner, delta);
+        let answer = estate_access_delta(&frame, gate.clone(), owner, delta, None);
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -5932,7 +5954,7 @@ mod tests {
                     access_type: 256,
                     user,
                 };
-                let answer = estate_access_delta(&frame, gate, owner, delta);
+                let answer = estate_access_delta(&frame, gate, owner, delta, None);
                 assert!(
                     matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
                     "the (260) message has no error reply in the pin"
@@ -12180,6 +12202,7 @@ mod tests {
                 region_writes,
                 caps.clone(),
                 estate_handler,
+                None,
             ));
             let tasks = vec![
                 mock.abort_handle(),

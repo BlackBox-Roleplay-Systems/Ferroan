@@ -450,11 +450,14 @@ pub fn estate_allowed_or_ban_packets(
 }
 
 /// What one estate access delta leaves for the frame side (Q617, Q618,
-/// Q619, Q620): the alert the pin sends at once, the allow-list, group and
-/// ban branches the frame runs against the live estate model — in the pin's
-/// worker's own order, 960, 1015 and 1067 — and the `setaccess` manager list
-/// reply with the changed list. All `None` is the pin's drop — the outer
-/// gate, the owner drop, or a request without a bit this region routes.
+/// Q619, Q620, Q719): the alert the pin sends at once, the allow-list, group
+/// and ban branches the frame runs against the live estate model — in the
+/// pin's worker's own order, 960, 1015 and 1067 — the `setaccess` manager
+/// list reply with the changed list, and the fan-out facts the gate attaches
+/// when the request carries bit 1 or 2 (Q719). All `None` is the pin's drop
+/// — the outer gate, the owner drop, or a request without a bit this region
+/// routes; the gate never attaches facts to a drop, so `fan_out` is never
+/// the one field a drop carries.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EstateDeltaSend {
     /// `SendAlertMessage` (`LLClientView.cs` 3186–3192) text, `None` when
@@ -491,6 +494,16 @@ pub struct EstateDeltaSend {
     pub bans: Option<EstateBansDelta>,
     /// The manager list reply when the add or the remove committed.
     pub managers: Option<EstateManagersReply>,
+    /// The fan-out facts (Q719): present when the request carries bit 1 or 2
+    /// (`doOtherEstates`, 920) and the gate's two drops did not fire,
+    /// `None` otherwise. The frame's arm reduces these with the three
+    /// branches' flags into the [`EstateDeltaVerdict`] the region's fan-out
+    /// worker applies to the owner's other estates. The gate attaches them
+    /// to the owner-only gate's refusal send too, with both manager flags
+    /// false: the pin's `continue` (1209) skips the two manager loops, but
+    /// the allow, group and ban loops before it already ran (972–984,
+    /// 997–1006, 1027–1038, 1049–1058, 1097–1121, 1179–1188).
+    pub fan_out: Option<EstateFanOut>,
 }
 
 impl EstateDeltaSend {
@@ -542,6 +555,22 @@ pub struct EstateBranchSends {
     /// branch, whose write (1043, 1063) is unconditional and reads no
     /// `needReply` at all.
     pub queued: bool,
+    /// Whether the branch's add ran past the refusals the pin places before
+    /// its fan-out loop (Q719) — the cap for the allow (962–970) and group
+    /// (1017–1025) adds, and for the ban add the administrator (1068–1072),
+    /// cap (1073–1080) and duplicate (1083–1095) reads — so the pin's
+    /// `doOtherEstates` loop (972–984, 1027–1038, 1097–1121) would run for
+    /// the owner's other estates. A loop body's own list ops may still be
+    /// skips (`AddEstateUser`'s zero and duplicate), the way `changed[...]`
+    /// is written at 982, 1036 and 1119 whatever the op stored; the flag
+    /// says the loop ran, not that a list moved.
+    pub ran_add: bool,
+    /// Whether the branch's remove ran past its refusal, as [`ran_add`] does
+    /// for the add: none for the allow (995–1006) and group (1047–1058)
+    /// removes, and for the ban remove the duplicate's hit (1177–1192 — the
+    /// loop at 1179–1188 runs inside the found row's branch; a miss raises
+    /// only 1195).
+    pub ran_remove: bool,
 }
 
 /// The allow branch's one alert, the pin's own text
@@ -661,6 +690,104 @@ pub struct EstateManagersReply {
     /// client). Ferroan answers each delta as it runs; the divergence is
     /// recorded in docs/found/Q617.md.
     pub managers: Vec<Uuid>,
+}
+
+/// The gate-side facts the pin's fan-out build loop carries (Q719): bits 1
+/// and 2 of the estate access type (`doOtherEstates`, 920) ask the worker to
+/// apply the same change to every other estate the owner holds, and the build
+/// loop (936–956) reads three things the gate is the one to answer — the
+/// requester's administrator fold (927, `Scene.Permissions.IsAdministrator(
+/// agentID)`), the target every branch acts on, and whether each manager arm
+/// ran past the refusals that precede its loop. The worker re-reads every
+/// estate's own standing from the store where the pin re-reads it from
+/// `LoadEstateSettings` (946–949); these facts are what the pin's flush-time
+/// rechecks (951–952, 1101–1102, 1183–1184, 1228–1229, 1250–1251) read from
+/// the loaded settings, and the two manager flags are the gate's half of the
+/// owner-only gate's answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateFanOut {
+    /// The requesting agent (`remote_client.AgentId`, 925) — the
+    /// administrator fold's subject at 927 and the ban row's `BanningUserID`
+    /// (1113, 1129).
+    pub agent: Uuid,
+    /// The target user — parameter 2, the one `user` every branch adds or
+    /// removes; the fan-out's per-estate standing filters read the agent
+    /// against each estate's owner and managers, and this is the id the list
+    /// ops act on. The manager-only delta carries no list payload of its own
+    /// to take it from, which is why it rides here.
+    pub target: Uuid,
+    /// `isadmin` (927): `Scene.Permissions.IsAdministrator(agentID)` as the
+    /// gate's permissions world answers it — the same fold the ban branch's
+    /// target read (1068) takes, the pin calling the one function at both —
+    /// and the first arm of every fan-out filter (`!isadmin &&
+    /// IsEstateManagerOrOwner(agentID)`, 951–952 and the loop rechecks).
+    pub is_admin: bool,
+    /// Whether the manager add (1212) ran past the owner-only gate
+    /// (1206–1210) and this estate's cap (1214–1222), so its fan-out loop
+    /// (1224–1235) runs. The loop's own per-estate filter is
+    /// `IsEstateOwner(agentID)` (1228–1229 — the pin's "redundante check?"
+    /// comment) and its cap a silent `continue` (1230–1231), both the
+    /// worker's to re-read from the store.
+    pub manager_add: bool,
+    /// Whether the manager remove (1244) ran past the owner-only gate, so
+    /// its fan-out loop (1246–1256) runs with the same owner filter
+    /// (1250–1251). No cap precedes the loop: the remove arm has none.
+    pub manager_remove: bool,
+}
+
+/// What the frame's `EstateAccessDelta` arm answers the caller with (Q719):
+/// everything the region's fan-out worker needs to apply the delta to the
+/// owner's other estates, and nothing the worker can re-read for itself. The
+/// gate's facts ride in [`EstateFanOut`]; the six branch flags reduce the
+/// three branches' [`EstateBranchSends::ran_add`] and
+/// [`EstateBranchSends::ran_remove`] — which arm the pin's fan-out loop would
+/// run for, past the refusals the pin places before the loop — and the last
+/// three fields are the reads the pin takes at request time (922–923, 938)
+/// that the worker's store walk cannot answer: this estate's id, which the
+/// build loop skips (942–943); the estate owner, whose estates the loop walks
+/// (938–939, `GetEstatesByOwner`); and the stamp the ban rows carry (1114,
+/// 1130 — `Util.UnixTimeSinceEpoch()`), which the frame reads through its
+/// wall-clock seam once per delta so a replay pins the instant (Q510's
+/// `wall_override`, Q724's `CovenantWriteJob` stamp precedent), the pin
+/// reading its own clock per row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateDeltaVerdict {
+    /// The gate's fan-out facts, `None` when the request carried neither bit
+    /// 1 nor bit 2 — the pin's `doOtherEstates` false (920), where the change
+    /// touches this estate alone and the worker has nothing to walk.
+    pub fan_out: Option<EstateFanOut>,
+    /// The allow add's fan-out loop would run (972–984): bit 4 and this
+    /// estate's access list not full.
+    pub access_add: bool,
+    /// The allow remove's loop would run (997–1006): bit 8, which has no
+    /// refusal.
+    pub access_remove: bool,
+    /// The group add's loop would run (1027–1038): bit 16 and this estate's
+    /// group list not full.
+    pub group_add: bool,
+    /// The group remove's loop would run (1049–1058): bit 32.
+    pub group_remove: bool,
+    /// The ban add's loop would run (1097–1121): bit 64 and none of the
+    /// administrator (1068–1072), full-list (1073–1080) or duplicate
+    /// (1083–1095) refusals fired.
+    pub ban_add: bool,
+    /// The ban remove's loop would run (1179–1188): bit 128 and this estate's
+    /// ban list held a row for the target (1177).
+    pub ban_remove: bool,
+    /// This estate's id — `(int)thisSettings.EstateID` (923), the id the
+    /// build loop skips (942–943). Read at commit time from the live model,
+    /// as the pin reads it before the loop.
+    pub estate_id: u32,
+    /// The estate owner — `Scene.RegionInfo.EstateSettings.EstateOwner`
+    /// (938), whose estates `GetEstatesByOwner` (939) walks. The owner drop
+    /// (816–817) guards the target, not this read.
+    pub owner: Uuid,
+    /// The instant the ban rows are stamped with, `Util.UnixTimeSinceEpoch()`
+    /// (1114, 1130) through the frame's wall-clock seam — one reading for the
+    /// delta, where the pin reads the clock per row; under the replay's
+    /// injected instant the two agree, and on the host clock no wire-visible
+    /// surface carries the difference (the ban list packet is UUIDs only).
+    pub now: i32,
 }
 
 /// A refused estate request, a missing settings row, or a store read that

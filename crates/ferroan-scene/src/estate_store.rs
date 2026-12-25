@@ -283,6 +283,33 @@ pub async fn estates_by_name(pool: &Pool, name: &str) -> Result<Vec<u32>, Estate
     }
 }
 
+/// `GetEstatesByOwner(UUID)`: the ids of the estates whose `EstateOwner` is
+/// the given owner — SQLite 460-482, MySQL 494-521 and PostgreSQL 520-543,
+/// each one query against the stored owner column, with no `ORDER BY`, so
+/// the order is the store's row order as [`estates_by_name`]'s is. The pin's
+/// fan-out walks this list at 939 and skips this estate's own id (942-943)
+/// (Q719). The three stores take the parameter in their own form: SQLite's
+/// `AddWithValue` takes the UUID object (470), the provider writing it as
+/// the hyphenated text the column holds — the same conversion the write
+/// path's bind makes, and the text this port binds directly — MySQL binds
+/// `ownerID.ToString()` (505), the hyphenated text, and PostgreSQL binds the
+/// UUID natively (529), which is where the pin throws instead (TB260:
+/// Npgsql cannot write the OpenMetaverse `UUID`, so the pin's own
+/// PostgreSQL fan-out never changes an estate) and this port's walk works
+/// there. More than [`LIST_ROWS`] matches is refused through the
+/// `estate.list-rows` bound, which the pin's unbounded list has none of.
+pub async fn estates_by_owner(pool: &Pool, owner: Uuid) -> Result<Vec<u32>, EstateError> {
+    if let Some(sqlite) = pool.sqlite() {
+        estates_by_owner_sqlite(sqlite, owner).await
+    } else if let Some(mysql) = pool.mysql() {
+        estates_by_owner_mysql(mysql, owner).await
+    } else if let Some(postgres) = pool.postgres() {
+        estates_by_owner_postgres(postgres, owner).await
+    } else {
+        Err(EstateError::Refused)
+    }
+}
+
 /// `CreateNewEstate()` for the row the create flow stores: `DoCreate` inserts
 /// the fresh settings row — SQLite 186-228 with `max(MAX(EstateID), 100)`
 /// plus one, MySQL 194-247 and PostgreSQL 201-243 with the store's own
@@ -1429,6 +1456,63 @@ fn bounded_estate_ids(rows: Vec<(Option<String>,)>) -> Result<Vec<u32>, EstateEr
     rows.into_iter()
         .map(|(text,)| parse_u32(text.as_deref().unwrap_or_default(), SETTINGS, COLUMNS[0]))
         .collect()
+}
+
+async fn estates_by_owner_sqlite(
+    pool: &sqlx::SqlitePool,
+    owner: Uuid,
+) -> Result<Vec<u32>, EstateError> {
+    // `SQLiteEstateData.GetEstatesByOwner` 460-482: the query at 464, the
+    // UUID parameter at 470 written by the provider as the hyphenated text
+    // the column holds — the text [`uuid_text`] gives and the write path's
+    // bind carries.
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT CAST(EstateID AS TEXT) AS id FROM estate_settings \
+         WHERE EstateOwner = ?1 LIMIT {LIST_FETCH}"
+    ))
+    .bind(uuid_text(owner))
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
+}
+
+async fn estates_by_owner_mysql(
+    pool: &sqlx::MySqlPool,
+    owner: Uuid,
+) -> Result<Vec<u32>, EstateError> {
+    // `MySQLEstateData.GetEstatesByOwner` 494-521: the query at 504, the
+    // `ownerID.ToString()` parameter at 505 — the hyphenated text — and the
+    // `=` comparing under the column's collation, as [`estates_by_name_mysql`]
+    // does.
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT CAST(EstateID AS CHAR) AS id FROM estate_settings \
+         WHERE EstateOwner = ? LIMIT {LIST_FETCH}"
+    ))
+    .bind(uuid_text(owner))
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
+}
+
+async fn estates_by_owner_postgres(
+    pool: &sqlx::PgPool,
+    owner: Uuid,
+) -> Result<Vec<u32>, EstateError> {
+    // `PGSQLEstateData.GetEstatesByOwner` 520-543: the query at 523 compares
+    // exactly — no `lower` on either side, unlike `GetEstates` — and binds
+    // the UUID natively at 529, the form this file's PG write path uses and
+    // the form the pin's Npgsql cannot write (TB260).
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT \"EstateID\"::text AS id FROM estate_settings \
+         WHERE \"EstateOwner\" = $1 LIMIT {LIST_FETCH}"
+    ))
+    .bind(owner)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
 }
 
 async fn create_new_estate_sqlite(pool: &sqlx::SqlitePool) -> Result<StoredEstate, EstateError> {

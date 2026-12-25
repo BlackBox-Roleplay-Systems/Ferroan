@@ -90,7 +90,7 @@ use uuid::Uuid;
 
 use crate::config::{RegionConfig, StaffPermissions};
 use ferroan_scene::{
-    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateGroupsDelta,
+    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateFanOut, EstateGroupsDelta,
     EstateManagersReply, MAX_ESTATE_MANAGERS,
 };
 use tokio::time::{Duration, Instant};
@@ -147,6 +147,14 @@ const GROUP_REMOVE: i32 = 32;
 const BAN_ADD: i32 = 64;
 const BAN_REMOVE: i32 = 128;
 const NO_REPLY: i32 = 1024;
+
+/// The two fan-out bits of the estate access type (Q719): apply the change to
+/// this region's estate (1) and to the owner's others (2), the `doOtherEstates`
+/// test at 920. They route nothing alone — a request carrying only them still
+/// drops at the routed-bits test below, as the pin runs no branch on them —
+/// but beside a routed bit they ride the delta's verdict to the frame, which
+/// hands the fan-out facts to the region's worker ([`crate::estate_fanout`]).
+const FAN_OUT_BITS: i32 = 1 | 2;
 
 /// The estate identities every gate and the admission bypass read: the
 /// estate owner (`EstateSettings.m_EstateOwner`, `EstateSettings.cs` 228)
@@ -407,12 +415,16 @@ impl StaffGate {
     /// owner-only gate's (1208, the same string the recheck sends at 931).
     ///
     /// A request carrying none of the eight bits this gate routes — the two
-    /// fan-out bits (1 and 2, Q719's), the 1024 no-reply bit, or nothing at all
-    /// — drops here as before: the pin runs no branch on those either, so both
-    /// sides answer with nothing and there is no divergence to record. The
-    /// group bits (16 and 32) left this paragraph when Q620 routed them, with
-    /// the ban bits (64 and 128) when Q618 did and the allow bits (4 and 8) when
-    /// Q619 did.
+    /// fan-out bits (1 and 2, Q719's) alone, the 1024 no-reply bit, or nothing
+    /// at all — drops here as before: the pin runs no branch on those either,
+    /// so both sides answer with nothing and there is no divergence to record.
+    /// Beside a routed bit the fan-out bits do their work (Q719): 920's
+    /// `doOtherEstates` test rides the delta to the frame, and the gate
+    /// attaches the fan-out facts below — who the agent is, whom the delta
+    /// names, the administrator read the pin takes of the agent at 927, and
+    /// which manager loops ran. The group bits (16 and 32) left this paragraph
+    /// when Q620 routed them, with the ban bits (64 and 128) when Q618 did and
+    /// the allow bits (4 and 8) when Q619 did.
     pub fn estate_access_delta(
         &self,
         agent: Uuid,
@@ -559,6 +571,24 @@ impl StaffGate {
                 need_reply: bits & NO_REPLY == 0,
             });
         }
+        // The fan-out facts (Q719, 920): either do-other-estates bit set, the
+        // delta carries who walks the owner's other estates. The requester
+        // read is the pin's own at 927 — `IsAdministrator(agentID)`, the same
+        // fold as the ban target's at 1068 through the same world branches
+        // ([`Self::ban_target_is_administrator`]) — and it short-circuits
+        // every per-estate eligibility filter the walk runs (951–952). The
+        // two manager flags start false and the arms below set them when
+        // their loop ran; the owner-only gate's refusal send carries these
+        // facts with both flags false, the shape the pin's `continue` at 1209
+        // leaves: the allow, group and ban loops before it already ran and
+        // marked `changed` (982, 1004, 1036, 1056, 1119, 1186).
+        let mut fan_out = (bits & FAN_OUT_BITS != 0).then(|| EstateFanOut {
+            agent,
+            target: user,
+            is_admin: self.ban_target_is_administrator(agent, &identities),
+            manager_add: false,
+            manager_remove: false,
+        });
         // The owner-only gate (1206–1210): an administrator or the estate
         // owner; an estate manager who is not the owner is told it failed.
         // Only the manager bits reach it — the allow, group and ban branches
@@ -572,6 +602,7 @@ impl StaffGate {
                 groups,
                 bans,
                 managers: None,
+                fan_out,
             });
         }
         let mut alert = None;
@@ -584,6 +615,13 @@ impl StaffGate {
             if identities.managers.len() >= MAX_ESTATE_MANAGERS {
                 alert = Some(MANAGERS_FULL_ALERT.to_owned());
             } else {
+                // The fan-out's manager add ran (Q719): the pin's loop at
+                // 1224–1235 sits inside this same `else`, and the flag is set
+                // here rather than derived after both arms, because the
+                // remove below pops the list this arm's cap just read.
+                if let Some(facts) = fan_out.as_mut() {
+                    facts.manager_add = true;
+                }
                 if !user.is_nil() && !identities.managers.contains(&user) {
                     identities.managers.push(user);
                 }
@@ -594,6 +632,12 @@ impl StaffGate {
         // `List.Remove` takes the first occurrence (`EstateSettings.cs`
         // 371–374), and the add's duplicate rule keeps at most one.
         if bits & MANAGER_REMOVE != 0 {
+            // The fan-out's manager remove ran (Q719): the pin's loop at
+            // 1246–1256 has nothing in front of it but the arm's own bit, so
+            // the flag rides the arm whenever it is reached.
+            if let Some(facts) = fan_out.as_mut() {
+                facts.manager_remove = true;
+            }
             if let Some(position) = identities.managers.iter().position(|id| *id == user) {
                 identities.managers.remove(position);
             }
@@ -605,14 +649,17 @@ impl StaffGate {
             groups,
             bans,
             managers: changed.map(|managers| EstateManagersReply { invoice, managers }),
+            fan_out,
         };
         // Inside the acquisition, with the guard still held.
         post(send)
     }
 
-    /// The ban branch's target read: `Scene.Permissions.IsAdministrator(user)`
-    /// (`EstateManagementModule.cs` 1068) as each permissions world answers
-    /// it (Q618).
+    /// The ban branch's target read and the fan-out's requester read:
+    /// `Scene.Permissions.IsAdministrator(user)` at 1068 and
+    /// `IsAdministrator(agentID)` at 927 — the `isadmin` Q719's
+    /// `doOtherEstates` facts carry — as each permissions world answers it
+    /// (Q618).
     ///
     /// With no module registered the event has no handler and the
     /// handler-less default answers **true for everyone, nil included**
@@ -629,6 +676,11 @@ impl StaffGate {
     /// region-god keys and the grid-god level, which is the same chain the
     /// worker's recheck (927–933) and the owner-only gate take through
     /// [`Self::can_issue_estate_command`].
+    ///
+    /// Q719 asks the same question of the requesting agent as of a ban
+    /// target — the pin puts the same module to the same id twice, at 927 and
+    /// 1068 — so one function carries both reads and the name keeps the
+    /// first, which docs/found/Q618.md and Q619.md cite it by.
     fn ban_target_is_administrator(&self, target: Uuid, identities: &EstateIdentities) -> bool {
         match self.permissions {
             StaffPermissions::NoModule => true,
