@@ -398,7 +398,8 @@ impl GroupsService {
     }
 
     /// `GetGroupMembers` (302-380): a fixed number of statements whatever the
-    /// group's size, with the visibility filter an outsider's request gets.
+    /// group's size, with the visibility filter an outsider's request gets, and
+    /// with no cap of the service's on how many members it answers (Q824).
     pub async fn group_members(
         &self,
         requesting_agent_id: &str,
@@ -411,10 +412,11 @@ impl GroupsService {
         // `RetrieveRoles` answering null means something is wrong with this
         // group; the Ferroan store answers an empty set instead, which the
         // membership read below refuses the same way.
-        let members = bound(
-            self.store.retrieve_members(group_id).await?,
-            "group-members",
-        )?;
+        //
+        // The member list carries no count of the service's (Q824): the pin
+        // answers every member of the group, and the two store bounds that do
+        // reach this read are `groups.store-rows` and `groups.store-row-bytes`.
+        let members = self.store.retrieve_members(group_id).await?;
         if members.is_empty() {
             return Ok(Vec::new());
         }
@@ -502,7 +504,6 @@ impl GroupsService {
 
             out.push(record);
         }
-        bound_rows(out.len(), "group-members")?;
         Ok(out)
     }
 
@@ -525,7 +526,8 @@ impl GroupsService {
     }
 
     /// `GetGroupRoleMembers` (472-482) through `_GetGroupRoleMembers`
-    /// (1099-1136): an outsider sees only the members of a visible role.
+    /// (1099-1136): an outsider sees only the members of a visible role, and
+    /// the list carries no cap of the service's (Q824).
     pub async fn group_role_members(
         &self,
         requesting_agent_id: &str,
@@ -551,10 +553,10 @@ impl GroupsService {
                 .collect();
         }
 
-        let rows = bound(
-            self.store.retrieve_roles_members(group_id).await?,
-            "role-members",
-        )?;
+        // The role-member list carries no count of the service's (Q824), so a
+        // group whose members each hold two roles answers all of it; the store's
+        // two bounds are what a very large group meets.
+        let rows = self.store.retrieve_roles_members(group_id).await?;
         let mut out = Vec::with_capacity(rows.len());
         for entry in rows {
             if !in_group && !visible.contains(&entry.role_id) {
@@ -565,7 +567,6 @@ impl GroupsService {
                 member_id: entry.principal_id,
             });
         }
-        bound_rows(out.len(), "role-members")?;
         Ok(out)
     }
 
@@ -2246,6 +2247,9 @@ pub(crate) fn bound_rows(len: usize, context: &'static str) -> Result<(), Groups
 /// The rows one store read answered, bounded before the reply is built from
 /// them. The store's own bounds count rows and text per read (Q577), not
 /// reply rows, so the count is checked here, where the reply rows are named.
+/// The member and role-member lists do not come through here (Q824): the pin
+/// answers every member and every role membership of a group, so what those two
+/// lists carry is the store's bound and nothing of the service's.
 fn bound<T>(rows: Vec<T>, context: &'static str) -> Result<Vec<T>, GroupsError> {
     bound_rows(rows.len(), context)?;
     Ok(rows)

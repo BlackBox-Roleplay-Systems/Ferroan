@@ -787,11 +787,12 @@ fn role_block(reply: &str, name: &str) -> String {
 }
 
 /// One column, one case rule, four lookups. `group_members` folds the
-/// principal-id column with `id_key` at the two sites that build its lookups and
-/// at the two that read them (`service.rs` 384 and 392, 398 and 433), and the
-/// rule is the ASCII fold rather than Rust's Unicode `to_lowercase` because the
-/// pin's `StringComparer.OrdinalIgnoreCase` answers false for (`k`, U+212A) —
-/// measured under .NET 10.0.114 and recorded in `docs/found/Q33d.md`.
+/// principal-id column with `id_key` at the two sites that build its lookups —
+/// the `held_by` entry and the `grid_users` entry — and at the two that read
+/// them back, and the rule is the ASCII fold rather than Rust's Unicode
+/// `to_lowercase` because the pin's `StringComparer.OrdinalIgnoreCase` answers
+/// false for (`k`, U+212A) — measured under .NET 10.0.114 and recorded in
+/// `docs/found/Q33d.md`.
 ///
 /// `one_case_rule_folds_the_comparison_and_both_lookup_keys` pins that rule as a
 /// free function, and its own doc names the gap this closes: a site restored to
@@ -1403,26 +1404,27 @@ fn flood_id(index: i64) -> String {
 }
 
 /// One row past the cap in every table a numbered read selects from, so each of
-/// the seven reads `groups_refuses_a_reply_past_the_row_bound` does not cover
-/// has rows of its own to refuse. Every count is read before the transaction
-/// opens and its insert sized against it, as `ban_count` does, so a fixture that
-/// grows a row leaves the table at the cap plus one rather than at two caps plus
-/// one.
+/// the five reads `groups_refuses_a_reply_past_the_row_bound_at_every_read`
+/// covers has rows of its own to refuse. Every count is read before the
+/// transaction opens and its insert sized against it, as `ban_count` does, so a
+/// fixture that grows a row leaves the table at the cap plus one rather than at
+/// two caps plus one.
 ///
 /// The rows are ones a record can be built from, so a read whose bound is gone
 /// answers a list instead of failing on a column the flood left empty: the
 /// memberships for `agent` name the flooded groups, the role memberships for
 /// `agent` name the flooded roles, and a flooded group carries a nil id in the
-/// three columns `MembershipOf` parses (`service.rs` 645 and 649 read
-/// `FounderID` and `InsigniaID`, 630 `SelectedRoleID`), because an empty text
-/// there is a refusal of its own and would answer the failure document the
-/// bound answers too — which is what made the membership case pass for the
-/// wrong reason until the mutation run named it.
+/// three columns the membership record parses as `FounderID`, `InsigniaID` and
+/// `SelectedRoleID`, because an empty text there is a refusal of its own and
+/// would answer the failure document the bound answers too — which is what made
+/// the membership case pass for the wrong reason until the mutation run named
+/// it.
 ///
-/// `GETROLEMEMBERS` reads the group's role memberships by `GroupID` alone, so
-/// its count is sized on the `GroupID` and `PrincipalID` pair: the group holds
-/// at least as many rows as that pair does, which leaves both reads past the cap
-/// and the pair's exactly at it.
+/// The group's own membership rows are not flooded: `GETGROUPMEMBERS` carries no
+/// count of the service's since Q824, so the read it feeds is not one of the
+/// five. The role memberships still are, because `GETAGENTROLES` reads them by
+/// `PrincipalID` alone and the count is taken on the `GroupID` and
+/// `PrincipalID` pair, of which the group holds at least as many rows.
 async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     let nil = "00000000-0000-0000-0000-000000000000";
 
@@ -1438,12 +1440,6 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     .fetch_one(pool.sqlite().expect("a SQLite pool"))
     .await
     .expect("the listed group count");
-    let members: i64 =
-        sqlx::query_scalar("select count(*) from os_groups_membership where GroupID = ?")
-            .bind(group)
-            .fetch_one(pool.sqlite().expect("a SQLite pool"))
-            .await
-            .expect("the member count");
     let memberships: i64 =
         sqlx::query_scalar("select count(*) from os_groups_membership where PrincipalID = ?")
             .bind(agent)
@@ -1472,7 +1468,6 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
             .expect("the notice count");
 
     let group_insert = REPLY_ROWS + 1 - listed;
-    let member_insert = REPLY_ROWS + 1 - members;
     let membership_insert = REPLY_ROWS + 1 - memberships;
     let role_insert = REPLY_ROWS + 1 - roles;
     let role_member_insert = REPLY_ROWS + 1 - role_memberships;
@@ -1480,10 +1475,6 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     assert!(
         group_insert > 0,
         "the seed lists {listed} groups matching the flood, at or past the cap"
-    );
-    assert!(
-        member_insert > 0,
-        "the seed holds {members} members of the group, at or past the cap"
     );
     assert!(
         membership_insert > 0,
@@ -1520,23 +1511,6 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
                     flood_id(index),
                     format!("flood-{index}"),
                     nil.to_owned(),
-                    nil.to_owned(),
-                    nil.to_owned(),
-                ]
-            })
-            .collect::<Vec<Vec<String>>>(),
-    )
-    .await;
-    flood_rows(
-        &mut tx,
-        "insert into os_groups_membership (GroupID, PrincipalID, SelectedRoleID, \
-         Contribution, ListInProfile, AcceptNotices, AccessToken) values ",
-        "(?, ?, ?, 0, 1, 1, ?)",
-        &(0..member_insert)
-            .map(|index| {
-                vec![
-                    group.to_owned(),
-                    flood_id(index),
                     nil.to_owned(),
                     nil.to_owned(),
                 ]
@@ -1601,8 +1575,8 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     tx.commit().await.expect("the commit");
 }
 
-/// Rows per statement in the flood. The six placeholder lists `flood_every_read`
-/// passes bind five, four, four, four, three and three values, the widest being
+/// Rows per statement in the flood. The five placeholder lists `flood_every_read`
+/// passes bind five, four, four, three and three values, the widest being
 /// `os_groups_groups`' `(?, '', ?, '', ?, ?, 0, '', 1, 0, 0, ?)`, so 64 rows of
 /// it is 320 parameters. That leaves the batch far under the limit the SQLite
 /// this crate builds takes: `libsqlite3-sys` 0.30.1 vendors 3.46.0, whose
@@ -1639,13 +1613,17 @@ async fn flood_rows(
     }
 }
 
-/// `groups.reply-rows` at the other seven reads the limit's row in
+/// `groups.reply-rows` at the other five reads the limit's row in
 /// `docs/LIMITS.md` names. The test above pushes `GETBANS` past the cap; the
-/// same cap bounds `GETGROUPMEMBERS`, `GETGROUPROLES`, `GETROLEMEMBERS`,
-/// `GETAGENTROLES`, `GETNOTICES`, `FINDGROUPS` and the membership list
-/// `GETMEMBERSHIP` with `ALL`, and a read wired to a handler that never calls
-/// `bound` or `bound_rows` would leave those seven answering in full with every
-/// other test in this file green.
+/// same cap bounds `GETGROUPROLES`, `GETAGENTROLES`, `GETNOTICES`, `FINDGROUPS`
+/// and the membership list `GETMEMBERSHIP` with `ALL`, and a read wired to a
+/// handler that never calls `bound` or `bound_rows` would leave those five
+/// answering in full with every other test in this file green.
+///
+/// `GETGROUPMEMBERS` and `GETROLEMEMBERS` are not among them (Q824): the pin
+/// answers every member and every role membership of a group, so those two lists
+/// carry no count of the service's and `a_group_of_5000_members_in_two_roles_answers_every_row`
+/// reads them past the cap instead.
 ///
 /// What each case proves is its own reply: the failure document, and a
 /// `<RESULT>` carrying no value, which a list never does. The readout is
@@ -1655,7 +1633,7 @@ async fn flood_rows(
 /// would be satisfied by a sibling. The cases are collected rather than asserted
 /// one at a time so that the assertion names every read that answered a list,
 /// not only the first, which is what makes one mutation of `bound_rows` prove
-/// all seven.
+/// all five.
 #[tokio::test]
 async fn groups_refuses_a_reply_past_the_row_bound_at_every_read() {
     let sealed = sealed("ferroan-groups-rows-every");
@@ -1677,16 +1655,8 @@ async fn groups_refuses_a_reply_past_the_row_bound_at_every_read() {
             format!("METHOD=FINDGROUPS&RequestingAgentID={agent}&Query=flood"),
         ),
         (
-            "GETGROUPMEMBERS",
-            format!("METHOD=GETGROUPMEMBERS&RequestingAgentID={agent}&GroupID={group}"),
-        ),
-        (
             "GETGROUPROLES",
             format!("METHOD=GETGROUPROLES&RequestingAgentID={agent}&GroupID={group}"),
-        ),
-        (
-            "GETROLEMEMBERS",
-            format!("METHOD=GETROLEMEMBERS&RequestingAgentID={agent}&GroupID={group}"),
         ),
         (
             "GETAGENTROLES",
@@ -1915,6 +1885,178 @@ async fn groups_accepts_a_reply_at_the_row_bound() {
         REPLY_ROWS as usize,
         "every row at the cap is answered, not the first few and not one short"
     );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// A principal of the crowd group below, and a role of it: a `c8` and a `c9`
+/// tail, which the seed's ids, the flood's `ff` and the ban tests' `f0000000`
+/// each leave alone.
+fn crowd_principal(index: i64) -> String {
+    format!("00000000-0000-4000-8000-c8{index:010x}")
+}
+
+fn crowd_role(index: i64) -> String {
+    format!("00000000-0000-4000-8000-c9{index:010x}")
+}
+
+/// The group Q824's first point names: `members` principals, each holding one
+/// of `roles` roles of the group. It answers the two lists the point raises —
+/// `GETGROUPMEMBERS`' `members` rows and `GETROLEMEMBERS`' `members * roles` —
+/// in full.
+///
+/// The group is one this writes rather than the fixture's, so both counts are
+/// exact: the two handlers read by `GroupID` alone, and the seeded East group
+/// already holds members and role memberships of its own. The rows carry the
+/// same columns the flood writes, with nil in the three a record parses, so
+/// every row answers a record instead of a refusal of its own.
+async fn flood_crowd_group(pool: &Pool, group: &str, members: i64, roles: i64) -> Vec<String> {
+    let nil = "00000000-0000-4000-8000-000000000000";
+    let role_ids: Vec<String> = (0..roles).map(crowd_role).collect();
+    let principals: Vec<String> = (0..members).map(crowd_principal).collect();
+    let mut tx = pool
+        .sqlite()
+        .expect("a SQLite pool")
+        .begin()
+        .await
+        .expect("a transaction");
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_groups (GroupID, Location, Name, Charter, \
+         InsigniaID, FounderID, MembershipFee, OpenEnrollment, ShowInList, \
+         AllowPublish, MaturePublish, OwnerRoleID) values ",
+        "(?, '', ?, '', ?, ?, 0, '', 1, 0, 0, ?)",
+        &[vec![
+            group.to_owned(),
+            "q824-crowd".to_owned(),
+            nil.to_owned(),
+            nil.to_owned(),
+            nil.to_owned(),
+        ]],
+    )
+    .await;
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_roles (GroupID, RoleID, Name, Description, Title, Powers) values ",
+        "(?, ?, ?, '', ?, 0)",
+        &role_ids
+            .iter()
+            .enumerate()
+            .map(|(position, role)| {
+                vec![
+                    group.to_owned(),
+                    role.clone(),
+                    format!("q824-role-{position}"),
+                    "q824-title".to_owned(),
+                ]
+            })
+            .collect::<Vec<Vec<String>>>(),
+    )
+    .await;
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_membership (GroupID, PrincipalID, SelectedRoleID, \
+         Contribution, ListInProfile, AcceptNotices, AccessToken) values ",
+        "(?, ?, ?, 0, 1, 1, ?)",
+        &principals
+            .iter()
+            .map(|principal| {
+                vec![
+                    group.to_owned(),
+                    principal.clone(),
+                    nil.to_owned(),
+                    nil.to_owned(),
+                ]
+            })
+            .collect::<Vec<Vec<String>>>(),
+    )
+    .await;
+    let mut held: Vec<Vec<String>> = Vec::new();
+    for principal in &principals {
+        for role in &role_ids {
+            held.push(vec![group.to_owned(), role.clone(), principal.clone()]);
+        }
+    }
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_rolemembership (GroupID, RoleID, PrincipalID) values ",
+        "(?, ?, ?)",
+        &held,
+    )
+    .await;
+    tx.commit().await.expect("the commit");
+    principals
+}
+
+/// A group of 5,000 members, each in two roles (Q824): both member lists answer
+/// every row, past the 4,096 `groups.reply-rows` used to bound them before.
+///
+/// The pin's notice fan-out walks the member list of the whole group
+/// (`GroupsModule.cs` 516, `foreach (GroupMembersData member in
+/// m_groupData.GetGroupMembers(...))`), and the region reads a groups limit as
+/// a store failure that leaves the membership map empty, so a cap of 4,096
+/// there stopped a notice at the 4,097th member and made every group cell of a
+/// larger group read as non-member. What bounds these two lists now is the
+/// store's own `groups.store-rows` and `groups.store-row-bytes`, which refuse
+/// a read past 100,000 rows or 64 MiB of text.
+///
+/// The requester is one of the 5,000, so neither list is filtered: an outsider
+/// reads only the members of a visible role, and these two roles carry no
+/// powers at all.
+#[tokio::test]
+async fn a_group_of_5000_members_in_two_roles_answers_every_row() {
+    const MEMBERS: i64 = 5_000;
+    const ROLES: i64 = 2;
+    const GROUP: &str = "00000000-0000-4000-8000-000000000c84";
+
+    let sealed = sealed("ferroan-groups-crowd");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    let principals = flood_crowd_group(&pool, GROUP, MEMBERS, ROLES).await;
+    pool.close().await;
+    let insider = principals[0].clone();
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    for (method, tag, want) in [
+        ("GETGROUPMEMBERS", "<m-", MEMBERS as usize),
+        ("GETROLEMEMBERS", "<rm-", (MEMBERS * ROLES) as usize),
+    ] {
+        let response = http
+            .clone()
+            .into_router()
+            .oneshot(
+                Request::post("/groups")
+                    .body(Body::from(format!(
+                        "METHOD={method}&RequestingAgentID={insider}&GroupID={GROUP}"
+                    )))
+                    .expect("a body"),
+            )
+            .await
+            .expect("a response");
+        assert_eq!(
+            response.status(),
+            200,
+            "{method}: a group past the old cap is answered, not an HTTP error"
+        );
+        let bytes = to_bytes(response.into_body(), 8 << 20)
+            .await
+            .expect("a body");
+        let text = std::str::from_utf8(&bytes).expect("utf-8");
+        assert!(
+            !text.contains("<REASON>"),
+            "{method}: {want} rows is a list, not the failure document"
+        );
+        assert_eq!(
+            text.matches(tag).count(),
+            want,
+            "{method}: every row of the list is answered, not the first 4,096 and \
+             not one short"
+        );
+    }
     http.close().await;
     sealed.dir.assert_removed();
 }
