@@ -336,6 +336,28 @@ pub(crate) fn arrival_centre(
     [asked[0], asked[1], centre_z]
 }
 
+/// The centre one pose's character is created at: [`arrival_centre`] over the
+/// integer terrain cell the stand-in steps against, [`stand_half_for`] of
+/// [`DEFAULT_AVATAR_SIZE`] and [`FEET_OFFSET`] — the numbers
+/// `JoltScene.CreateAvatar` (`JoltScene.cs` 1164-1204) puts the actor at.
+///
+/// The door a region asks through when it has to say where an arrival lands
+/// before the character exists (Q829). The create loop runs the same arithmetic
+/// over the pose the frame holds to build the descriptor it posts, so the two
+/// agree; the frame's own arrival reply is left at the seat the region lifted
+/// to, as the pin leaves `ScenePresence` at the seat while its physics actor is
+/// at the centre.
+pub(crate) fn arrival_centre_for(map: Option<&Heightmap>, position: [f32; 3]) -> [f32; 3] {
+    let (extent_x, extent_y) = region_extent(map);
+    let terrain = walk::terrain_height(map, position, extent_x, extent_y);
+    arrival_centre(
+        position,
+        terrain,
+        stand_half_for(DEFAULT_AVATAR_SIZE),
+        FEET_OFFSET,
+    )
+}
+
 /// Whether one heartbeat's character work is empty, which it is on every frame
 /// of a region the stand-in owns.
 ///

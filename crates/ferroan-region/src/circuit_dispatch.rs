@@ -470,6 +470,31 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         let members = group_powers.keys().copied().collect();
         (position, land, members, group_powers)
     };
+    // Q829: the arrival this region reports is the centre the frame creates the
+    // character at, not the seat `terrain_login` lifted to. The pin builds the
+    // actor at the arrival centre in `JoltScene.CreateAvatar` (1164-1204) and
+    // `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so its
+    // arrival is the centre on all three axes while the presence it keeps sits
+    // at the seat. The packet, the `GridUser` row and the spawn therefore carry
+    // one number, and the pose the region steps from stays the seat. A region
+    // with no map, or a frame that cannot answer, reports the seat it has, as
+    // `terrain_login` does.
+    let reported = match terrain.as_deref() {
+        Some(frame) => match frame.arrival_centre(position) {
+            Ok(pending) => match pending.wait().await {
+                Ok(centre) => centre,
+                Err(error) => {
+                    tracing::error!("ferroan-region: arrival centre: {error}");
+                    position
+                }
+            },
+            Err(error) => {
+                tracing::error!("ferroan-region: arrival centre: {error}");
+                position
+            }
+        },
+        None => position,
+    };
     // Logout reports this. It starts as the login position and follows a local landing.
     let landed = Arc::new(Mutex::new(position));
     // `LLClientView.IsActive`: the frame sends minimap dots only once the
@@ -485,7 +510,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         .await;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
-        let mut arrival = config.arrival(position);
+        let mut arrival = config.arrival(reported);
         arrival.land = land;
         arrival.teleport_flags = agent.teleport_flags;
         arrival.crossing_flags = 0;
@@ -741,7 +766,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                             let _guard = agent.lock_lifecycle().await;
                             if agent.is_current() && !agent.return_slot.is_view() {
                                 agent.mark_root();
-                                notify_root_arrival(&grid_user, &presence, &config, &agent, position).await;
+                                notify_root_arrival(
+                                    &grid_user,
+                                    &presence,
+                                    &config,
+                                    &agent,
+                                    reported,
+                                )
+                                .await;
                             }
                         };
                         tokio::pin!(reporting);

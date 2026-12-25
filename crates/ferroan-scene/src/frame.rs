@@ -2498,6 +2498,16 @@ pub(crate) enum Request {
         allow: Option<bool>,
         reply: oneshot::Sender<bool>,
     },
+    /// Where an arriving avatar's character is created (Q829): the arrival
+    /// centre over the map the frame holds now, answered to the region so the
+    /// `GridUser` row it writes at the arrival carries the centre and not the
+    /// seat `terrain_login` lifted to. The pin creates the actor in
+    /// `JoltScene.CreateAvatar` and `ActivityDetector` samples
+    /// `AbsolutePosition` after it, so the two agree on all three axes.
+    ArrivalCentre {
+        position: [f32; 3],
+        reply: oneshot::Sender<[f32; 3]>,
+    },
     /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
     /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
     /// live `LandData`, so an arrival after a parcel edit must see the edited
@@ -7428,6 +7438,20 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The centre the frame creates an arriving character at (Q829): over the
+    /// integer terrain cell the character door reads and not the interpolated
+    /// [`Self::ground`] height, the arithmetic `work_for` runs for the
+    /// descriptor it posts. An error when the region has no map, as
+    /// [`Self::ground`] is.
+    pub fn arrival_centre(&self, position: [f32; 3]) -> Result<Pending<[f32; 3]>, TerrainError> {
+        if !self.has_map {
+            return Err(TerrainError::NoMap);
+        }
+        let (reply, answer) = pending();
+        self.request(Request::ArrivalCentre { position, reply })?;
+        Ok(answer)
+    }
+
     pub fn layers(&self) -> Result<Pending<Vec<TerrainLayer>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Layers { reply })?;
@@ -9837,6 +9861,9 @@ fn answer(
                 scene.allow_land_resell = allow;
             }
             let _ = reply.send(scene.allow_land_resell);
+        }
+        Request::ArrivalCentre { position, reply } => {
+            let _ = reply.send(character::arrival_centre_for(map, position));
         }
         Request::ArrivalOverlay {
             agent,

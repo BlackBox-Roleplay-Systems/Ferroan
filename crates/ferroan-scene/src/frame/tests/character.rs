@@ -24,8 +24,9 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::{
-    FRAME_TIME, REGION_SIZE, Scene, arrive_in, bare_scene, default_jolt_config, flat_map,
-    hand_to_physics, object_scene, step_avatars, sync_prim_bodies, take_physics_heartbeat, tick,
+    EAST, FRAME_TIME, REGION_SIZE, Scene, answer, arrive_in, bare_scene, default_jolt_config,
+    flat_map, hand_to_physics, no_physics, object_scene, pose_at, step_avatars, sync_prim_bodies,
+    take_physics_heartbeat, tick,
 };
 use crate::frame::character::{
     CharacterSeat, PoseOwner, acknowledge, apply, arrival_centre, forget_unplaced, heartbeat_work,
@@ -263,6 +264,93 @@ fn arrival_centre_lifts_only_what_would_be_under_the_terrain() {
         arrival_centre([10.0, 20.0, 1.0], 5.0, stand_half, 0.5)[2],
         5.0 + stand_half + 0.5 + 0.01,
         "the feet offset carries into the seat"
+    );
+}
+
+/// Q829: the centre a region is told an arrival lands at, asked of the frame
+/// over the pose the frame just answered, and the centre the character the frame
+/// then spawns is created at. The pin builds the actor in `JoltScene.CreateAvatar`
+/// (`JoltScene.cs` 1164-1204) at `ArrivalCentreZ` over `TerrainHeightAt` and
+/// `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so the
+/// arrival it reports is the centre on all three axes. Ferroan had no answer at
+/// all and the region reported `terrain_login`'s seat, which on the generated
+/// island is 0.25 m under the centre the character was created at: the packet,
+/// the `GridUser` row and the spawn were three numbers.
+///
+/// The map is the region's own — 256 cells at 25.0 m, the height of the generated
+/// pinhead-island's cell (128, 128) — and the arrival is asked at Z 0.0, under
+/// it, so the lift is the one the live login takes. The expected centre is the
+/// pin's captured value `26.06`: `fixtures/root-arrival/exchanges.json` records
+/// `25.96000099182129` over that fixture's 24.9 m cell, and the live C# run at
+/// the pin with `--physics jolt` records `26.059999465942383` over 25.0.
+#[test]
+fn the_frame_answers_the_centre_the_character_is_created_at() {
+    use crate::frame::Request;
+
+    let agent = Uuid::from_u128(23);
+    let mut scene = bare_scene();
+    let map = flat_map(REGION_SIZE[0] as i32, 25.0);
+    let seat = [128.0, 128.0, 0.0];
+
+    let (reply, mut answered) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Arrive {
+            agent,
+            pose: pose_at(seat),
+            look_at: EAST,
+            reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let reported = answered
+        .try_recv()
+        .expect("the arrival was answered")
+        .position;
+    assert_eq!(
+        reported, seat,
+        "the presence the frame keeps sits at the seat, as the pin leaves \
+         `ScenePresence` at the seat while its physics actor is at the centre"
+    );
+
+    let (centre_reply, mut centre_answer) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::ArrivalCentre {
+            position: reported,
+            reply: centre_reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let centre = centre_answer.try_recv().expect("the centre was answered");
+    assert_eq!(
+        centre,
+        [128.0, 128.0, 26.06],
+        "the pin's arrival centre over a 25.0 m cell"
+    );
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    scene.pose_owner = PoseOwner::Characters;
+    let work = heartbeat_work(&physics, &mut scene, Some(&map));
+    assert_eq!(
+        work.create.len(),
+        1,
+        "one arrival, one character: {:?}",
+        work.create.len()
+    );
+    assert_eq!(
+        work.create[0].desc.position, centre,
+        "the descriptor the frame posts creates the character where the frame \
+         told the region the arrival lands"
     );
 }
 
