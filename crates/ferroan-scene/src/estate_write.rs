@@ -425,6 +425,73 @@ mod frame_tests {
         );
     }
 
+    /// The allow branch's remove admits on the found path: `RemoveEstateUser`
+    /// (333-336) at 1008 takes the first occurrence and a miss is silent, and
+    /// 1009 marks the changed settings, so the row carries the list without
+    /// the entry the remove took.
+    #[test]
+    fn an_allow_remove_admits_one_row_carrying_the_list_without_the_entry() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    access: Some(EstateAccessListDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: Uuid::from_u128(3),
+                        add: false,
+                        remove: true,
+                        need_reply: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox
+            .try_recv()
+            .expect("the allow remove admitted one write");
+        assert!(job.row.users.is_empty(), "the remove took the entry");
+        assert!(inbox.try_recv().is_err(), "one delta, one row");
+    }
+
+    /// The allow remove's miss admits too: 1009 and 1011-1012 run found or
+    /// not, so the pin stores the list unchanged - as the group remove's miss
+    /// does, and unlike the ban remove's miss, which alerts and marks nothing.
+    #[test]
+    fn an_allow_remove_miss_admits_the_list_it_loaded_anyway() {
+        let base = base();
+        let (frame, mut inbox) = frame_with(&base);
+
+        frame
+            .estate_access_delta(
+                Uuid::from_u128(9),
+                EstateDeltaSend {
+                    access: Some(EstateAccessListDelta {
+                        invoice: Uuid::from_u128(77),
+                        target: Uuid::from_u128(11),
+                        add: false,
+                        remove: true,
+                        need_reply: false,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("the delta posts")
+            .blocking_wait()
+            .expect("the delta runs");
+
+        let job = inbox
+            .try_recv()
+            .expect("the allow remove miss admitted one write");
+        assert_eq!(job.row.users, vec![Uuid::from_u128(3)]);
+        assert!(inbox.try_recv().is_err(), "one delta, one row");
+    }
+
     /// The group add admits (Q723): the pin's `changed[thisEstateID]` at 1041
     /// rides the group branch's add below the cap, and the flush stores the row
     /// at 871. A branch that committed the list onto the model but not this
