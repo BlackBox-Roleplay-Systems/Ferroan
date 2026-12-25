@@ -410,6 +410,11 @@ static class CharacterOracle
             // by the new orientation, so the X push becomes a Y push.
             TurnTo(0f, 0f, 0.70710678118654752f, 0.70710678118654752f);
             ForceCase(setForce, 2f, 0f, 0f, true);
+            // The same force in world axes over that same turned orientation. Only a
+            // local force is turned (495), so this one stays the identity world case's
+            // X push and not the turned local case's above: a port that turned every
+            // force would answer its Y lane where this row's X lane is.
+            ForceCase(setForce, 2f, 0f, 0f, false);
             // A cancelled force: zero ends it, but PushConstantForce still calls the
             // backend, with a zero acceleration (JoltCharacter.cs 491-497).
             ForceCase(setForce, 0f, 0f, 0f, false);
