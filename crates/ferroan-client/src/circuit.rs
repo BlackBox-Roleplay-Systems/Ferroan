@@ -842,10 +842,24 @@ pub enum SceneCall {
     /// it is not given (TerrainModule.cs 1553) — and the gate is the
     /// region's, the packet's `CanIssueEstateCommand(agentId, false)` at
     /// 11236 ahead of the handler's owner gate (1551). One post, no answer:
-    /// the pin's delegate returns nothing to the viewer. The case's other
-    /// two parameters are Q737's and Q738's and post nothing until they
-    /// land.
+    /// the pin's delegate returns nothing to the viewer. The case's
+    /// `download filename` parameter is Q737's, which posts
+    /// [`SceneCall::RequestTerrain`] beside this; its `upload filename`
+    /// parameter is Q738's and posts nothing until that lands.
     BakeTerrain,
+    /// `EstateOwnerMessage` with the method `terrain` whose first parameter
+    /// block is `download filename` and whose second carries the viewer's own
+    /// file name (Q737, LLClientView.cs 11247-11250): the viewer's terrain
+    /// tool asked to download this region's terrain. The post carries that
+    /// file name, which the region echoes back as the download's viewer-side
+    /// name; the gate is the region's, the packet's
+    /// `CanIssueEstateCommand(agentId, false)` at 11236 — the download's only
+    /// one, since `HandleTerrainRequest` (`EstateManagementModule.cs`
+    /// 1858-1891) runs no owner gate, unlike the bake's (`TerrainModule.cs`
+    /// 1551). One post, no answer: the pin's delegate returns nothing to the
+    /// viewer, and the download's alerts and `InitiateDownload` come back on
+    /// the viewer's feed.
+    RequestTerrain(String),
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -2089,6 +2103,19 @@ impl State {
                     reliable: false,
                     ..encode_payload(packet)?
                 },
+                // `InitiateDownload` (Q737): `SendInitiateDownload` writes the
+                // packet with `OutPacket` on the `Asset` category
+                // (`LLClientView.cs` 6074), the packet class sets no header
+                // field and the template marks 403 `Unencoded`, so
+                // `encode_payload`'s reliable and plain defaults are the
+                // wire's — the `0x40` reliable flag and no zero coding the
+                // round trip in `fixtures/oracle/packet/InitiateDownload.bin`
+                // records. The frame stamped `AgentData.AgentID` with the
+                // requesting viewer's agent and there is no session field, so
+                // the circuit stamps nothing. The pin's `Asset` category is one
+                // this circuit does not model, so the task outbox carries it as
+                // it carries `CreateUpdate` (Q213, Q683).
+                AvatarPacket::InitiateDownload(packet) => encode_payload(packet.as_ref())?,
                 // `SendLandAccessListData` (Q651): `LLClientView.cs` 6916-6917
                 // zero-codes the packet and writes it on the task category;
                 // the packet class defaults the reliable flag (probed from
@@ -4352,11 +4379,24 @@ impl State {
                 // is the region's, as the other gated cases' are. The pin's
                 // handler carries no parameter of the packet onward
                 // (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553), so
-                // the post carries nothing. `download filename` and
-                // `upload filename` under the same case are Q737's and
-                // Q738's and post nothing here until they land.
+                // the post carries nothing. The case's `download filename`
+                // arm is Q737's, just below; `upload filename` is Q738's and
+                // posts nothing here until it lands.
                 if crate::estate_owner_message::bake_terrain(&message) {
                     self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
+                }
+                // Q737: `terrain`/`download filename` (11247-11250) reads the
+                // method name, the first parameter block and the viewer's own
+                // file name in the second, and the gate at 11236 is the
+                // region's as the bake's is. The post carries that file name,
+                // which the region echoes back as the download's viewer-side
+                // name; the pin's handler returns nothing to the viewer, so
+                // this is a post with no answer and the download's alerts and
+                // `InitiateDownload` come back on the viewer's feed.
+                if let Some(client_filename) =
+                    crate::estate_owner_message::request_terrain(&message)
+                {
+                    self.post_scene(expect.agent_id, SceneCall::RequestTerrain(client_filename));
                 }
                 // Q716: `estatechangeinfo` (11264–11271) is the pin's next
                 // gated estate write in the same switch, and the only one that
@@ -8070,6 +8110,7 @@ mod tests {
                 | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::EstateAccessDelta(_)
                 | SceneCall::BakeTerrain
+                | SceneCall::RequestTerrain(_)
                 | SceneCall::SoundTrigger { .. }
                 | SceneCall::EstateInfoRequest { .. }
                 | SceneCall::SimulatorBlueBox(_)
