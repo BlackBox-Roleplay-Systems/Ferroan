@@ -32,6 +32,23 @@ fn scene_doc(groups: &[String]) -> Vec<u8> {
     format!("<scene>\n{}\n</scene>\n", groups.join("\n")).into_bytes()
 }
 
+/// A v2 group whose two parts carry the ids the document wrote: the root at 17
+/// under a parent the walk must zero, the child at 18 parented to it. Both sit
+/// far above what a bare scene's allocator answers — its counter starts at the
+/// current nanosecond — so a walk that drew unconditionally would place the
+/// group somewhere else entirely and the reads below would find nothing.
+fn v2_linked_group() -> String {
+    format!(
+        "<SceneObjectGroup><SceneObjectPart>\
+         <UUID>{ONE}</UUID><LocalId>17</LocalId><ParentID>99</ParentID>\
+         </SceneObjectPart>\
+         <SceneObjectPart>\
+         <UUID>{TWO}</UUID><LocalId>18</LocalId><ParentID>17</ParentID>\
+         </SceneObjectPart>\
+         <OtherParts /></SceneObjectGroup>"
+    )
+}
+
 /// A 16-metre map: small enough to build, large enough that
 /// `compress::land_layers` answers one patch, so the layers re-read is not
 /// vacuous, and its extent (16, 16) differs from the bare scene's default
@@ -182,6 +199,37 @@ fn the_v2_load_adds_every_group_with_the_uuids_it_was_written_with() {
     let mut expected = vec![ONE.to_string(), TWO.to_string()];
     expected.sort();
     assert_eq!(uuids, expected, "the v2 walk keeps the document's uuids");
+}
+
+/// The v2 add walk draws an id only for a zero: `AttachToScene` keeps the
+/// `LocalId` the document wrote for the root (SceneObjectGroup.cs 2385-2386)
+/// and for each child (2391-2406), zeroes the root's own parent (2383-2384)
+/// and parents every child to the root (2404). The v1 walk resets the ids
+/// before the walk runs, so this is the v2 half of the guard the two formats
+/// share, read back off the placed group rather than off the document.
+#[test]
+fn a_v2_load_keeps_the_local_ids_the_document_wrote() {
+    let mut scene = bare_scene();
+    let document = scene_doc(&[v2_linked_group()]);
+    scene
+        .admin_load_xml(&document, SceneXmlFormat::Xml2)
+        .expect("the document loads");
+    assert_eq!(
+        scene.objects.live_roots(),
+        vec![17],
+        "the root is placed under the local id the document wrote"
+    );
+    let (root, root_of_root) = scene.objects.parts_of(17).expect("the root reads");
+    assert_eq!(root.local_id, 17, "the root keeps its own local id");
+    assert_eq!(root.parent_id, 0, "the root's own parent is zeroed");
+    assert_eq!(root_of_root.local_id, 17, "the root is its own root");
+    let (child, child_root) = scene.objects.parts_of(18).expect("the child reads");
+    assert_eq!(child.local_id, 18, "the child keeps its own local id");
+    assert_eq!(child.parent_id, 17, "the child is parented to the root");
+    assert_eq!(
+        child_root.local_id, 17,
+        "the child reports the linkset's root, not itself"
+    );
 }
 
 /// A malformed document is the parse refusal in both formats, and the scene

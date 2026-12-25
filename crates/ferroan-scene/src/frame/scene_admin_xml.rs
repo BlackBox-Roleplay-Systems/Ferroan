@@ -368,9 +368,11 @@ impl Scene {
         // zeroes only the root's parent), and the v1 walk zeroes them first
         // (`read_node`'s reset, the pin's `ResetIDs` at `SceneObjectPart.cs`
         // 3242-3249), so the guard decides per format: v1 always draws, v2
-        // keeps what the document wrote. The recording proves the pin keeps
-        // them: `xml-heightmap.json` case 22's ids 17, 18, 33 and 34 stand
-        // unregenerated in cases 27 and 28's `pre_saved` texts.
+        // keeps what the document wrote. The recording does not witness this:
+        // `xml-heightmap.json`'s two `pre_saved` cases are saves the replay runs
+        // before the case's own request, and it compares them with the id values
+        // masked out, so neither shows an id surviving a load. The guard stands
+        // on the pin's code read above.
         let mut order: Vec<usize> = (1..parts.len()).collect();
         order.sort_by_key(|&index| parts[index].link_num);
         if parts[0].local_id == 0 {
