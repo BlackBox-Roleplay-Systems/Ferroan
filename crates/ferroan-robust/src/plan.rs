@@ -1,0 +1,479 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The listener plan: the ports one configuration opens and the connector each
+//! one serves. `GridHttpServerFactory` reads `[Network]`, builds the main
+//! server on `port`, adds a second on `https_port` when `https_listener` is set,
+//! starts every server it has, and then asks `MainServer.GetHttpServer` for the
+//! one `[Network] ConsolePort` names (`GridHttpServerFactory.cs` 62-127).
+//! Each connector is handed the server its own entry names
+//! (`MainServer.GetHttpServer`, `MainServer.cs` 375-400), so a route lives on
+//! one listener's handler table and no other's, and the shipped
+//! `GridServer.ini.example` uses two: `${Const|PublicPort}` (8002) for login
+//! and grid info, `${Const|PrivatePort}` (8003) for the rest, with
+//! `[Network] port` the private one (158).
+//!
+//! [`plan`] is the whole decision, made once for the configuration: the ports,
+//! the section and listener of every connector, which connectors share a
+//! listener, and the listener the remote console is wired to. It refuses
+//! `https_main` and `https_listener` before it reads a connector, because this
+//! build serves HTTP only and the pin would build an SSL server for either.
+//! The binary binds and mounts from it, and `tests/service_ports.rs` replays
+//! the shipped ini through it, so the evidence is the production path and not a
+//! copy of it.
+
+use ferroan_config::Config;
+use ferroan_services::connector::{Selection, selected};
+use ferroan_services::{
+    appearance, bakes, estate, experience, groups, inventory, login, offlineim,
+};
+
+use crate::status;
+
+/// The module strings the pin's `[ServiceList]` names the connectors of the
+/// services this build serves by section alone, with no `selected` of their own
+/// in the services crate. Each is the shipped ini's own string: asset 109,
+/// inventory 110, grid 113, authentication 115, avatar 118, presence 120,
+/// user account 121, grid user 122, agent preferences 123, friends 124,
+/// mute list 147 — all on `${Const|PrivatePort}` — and user alias,
+/// authorization, profiles (142, commented) and helo, which the shipped list
+/// does not name at all.
+const ACCOUNT_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserAccountServiceConnector";
+const AGENTPREFS_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AgentPreferencesServiceConnector";
+const ALIAS_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserAliasServiceConnector";
+const ASSET_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AssetServiceConnector";
+const AUTH_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AuthenticationServiceConnector";
+const AUTHORIZATION_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AuthorizationServerConnector";
+const AVATAR_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AvatarServiceConnector";
+const FRIENDS_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:FriendsServiceConnector";
+const GRID_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:GridServiceConnector";
+const GRIDUSER_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:GridUserServiceConnector";
+const MUTELIST_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:MuteListServiceConnector";
+const PRESENCE_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:PresenceServiceConnector";
+const PROFILES_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:UserProfilesConnector";
+
+/// Every connector `ferroan-robust` can serve: the label this build calls it,
+/// the ini section it reads, and the module string the pin's list names it by.
+///
+/// The section and the module string are each service's own constants, so a
+/// connector cannot drift from the list the pin reads. The two simple-stream
+/// connectors are [`status`]'s, and the eight connectors the services crate
+/// gates further (`[AuthType]`, `AllowllHTTPRequestIn`, the section's own
+/// module) carry theirs.
+pub const SERVICES: &[(&str, &str, &str)] = &[
+    ("AssetService", "AssetService", ASSET_CONNECTOR),
+    (
+        "UserAccountService",
+        "UserAccountService",
+        ACCOUNT_CONNECTOR,
+    ),
+    ("UserAliasService", "UserAliasService", ALIAS_CONNECTOR),
+    (
+        "AuthenticationService",
+        "AuthenticationService",
+        AUTH_CONNECTOR,
+    ),
+    (
+        "AuthorizationService",
+        "AuthorizationService",
+        AUTHORIZATION_CONNECTOR,
+    ),
+    ("AvatarService", "AvatarService", AVATAR_CONNECTOR),
+    (
+        "AppearanceService",
+        appearance::SECTION,
+        appearance::CONNECTOR,
+    ),
+    ("BakedTextureService", bakes::SECTION, bakes::CONNECTOR),
+    (
+        "AgentPreferencesService",
+        "AgentPreferencesService",
+        AGENTPREFS_CONNECTOR,
+    ),
+    (
+        "UserProfilesService",
+        "UserProfilesService",
+        PROFILES_CONNECTOR,
+    ),
+    ("FriendsService", "FriendsService", FRIENDS_CONNECTOR),
+    ("InventoryService", inventory::SECTION, inventory::CONNECTOR),
+    ("MuteListService", "MuteListService", MUTELIST_CONNECTOR),
+    ("OfflineIMService", offlineim::SECTION, offlineim::CONNECTOR),
+    ("EstateService", estate::SECTION, estate::CONNECTOR),
+    (
+        "ExperienceService",
+        experience::SECTION,
+        experience::CONNECTOR,
+    ),
+    ("GroupsService", groups::SECTION, groups::CONNECTOR),
+    ("GridUserService", "GridUserService", GRIDUSER_CONNECTOR),
+    ("GridService", "GridService", GRID_CONNECTOR),
+    ("PresenceService", "PresenceService", PRESENCE_CONNECTOR),
+    (
+        "GridInfoService",
+        status::GRIDINFO_SECTION,
+        status::GRIDINFO_CONNECTOR,
+    ),
+    ("HeloService", status::HELO_SECTION, status::HELO_CONNECTOR),
+    ("LoginService", login::SECTION, login::CONNECTOR),
+];
+
+/// The connectors `GridServer.ini.example` names on `${Const|PublicPort}`:
+/// grid info 114 and login 119, and the commented lines for open id 117,
+/// appearance 139, map get 126 and user profiles 142. Open id and map get are
+/// not services this build serves. Every other connector the shipped list
+/// names is on `${Const|PrivatePort}` (109-113, 115, 118, 120-125, 147), which
+/// is the split [`Plan::mixed`] reads.
+pub const PUBLIC: &[&str] = &[
+    "GridInfoService",
+    "LoginService",
+    "AppearanceService",
+    "UserProfilesService",
+];
+
+/// The listeners one configuration opens and what each one serves.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Plan {
+    /// `[Network] port`: the listener the factory builds first
+    /// (`GridHttpServerFactory.cs` 68-86).
+    pub network_port: u16,
+    /// The listener the remote console is wired to: `[Network] ConsolePort`, or
+    /// `[Network] port` when that key is `0` or absent
+    /// (`GridHttpServerFactory.cs` 55, 124-127).
+    pub console_port: u16,
+    /// Every listener this process opens, `[Network] port` first, then each
+    /// port a connector's entry names in the order the list first names one,
+    /// and the console's last: the factory creates the default server, then the
+    /// SSL one, starts every server it has, and only then asks
+    /// `MainServer.GetHttpServer` for the console's
+    /// (`GridHttpServerFactory.cs` 86-127).
+    pub ports: Vec<u16>,
+    /// Every connector's selection, in [`SERVICES`] order.
+    pub selections: Vec<(&'static str, Selection)>,
+}
+
+impl Plan {
+    /// The listener `service`'s route is served on, or `None` when nothing
+    /// serves it: a list that does not name the connector, or no list and no
+    /// section for it.
+    pub fn port(&self, service: &str) -> Option<u16> {
+        self.selection(service).and_then(Selection::port)
+    }
+
+    /// The section `service` reads. An entry's `Section@` prefix names it, and
+    /// differs from the connector's own default only in an ini that says so.
+    pub fn section(&self, service: &str) -> Option<&str> {
+        match self.selection(service)? {
+            Selection::Serve { section, .. } => Some(section),
+            Selection::Off => None,
+        }
+    }
+
+    /// The connectors whose entry names `port`, in [`SERVICES`] order. This is
+    /// what one listener's log line names.
+    pub fn on(&self, port: u16) -> Vec<&'static str> {
+        self.selections
+            .iter()
+            .filter(|(_, selection)| selection.port() == Some(port))
+            .map(|(name, _)| *name)
+            .collect()
+    }
+
+    /// Whether `port`'s listener carries both a surface [`PUBLIC`] names and one
+    /// it does not. `console` says whether the remote console is mounted on this
+    /// listener, which the caller knows and the plan cannot: the console is not
+    /// a public surface, so `ConsolePort` wiring it to a connector's public
+    /// listener puts its routes where anything that can reach the listener can
+    /// read them. The shipped ini keeps the two apart by port and leaves
+    /// `ConsolePort` commented, so this is false for every listener it opens; an
+    /// ini that names one port for both is what the warning at the bind says.
+    pub fn mixed(&self, port: u16, console: bool) -> bool {
+        let served = self.on(port);
+        let public = served.iter().any(|name| PUBLIC.contains(name));
+        let private = console || served.iter().any(|name| !PUBLIC.contains(name));
+        public && private
+    }
+
+    fn selection(&self, service: &str) -> Option<&Selection> {
+        self.selections
+            .iter()
+            .find(|(name, _)| *name == service)
+            .map(|(_, selection)| selection)
+    }
+}
+
+/// `[Network] ConsolePort`, resolved to the listener the console is wired to.
+///
+/// `GridHttpServerFactory.cs` 55 reads it with `GetInt("ConsolePort", 0)`, so an
+/// absent key and an empty one are both `0`, and 124-127 hands the console
+/// `MainServer.Instance.DefaultServer` for `0` — the listener `[Network] port`
+/// opens — and `GetHttpServer(consolePort)` for any other value, which creates
+/// and starts a server of its own (`MainServer.cs` 375-400).
+fn console_port(config: &Config, network_port: u16) -> Result<u16, String> {
+    let Some(text) = config
+        .get("Network", "ConsolePort")
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    else {
+        return Ok(network_port);
+    };
+    text.parse::<u16>()
+        .map(|port| if port == 0 { network_port } else { port })
+        .map_err(|_| "[Network] ConsolePort is not a port number".to_string())
+}
+
+/// The plan one configuration produces.
+///
+/// Every connector goes through [`selected`], the one shared rule: an entry
+/// with no port, an entry on port `0`, and `[Network] port` itself fold onto
+/// the first listener, and a list that names a second port opens one. An ini
+/// with no list at all keeps serving every section it has, on `[Network] port`,
+/// which is the behavior this build had before Q821.
+///
+/// `[Network] https_main` and `https_listener` refuse here, before any connector
+/// is read and before any store opens: this build serves HTTP only, and the pin
+/// would build an SSL server for either (`GridHttpServerFactory.cs` 68-83).
+pub fn plan(config: &Config) -> Result<Plan, String> {
+    ferroan_services::connector::require_http(config)?;
+    let network_port = ferroan_services::network_port(config).map_err(|error| error.to_string())?;
+    let console_port = console_port(config, network_port)?;
+    let mut ports = vec![network_port];
+    let mut selections = Vec::with_capacity(SERVICES.len());
+    for (name, section, connector) in SERVICES {
+        let selection = selected(config, section, connector, network_port)?;
+        if let Some(port) = selection.port() {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+        selections.push((*name, selection));
+    }
+    if !ports.contains(&console_port) {
+        ports.push(console_port);
+    }
+    Ok(Plan {
+        network_port,
+        console_port,
+        ports,
+        selections,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use ferroan_config::Config;
+
+    use super::plan;
+
+    /// An ini with `[Network] port` and nothing else: no connector list, so
+    /// every connector is off and one listener opens.
+    fn bare() -> Config {
+        parsed("[Network]\nport = 8003\n")
+    }
+
+    fn parsed(ini: &str) -> Config {
+        let mut config = Config::parse(ini).expect("ini");
+        config.expand().expect("the tokens resolve");
+        config
+    }
+
+    #[test]
+    fn the_console_goes_to_the_listener_console_port_names_or_to_the_network_one() {
+        // `GridHttpServerFactory.cs` 55 reads the key with
+        // `GetInt("ConsolePort", 0)`, so an absent key, an empty one and `0` are
+        // all the pin's zero, and 124-127 hands the console the `DefaultServer`
+        // for it — the listener `[Network] port` opens — and
+        // `GetHttpServer(consolePort)` for any other value, which is a listener
+        // of its own that no connector names (`MainServer.cs` 375-400).
+        for value in [None, Some(""), Some("0")] {
+            let mut config = bare();
+            if let Some(text) = value {
+                config.set("Network", "ConsolePort", text);
+            }
+            let plan = plan(&config).expect("the ini starts");
+            assert_eq!(plan.console_port, 8003, "ConsolePort = {value:?}");
+            assert_eq!(plan.ports, vec![8003], "ConsolePort = {value:?}");
+        }
+        // A console port a connector already opens is that listener and not a
+        // second one.
+        let mut config = bare();
+        config.set("Network", "ConsolePort", "8003");
+        assert_eq!(plan(&config).expect("the ini starts").ports, vec![8003]);
+        // A console port of its own opens a listener the connectors do not name.
+        let mut config = bare();
+        config.set("Network", "ConsolePort", "9100");
+        let plan = plan(&config).expect("the ini starts");
+        assert_eq!(plan.console_port, 9100);
+        assert_eq!(plan.ports, vec![8003, 9100]);
+    }
+
+    #[test]
+    fn a_console_port_that_is_not_a_port_number_is_refused() {
+        // A value the reader cannot take as a port is refused rather than folded
+        // onto the zero the pin's `GetInt` default would give, the way
+        // `network_port` refuses `[Network] port`: a console wired somewhere the
+        // configuration did not ask for is not a surprise this process takes
+        // quietly.
+        for value in ["eighty", "99999", "-1", "8003.5"] {
+            let mut config = bare();
+            config.set("Network", "ConsolePort", value);
+            assert_eq!(
+                plan(&config).unwrap_err(),
+                "[Network] ConsolePort is not a port number",
+                "ConsolePort = {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_listeners_come_in_the_order_the_factory_creates_them() {
+        // `[Network] port` first, then each port a connector's entry names in
+        // the order the list first names one, then the console's: the factory
+        // builds the main server, adds the SSL one, starts every server it has,
+        // and only then asks `GetHttpServer` for the console's
+        // (`GridHttpServerFactory.cs` 62-127). The connector module strings are
+        // the shipped list's own, written out here and not read from the table.
+        let config = parsed(
+            "[Const]\nPublicPort = 8002\nPrivatePort = 8003\n\
+             [Network]\nport = ${Const|PrivatePort}\nConsolePort = 9100\n\
+             [EstateService]\nLocalServiceModule = x\n\
+             [GridInfoService]\nHandlers = x\n\
+             [ServiceList]\n\
+             EstateConnector = ${Const|PublicPort}/OpenSim.Server.Handlers.dll:EstateDataRobustConnector\n\
+             GridInfoConnector = ${Const|PublicPort}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n",
+        );
+        let plan = plan(&config).expect("the ini starts");
+        assert_eq!(plan.ports, vec![8003, 8002, 9100]);
+        assert_eq!(plan.console_port, 9100);
+        // `SERVICES` order, which is the table's and not the list's: one line
+        // per listener names them in that order.
+        assert_eq!(plan.on(8002), vec!["EstateService", "GridInfoService"]);
+        assert_eq!(plan.on(8003), Vec::<&str>::new());
+        assert_eq!(plan.section("EstateService"), Some("EstateService"));
+    }
+
+    #[test]
+    fn an_ini_with_no_list_serves_every_section_on_the_network_port() {
+        // Every section the ini has is served, all on `[Network] port`, and one
+        // listener opens: the behavior an ini with no list had before Q821, which
+        // is what every configuration the harness hands the process carries.
+        let config = parsed(
+            "[Network]\nport = 8003\n\
+             [GridInfoService]\nHandlers = x\n\
+             [LoginService]\nLocalServiceModule = x\n\
+             [EstateService]\nLocalServiceModule = x\n",
+        );
+        let plan = plan(&config).expect("the ini starts");
+        assert_eq!(plan.ports, vec![8003]);
+        assert_eq!(plan.port("GridInfoService"), Some(8003));
+        assert_eq!(plan.port("LoginService"), Some(8003));
+        assert_eq!(plan.port("EstateService"), Some(8003));
+        // A connector whose section the ini does not have serves nothing, and no
+        // listener opens for it.
+        assert_eq!(plan.port("AssetService"), None);
+        assert_eq!(plan.ports, vec![8003]);
+    }
+
+    #[test]
+    fn a_section_without_an_entry_mounts_no_route() {
+        // The list is the rule when there is one. `[EstateService]` alone does
+        // not publish the route; the section still opens for what this process
+        // reads from it directly, which is what `connector::Selection::Off`
+        // records and each service's own open answers, but no listener carries a
+        // route for it.
+        let config = parsed(
+            "[Network]\nport = 8003\n\
+             [EstateService]\nLocalServiceModule = x\n\
+             [GridInfoService]\nHandlers = x\n\
+             [ServiceList]\n\
+             GridInfoConnector = 8002/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n",
+        );
+        let plan = plan(&config).expect("the ini starts");
+        assert_eq!(plan.port("EstateService"), None);
+        assert_eq!(plan.section("EstateService"), None);
+        assert_eq!(plan.port("GridInfoService"), Some(8002));
+        assert_eq!(plan.ports, vec![8003, 8002]);
+    }
+
+    #[test]
+    fn a_listener_that_carries_public_and_private_surfaces_is_mixed() {
+        // The split the shipped ini keeps: grid info and login on
+        // `${Const|PublicPort}`, every other connector on `${Const|PrivatePort}`,
+        // which is also `[Network] port`.
+        let split = parsed(
+            "[Network]\nport = 8003\n\
+             [GridInfoService]\nHandlers = x\n\
+             [EstateService]\nLocalServiceModule = x\n\
+             [ServiceList]\n\
+             GridInfoConnector = 8002/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n\
+             EstateConnector = 8003/OpenSim.Server.Handlers.dll:EstateDataRobustConnector\n",
+        );
+        let split_plan = plan(&split).expect("the ini starts");
+        assert!(!split_plan.mixed(8002, false), "public connectors only");
+        assert!(!split_plan.mixed(8003, false), "private connectors only");
+        // A connector's entry that names one port for both, and `ConsolePort`
+        // that wires the console to a public connector's listener, are the two
+        // ways a private surface meets a public one.
+        let merged = parsed(
+            "[Network]\nport = 8003\n\
+             [GridInfoService]\nHandlers = x\n\
+             [EstateService]\nLocalServiceModule = x\n\
+             [ServiceList]\n\
+             GridInfoConnector = 8003/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n\
+             EstateConnector = 8003/OpenSim.Server.Handlers.dll:EstateDataRobustConnector\n",
+        );
+        let merged_plan = plan(&merged).expect("the ini starts");
+        assert!(merged_plan.mixed(8003, false), "one entry port for both");
+        let console = parsed(
+            "[Network]\nport = 8003\nConsolePort = 8002\n\
+             [GridInfoService]\nHandlers = x\n\
+             [ServiceList]\n\
+             GridInfoConnector = 8002/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n",
+        );
+        let console_plan = plan(&console).expect("the ini starts");
+        assert_eq!(console_plan.console_port, 8002);
+        assert!(
+            !console_plan.mixed(8002, false),
+            "the console is not mounted"
+        );
+        assert!(
+            console_plan.mixed(8002, true),
+            "the console is on the public port"
+        );
+        // The console on the private listener is where the shipped file leaves
+        // it, and that is not mixed: nothing public is on that listener.
+        assert!(
+            !console_plan.mixed(8003, true),
+            "the console is on the private port"
+        );
+    }
+
+    #[test]
+    fn https_listener_refuses_the_start_as_https_main_does() {
+        // The refusal comes before any connector is read and before any store
+        // opens: the pin's factory builds an SSL server for either key
+        // (`GridHttpServerFactory.cs` 68-83, 88-112) and this build has no SSL
+        // side, so neither may be dropped on the way to a plain listener.
+        for key in ["https_main", "https_listener"] {
+            let mut config = bare();
+            config.set("Network", key, "true");
+            assert_eq!(
+                plan(&config).unwrap_err(),
+                format!("{key} is set and this build serves HTTP only"),
+                "{key} = true"
+            );
+            // An explicit false and an empty value are not the pin's true, and a
+            // value that is not a boolean refuses as every boolean key here does.
+            config.set("Network", key, "false");
+            assert!(plan(&config).is_ok(), "{key} = false");
+            config.set("Network", key, "");
+            assert!(plan(&config).is_ok(), "{key} = empty");
+            config.set("Network", key, "maybe");
+            assert_eq!(
+                plan(&config).unwrap_err(),
+                format!("Network {key} is not a boolean"),
+                "{key} = maybe"
+            );
+        }
+    }
+}

@@ -51,7 +51,7 @@ use super::backend::GroupsStoreBackend;
 use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
-use crate::connector;
+use crate::connector::{self, Selection};
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
 
 /// The ini section the connector reads.
@@ -79,8 +79,9 @@ pub enum GroupsOpenError {
 }
 
 impl GroupsHttp {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, GroupsOpenError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, GroupsOpenError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port)
             .map_err(GroupsOpenError::Config)
     }

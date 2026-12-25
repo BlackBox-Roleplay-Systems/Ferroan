@@ -1,0 +1,627 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The listeners the shipped grid ini opens, and the answer a listener gives
+//! for a path another listener serves (Q821).
+//!
+//! `the_shipped_list_opens_the_two_listeners_it_names` replays the committed
+//! Nini-resolved dump of `GridServer.ini.example` through
+//! [`ferroan_robust::plan::plan`] — the call `ferroan-robust`'s `main` makes —
+//! and pins every connector's listener. The dump is
+//! `cargo xtask config generate`'s output for the shipped file at the pin, and
+//! `crates/ferroan-config/tests/oracle_fixtures.rs` regenerates and compares
+//! it, so the ports this test asserts are the ports the file names and not
+//! ones written here to match.
+//!
+//! `a_route_on_one_listener_is_the_pins_unknown_path_on_the_other` builds the
+//! two listeners the shipped list opens on ephemeral ports and mounts each
+//! through [`mount_root_and_status`], the production mount, then asks each for
+//! the other's path. The pin's one server holds one handler table
+//! (`BaseHttpServer.cs` 659-693) and answers a path it has no handler for with
+//! `SendHTML404` (1744-1747, 1961-1973): 404, `text/html` with no charset, and
+//! the page it loaded at start. The public listener carries grid info's
+//! simple-stream routes; the private one carries a root XML-RPC method, the
+//! registration form a connector puts on `/`. Both are production code, and
+//! the page is the captured one at `fixtures/status/http404.body`.
+//!
+//! `the_process_opens_each_listener_the_list_names_and_logs_it` is the same
+//! claim one level out: it starts the `ferroan-robust` binary on an ini whose
+//! `[ServiceList]` names two ports, waits for both to answer, asks each for the
+//! other's route and reads the process's own stdout, where the one line per
+//! listener names the address, the port and the routes on it. Nothing between
+//! the ini and the socket is a test's own: the plan, the mount and the accept
+//! are the production path. Its ini names a third connector, the authorization
+//! service, whose router `main` merges onto the listener its entry names: the
+//! two routes above come from the status router the bind loop builds per port,
+//! so they would answer on the right port however that merge went.
+
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::net::SocketAddr;
+use std::net::TcpListener as StdTcpListener;
+use std::net::TcpStream as BlockingStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use axum::serve;
+use ferroan_config::Config;
+use ferroan_robust::plan;
+use ferroan_robust::status::{StatusRoutes, grid_info_root_table, mount_root_and_status};
+use ferroan_services::root::RootDispatch;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// The connector list the shipped `[ServiceList]` carries, as this build names
+/// them: the thirteen connectors it serves that this build also serves, and
+/// the listener each one's entry puts them on.
+///
+/// `GridServer.ini.example` 108-152 at Pin10 names every connector it serves
+/// on `${Const|PublicPort}` (8002) or `${Const|PrivatePort}` (8003) and sets
+/// `[Network] port` to the private one (158). The served lines are asset 109,
+/// inventory 110, grid 113, grid info 114, authentication 115, avatar 118,
+/// login 119, presence 120, user account 121, grid user 122, agent preferences
+/// 123, friends 124 and mute list 147 — thirteen, and the two the list also
+/// names for the map services (map add and map get) are not services this
+/// build serves, so they are no row here. The experience (128), offline IM
+/// (130), Groups (132), baked-texture (134), appearance (139), profiles (142)
+/// and estate (145) lines are commented out there, so an ini derived from the
+/// example serves those from no route at all even though their sections are
+/// in the file; user alias, authorization and helo have no line in the list
+/// and no section in the file.
+///
+/// The order is the dump's, which the generator sorts, and not the file's: the
+/// ports are the claim, and both orders open the same two listeners.
+const SHIPPED: &[(&str, Option<u16>)] = &[
+    ("AgentPreferencesService", Some(8003)),
+    ("AssetService", Some(8003)),
+    ("AuthenticationService", Some(8003)),
+    ("AvatarService", Some(8003)),
+    ("FriendsService", Some(8003)),
+    ("GridInfoService", Some(8002)),
+    ("GridService", Some(8003)),
+    ("GridUserService", Some(8003)),
+    ("InventoryService", Some(8003)),
+    ("LoginService", Some(8002)),
+    ("MuteListService", Some(8003)),
+    ("PresenceService", Some(8003)),
+    ("UserAccountService", Some(8003)),
+    ("AuthorizationService", None),
+    ("BakedTextureService", None),
+    ("EstateService", None),
+    ("ExperienceService", None),
+    ("GroupsService", None),
+    ("HeloService", None),
+    ("OfflineIMService", None),
+    ("AppearanceService", None),
+    ("UserAliasService", None),
+    ("UserProfilesService", None),
+];
+
+/// The committed dump of the shipped ini, as a configuration.
+///
+/// Every row is `section`, `key` and `value` tab separated and sorted, and the
+/// generator escapes `\`, newline, carriage return and tab. None of the shipped
+/// file's values carries one — asserted below, so a dump that starts to does
+/// not read as a literal — and the rows go through the same setter the services
+/// replay uses, so no ini parsing sits between the dump and the plan.
+fn shipped_config() -> Config {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/config/grid-shipped/resolved.txt");
+    let dump = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!("{}: {error}", path.display());
+    });
+    let mut config = Config::default();
+    let mut rows = 0;
+    for line in dump.lines() {
+        let mut fields = line.split('\t');
+        let (Some(section), Some(key), Some(value)) = (fields.next(), fields.next(), fields.next())
+        else {
+            panic!("resolved row is not three fields: {line:?}");
+        };
+        assert!(
+            fields.next().is_none(),
+            "resolved row has more than three fields: {line:?}"
+        );
+        for (what, text) in [("section", section), ("key", key), ("value", value)] {
+            assert!(
+                !text.contains('\\'),
+                "{what} carries an escape the dump wrote, and this test reads it literally: {line:?}"
+            );
+        }
+        config.set(section, key, value);
+        rows += 1;
+    }
+    assert!(rows > 90, "expected the shipped ini's rows, read {rows}");
+    config
+}
+
+#[test]
+fn the_shipped_list_opens_the_two_listeners_it_names() {
+    let config = shipped_config();
+    // `[Network] port` is the private port, and the two `${Const|...}` tokens
+    // the list writes its prefixes with resolve to the two ports below.
+    assert_eq!(config.get("Network", "port").as_deref(), Some("8003"));
+    assert_eq!(config.get("Const", "PublicPort").as_deref(), Some("8002"));
+    assert_eq!(config.get("Const", "PrivatePort").as_deref(), Some("8003"));
+    let plan = plan::plan(&config).expect("the shipped ini starts");
+    assert_eq!(plan.network_port, 8003);
+    // Two listeners, `[Network] port` first: the private one the factory builds
+    // and the public one `GetHttpServer` opens for grid info and login.
+    assert_eq!(plan.ports, vec![8003, 8002]);
+    for (name, expected) in SHIPPED {
+        assert_eq!(
+            plan.port(name),
+            *expected,
+            "{name} is on the wrong listener"
+        );
+    }
+    // Every connector the plan knows about is one of the rows above, so a
+    // connector added to the table owes its listener here.
+    assert_eq!(
+        plan.selections.len(),
+        SHIPPED.len(),
+        "the connector table and the shipped list disagree on their size"
+    );
+    for (name, selection) in &plan.selections {
+        // The listener `SHIPPED` puts this connector on, or `None` when the
+        // shipped list does not name it.
+        let expected = SHIPPED
+            .iter()
+            .find(|(listed, _)| listed == name)
+            .and_then(|(_, port)| *port);
+        assert_eq!(
+            selection.port(),
+            expected,
+            "{name} is served where the shipped list does not put it"
+        );
+        assert!(
+            ferroan_robust::plan::SERVICES
+                .iter()
+                .any(|(tabled, _, _)| tabled == name),
+            "{name} is not in the connector table"
+        );
+    }
+    // The entry's `Section@` prefix is absent from the shipped list, so every
+    // connector reads its own section.
+    assert_eq!(plan.section("LoginService"), Some("LoginService"));
+    assert_eq!(plan.section("GridInfoService"), Some("GridInfoService"));
+    // Which connectors share a listener: the log line one listener makes names
+    // these, and `[Network] port` carries the console when `ConsolePort` is 0
+    // or absent, which the shipped file leaves commented (209).
+    let private = plan.on(8003);
+    assert!(private.contains(&"AssetService"), "{private:?}");
+    assert!(private.contains(&"MuteListService"), "{private:?}");
+    assert!(!private.contains(&"LoginService"), "{private:?}");
+    let public = plan.on(8002);
+    assert_eq!(public, vec!["GridInfoService", "LoginService"]);
+    // The split the warning at the bind reads. Neither listener carries a public
+    // surface and a private one together, and the shipped file leaves
+    // `ConsolePort` commented (209), so a console `[Network] ConsoleUser` sets
+    // one goes to `[Network] port` — the private listener — which is not mixed
+    // either.
+    assert_eq!(plan.console_port, 8003);
+    assert!(
+        !plan.mixed(8002, false),
+        "the public listener is public only"
+    );
+    assert!(
+        !plan.mixed(8003, false),
+        "the private listener is private only"
+    );
+    assert!(
+        !plan.mixed(8003, true),
+        "the console is on the private listener"
+    );
+}
+
+/// One HTTP exchange over a real connection, answered and closed.
+struct Reply {
+    status: u16,
+    content_type: String,
+    body: Vec<u8>,
+}
+
+async fn exchange(addr: SocketAddr, method: &str, path: &str, body: &[u8]) -> Reply {
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    if !body.is_empty() {
+        request.push_str("Content-Type: text/xml\r\n");
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("\r\n");
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream.write_all(request.as_bytes()).await.expect("write");
+    if !body.is_empty() {
+        stream.write_all(body).await.expect("body");
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a response head");
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let body = raw[split + 4..].to_vec();
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("a status line");
+    let content_type = lines
+        .find(|line| line.to_ascii_lowercase().starts_with("content-type:"))
+        .and_then(|line| line.split_once(':'))
+        .map(|(_, value)| value.trim().to_owned())
+        .unwrap_or_default();
+    Reply {
+        status,
+        content_type,
+        body,
+    }
+}
+
+/// One listener, mounted and served the way `main` mounts and serves it: the
+/// same `accepted_nodelay` accept, the same `ConnectInfo` composition, and the
+/// same `mount_root_and_status`. A router served without the connect-info
+/// extension cannot extract the caller's address the merged root reads, and
+/// answers the 500 instead of the route (`hg_baseline.rs` records the same).
+async fn listener_for(
+    config: &Config,
+    root: RootDispatch,
+    routes: StatusRoutes,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let bound = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = bound.local_addr().expect("the address");
+    let router = mount_root_and_status(axum::Router::new(), config, root, routes);
+    (
+        addr,
+        tokio::spawn(async move {
+            serve(
+                ferroan_http::accepted_nodelay(bound),
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .expect("serve");
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_route_on_one_listener_is_the_pins_unknown_path_on_the_other() {
+    let config = shipped_config();
+    let plan = plan::plan(&config).expect("the shipped ini starts");
+    // The two listeners the shipped list opens, on ephemeral ports: the public
+    // one carries grid info's simple-stream routes, which 114 puts it on, and
+    // the private one carries a root XML-RPC method, the registration form a
+    // connector on `${Const|PrivatePort}` puts on `/`. Each holds a route the
+    // other does not, and `/` has one owner per listener
+    // (`BaseHttpServer.cs` 659-693).
+    let (public, public_job) = listener_for(
+        &config,
+        RootDispatch::new(),
+        StatusRoutes {
+            grid_info: true,
+            helo: false,
+        },
+    )
+    .await;
+    let (private, private_job) = listener_for(
+        &config,
+        RootDispatch::new().with_xml_rpc(grid_info_root_table(&config)),
+        StatusRoutes::default(),
+    )
+    .await;
+    assert_eq!(plan.ports.len(), 2, "the shipped list opens two listeners");
+
+    // The public listener serves the route its entry names, and not the page a
+    // listener with no handler for it answers with.
+    let served = exchange(public, "GET", "/get_grid_info", &[]).await;
+    assert_eq!(served.status, 200, "grid info is on the public port");
+    assert_ne!(
+        served.body,
+        pin_page(),
+        "the served route is not the 404 page"
+    );
+
+    // The same request on the private listener is the pin's answer for a path
+    // it has no handler for.
+    let refused = exchange(private, "GET", "/get_grid_info", &[]).await;
+    assert_unknown(&refused, "grid info on the private port");
+
+    // And a request for the private listener's root method on the public port
+    // is that same answer: 404, `text/html` with no charset, and the page.
+    let call = br#"<?xml version="1.0"?><methodCall><methodName>get_grid_info</methodName><params/></methodCall>"#
+        .to_vec();
+    let answered = exchange(private, "POST", "/", &call).await;
+    assert_eq!(
+        answered.status, 200,
+        "the root method is on the private port"
+    );
+    let refused = exchange(public, "POST", "/", &call).await;
+    assert_unknown(&refused, "a root method on the public port");
+
+    // A path neither listener serves gets the same answer on both.
+    for addr in [public, private] {
+        let reply = exchange(addr, "GET", "/no-such-route", &[]).await;
+        assert_unknown(&reply, "/no-such-route on {addr}");
+    }
+
+    public_job.abort();
+    private_job.abort();
+}
+
+/// The pin's unknown-path answer, asserted as one: the status, the content type
+/// with no charset, and the captured page's bytes.
+fn assert_unknown(reply: &Reply, what: &str) {
+    assert_eq!(reply.status, 404, "{what}");
+    assert_eq!(reply.content_type, "text/html", "{what}");
+    assert_eq!(reply.body, pin_page(), "{what}");
+}
+
+/// `fixtures/status/http404.body`, the knomes page the pin serves for a path it
+/// has no handler for. `ferroan_http::HTTP_404` is these bytes; the fixture is
+/// the capture, and comparing against it is what makes the assertion evidence.
+fn pin_page() -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/status/http404.body");
+    let captured =
+        std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_eq!(
+        captured,
+        ferroan_http::HTTP_404.as_bytes(),
+        "the served page and the capture disagree"
+    );
+    captured
+}
+
+/// A directory this run created, removed when the test ends on any path.
+struct TempDir(PathBuf);
+
+static DIRS: AtomicUsize = AtomicUsize::new(0);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        // The startup gate's naming: pid, nanoseconds and a per-process
+        // counter, so the Drop only ever removes a directory this run created.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-robust-service-ports-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).expect("the directory");
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The started process, killed when the test ends on any path so a failing
+/// assertion cannot leave a listener behind.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A port nothing else holds: bind the ephemeral one, read it, release it. A
+/// process that beats the test to the port makes the child fail to bind, which
+/// the readiness loop turns into its own panic.
+fn free_port() -> u16 {
+    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("the port").port();
+    drop(listener);
+    port
+}
+
+/// One request over a blocking connection, answered and closed.
+fn request(addr: SocketAddr, method: &str, path: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
+    let mut stream = BlockingStream::connect(addr).expect("connect");
+    let mut wire = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    if !body.is_empty() {
+        wire.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    wire.push_str("\r\n");
+    stream.write_all(wire.as_bytes()).expect("write");
+    if !body.is_empty() {
+        stream.write_all(body).expect("write the body");
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read");
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a response head");
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let body = raw[split + 4..].to_vec();
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("a status line");
+    let content_type = lines
+        .find(|line| line.to_ascii_lowercase().starts_with("content-type:"))
+        .and_then(|line| line.split_once(':'))
+        .map(|(_, value)| value.trim().to_owned())
+        .unwrap_or_default();
+    (status, content_type, body)
+}
+
+/// One GET over a blocking connection.
+fn get(addr: SocketAddr, path: &str) -> (u16, String, Vec<u8>) {
+    request(addr, "GET", path, b"")
+}
+
+/// `SendHTML404`'s answer read off the wire, asserted as one: the status, the
+/// content type with no charset, and the captured page's bytes.
+fn assert_unknown_on_the_wire(reply: &(u16, String, Vec<u8>), what: &str) {
+    assert_eq!(reply.0, 404, "{what}");
+    assert_eq!(reply.1, "text/html", "{what}");
+    assert_eq!(reply.2, pin_page(), "{what}");
+}
+
+/// The authorization service's request body. `read_id` (`authorize.rs` 119-217)
+/// reads one `ID` at depth two and the handler echoes it into the reply, so
+/// this is the smallest body that answers 200.
+const AUTHORIZED: &str = "<AuthorizationRequest><ID>ferroan</ID></AuthorizationRequest>";
+
+/// The claim the shipped ini makes, made against the running process: an ini
+/// whose `[ServiceList]` names two ports starts, opens both, serves each route
+/// only on the port its own entry names, and says so once per listener.
+///
+/// `[Network] port` is the private listener the factory builds first and the
+/// list's other entry opens the public one, the split `GridServer.ini.example`
+/// makes at 114 (grid info, public) and 158 (`[Network] port`, private). The
+/// three routes are the three forms a connector registers: grid info's
+/// simple-stream path and helo's, both of which the bind loop puts on a
+/// listener from the plan alone, and the authorization service's, whose router
+/// `main` merges onto the listener its entry names. The merged router is the
+/// one that proves a connector's own routes landed on the listener of its
+/// entry: the bind loop places the two status routes from the plan alone, so
+/// they answer on the right port however the merge went.
+#[test]
+fn the_process_opens_each_listener_the_list_names_and_logs_it() {
+    let dir = TempDir::new("two-listeners");
+    let private = free_port();
+    let public = free_port();
+    assert_ne!(private, public, "two listeners need two ports");
+    fs::write(
+        dir.path("OpenSim.Server.GridServer.ini"),
+        format!(
+            "[Network]\nport = {private}\nbind_ip_address = \"127.0.0.1\"\n\n\
+             [GridInfoService]\nlogin = http://127.0.0.1:{public}/\n\
+             gridname = Ferroan Test Grid\ngridnick = ferroan\n\n\
+             [HeloService]\nHandlers = opensim-robust\n\n\
+             [AuthorizationService]\n\
+             LocalServiceModule = OpenSim.Services.AuthorizationService.dll:AuthorizationService\n\n\
+             [ServiceList]\n\
+             GridInfoConnector = {public}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n\
+             HeloConnector = {private}/OpenSim.Server.Handlers.dll:HeloServiceInConnector\n\
+             AuthorizationConnector = {public}/OpenSim.Server.Handlers.dll:AuthorizationServerConnector\n"
+        ),
+    )
+    .expect("the ini");
+    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
+        .current_dir(&dir.0)
+        .env_remove("LOGDIR")
+        .stdout(Stdio::from(
+            fs::File::create(dir.path("stdout")).expect("the log file"),
+        ))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the process");
+    let mut running = Running(child);
+
+    for (port, name) in [(private, "private"), (public, "public")] {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if BlockingStream::connect(socket(port)).is_ok() {
+                break;
+            }
+            match running.0.try_wait() {
+                Ok(Some(status)) => {
+                    let log = fs::read_to_string(dir.path("stdout")).unwrap_or_default();
+                    panic!(
+                        "the process exited before opening the {name} listener ({status}): {log}"
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => panic!("the process could not be waited on: {error}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the process never opened the {name} listener on {port}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // Each route answers on the port its entry names.
+    assert_eq!(get(socket(public), "/get_grid_info").0, 200);
+    assert_eq!(get(socket(private), "/helo").0, 200);
+    // And the pin's unknown-path answer on the port the other entry names.
+    assert_unknown_on_the_wire(
+        &get(socket(private), "/get_grid_info"),
+        "grid info on the private listener",
+    );
+    assert_unknown_on_the_wire(&get(socket(public), "/helo"), "helo on the public listener");
+
+    // The authorization service's router is merged onto a listener rather than
+    // placed from the plan, so this is the route that witnesses the merge.
+    let authorized = request(
+        socket(public),
+        "POST",
+        "/authorization",
+        AUTHORIZED.as_bytes(),
+    );
+    assert_eq!(
+        authorized.0, 200,
+        "the authorization route on its own listener"
+    );
+    assert_eq!(
+        authorized.1, "application/xml",
+        "the authorization content type"
+    );
+    assert!(
+        String::from_utf8_lossy(&authorized.2).contains("ferroan has been authorized"),
+        "the authorization reply: {}",
+        String::from_utf8_lossy(&authorized.2)
+    );
+    assert_unknown_on_the_wire(
+        &request(
+            socket(private),
+            "POST",
+            "/authorization",
+            AUTHORIZED.as_bytes(),
+        ),
+        "the authorization route on the private listener",
+    );
+
+    // One line per listener, naming the address, the port and the routes.
+    let log = fs::read_to_string(dir.path("stdout")).expect("the log");
+    let listeners: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("listener on"))
+        .collect();
+    assert_eq!(listeners.len(), 2, "one line per listener: {log}");
+    let expected: [(u16, &str, &[&str]); 2] = [
+        (private, "private", &["HeloService"]),
+        (
+            public,
+            "public",
+            &["GridInfoService", "AuthorizationService"],
+        ),
+    ];
+    for (port, name, routes) in expected {
+        let line = listeners
+            .iter()
+            .find(|line| line.contains(&format!("127.0.0.1:{port},")))
+            .unwrap_or_else(|| panic!("no listener line names 127.0.0.1:{port}: {log}"));
+        for route in routes {
+            assert!(
+                line.contains(route),
+                "the {name} listener's line does not name {route}: {log}"
+            );
+        }
+    }
+}
+
+fn socket(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
+}

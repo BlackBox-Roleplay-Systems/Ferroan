@@ -57,4 +57,4 @@ mod tests;
 
 pub use http::OfflineImHttp;
 pub use message::{ParseFailure, StoredMessage};
-pub use open::OfflineImError;
+pub use open::{CONNECTOR, OfflineImError, SECTION};

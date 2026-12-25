@@ -52,6 +52,8 @@
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 
+use crate::connector::{self, Selection};
+
 use super::http::OfflineImHttp;
 use super::service::OfflineImService;
 use super::store::{MAX_ROWS, OfflineImStore};
@@ -66,7 +68,7 @@ pub enum OfflineImError {
     Db(#[from] ferroan_db::DbError),
 }
 
-const SECTION: &str = "Messaging";
+pub const SECTION: &str = "Messaging";
 const DATABASE_SECTION: &str = "DatabaseService";
 const DEFAULT_REALM: &str = "im_offline";
 const DEFAULT_MAX: i64 = 25;
@@ -75,36 +77,26 @@ const DEFAULT_MAX: i64 = 25;
 /// (`GridServer.ini.example` 130, under the comment "Uncomment this if you want
 /// offline IM to work"), and the section it is configured from (`[Messaging]`,
 /// 732–736).
-const CONNECTOR: &str = "OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector";
+pub const CONNECTOR: &str = "OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector";
 
 impl OfflineImHttp {
-    /// When this process serves `POST /offlineim`. The pin's
-    /// `GridServiceConnectorLoader.LoadConnectors` (43–68) reads
+    /// When this process serves `POST /offlineim`, and on which listener. The
+    /// pin's `GridServiceConnectorLoader.LoadConnectors` (43–68) reads
     /// `[Startup] ServiceConnectors`, appends every non-empty `[ServiceList]`
     /// value, splits the result on `,`, on a space and on the newlines, and
     /// loads the module after each entry's port prefix. The stock grid file
     /// leaves the offline IM connector commented, so there the `[Messaging]`
     /// section alone does not publish the route, as it does not in Tranquillity.
     /// An ini with no connector list at all and the section does publish it,
-    /// which is the rule the appearance and XBakes connectors follow here.
+    /// on `[Network] port`.
     ///
-    /// The connector's port prefix is `${Const|PrivatePort}`, which is
-    /// `[Network] port`, so the route is served on this process's listener and
-    /// not on a second one.
-    pub fn selected(config: &Config) -> bool {
-        let startup = config.get("Startup", "ServiceConnectors");
-        let has_list = config.section_names().any(|name| name == "ServiceList");
-        if startup.is_none() && !has_list {
-            return config.section_names().any(|name| name == SECTION);
-        }
-        startup
-            .into_iter()
-            .chain(config.keys("ServiceList").map(|(_, value)| value))
-            .flat_map(|list| list.split([',', ' ', '\n', '\r', '\t']))
-            .any(|entry| {
-                let module = entry.split_once('/').map_or(entry, |(_, module)| module);
-                module == CONNECTOR
-            })
+    /// The parse is the shared [`crate::connector::selected`]. The shipped
+    /// entry's port prefix is `${Const|PrivatePort}`, which is `[Network] port`
+    /// at 158, so there the route stays on this process's first listener; an
+    /// entry naming another port opens that one instead.
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, OfflineImError> {
+        connector::selected(config, SECTION, CONNECTOR, listen_port)
+            .map_err(OfflineImError::Message)
     }
 }
 

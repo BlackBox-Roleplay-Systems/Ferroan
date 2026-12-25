@@ -61,7 +61,7 @@
 
 use ferroan_config::Config;
 
-use crate::connector;
+use crate::connector::{self, Selection};
 use ferroan_http::{Int32Error, parse_int32};
 
 /// The connector's fixed section (LLLoginServiceInConnector.cs 85).
@@ -116,8 +116,9 @@ pub struct LoginSetup {
 }
 
 impl LoginSetup {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, LoginError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, LoginError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port).map_err(LoginError::Config)
     }
 
@@ -276,13 +277,26 @@ pub(crate) fn config_var(config: &Config, key: &str, sections: &[&str]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connector::Selection;
+
+    /// `Selection::Serve` for login's own section on `port`, written out here
+    /// rather than read back from the code under test.
+    fn served_on(port: u16) -> Selection {
+        Selection::Serve {
+            port,
+            section: "LoginService".to_owned(),
+        }
+    }
 
     #[test]
     fn a_section_alone_selects_and_opens() {
         let mut config = Config::default();
-        assert!(!LoginSetup::selected(&config, 8002).unwrap());
+        assert_eq!(LoginSetup::selected(&config, 8002).unwrap(), Selection::Off);
         config.set(SECTION, "LocalServiceModule", PIN_MODULE);
-        assert!(LoginSetup::selected(&config, 8002).unwrap());
+        assert_eq!(
+            LoginSetup::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
         let setup = LoginSetup::open(&config).unwrap();
         assert_eq!(setup.module, PIN_MODULE);
         assert!(!setup.proxy);
@@ -301,21 +315,37 @@ mod tests {
             "LLLoginServiceInConnector",
             &format!("8002/{CONNECTOR}"),
         );
-        assert!(LoginSetup::selected(&config, 8002).unwrap());
+        assert_eq!(
+            LoginSetup::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
+        // A list that names another connector serves nothing.
         config.set(
             "ServiceList",
             "LLLoginServiceInConnector",
             "8004/OpenSim.Server.Handlers.dll:Other",
         );
-        assert!(!LoginSetup::selected(&config, 8002).unwrap());
-        // A connector on its own port is a second listener this build does
-        // not open for it.
+        assert_eq!(LoginSetup::selected(&config, 8002).unwrap(), Selection::Off);
+        // No route is mounted, and the section still opens for what this process
+        // reads from it directly: the pin's login seam loads the services it
+        // requires from their own sections and not through their connectors, so
+        // an unlisted section is not a missing one.
+        assert!(
+            LoginSetup::open(&config).is_ok(),
+            "an unlisted section stopped opening for the process"
+        );
+        // The shipped ini puts login on `${Const|PublicPort}` while
+        // `[Network] port` is the private one, so the listener this entry names
+        // is the one that opens and the one the route is served on.
         config.set(
             "ServiceList",
             "LLLoginServiceInConnector",
             &format!("8004/{CONNECTOR}"),
         );
-        assert!(LoginSetup::selected(&config, 8002).is_err());
+        assert_eq!(
+            LoginSetup::selected(&config, 8004).unwrap(),
+            served_on(8004)
+        );
     }
 
     #[test]
