@@ -137,11 +137,31 @@ fn call(func: i32, avatar: &str, value: f32) -> SceneCall {
     }
 }
 
-/// The pin's refusal text the master switch throws (`OsslGate.cs` 117-118 and
-/// 123-124), upstream's "funtions" spelling kept as it is and not corrected
-/// here: the test below compares against the string the gate really raises.
-fn refusal(scene: &Scene, func: i32, avatar: &str, value: f32) -> String {
-    match scene.scene_os_get_health(&call(func, avatar, value)) {
+/// The call `frame.rs`'s arm raises for `func`, so a test that names all six ids
+/// reaches the handler it names. Dispatching on the id and not on the caller is
+/// what makes the name in a loop mean the call: both gate tests below iterate
+/// the six, and either would prove `osGetHealth` alone if `func` went into
+/// [`call`] and were never read back out. The arms are in the name order
+/// `frame.rs` lists them.
+fn os_call(scene: &mut Scene, func: i32, avatar: &str, value: f32) -> SceneAnswer {
+    let request = call(func, avatar, value);
+    match func {
+        SCENE_OS_CAUSE_DAMAGE => scene.scene_os_cause_damage(&request),
+        SCENE_OS_CAUSE_HEALING => scene.scene_os_cause_healing(&request),
+        SCENE_OS_GET_HEALTH => scene.scene_os_get_health(&request),
+        SCENE_OS_GET_HEAL_RATE => scene.scene_os_get_heal_rate(&request),
+        SCENE_OS_SET_HEALTH => scene.scene_os_set_health(&request),
+        SCENE_OS_SET_HEAL_RATE => scene.scene_os_set_heal_rate(&request),
+        other => panic!("not one of the six os health and damage ids: {other}"),
+    }
+}
+
+/// The refusal text `func`'s handler raises on `scene`. The master switch throws
+/// it (`OsslGate.cs` 117-118 and 123-124), upstream's "funtions" spelling kept
+/// as it is and not corrected here: the test below compares against the string
+/// the gate really raises.
+fn refusal(scene: &mut Scene, func: i32, avatar: &str, value: f32) -> String {
+    match os_call(scene, func, avatar, value) {
         SceneAnswer::Failed(text) => text.into_owned(),
         other => panic!("the gate admitted a call it refuses: {other:?}"),
     }
@@ -323,11 +343,34 @@ fn os_cause_healing_writes_outside_the_door_and_has_no_floor() {
     }
 }
 
+/// The pin's `ParcelFlags.AllowDamage` bit, read off the recording that carries
+/// it instead of written here a second time. `ParcelFlags` is an OpenMetaverse
+/// type the pin's `Source/` tree does not define, so the value is not readable
+/// off the reference and `region-identity.txt` 3 records it from a parcel the
+/// harness set the bit on — the same line [`super::super::scene_ossl_health`]'s
+/// constant cites. Reading it is what makes the two disagreeable: a constant
+/// that drifts from the recording, or a recording that changes under it, fails
+/// here and not only in a comment.
+fn allow_damage_bit() -> u32 {
+    const PREFIX: &str = "constant parcel-flags-allow-damage ";
+    let text = include_str!("../../../../../fixtures/script-oracle/region-identity.txt");
+    let line = text
+        .lines()
+        .find(|line| line.starts_with(PREFIX))
+        .unwrap_or_else(|| panic!("region-identity.txt carries no {PREFIX}line"));
+    line[PREFIX.len()..]
+        .trim()
+        .parse()
+        .unwrap_or_else(|error| panic!("the recording's bit is not a u32: {error}"))
+}
+
 #[test]
 fn os_cause_damage_needs_the_parcel_bit_or_the_regions_flag() {
-    // 13286-13287: `!parcelAllows && !RegionSettings.AllowDamage` returns. The
-    // harness's scene carries no parcel map, so the parcel half reads the pin's
-    // null `GetLandData` answer and the region's own setting decides.
+    // 13286-13287: `!parcelAllows && !RegionSettings.AllowDamage` returns, and
+    // the two halves are read in that order. The first case carries no parcel
+    // map at all, so `GetLandData` is the pin's null answer and the region's own
+    // setting decides; the loop after it carries one, which is the half that
+    // decides when the region refuses.
     let mut scene = ossl_health_scene(&gate_allow("osCauseDamage"), false);
     assert_eq!(
         scene.scene_os_cause_damage(&call(SCENE_OS_CAUSE_DAMAGE, AGENT, 10.0)),
@@ -339,6 +382,25 @@ fn os_cause_damage_needs_the_parcel_bit_or_the_regions_flag() {
         HEALTH_DEFAULT,
         "osCauseDamage landed a batch in a region that disables damage"
     );
+    // The region's flag off throughout, and the parcel's bit doing the work: the
+    // cover parcel sits under the rig's part, so `GetLandData` answers and the
+    // bit at its world position is what decides. Without this pair, neither the
+    // constant's value nor the parcel test above it is witnessed — every other
+    // rig in the module carries no parcel map, and every case that lands does so
+    // through the region's flag.
+    for (flags, lands) in [(allow_damage_bit(), true), (0, false)] {
+        let mut scene = ossl_health_scene(&gate_allow("osCauseDamage"), false);
+        scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(
+            id(OWNER_ID),
+            flags,
+        )));
+        scene.scene_os_cause_damage(&call(SCENE_OS_CAUSE_DAMAGE, AGENT, 10.0));
+        assert_eq!(
+            health_of(&scene),
+            if lands { 90.0 } else { HEALTH_DEFAULT },
+            "the parcel's AllowDamage bit at {flags} did not decide osCauseDamage"
+        );
+    }
     // The region's flag on, and the same call through the door: 90.0 lands, and
     // the damage crosses unclamped because the clamp is the door's and on the
     // health, not on the amount.
@@ -473,8 +535,8 @@ fn the_gate_refuses_every_call_the_shipped_config_denies() {
         (SCENE_OS_SET_HEALTH, "osSetHealth"),
         (SCENE_OS_SET_HEAL_RATE, "osSetHealRate"),
     ] {
-        let scene = ossl_health_scene(GATE_SWITCH_OFF, true);
-        let text = refusal(&scene, func, AGENT, 10.0);
+        let mut scene = ossl_health_scene(GATE_SWITCH_OFF, true);
+        let text = refusal(&mut scene, func, AGENT, 10.0);
         assert!(
             text.contains("All unsafe OSSL funtions disabled"),
             "the switch-off refusal for {name} is not the pin's text: {text}"
@@ -499,20 +561,14 @@ fn the_gate_refuses_every_call_the_shipped_config_denies() {
         ),
         "the gate refused a TlNone reader at the default level"
     );
-    for (func, name) in [
-        (SCENE_OS_CAUSE_DAMAGE, "osCauseDamage"),
-        (SCENE_OS_CAUSE_HEALING, "osCauseHealing"),
-        (SCENE_OS_SET_HEALTH, "osSetHealth"),
-        (SCENE_OS_SET_HEAL_RATE, "osSetHealRate"),
+    for (func, name, value) in [
+        (SCENE_OS_CAUSE_DAMAGE, "osCauseDamage", 10.0),
+        (SCENE_OS_CAUSE_HEALING, "osCauseHealing", 10.0),
+        (SCENE_OS_SET_HEALTH, "osSetHealth", 50.0),
+        (SCENE_OS_SET_HEAL_RATE, "osSetHealRate", 50.0),
     ] {
         let mut scene = ossl_health_scene(GATE_DEFAULT, true);
-        let answer = match func {
-            SCENE_OS_CAUSE_DAMAGE => scene.scene_os_cause_damage(&call(func, AGENT, 10.0)),
-            SCENE_OS_CAUSE_HEALING => scene.scene_os_cause_healing(&call(func, AGENT, 10.0)),
-            SCENE_OS_SET_HEALTH => scene.scene_os_set_health(&call(func, AGENT, 50.0)),
-            _ => scene.scene_os_set_heal_rate(&call(func, AGENT, 50.0)),
-        };
-        match answer {
+        match os_call(&mut scene, func, AGENT, value) {
             SceneAnswer::Failed(text) => assert!(
                 text.contains(name),
                 "the threat-level refusal for {name} does not name it: {text}"
