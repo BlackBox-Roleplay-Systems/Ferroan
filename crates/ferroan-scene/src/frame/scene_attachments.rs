@@ -644,10 +644,10 @@ impl Scene {
     /// attachments land here, one element at a time, before the `Arrive` that
     /// follows.
     ///
-    /// The pin's order, kept. The outer guard (349) is the caller's — the arm
-    /// answers only a non-empty list. `IsDeleted` (353) is a structural no-op
+    /// The pin's order, kept. The outer guard (351) is the caller's — the arm
+    /// answers only a non-empty list. `IsDeleted` (355) is a structural no-op
     /// because the arm just created or took this presence.
-    /// `DeleteAttachmentsFromScene(isp, true)` (356) goes first, so a failed
+    /// `DeleteAttachmentsFromScene(isp, true)` (357) goes first, so a failed
     /// hop's dress is replaced, never doubled. Each element then passes the
     /// owner filter (371 — `sog is SceneObjectGroup &&
     /// sog.OwnerID.Equals(sp.UUID)`; an object of another owner never lands
@@ -695,7 +695,7 @@ impl Scene {
     ) {
         use crate::arrival::{attachment_shaped, clamp_position};
 
-        // 356: the attachments the presence wore are deleted first.
+        // 357: the attachments the presence wore are deleted first.
         self.delete_attachments_from_scene(agent);
 
         for entry in &attachments {
@@ -796,7 +796,7 @@ impl Scene {
             // (SceneObjectGroup.cs 2377–2408) allocates — the root first,
             // its `ParentID` taking 0 for every shape but the attachment's,
             // which keeps the decoded value until the attach overwrites it
-            // with the wearer's (2381–2383, `AttachToAgent` 1144); then the
+            // with the wearer's (2383–2384, `AttachToAgent` 1144); then the
             // children in link order, each the new root's.
             let mut order: Vec<usize> = (1..parts.len()).collect();
             order.sort_by_key(|&index| parts[index].link_num);

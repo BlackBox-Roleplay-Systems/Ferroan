@@ -3224,7 +3224,7 @@ static class AttachmentsOracle
         /// the pin's own `EntityTransferModule` under its config key, the save
         /// queue drained the way the detach round's `Run` drains it, and the
         /// incoming event subscribed. `wearOld` puts an old group on the
-        /// destination presence first — the thing the delete-first leg (356) is
+        /// destination presence first — the thing the delete-first leg (357) is
         /// about.
         /// </summary>
         public void NewDest(string id, bool wearOld)

@@ -5,19 +5,20 @@
 //! sender (315–345) and receiver (347–397) at Pin10 `7dbaf74dd6`, over
 //! `Scene.AddSceneObject`'s attachment branch (3264–3309) and
 //! `IncomingAttechments`/`HandleIncomingAttachments`
-//! (`EntityTransferModule.cs` 3217–3230, 3147–3172), whose one-group-at-a-time
-//! loop is what lets a bad element be refused alone here.
+//! (`Scene.cs` 3217–3230, `EntityTransferModule.cs` 3147–3172), whose
+//! one-group-at-a-time loop is what lets a bad element be refused alone here.
 //!
 //! The sender writes the attach offset into the clone root's `GroupPosition`
 //! (331–333), carries the store's changed mark as `modified` and sends the
-//! script state empty (P4.22). The receiver deletes first (356), so a crossing
+//! script state empty (P4.22). The receiver deletes first (357), so a crossing
 //! back replaces the dress and never doubles it, then per element: the owner
 //! filter (371), the extra read (902), the state drop (905), the
 //! `AddRestoredSceneObject` clamp for every shape but the attachment's
-//! (`SceneGraph.cs` 303–347), the duplicate and bound gates
-//! (`SceneGraph.cs` 452–465), the temporary flag (3266), the add with no
-//! client update (3268–3270), and the one attach door (3292) whose success
-//! clears the flag for free (3295) and whose refusal keeps it (3297).
+//! (`SceneGraph.cs` 303–347), the duplicate gate (`SceneGraph.cs` 452–465),
+//! the per-element bound the pin does not check (D42), the temporary flag
+//! (3266), the add with no client update (3268–3270), and the one attach door
+//! (3292) whose success clears the flag for free (3295) and whose refusal
+//! keeps it (3297).
 //!
 //! Every verdict below is a pin line, not a Ferroan round trip: the two-way
 //! case at the foot of the file is the one exception the row's evidence names
