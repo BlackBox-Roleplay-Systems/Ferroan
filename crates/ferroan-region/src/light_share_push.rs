@@ -25,7 +25,9 @@
 
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
-//     (the refresh calls the module's stores make at 256 and 327)
+//     (the refresh calls the module's stores make at 256 and 327, and
+//      StoreOnRegion 222-248 and WindlightRefresh 259-288, which Q462's
+//      two script setters call at 20951-20952 and 20988-20989)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendRegionHandshake's `ViewerFlags |= ViewerFlags.SentTPBR` latch
 //      972-982, and GetViewerCaps' preservation of it at 13783)
@@ -36,12 +38,12 @@
 // Ferroan changes: the walk itself lives in `ferroan-scene` (the frame
 // runs it on its own thread, D6) and the entry in `ferroan-client`; this
 // module is the region's side of both — the three sources the spec closes
-// over, the two store-then-refresh completions, and the handshake's latch.
+// over, the three store-then-refresh completions, and the handshake's latch.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Q569d's region seam (P5.80d): the dispatch the light-share push group
-//! reaches through, the two completions the environment module's store
+//! reaches through, the three completions the environment module's store
 //! halves name, and the handshake's `SentTPBR` latch.
 //!
 //! The pin runs `WindlightRefresh` inline on the module's own thread and
@@ -57,28 +59,38 @@
 //!
 //! The completions run in the pin's order — the store answers first, then
 //! the refresh the store asked for: [`reset_environment`] is
-//! `ResetEnvironmentSettings`'s 250-257 and 256, and [`from_light_share`]
-//! is 318-328. Both completions honour the 252-253 and 320-321 guards
-//! first: a disabled module's store methods answer before their refreshes,
-//! so a disabled completion walks nobody, sends nothing and answers the
-//! empty report. The cap handlers that call the push group at the module's
-//! other five sites (427, 435, 630, 641 and 781, with the second arguments
-//! P5.80f's row maps) and the LSL and OSSL entries reach the same dispatch;
-//! the AdvEnv branch's estate call is pending under P5.13b whatever the
-//! caller, and the report's `estate_pending` counts it.
+//! `ResetEnvironmentSettings`'s 250-257 and 256, [`from_light_share`]
+//! is 318-328, and [`store_region_environment`] is Q462's —
+//! `StoreOnRegion(env)` and `WindlightRefresh(0)` at `LSLSystemAPI.cs`
+//! 20951-20952 and 20988-20989, the two script setters' pair and the first
+//! of the three whose caller is a script and not a cap handler or an OSSL
+//! entry. The first two honour the 252-253 and 320-321 guards first: a
+//! disabled module's store methods answer before their refreshes, so a
+//! disabled completion walks nobody, sends nothing and answers the empty
+//! report. The third reads no guard, because `StoreOnRegion` (222-248) and
+//! `WindlightRefresh` (259-288) carry none and the pin's setters call both
+//! on a disabled module; its own note gives the measurement. The cap
+//! handlers that call the push group at the module's other five sites
+//! (427, 435, 630, 641 and 781, with the second arguments P5.80f's row
+//! maps), and the OSSL entries, reach the same dispatch; the AdvEnv branch's
+//! estate call is pending under P5.13b whatever the caller, and the report's
+//! `estate_pending` counts it.
 
 use std::sync::{Arc, atomic::Ordering};
 
 use ferroan_client::{CapsRegistry, windlight_refresh_event};
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
-    EnvironmentModule, TerrainError, TerrainFrame,
+    EnvironmentModule, ObjectStoreKind, SharedEnvironment, TerrainError, TerrainFrame,
+    environment_door::EnvironmentStoreJob,
     light_share::{
         RefreshReport, RefreshSpec, RegionLightShareData, ViewerCapsBits, ViewerCapsState,
     },
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+use crate::config::ObjectStore;
 
 /// `LLClientView.SendRegionHandshake`'s latch (972-982), for the viewer one
 /// handshake packet was built for: the handshake that sends the PBR terrain
@@ -217,6 +229,176 @@ pub async fn reset_environment(
         return Ok(RefreshReport::default());
     }
     windlight_refresh(frame, caps, environment, 0, true).await
+}
+
+/// Q462's completion (P4.G7.10): the environment the two script setters just
+/// mutated, stored as the region's and then the refresh they asked for —
+/// `StoreOnRegion(env)` (`LSLSystemAPI.cs` 20951 and 20988) and
+/// `WindlightRefresh(0)` (20952 and 20989) at Pin10 `7dbaf74dd6`. The store is
+/// the module's own async method, so this is the fourth of the module's
+/// store-then-refresh pairs and the first whose caller is a **script** rather
+/// than a cap handler or an OSSL entry: the frame thread admits the job
+/// (`Scene::admit_environment_store`, bounded by `region.environment-stores`)
+/// and this runs it, because the store is a database round trip and the refresh's
+/// spec carries two closures only the region can build.
+///
+/// **No `Enabled` guard, and that is the pin's shape and not an omission.**
+/// [`reset_environment`] and [`from_light_share`] each read the guard first,
+/// because the pin's `ResetEnvironmentSettings` (250-253) and `FromLightShare`
+/// (320-321) return before their stores. `StoreOnRegion` (222-248) has no such
+/// guard and neither has `WindlightRefresh` (259-288): the module's stores check
+/// it and the two methods Q462's setters call do not, so a disabled module still
+/// has its row written and still walks the region. A guard added here for
+/// consistency with the two above would make a disabled region's `llSetEnvironment`
+/// answer `ENV_OK` — which the pin does — and change nothing observable, while
+/// quietly dropping the store the pin made. [docs/found/Q462.md](../../../docs/found/Q462.md)
+/// records the asymmetry.
+///
+/// The object stored is the one the frame mutated, and the module chooses it:
+/// `GetRegionEnvironment()` answers `m_scene.RegionEnvironment ?? m_DefaultEnv`
+/// (1007-1010), the setters assign on that object in place, and
+/// [`EnvironmentModule::store_region_environment`] stores whichever slot the
+/// getter answers. The choice cannot be made here — the object is a field of
+/// the same `self` the store borrows — so this hands the pool over and the
+/// module does the rest.
+///
+/// The lock, the order and the `Send` shape are [`reset_environment`]'s: the
+/// store answers under the guard, the guard is dropped, then the refresh runs.
+/// `m_regionEnvVersion++`, `VEnv.version`, `m_framets = 0` and the failure log
+/// (229-247) are the module's own `store_on_region`, which Q569c ported and
+/// tested against a C# store; this adds only the choice of object and the walk.
+///
+/// The refresh runs whether or not the store succeeded, because that is the
+/// pin's shape and not an oversight. 20949-20952 gate both calls on `changed`
+/// and on nothing else; `StoreOnRegion` catches its own failure at 244-247,
+/// logs it and returns normally, so 20952's `WindlightRefresh(0)` runs after a
+/// store that threw. [`reset_environment`] differs there because the pin's
+/// `ResetEnvironmentSettings` returns *before* its refresh on a disabled module
+/// (252-253) and not because a refresh follows a successful store. `changed` is
+/// what made the frame admit the job in the first place, so nothing here can
+/// decide the refresh was not asked for.
+pub async fn store_region_environment(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &Arc<Mutex<EnvironmentModule>>,
+    pool: &Pool,
+) -> Result<RefreshReport, TerrainError> {
+    {
+        let mut module = environment.lock().await;
+        module.store_region_environment(pool).await;
+    }
+    // 20952 and 20989: `WindlightRefresh(0)`, the pin's default `forRegion`.
+    windlight_refresh(frame, caps, environment, 0, true).await
+}
+
+/// Q462's region worker: the frame's environment-store queue and
+/// [`store_region_environment`], one task, spawned once at startup and aborted
+/// with the region's other drives.
+///
+/// The queue is the frame's own and bounded by `region.environment-stores`, and
+/// the worker takes it here and once, as the write worker takes the frame's
+/// settings-save queue. It is a **second task rather than a third leg of that
+/// worker**, which is the one difference from Q803 and the reason is the handles:
+/// the write worker holds an `ObjectStore` and a region uuid and drains
+/// `RegionWriteJob`s, while this one holds the environment's module and the
+/// region's `CapsRegistry`. Folding the leg into it would mean passing both into
+/// `region_info_write.rs`, whose eight test callers and whose source-structure
+/// witness over `stage_estate` would then be about a module they do not describe,
+/// and it would serialise a script-driven store behind a viewer's estate write,
+/// which nothing in the pin does — `StoreOnRegion` (222-248) runs on the script's
+/// own call and waits for no other writer.
+///
+/// A job admitted while `store` is `None`, or while the pool will not open, still
+/// gets the walk: the pin's `StoreOnRegion` catches its own failure at 244-247
+/// and 20952's refresh runs regardless, so a region with no store configured
+/// pushes what the script changed to its viewers and answers `Ok`. The failure is
+/// warned on the `tracing` registry and not returned, for the same reason the
+/// pin's is logged and moved past.
+///
+/// The task ends when the queue closes, which is when the frame's scene — the
+/// only holder of the sender — is dropped, and the region's shutdown aborts it
+/// first so a walk in flight cannot outlive the frame it walks.
+pub fn spawn_environment_store_worker(
+    frame: Arc<TerrainFrame>,
+    caps: CapsRegistry,
+    environment: SharedEnvironment,
+    mut inbox: tokio::sync::mpsc::Receiver<EnvironmentStoreJob>,
+    store: Option<ObjectStore>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(job) = inbox.recv().await {
+            let outcome = store_and_refresh(&frame, &caps, &environment, store.as_ref()).await;
+            if let Err(error) = &outcome {
+                tracing::warn!("ferroan-region: the environment store failed: {error}");
+            }
+            if let Some(done) = job.done {
+                let _ = done.send(outcome);
+            }
+        }
+    })
+}
+
+/// One job end to end: the store, then the walk, in the pin's order.
+async fn store_and_refresh(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &SharedEnvironment,
+    store: Option<&ObjectStore>,
+) -> Result<(), String> {
+    let Some(store) = store else {
+        tracing::warn!(
+            "ferroan-region: no object store is configured, so the region \
+             environment the script changed was pushed to the viewers but not \
+             stored"
+        );
+        return walk_only(frame, caps, environment).await;
+    };
+    let pool = match open_pool(store).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the region store would not open, so the region \
+                 environment the script changed was pushed to the viewers but not \
+                 stored: {error}"
+            );
+            return walk_only(frame, caps, environment).await;
+        }
+    };
+    let outcome = store_region_environment(frame, caps, environment, &pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+    // The pool is closed whatever the walk answered, as the backup writer's and
+    // the terrain writer's are.
+    pool.close().await;
+    outcome
+}
+
+/// The walk alone, for the two arms above where the store could not run. The
+/// refresh is the same `WindlightRefresh(0)` 20952 and 20989 ask for.
+async fn walk_only(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &SharedEnvironment,
+) -> Result<(), String> {
+    windlight_refresh(frame, caps, environment, 0, true)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// The region store as a pool, the three arms `terrain_save.rs`'s `save` makes
+/// and the same per-job pool the backup writer's and the terrain writer's are:
+/// opened for one job, closed when it answers, and never held across jobs.
+async fn open_pool(store: &ObjectStore) -> Result<Pool, String> {
+    let backend = match store.kind {
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+    };
+    Pool::open(backend, &store.connection, &["RegionStore"])
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// `FromLightShare`'s completion (318-328): the legacy word stored as the
@@ -705,5 +887,229 @@ mod tests {
             "the disabled module sends nothing"
         );
         pool.close().await;
+    }
+
+    /// The module the two script setters mutate: `RegionLoaded`
+    /// (`EnvironmentModule.cs` 118-210) ran with no store and no asset, so the
+    /// default resolved through the null-asset branch to the fresh environment at
+    /// 170 and `get_region_environment` answers it. This is the state a region with
+    /// no stored row is in when a script calls `llSetEnvironment`, and the object
+    /// the pin's 20910 takes, assigns on in place and hands to `StoreOnRegion`
+    /// (20951) — so the store below takes the `m_DefaultEnv` half, which
+    /// [docs/found/Q462.md](../../../docs/found/Q462.md)'s ninth bullet records as
+    /// the state the pin's two fields end up naming the same object.
+    async fn loaded_module() -> EnvironmentModule {
+        let mut module = module();
+        module
+            .region_loaded(None, |_id: Uuid| std::future::ready(None::<Vec<u8>>))
+            .await
+            .expect("the load");
+        module
+    }
+
+    /// Q462's completion (20951-20952 and 20988-20989): the environment the script
+    /// setters mutated, stored as the region's and then walked, in the pin's order.
+    /// The block the viewer receives is the stored row read back through
+    /// `ToLightShare` (330-348), as `the_from_light_share_completion_stores_then_
+    /// refreshes`'s is, and not the word that went in.
+    #[tokio::test]
+    async fn the_script_completion_stores_then_refreshes() {
+        let (_dir, connection) = copied_store();
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let report = store_region_environment(&frame, &caps, &environment, &pool)
+            .await
+            .unwrap();
+        assert_eq!(report.light_share, 1);
+        assert_eq!(report.light_share_reset, 0, "the row is there");
+        let expected = {
+            let module_guard = environment.lock().await;
+            ferroan_scene::light_share::light_share_block(&module_guard.to_light_share()).to_vec()
+        };
+        let messages = generic_messages(&feed);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].method_data.method, b"Windlight\0".to_vec());
+        assert_eq!(messages[0].param_list[0].parameter, expected);
+        assert!(
+            environment.lock().await.region_environment().is_some(),
+            "20951 stored the row"
+        );
+        pool.close().await;
+    }
+
+    /// Q462's region worker end to end: a job on the queue the region takes once at
+    /// startup (`startup.rs` 1769-1780), run by [`spawn_environment_store_worker`],
+    /// stored, walked, and the caller's `done` answered.
+    ///
+    /// The queue is the test's own and not the frame's, and the reason is that the
+    /// frame admits a job only from the two scene handlers, which need a parcel map
+    /// and a part and are `crates/ferroan-scene`'s to build. The frame's own bound
+    /// and its `region.environment-stores` readout are
+    /// `the_store_queue_holds_four_and_refuses_the_fifth` in
+    /// `crates/ferroan-scene/src/frame/tests/environment_replay.rs`, and the two
+    /// halves meet at this receiver's type: `EnvironmentStoreJob` carries no payload
+    /// but the caller's answer, so a job the test sends is the job the frame would
+    /// have sent.
+    #[tokio::test]
+    async fn the_environment_store_worker_stores_walks_and_answers() {
+        let (_dir, connection) = copied_store();
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let (tx, rx) = tokio::sync::mpsc::channel(ferroan_scene::ENVIRONMENT_STORE_JOBS);
+        let worker = spawn_environment_store_worker(
+            Arc::clone(&frame),
+            caps,
+            Arc::clone(&environment),
+            rx,
+            Some(store),
+        );
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        tx.send(EnvironmentStoreJob {
+            done: Some(done_tx),
+        })
+        .await
+        .unwrap();
+        let outcome = done.await.expect("the worker answers the job");
+        assert!(
+            outcome.is_ok(),
+            "the store and the walk answered an error: {outcome:?}"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_some(),
+            "the job stored the row"
+        );
+        assert_eq!(
+            generic_messages(&feed).len(),
+            1,
+            "20952's refresh reached the seated viewer"
+        );
+        // The task ends when the queue closes, which is when the frame's scene —
+        // the only holder of the sender — is dropped.
+        drop(tx);
+        worker.await.expect("the worker ends with the queue");
+    }
+
+    /// The worker's arm where the store could not run: a region with no object store
+    /// configured still gets the walk and still answers `Ok`, because the pin's
+    /// `StoreOnRegion` catches its own failure at 244-247 and 20952's
+    /// `WindlightRefresh(0)` runs regardless. A worker that answered `Err` before
+    /// the walk would send the viewers nothing where the pin sends them the current
+    /// environment, which is the divergence [docs/found/Q462.md]'s eighth bullet
+    /// records rather than reproduces.
+    #[tokio::test]
+    async fn the_environment_store_worker_walks_with_no_store_configured() {
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let (tx, rx) = tokio::sync::mpsc::channel(ferroan_scene::ENVIRONMENT_STORE_JOBS);
+        let worker = spawn_environment_store_worker(
+            Arc::clone(&frame),
+            caps,
+            Arc::clone(&environment),
+            rx,
+            None,
+        );
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        tx.send(EnvironmentStoreJob {
+            done: Some(done_tx),
+        })
+        .await
+        .unwrap();
+        let outcome = done.await.expect("the worker answers the job");
+        assert!(
+            outcome.is_ok(),
+            "no store is not a failure the script sees: {outcome:?}"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_none(),
+            "nothing was stored, which is the arm's whole point"
+        );
+        assert_eq!(
+            generic_messages(&feed).len(),
+            1,
+            "the walk ran whatever the store did"
+        );
+        drop(tx);
+        worker.await.expect("the worker ends with the queue");
+    }
+
+    /// The worker's second arm where the store could not run, and the one this
+    /// crate had no test for: a store that IS configured and whose pool will not
+    /// open. [`ferroan_db::Pool::open`] runs with `create_if_missing(false)`
+    /// (`crates/ferroan-db/src/connect.rs` 143-151), so a connection naming a
+    /// directory that is not there answers the connect error and creates nothing
+    /// behind the test's back — the operator condition the pin's catch at
+    /// 244-247 exists for, a region store whose file or volume went away under a
+    /// running region.
+    ///
+    /// The arm's whole point is that the script's change still reaches the
+    /// viewers: [`spawn_environment_store_worker`]'s doc (311-316) says a job
+    /// admitted while the pool will not open "still gets the walk" and answers
+    /// `Ok`, because 20952's `WindlightRefresh(0)` runs regardless, and
+    /// `crates/ferroan-region/entries/light-share-push.md` states the same for
+    /// both arms together. Neither is witnessed elsewhere: the crate's other
+    /// worker test configures a store that opens, and this one configures none,
+    /// so answering `Err` before the walk or skipping the walk altogether left
+    /// every test in the crate green — measured, not assumed, by mutating this
+    /// arm's `return walk_only(..)` to `return Ok(())` and running the two
+    /// worker tests. The three assertions below are the arm's only witness.
+    #[tokio::test]
+    async fn the_environment_store_worker_walks_when_the_pool_will_not_open() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-light-share");
+        let store = ObjectStore {
+            // A directory under the temp dir that is never created, so the
+            // connect fails and nothing is written.
+            connection: format!(
+                "Data Source={};Version=3",
+                dir.path().join("no-such-dir").join("store.db").display()
+            ),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let environment = Arc::new(Mutex::new(loaded_module().await));
+        let (tx, rx) = tokio::sync::mpsc::channel(ferroan_scene::ENVIRONMENT_STORE_JOBS);
+        let worker = spawn_environment_store_worker(
+            Arc::clone(&frame),
+            caps,
+            Arc::clone(&environment),
+            rx,
+            Some(store),
+        );
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        tx.send(EnvironmentStoreJob {
+            done: Some(done_tx),
+        })
+        .await
+        .unwrap();
+        let outcome = done.await.expect("the worker answers the job");
+        assert!(
+            outcome.is_ok(),
+            "a store that will not open is not a failure the script sees: {outcome:?}"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_none(),
+            "no row could be stored, which is the arm's whole point"
+        );
+        assert_eq!(
+            generic_messages(&feed).len(),
+            1,
+            "20952's refresh reached the seated viewer whatever the store did"
+        );
+        drop(tx);
+        worker.await.expect("the worker ends with the queue");
     }
 }
