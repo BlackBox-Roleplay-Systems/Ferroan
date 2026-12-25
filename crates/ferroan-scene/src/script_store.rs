@@ -10,10 +10,17 @@
 //! the save carried. The region's next start reads them back through
 //! [`ScriptStore::take`] from its walk of the stored scripts: an entry whose
 //! item still starts and whose asset still matches is the session the script
-//! resumes inside, and every other entry is dropped and the script starts
-//! fresh — the pin's row rules (`StateManager.LoadState` keys the item id and
-//! discards the row under another asset, `StateManager.cs` 518-530) read the
-//! same way.
+//! resumes inside; one written under another asset is dropped and the script
+//! starts fresh — the pin's row rules (`StateManager.LoadState` keys the item
+//! id and discards the row under another asset, `StateManager.cs` 518-530)
+//! read the same way. An entry for an item the region no longer holds goes to
+//! the walk's closing prune, and a stopped item's is not taken at all but left
+//! standing for the restart that can read it. The one entry dropped with no
+//! fresh start behind it is a restore the engine refuses, which leaves the item
+//! running no script that generation; the pin rejects the row and starts the
+//! script fresh there (`PhloxExecutionScheduler.cs` 339-347), and
+//! `docs/found/Q802.md` records why Ferroan does not, and the bound parity
+//! that keeps the refusal out of reach today.
 //!
 //! The store is the process's own, not the pin's database. The pin's rows
 //! live in `ScriptEngines/Phlox/state/script_state.db`, which outlives the
