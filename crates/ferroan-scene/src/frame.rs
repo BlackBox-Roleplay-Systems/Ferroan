@@ -2735,6 +2735,18 @@ pub(crate) enum Request {
         invoice: Uuid,
         reply: oneshot::Sender<usize>,
     },
+    /// The estate handler's teleport targets (Q663): the agents a matched
+    /// `/estate` `teleport_home_one_user` or `teleport_home_all_users` may
+    /// start a home teleport for. `Some(agent)` is the handler's presence leg
+    /// (`EstateRequestHandler.cs` 193-194: `GetScenePresence` gated on
+    /// `p != null && !p.IsChildAgent`), answered with that one agent when the
+    /// gate passes and empty when it does not; `None` is the all-users walk
+    /// (159-165: `ForEachScenePresence` behind the same gate), answered with
+    /// every root. The reply is the target list, in walk order.
+    EstateHomeTargets {
+        prey: Option<Uuid>,
+        reply: oneshot::Sender<Vec<Uuid>>,
+    },
     /// The estate row the region loaded at startup (Q723): the base every
     /// admitted estate write overlays the live model onto, because
     /// [`crate::region_info::EstateInfo`] carries none of `UseGlobalTime`,
@@ -2748,18 +2760,6 @@ pub(crate) enum Request {
     EstateStoreBase {
         row: Option<crate::estate_store::StoredEstate>,
         reply: oneshot::Sender<()>,
-    },
-    /// The estate handler's teleport targets (Q663): the agents a matched
-    /// `/estate` `teleport_home_one_user` or `teleport_home_all_users` may
-    /// start a home teleport for. `Some(agent)` is the handler's presence leg
-    /// (`EstateRequestHandler.cs` 193-194: `GetScenePresence` gated on
-    /// `p != null && !p.IsChildAgent`), answered with that one agent when the
-    /// gate passes and empty when it does not; `None` is the all-users walk
-    /// (159-165: `ForEachScenePresence` behind the same gate), answered with
-    /// every root. The reply is the target list, in walk order.
-    EstateHomeTargets {
-        prey: Option<Uuid>,
-        reply: oneshot::Sender<Vec<Uuid>>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -9994,6 +9994,9 @@ fn answer(
         } => {
             let _ = reply.send(scene.send_estate_floater(agent, invoice));
         }
+        Request::EstateHomeTargets { prey, reply } => {
+            let _ = reply.send(scene.estate_home_targets(prey));
+        }
         Request::EstateStoreBase { row, reply } => {
             // Q723: the estate row the region loaded, which every admitted
             // estate write overlays the live model onto. Installed before
@@ -10004,9 +10007,6 @@ fn answer(
             // would store the pre-reload experience lists and sun columns.
             scene.estate_base = row;
             let _ = reply.send(());
-        }
-        Request::EstateHomeTargets { prey, reply } => {
-            let _ = reply.send(scene.estate_home_targets(prey));
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
