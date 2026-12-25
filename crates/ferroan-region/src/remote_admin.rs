@@ -2095,10 +2095,12 @@ impl RemoteAdmin {
         // The source, per version: v1's gate (`SceneXmlLoader.cs` 49) is a
         // case-sensitive `http:` prefix or a file that exists, and neither
         // answers the throw at 78; v2's reader (235–240) carries no gate and
-        // resolves the name itself, fetching the `http` and `https` schemes
-        // and reading every other name as a path. Both fetches are
-        // [`crate::admin_fetch`]'s, bounded where the pin bounds its headers
-        // only; the divergences are recorded in `docs/found/Q734.md`.
+        // opens the name with `XmlTextReader`, whose string constructor
+        // resolves it as a URI: the `http` and `https` schemes are fetched, a
+        // `file:` scheme loads the file it names, and every other name stands
+        // as the path it is. Both fetches are [`crate::admin_fetch`]'s,
+        // bounded where the pin bounds its headers only; the divergences are
+        // recorded in `docs/found/Q734.md`.
         let document = match format {
             SceneXmlFormat::Original => {
                 if filename.starts_with("http:") {
@@ -2120,7 +2122,7 @@ impl RemoteAdmin {
                         .await
                         .map_err(|error| accepted_throw(error.to_string()))?
                 } else {
-                    read_xml_file(&filename)?
+                    read_xml_file(&xml2_source(&filename))?
                 }
             }
         };
@@ -3516,6 +3518,23 @@ fn install_refusal(refusal: HeightmapInstallRefusal) -> Throw {
         }
         HeightmapInstallRefusal::NoChannel => accepted_throw(NULL_REFERENCE),
     }
+}
+
+/// The name [`read_xml_file`] opens for the v2 reader when the name is not an
+/// `http` or `https` URL: `XmlTextReader`'s string constructor (237) resolves
+/// the name as a URI, so a `file:` scheme names the file behind it — percent
+/// decoded through the URL grammar, which is what turns `file:///a%20b` into
+/// `/a b` — and every other name stands as the path it is. A `file:` name the
+/// grammar will not map to a path (a host that is not localhost, a
+/// non-hierarchical shape) stands as the path it is too, and answers the
+/// reader's own not-found text rather than a parse of its parts.
+fn xml2_source(filename: &str) -> String {
+    reqwest::Url::parse(filename)
+        .ok()
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| url.to_file_path().ok())
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .unwrap_or_else(|| filename.to_owned())
 }
 
 /// The XML file read behind v1's gate's second source (`SceneXmlLoader.cs`
@@ -5941,6 +5960,57 @@ mod p577a_rules {
         );
         assert!(has_boolean(&reply, "loaded", false), "{reply}");
         assert!(has_boolean(&reply, "switched", false), "{reply}");
+    }
+
+    /// The v2 reader opens the name with `XmlTextReader` (237), whose string
+    /// constructor resolves it as a URI, so a `file:` scheme loads the file
+    /// it names: the recording's case 35 measures the pin doing exactly that,
+    /// and the acceptance stands. v1's gate does not resolve the scheme —
+    /// `File.Exists` reads the name as the literal path it is — so the same
+    /// URL under v1 answers the gate's throw, which the v1 gate test above
+    /// covers with a bare name.
+    #[tokio::test]
+    async fn the_v2_load_of_a_file_url_loads_the_file_it_names() {
+        let dir = TempDir::new("ferroan-q734-v2-file-url");
+        let file = dir.path().join("scene.xml");
+        std::fs::write(&file, scene_doc(&v2_group())).expect("a scene file");
+        let url = format!("file://{}", file.display());
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_XML,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", &url),
+                    string_member("xml_version", "2")
+                ),
+            ),
+        )
+        .await;
+        assert!(has_boolean(&reply, "switched", true), "{reply}");
+        assert!(has_boolean(&reply, "loaded", true), "{reply}");
+    }
+
+    /// [`xml2_source`] resolves a `file:` name through the URL grammar and
+    /// leaves every other name as the path it is: the percent decoding, the
+    /// localhost host, the host the grammar will not map, bare and relative
+    /// names, a fetched scheme and a name that is not a URL at all.
+    #[test]
+    fn the_xml2_source_resolves_file_urls_and_leaves_other_names_alone() {
+        assert_eq!(xml2_source("file:///tmp/a%20b.xml"), "/tmp/a b.xml");
+        assert_eq!(
+            xml2_source("file://localhost/tmp/scene.xml"),
+            "/tmp/scene.xml"
+        );
+        assert_eq!(
+            xml2_source("file://host/share/x.xml"),
+            "file://host/share/x.xml"
+        );
+        assert_eq!(xml2_source("/tmp/scene.xml"), "/tmp/scene.xml");
+        assert_eq!(xml2_source("scene.xml"), "scene.xml");
+        assert_eq!(xml2_source("http://host/x.xml"), "http://host/x.xml");
+        assert_eq!(xml2_source("not a url"), "not a url");
     }
 
     /// The version switch's three refusals (1850–1868): an unknown version is
