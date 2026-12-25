@@ -1148,7 +1148,7 @@ pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
 /// Jobs the estate connector's send queue holds (`estate.post-queue`, Q725).
 /// One job is one admitted send — a covenant change, an estate-list change, an
 /// estate message or a teleport home — whose targeting and posts the connector's
-/// two long-lived workers run. The pin bounds nothing here: `SendUpdateCovenant`
+/// one long-lived worker runs. The pin bounds nothing here: `SendUpdateCovenant`
 /// spawns per call through `Util.FireAndForget` (`EstateConnector.cs` 93-104 at
 /// Pin10 `7dbaf74dd6`) and the other four post on the caller's thread
 /// (144-189), so a slow estate grows the pin's thread count and no queue.
