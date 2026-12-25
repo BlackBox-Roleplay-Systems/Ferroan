@@ -53,9 +53,9 @@ pub const HTTP_IDLE_TIMEOUT: &str = "http.idle-timeout";
 pub const HTTP_CONNECTIONS: &str = "http.connections";
 /// Open connections one peer address holds on one Ferroan process
 /// (`http.connections-per-peer`, Q822). The pin's only per-client concurrency
-/// bound is `BasicDOSProtector.MaxConcurrentSessions`
-/// (`BasicDOSProtector.cs` 258-267), which no construction site in the pin sets
-/// above its 0 default, so no per-address bound is active there either.
+/// bound is `BasicDosProtectorOptions.MaxConcurrentSessions`
+/// (`BasicDOSProtector.cs` 266), which no site in the pin sets above its 0
+/// default, so no per-address bound is active there either.
 pub const HTTP_CONNECTIONS_PER_PEER: &str = "http.connections-per-peer";
 pub const INVENTORY_FETCH_FOLDERS: &str = "inventory.fetch-folders";
 pub const INVENTORY_FETCH_ITEMS: &str = "inventory.fetch-items";

@@ -11,10 +11,13 @@
 //! - `HttpClientContext.cs` 42-46 (Pin10 `7dbaf74dd6`) declares the four
 //!   budgets — `TimeoutFirstLine = 10000`, `TimeoutRequestReceived = 30000`,
 //!   `TimeoutMaxIdle = 180000` and `m_TimeoutKeepAlive = 30000`. Nothing in the
-//!   tree reads any of them from configuration: the only other mentions are the
-//!   interface declaration at `IHttpClientContext.cs` 25, the four reads in
-//!   `ContextTimeoutManager.cs` and the two writes in `HttpResponse.Send`. So
-//!   all four are fixed, and the rows in `docs/limits/` say so.
+//!   tree reads any of them from configuration, and a census of the tree's C#
+//!   finds each of the first three mentioned exactly twice, at its declaration
+//!   and at the one read in `ContextTimeoutManager.cs`. `TimeoutKeepAlive` is
+//!   the exception: the interface declares it (`IHttpClientContext.cs` 25),
+//!   `HttpResponse.Send` writes it (339, 344), `HttpResponse` reads it (272) and
+//!   `ContextTimeoutManager` measures it (303). So all four are fixed, and the
+//!   rows in `docs/limits/` say so.
 //! - `ContextTimeoutManager.cs` 256-318 (`ContextTimedOut`) applies them in one
 //!   order and stops at the first that is due: the first-line budget while
 //!   `FirstRequestLineReceived` is false, the request budget while
@@ -36,7 +39,7 @@
 //!   default is therefore never the figure that fires on a connection that has
 //!   served a request: an idle keep-alive connection ends 60 s after its
 //!   response, and the pin advertises that same figure in its own
-//!   `Keep-Alive: timeout=` header (`HttpResponse.cs` 272-278).
+//!   `Keep-Alive:timeout=` header (`HttpResponse.cs` 272-278).
 //!
 //! Two facts about the pin's flags shape the state machine below.
 //! `FirstRequestLineReceived` is set in `OnRequestLine` (`HttpClientContext.cs`
@@ -55,8 +58,8 @@
 //! `HttpContextFactory.m_activeContexts` (`HttpContextFactory.cs` 15, 49, 63) is
 //! written and removed from but its `Count` is never read; the listen backlog is
 //! 64 (`BaseHttpServer.cs` 2021). The only per-client concurrency bound in the
-//! tree is `BasicDOSProtector.MaxConcurrentSessions` (`BasicDOSProtector.cs`
-//! 258-267), and no construction site sets it above its 0 default, so it is
+//! tree is `BasicDosProtectorOptions.MaxConcurrentSessions`
+//! (`BasicDOSProtector.cs` 266), and no site sets it above its 0 default, so it is
 //! inert at this pin. The two caps here are therefore Ferroan's own figures,
 //! under their own limit ids, with the arithmetic that chose them recorded in
 //! [`Limits::pin`] and in their own rows.
@@ -94,9 +97,10 @@
 //! at 180 s. `AsyncWrite` gives no end-of-response signal to arm from.
 //!
 //! The pin's `TimeoutMaxIdle` is the budget a handler runs under, and at the pin
-//! the handler runs inline on the connection's own receive task
-//! (`BaseHttpServer.cs` 559, 591), so a handler that outlives it loses the
-//! connection with it. This keeps the outcome and not the route. The budget is
+//! the handler runs inline where the request arrives — `BaseHttpServer.cs` 559
+//! takes it from the listener's request event and 591 calls `HandleRequest`
+//! directly, with no queue and no task per request in between — so a handler
+//! that outlives it loses the connection with it. This keeps the outcome and not the route. The budget is
 //! enforced at the connection's next read or write, and hyper makes the next read
 //! while the handler is still running, so a handler that outlives
 //! `http.max-idle` of silence ends its connection there and its response is never
