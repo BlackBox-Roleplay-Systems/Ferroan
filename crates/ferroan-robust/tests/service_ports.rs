@@ -42,6 +42,18 @@
 //! and gives it a user starts, the console opens a session on that port, the
 //! same post on `[Network] port` is the pin's unknown-path answer, and the two
 //! listener lines name the routes each carries.
+//!
+//! The last two are the row's other half: a section the list leaves out mounts
+//! no route and still opens for what the process reads from it directly.
+//! `the_account_plugins_open_the_stores_when_the_list_leaves_the_connectors_out`
+//! starts the process on a list that names only the account connector, with
+//! `[UserAccountService]` naming the inventory and avatar plugins: the pin
+//! loads those plugins from the section's own keys whatever the list names
+//! (`UserAccountService.cs` 76-82), so the stores open, the account route
+//! answers, and the two unlisted connectors' paths stay the pin's
+//! unknown-path answer. `the_appearance_read_opens_its_stores_when_the_list_leaves_the_connectors_out`
+//! does the same for the appearance read, whose modules come from the sections
+//! (`AppearanceService.cs` 70-76 and 91-99).
 
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -750,6 +762,177 @@ fn the_console_answers_on_the_listener_console_port_names() {
             "the listener on {port} does not name {routes}: {log}"
         );
     }
+}
+
+/// A committed SQLite fixture, copied per store the way `login_mount.rs`
+/// carries them: one file per service, no database service between the test
+/// and the fixture.
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/db/sqlite")
+        .join(name)
+}
+
+/// Write the ini, start the process on it and wait for the listener. The
+/// listener binds once every store has opened, so a child that died before
+/// then refused its own startup and the stderr is the refusal.
+fn start_and_wait(dir: &TempDir, ini: &str, port: u16) -> Running {
+    fs::write(dir.path("OpenSim.Server.GridServer.ini"), ini).expect("the ini");
+    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
+        .current_dir(&dir.0)
+        .env_remove("LOGDIR")
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            fs::File::create(dir.path("robust.stderr")).expect("the stderr file"),
+        ))
+        .spawn()
+        .expect("the process");
+    let mut running = Running(child);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if BlockingStream::connect(socket(port)).is_ok() {
+            break;
+        }
+        match running.0.try_wait() {
+            Ok(Some(status)) => {
+                let stderr = fs::read_to_string(dir.path("robust.stderr")).unwrap_or_default();
+                panic!("the process exited before serving ({status}): {stderr}");
+            }
+            Ok(None) => {}
+            Err(error) => panic!("the process could not be waited on: {error}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the process never opened the port {port}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    running
+}
+
+/// The account handler's fixed reply to a body without a `METHOD`
+/// (`FAILURE` in `account/http.rs`), which the route gives only with the
+/// account service behind it.
+const ACCOUNT_FAILURE: &[u8] =
+    b"<?xml version =\"1.0\"?><ServerResponse><result>Failure</result></ServerResponse>";
+
+/// The row's other half for the account plugins: a list that names only the
+/// account connector still opens the two stores `[UserAccountService]` names
+/// as plugins, because the pin loads those plugins from the section's own keys
+/// whatever the list names (`UserAccountService.cs` 76-82). The account route
+/// answers — which it can only do with both plugin handles, and a handle the
+/// ini names needs the store this process opened for it — and the two
+/// connectors the list leaves out mount no route: their paths are the pin's
+/// unknown-path answer.
+#[test]
+fn the_account_plugins_open_the_stores_when_the_list_leaves_the_connectors_out() {
+    let dir = TempDir::new("account-plugins");
+    let port = free_port();
+    for store in ["UserAccount.db", "Avatar.db", "XInventoryStore.db"] {
+        fs::copy(fixture(store), dir.path(store)).expect("the fixture copy");
+    }
+    let ini = format!(
+        "[Network]\nport = {port}\nbind_ip_address = \"127.0.0.1\"\n\n\
+         [UserAccountService]\n\
+         LocalServiceModule = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
+         InventoryService = OpenSim.Services.InventoryService.dll:XInventoryService\n\
+         AvatarService = OpenSim.Services.AvatarService.dll:AvatarService\n\
+         StorageProvider = OpenSim.Data.SQLite.dll\n\
+         ConnectionString = \"Data Source={account};Version=3;\"\n\n\
+         [AvatarService]\n\
+         LocalServiceModule = OpenSim.Services.AvatarService.dll:AvatarService\n\
+         StorageProvider = OpenSim.Data.SQLite.dll\n\
+         ConnectionString = \"Data Source={avatar};Version=3;\"\n\n\
+         [InventoryService]\n\
+         LocalServiceModule = OpenSim.Services.InventoryService.dll:XInventoryService\n\
+         StorageProvider = OpenSim.Data.SQLite.dll\n\
+         ConnectionString = \"Data Source={inventory};Version=3;\"\n\n\
+         [ServiceList]\n\
+         UserAccountServiceConnector = {port}/OpenSim.Server.Handlers.dll:UserAccountServiceConnector\n",
+        account = dir.path("UserAccount.db").display(),
+        avatar = dir.path("Avatar.db").display(),
+        inventory = dir.path("XInventoryStore.db").display(),
+    );
+    let running = start_and_wait(&dir, &ini, port);
+    let addr = socket(port);
+
+    let (status, content_type, body) = request(addr, "POST", "/accounts", b"");
+    assert_eq!(status, 200, "the account route on its own listener");
+    assert_eq!(content_type, "application/xml", "the account content type");
+    assert_eq!(body, ACCOUNT_FAILURE, "the account reply");
+
+    // The avatar and inventory stores opened for the plugins and serve no
+    // route: the connectors the list leaves out own no path on this listener.
+    assert_unknown_on_the_wire(
+        &request(addr, "POST", "/avatar", b""),
+        "the avatar route on the account listener",
+    );
+    assert_unknown_on_the_wire(
+        &request(addr, "POST", "/xinventory", b""),
+        "the inventory route on the account listener",
+    );
+
+    drop(running);
+}
+
+/// The row's other half for the appearance read: a list that names only the
+/// appearance connector still opens the avatar and asset stores, because the
+/// pin's appearance constructor resolves its modules from the sections whatever
+/// the list names (`AppearanceService.cs` 70-76 and 91-99). The bake read
+/// answers on the port its entry names — the empty avatar store misses, and the
+/// handler's own miss is the empty body with the simple-stream charset, not the
+/// page an unmounted path gets — and the two connectors the list leaves out
+/// mount no route.
+#[test]
+fn the_appearance_read_opens_its_stores_when_the_list_leaves_the_connectors_out() {
+    let dir = TempDir::new("appearance-read");
+    let port = free_port();
+    for store in ["Avatar.db", "AssetStore.db"] {
+        fs::copy(fixture(store), dir.path(store)).expect("the fixture copy");
+    }
+    let ini = format!(
+        "[Network]\nport = {port}\nbind_ip_address = \"127.0.0.1\"\n\n\
+         [AppearanceService]\n\
+         LocalServiceModule = OpenSim.Services.AvatarService.dll:AppearanceService\n\n\
+         [AvatarService]\n\
+         LocalServiceModule = OpenSim.Services.AvatarService.dll:AvatarService\n\
+         StorageProvider = OpenSim.Data.SQLite.dll\n\
+         ConnectionString = \"Data Source={avatar};Version=3;\"\n\n\
+         [AssetService]\n\
+         LocalServiceModule = OpenSim.Services.AssetService.dll:AssetService\n\
+         StorageProvider = OpenSim.Data.SQLite.dll\n\
+         ConnectionString = \"Data Source={assets};Version=3;\"\n\n\
+         [ServiceList]\n\
+         AppearanceServiceConnector = {port}/OpenSim.Server.Handlers.dll:AppearanceServerConnector\n",
+        avatar = dir.path("Avatar.db").display(),
+        assets = dir.path("AssetStore.db").display(),
+    );
+    let running = start_and_wait(&dir, &ini, port);
+    let addr = socket(port);
+
+    let (status, content_type, body) = get(
+        addr,
+        "/texture/a7d2ff2e-dc32-44d8-aa61-3d22070a4964/head/b7d2ff2e-dc32-44d8-aa61-3d22070a4964",
+    );
+    assert_eq!(status, 404, "the bake read's miss");
+    assert_eq!(
+        content_type, "text/html;charset=UTF-8",
+        "the miss content type"
+    );
+    assert!(body.is_empty(), "the miss body is empty");
+
+    // The avatar and asset stores opened for the appearance read and serve no
+    // route of their own: the connectors the list leaves out own no path.
+    assert_unknown_on_the_wire(
+        &request(addr, "POST", "/avatar", b""),
+        "the avatar route on the appearance listener",
+    );
+    assert_unknown_on_the_wire(
+        &get(addr, "/assets/b7d2ff2e-dc32-44d8-aa61-3d22070a4964/data"),
+        "the asset route on the appearance listener",
+    );
+
+    drop(running);
 }
 
 fn socket(port: u16) -> SocketAddr {

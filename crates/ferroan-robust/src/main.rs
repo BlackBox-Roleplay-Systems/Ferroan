@@ -255,7 +255,21 @@ fn run() -> Result<(), String> {
         // construction and the listener the plan opens is the one they name.
         let bakes = Bakes::configured(config, port).map_err(|error| error.to_string())?;
         let appearance = AppearanceHttp::selected(config, port).map_err(|error| error.to_string())?;
-        if appearance.is_some() && (avatars.is_none() || assets.is_none()) {
+        // The sections whose stores open for reads this process makes directly,
+        // whether or not the list names a connector for them: the account
+        // plugins (`[UserAccountService]` loads its inventory and avatar
+        // plugins from its own keys, `UserAccountService.cs` 76-82) and the
+        // appearance read (whose modules come from the avatar and asset
+        // sections, `AppearanceService.cs` 70-76 and 91-99). The plan's ports
+        // gate the routes; these gate the opens, so a section the list leaves
+        // out mounts no route and still opens for what the process reads from
+        // it directly, the rule the friends gate below asks of its section.
+        let has_avatar_section = config.section_names().any(|name| name == "AvatarService");
+        let has_asset_section = config.section_names().any(|name| name == "AssetService");
+        let has_inventory_section = config
+            .section_names()
+            .any(|name| name == "InventoryService");
+        if appearance.is_some() && (!has_avatar_section || !has_asset_section) {
             return Err(
                 "AppearanceService requires AvatarService and AssetService".to_string(),
             );
@@ -480,14 +494,22 @@ fn run() -> Result<(), String> {
         let mut pools = status::Pools::default();
         let mut opened_assets = None;
         let mut opened_avatars = None;
-        if let Some(mount) = assets {
+        // The store opens for the route the list names, and also for the reads
+        // this process makes directly: the appearance read resolves its asset
+        // module from the section whatever `[ServiceList]` names
+        // (`AppearanceService.cs` 70-76 and 91-99), and the early check above
+        // has refused an appearance selection without the section. The route is
+        // merged only where the list names a listener.
+        if assets.is_some() || appearance.is_some() {
             let http = AssetHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.asset(http.clone());
             opened_assets = Some(http.clone());
-            listeners.merge(mount, http.into_router());
-            tracing::info!("ferroan-robust: asset service on {listen}:{mount}");
+            if let Some(mount) = assets {
+                listeners.merge(mount, http.into_router());
+                tracing::info!("ferroan-robust: asset service on {listen}:{mount}");
+            }
         }
         if let Some(mount) = accounts {
             let http = match shared_account.take() {
@@ -497,10 +519,15 @@ fn run() -> Result<(), String> {
                 // is opened once per process, so each service is opened here when
                 // its own section exists and its handle handed over; the blocks
                 // below take the same handle instead of opening a second pool.
-                // `open_with` drops a handle the ini does not name, which is the
-                // pin's null plugin field.
+                // The gate is the section and not the list: the pin loads these
+                // two plugins from the account section's own keys whatever
+                // `[ServiceList]` names (`UserAccountService.cs` 76-82), so a
+                // list that leaves the connector out still gets its store, and
+                // the route follows the list from the blocks below. `open_with`
+                // drops a handle the ini does not name, which is the pin's null
+                // plugin field.
                 None => {
-                    let avatar = if avatars.is_some() {
+                    let avatar = if has_avatar_section {
                         Some(
                             AvatarHttp::open(config)
                                 .await
@@ -509,7 +536,7 @@ fn run() -> Result<(), String> {
                     } else {
                         None
                     };
-                    let inventory_http = if inventory.is_some() {
+                    let inventory_http = if has_inventory_section {
                         Some(
                             InventoryHttp::open(config)
                                 .await
@@ -558,7 +585,12 @@ fn run() -> Result<(), String> {
             listeners.merge(mount, authorization_router());
             tracing::info!("ferroan-robust: authorization service on {listen}:{mount}");
         }
-        if let Some(mount) = avatars {
+        // As the asset store above: the store opens for the route the list
+        // names, and also for the appearance read and for the handle login or
+        // the account plugins already opened, which is taken rather than opened
+        // a second time. The route is merged only where the list names a
+        // listener.
+        if avatars.is_some() || appearance.is_some() || shared_avatar.is_some() {
             let http = match shared_avatar.take() {
                 Some(http) => http,
                 None => AvatarHttp::open(config)
@@ -567,8 +599,10 @@ fn run() -> Result<(), String> {
             };
             pools = pools.avatar(http.clone());
             opened_avatars = Some(http.clone());
-            listeners.merge(mount, http.into_router());
-            tracing::info!("ferroan-robust: avatar service on {listen}:{mount}");
+            if let Some(mount) = avatars {
+                listeners.merge(mount, http.into_router());
+                tracing::info!("ferroan-robust: avatar service on {listen}:{mount}");
+            }
         }
         // `public_port` is set only when the connector names a port other than
         // `[Network] port`, which is the listener the viewer fetches the bake
