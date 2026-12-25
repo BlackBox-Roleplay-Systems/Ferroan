@@ -86,6 +86,7 @@
 
 pub mod animation;
 pub mod arrival;
+pub mod attachment_save;
 pub mod attachments;
 pub mod avatars;
 mod bits;
@@ -188,6 +189,7 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+mod targets;
 mod terrain_brush;
 pub mod terrain_formats;
 pub mod terrain_handshake;

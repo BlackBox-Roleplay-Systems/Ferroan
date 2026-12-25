@@ -242,9 +242,17 @@ impl AppearanceAttachments {
     }
 
     /// `AvatarAppearance.ClearAttachments` (770–773): every record leaves.
-    /// The pin's caller is the logout derez and the outfit rebuild; this
-    /// part's is the presence's own teardown, and no caller reaches it yet,
-    /// so the gate keeps a non-test build quiet.
+    ///
+    /// The pin's one caller is `UserAccountService.cs` 1146, the account
+    /// service's wearable and attachment transfer, and not the region. In
+    /// particular it is not the logout derez: `ScenePresence.ClearAttachments`
+    /// (6002–6008), which `AttachmentsModule.DeRezAttachments` 572 and
+    /// `DeleteAttachmentsFromScene` 591 call, clears the presence's own list and
+    /// ends the attachment physics, and never reaches the appearance. The two
+    /// are separate clears in the pin and stay separate here — this one is
+    /// `avatar.appearance_attachments`, and the presence's list is
+    /// [`Scene::clear_attachments`], which Q571h's three exits reach. No
+    /// Ferroan caller yet, so the gate keeps a non-test build quiet.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn clear(&mut self) {
         self.points.clear();
@@ -262,7 +270,11 @@ pub(super) const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// `so.RemoveScriptsPermissions(4 | 2048)` (898): take and camera control,
 /// the two bits the pin's own comment names ("take controls and camera
 /// control"). `SlConst`'s `PERM_CONTROL_CAMERA` is 2048 and the take bit 4.
-const SCRIPT_PERMISSIONS_TO_REMOVE: i32 = 4 | 2048;
+/// `pub(super)` because the inventory detach (`scene_attachment_save.rs`,
+/// Q571h) runs the same call at `AttachmentsModule.cs` 927, which is before
+/// its temp-branch return and so takes the two bits from a temp attachment
+/// too.
+pub(super) const SCRIPT_PERMISSIONS_TO_REMOVE: i32 = 4 | 2048;
 
 impl Scene {
     // --- the ground detach (Q571d) ------------------------------------------
@@ -545,8 +557,10 @@ impl Scene {
     /// `sp.ControllingClient?.SendClearFollowCamProperties(so.UUID)` — the
     /// group's own uuid, the id `llSetCameraParams` sent, and packet 160.
     /// Ferroan's `send` swallows an absent viewer the way the pin's `?.`
-    /// swallows an absent client.
-    fn send_clear_follow_cam_properties(&self, agent: Uuid, root: u32) {
+    /// swallows an absent client. `pub(super)` because the inventory detach
+    /// (`scene_attachment_save.rs`, Q571h) raises the same call at
+    /// `AttachmentsModule.cs` 928.
+    pub(super) fn send_clear_follow_cam_properties(&self, agent: Uuid, root: u32) {
         let Some(object) = self.objects.view(root).map(|view| view.part.uuid) else {
             return;
         };
