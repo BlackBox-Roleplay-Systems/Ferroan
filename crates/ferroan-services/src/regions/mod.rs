@@ -91,10 +91,23 @@ pub const MAXIMUM_REGION_SIZE: i32 = 4096;
 /// The `regionName` column is `varchar(128)`, and `Store` cuts a longer name.
 pub const MAX_REGION_NAME_UNITS: usize = 128;
 
-const MAX_RESULTS: usize = 1024;
+/// The rows one list read answers. A read that reaches the ceiling stops and
+/// answers what it has read, reported under `regions.results` as a soft bound:
+/// no caller of a region list can act on a refusal, so a cut list is the answer
+/// and the readout says the answer stopped (Q823). The ceiling is above
+/// [`MAX_NULL_REGIONS`], so the Null provider answers every region it holds,
+/// and at [`MAX_ROW_BYTES`] per row it bounds a retained answer at 256 MiB.
+/// `docs/limits/regions.results.md` carries the sizing.
+const MAX_RESULTS: usize = 16 * 1024;
 const MAX_FIELDS: usize = 64;
 const MAX_ROW_BYTES: usize = 16 * 1024;
+/// The distinct region ids the Null provider holds. Lower than [`MAX_RESULTS`],
+/// which the assertion below proves, so the Null provider's three list reads
+/// answer every region it keeps and the results ceiling is a guard for a
+/// provider that holds more than this one does.
 const MAX_NULL_REGIONS: usize = 4096;
+
+const _: () = assert!(MAX_NULL_REGIONS <= MAX_RESULTS);
 
 /// The keys `MySQLRegionData.Store` removes from the caller's field map
 /// before it builds its statement (`MySQLRegionData.cs` 293–301). The
@@ -404,6 +417,266 @@ fn check(id: &'static str, maximum: usize, observed: usize) -> Result<(), Region
     })
 }
 
+/// Report a list read that stopped at [`MAX_RESULTS`] and answer the rows it
+/// read before the cut. `regions.results` is the one region bound that is soft:
+/// every caller of a region list — the login fallback, the hypergrid map, the
+/// two console tables, the group server list — either sorts what it is given or
+/// prints it, and none of them can act on a refusal, so the answer is the rows
+/// up to the ceiling with a readout naming the ceiling (Q823).
+fn report_results_cut() {
+    ferroan_diag::drop_bound(
+        REGIONS_RESULTS,
+        Kind::Soft,
+        MAX_RESULTS as u64,
+        (MAX_RESULTS + 1) as u64,
+        "regions",
+    );
+}
+
+/// Append one row to a list read, stopping at [`MAX_RESULTS`]. The answer says
+/// whether the list is full and a matching row was left behind.
+fn push_bounded(result: &mut Vec<Arc<RegionData>>, row: &Arc<RegionData>) -> bool {
+    if result.len() >= MAX_RESULTS {
+        return true;
+    }
+    result.push(Arc::clone(row));
+    false
+}
+
+/// How many times one limit id has dropped a bound, read off the counter the
+/// readout keeps.
+///
+/// The readout is process-global and this crate's regions tests share it, so an
+/// assertion compares the count before and after a call rather than reading for
+/// zero: a neighbour's hit must not pass a test, and a `drop_bound` a test
+/// depends on must fail it when the call is removed. The printed line is worse
+/// than the counter — `ferroan_diag` prints one per id per rate interval, so a
+/// second hit inside the minute counts and does not print — which is why the
+/// counter is what is read. `tests/regions_null_bounds.rs` carries its own copy
+/// because an integration test links the library without `cfg(test)`.
+#[cfg(test)]
+fn drops(id: &str) -> u64 {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&needle))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// One list the pinned plugin read at the `bulk` phase, as its stdout reports
+/// it: how many rows it answered, the first and the last id in its order, and
+/// an FNV-1a 64 digest of every id in that order.
+#[cfg(test)]
+#[derive(Debug)]
+struct BulkReadout {
+    count: usize,
+    first: String,
+    last: String,
+    digest: String,
+}
+
+/// The value of one `key=value` cell of a `bulk` line. The plugin's `Report`
+/// writes the four cells in a fixed order after the kind, so a cell that is
+/// missing or misnamed is a change on the C# side and not something to skip.
+#[cfg(test)]
+fn bulk_cell(words: &[&str], at: usize, key: &str, line: &str) -> String {
+    words
+        .get(at)
+        .and_then(|word| word.strip_prefix(key))
+        .unwrap_or_else(|| panic!("the bulk line `{line}` carries no {key} cell"))
+        .to_owned()
+}
+
+/// The `bulk` phase's lines, keyed by the kind of list. A list the plugin never
+/// printed is a key that is missing, which [`compare_bulk`] reports as a
+/// mismatch rather than dropping the kind.
+#[cfg(test)]
+fn parse_bulk(printed: &str) -> BTreeMap<String, BulkReadout> {
+    let mut readouts = BTreeMap::new();
+    for line in printed.lines() {
+        let Some(rest) = line.strip_prefix("grid bulk: ") else {
+            continue;
+        };
+        let words: Vec<&str> = rest.split(' ').collect();
+        let kind = words.first().copied().unwrap_or_default().to_owned();
+        readouts.insert(
+            kind.clone(),
+            BulkReadout {
+                count: bulk_cell(&words, 1, "count=", line)
+                    .parse()
+                    .expect("a count cell holds a number"),
+                first: bulk_cell(&words, 2, "first=", line),
+                last: bulk_cell(&words, 3, "last=", line),
+                digest: bulk_cell(&words, 4, "digest=", line),
+            },
+        );
+    }
+    readouts
+}
+
+/// FNV-1a 64 over each id's lower-case hyphenated text and the newline that
+/// follows it — the mixing `MysqlCross.cs`'s and `PgsqlCross.cs`'s `Digest`
+/// run. A list of thousands of ids cannot travel as thousands of printed lines,
+/// so the whole order is compared by this one figure and the count, first and
+/// last id name where a mismatch is.
+#[cfg(test)]
+fn bulk_digest(rows: &[Arc<RegionData>]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for row in rows {
+        for byte in row.region_id().to_string().bytes().chain([b'\n']) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("{hash:016x}")
+}
+
+/// The eight list reads the `bulk` phase prints, in the phase's own order, over
+/// one provider. The name pattern is the plugin's `bulk%`, the box `range` is
+/// the one `get_region_range` posts, and `table` is the world-sized box
+/// `show regions` and `show grid size` read.
+#[cfg(test)]
+async fn bulk_lists(
+    store: &impl RegionStore,
+    pattern: &str,
+) -> Vec<(&'static str, Vec<Arc<RegionData>>)> {
+    let scope = Uuid::nil();
+    let named = store
+        .get_by_name(pattern, scope)
+        .await
+        .expect("the name read answers")
+        .unwrap_or_default();
+    vec![
+        (
+            "online",
+            store
+                .get_online_regions(scope)
+                .await
+                .expect("the read answers"),
+        ),
+        (
+            "default",
+            store
+                .get_default_regions(scope)
+                .await
+                .expect("the read answers"),
+        ),
+        (
+            "fallback",
+            store
+                .get_fallback_regions(scope)
+                .await
+                .expect("the read answers"),
+        ),
+        (
+            "hyperlinks",
+            store.get_hyperlinks(scope).await.expect("the read answers"),
+        ),
+        (
+            "default-hypergrid",
+            store
+                .get_default_hypergrid_regions(scope)
+                .await
+                .expect("the read answers"),
+        ),
+        ("name", named),
+        (
+            "range",
+            store
+                .get_range(4000, 4000, 4600, 4600, scope)
+                .await
+                .expect("the read answers"),
+        ),
+        (
+            "table",
+            store
+                .get_range(0, 0, i32::MAX, i32::MAX, scope)
+                .await
+                .expect("the read answers"),
+        ),
+    ]
+}
+
+/// Compare every list a provider answered against the lines the pinned plugin
+/// printed for the same rows: the count, the first and last id, and the digest
+/// of the whole order. A kind the plugin did not print fails here rather than
+/// being skipped, so the two sides cannot drift apart in shape unnoticed.
+#[cfg(test)]
+fn compare_bulk(
+    rows: usize,
+    readouts: &BTreeMap<String, BulkReadout>,
+    lists: &[(&str, Vec<Arc<RegionData>>)],
+) {
+    assert_eq!(
+        readouts.len(),
+        lists.len(),
+        "the plugin printed one line per list at {rows} rows"
+    );
+    for (kind, list) in lists {
+        let pin = readouts
+            .get(*kind)
+            .unwrap_or_else(|| panic!("the plugin printed no {kind} line at {rows} rows"));
+        assert_eq!(
+            pin.count,
+            list.len(),
+            "the {kind} list answers the pin's count at {rows} rows"
+        );
+        let ids: Vec<String> = list.iter().map(|row| row.region_id().to_string()).collect();
+        assert_eq!(
+            ids.first().map_or("-", String::as_str),
+            pin.first,
+            "the {kind} list's first id at {rows} rows"
+        );
+        assert_eq!(
+            ids.last().map_or("-", String::as_str),
+            pin.last,
+            "the {kind} list's last id at {rows} rows"
+        );
+        assert_eq!(
+            bulk_digest(list),
+            pin.digest,
+            "the {kind} list's order at {rows} rows"
+        );
+    }
+}
+
+/// The counts the bulk seed gives, checked after `compare_bulk`: two empty
+/// lists compare equal and prove nothing. Every seeded row carries
+/// `RegionOnline` and is named `bulk-…`, so the online read, the world-sized
+/// table read and the name search answer the whole realm; the default flag and
+/// the position inside the range box are both on every even index; and the
+/// other three flag lists are on residue classes, so each holds rows and none
+/// of them is the realm.
+#[cfg(test)]
+fn bulk_fills(lists: &[(&str, Vec<Arc<RegionData>>)], rows: usize) {
+    let count = |kind: &str| {
+        lists
+            .iter()
+            .find(|(name, _)| *name == kind)
+            .map_or(0, |(_, list)| list.len())
+    };
+    for (kind, expected) in [
+        ("online", rows),
+        ("table", rows),
+        ("name", rows),
+        ("range", (rows + 1) / 2),
+        ("default", (rows + 1) / 2),
+    ] {
+        assert_eq!(
+            count(kind),
+            expected,
+            "the {kind} list holds what the seed gives it, at {rows} rows"
+        );
+    }
+    for kind in ["fallback", "hyperlinks", "default-hypergrid"] {
+        assert!(
+            count(kind) > 0,
+            "the {kind} list holds rows the seed gave it, at {rows} rows"
+        );
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -653,14 +926,18 @@ impl RegionStore for NullRegionData {
             let store = self.target();
             let regions = lock(&store);
             let mut result = Vec::new();
+            let mut cut = false;
             for row in regions.rows() {
                 // The bound counts the rows this lookup answers, not the rows it
                 // visits: a store with the cap matching and further rows the
                 // pattern refuses still answers the cap.
-                if matches(&row.region_name()) {
-                    check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
-                    result.push(Arc::clone(row));
+                if matches(&row.region_name()) && push_bounded(&mut result, row) {
+                    cut = true;
+                    break;
                 }
+            }
+            if cut {
+                report_results_cut();
             }
             // NullRegionData.cs 131–134 answers null, not an empty list.
             Ok((!result.is_empty()).then_some(result))
@@ -715,12 +992,17 @@ impl RegionStore for NullRegionData {
             let store = self.target();
             let regions = lock(&store);
             let mut result = Vec::new();
+            let mut cut = false;
             for row in regions.rows() {
                 // As in the name search: the cap counts the rows the box answers.
-                if overlaps(row, start_x, start_y, end_x, end_y) {
-                    check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
-                    result.push(Arc::clone(row));
+                let hit = overlaps(row, start_x, start_y, end_x, end_y);
+                if hit && push_bounded(&mut result, row) {
+                    cut = true;
+                    break;
                 }
+            }
+            if cut {
+                report_results_cut();
             }
             Ok(result)
         })
@@ -751,12 +1033,17 @@ impl RegionStore for NullRegionData {
             };
             let regions = lock(&regions);
             let mut result = Vec::new();
+            let mut cut = false;
             for row in regions.rows() {
                 // As in the name search: the cap counts the rows the flag answers.
-                if flagged(row, flag) {
-                    check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
-                    result.push(Arc::clone(row));
+                let hit = flagged(row, flag);
+                if hit && push_bounded(&mut result, row) {
+                    cut = true;
+                    break;
                 }
+            }
+            if cut {
+                report_results_cut();
             }
             Ok(result)
         })

@@ -124,7 +124,13 @@ holds what the pin's own ladder answered for each of the 29 `bigint` and 20 `int
 under both cultures,
 `cargo xtask friends parse-generate` writes it and `parse-verify` re-checks it,
 and the bind fold's test reads it ([tools/friends-oracle](../../tools/friends-oracle/README.md)). `Store` removes the nine
-reserved keys from the caller's field map. Five bounds report through
+reserved keys from the caller's field map. Every list read — the five flag
+lists, the name search, the box search and the world-sized table read behind
+`show regions` and `show grid size` — answers the rows up to `regions.results`
+and reports a cut once through `ferroan-diag` instead of refusing the lookup,
+because no caller of a region list can act on a refusal: each sorts what it is
+given or prints it ([D-Q823](../../docs/decisions/D-Q823-region-list-reads-stop-at-the-ceiling.md)).
+Five bounds report through
 `ferroan-diag` and are listed in [docs/LIMITS.md](../../docs/LIMITS.md):
 `regions.null-regions`, `regions.results`, `regions.fields`,
 `regions.row-bytes`, the last of the four on a row read back as well as on one

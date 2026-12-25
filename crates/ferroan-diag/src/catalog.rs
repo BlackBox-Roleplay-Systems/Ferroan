@@ -892,8 +892,11 @@ pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
 pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
 
 /// The `MAX` field of `get_regions_by_name`. C# reads any `Int32`; Ferroan
-/// refuses past the rows one regions lookup can return, because a larger value
-/// cannot answer more rows than `regions.results` allows.
+/// refuses past 1,024, the rows one reply is built for. Q823 raised
+/// `regions.results` above this bound, so this is now the stricter of the two
+/// and a name pattern matching past it answers fewer rows than the pin does;
+/// `docs/limits/grid.search-max.md` records the difference and
+/// `D-Q823-region-list-reads-stop-at-the-ceiling` why the figure stays.
 pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 
 /// The area of the snapped `get_region_range` box, in 256 m region cells. C#
@@ -1545,7 +1548,7 @@ pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
 /// Regions held by the Null regions provider per process.
 pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
 
-/// Rows one regions lookup may return.
+/// Rows one regions list read answers before it stops and reports.
 pub const REGIONS_RESULTS: &str = "regions.results";
 
 /// Additional fields on one regions row.
