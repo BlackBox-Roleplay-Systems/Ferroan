@@ -236,7 +236,7 @@ fn a_region_without_a_terrain_channel_drops_the_post() {
 
 /// The viewer's own name is the one external byte the handler carries, and the
 /// pin fills its `Variable 1` field through TB298's uncapped one-argument
-/// `StringToBytes` (`UtilsConversions.cs` 1976-1988). Ferroan cuts at the
+/// `StringToBytes` (`UtilsConversions.cs` 1976-1987). Ferroan cuts at the
 /// field's width and reports the cut under `terrain.download-name-bytes`
 /// instead, because the download's own file is named by `SimFilename` and
 /// `ViewerFilename` only tells that viewer what to save the bytes as.

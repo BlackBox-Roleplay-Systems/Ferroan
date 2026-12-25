@@ -212,7 +212,7 @@ pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
 /// Bytes one terrain download's viewer file name may carry
 /// (`terrain.download-name-bytes`, Q737). `HandleTerrainRequest`
-/// (`EstateManagementModule.cs` 1888 at Pin10 `7dbaf74dd6`) hands the
+/// (`EstateManagementModule.cs` 1858-1891 at Pin10 `7dbaf74dd6`) hands the
 /// viewer's own `download filename` text to `SendInitiateDownload`, which
 /// fills the `InitiateDownload.ViewerFilename` `Variable 1` field with
 /// `Utils.StringToBytes` — the one-argument overload of TB298's shape, with
