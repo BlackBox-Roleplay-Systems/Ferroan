@@ -203,7 +203,7 @@ use crate::http_request::{
 // The instant-message door's own error shares the remote-data door's name, and
 // the remote-data handler above matches its own, so this one is aliased.
 use crate::instant_message::{
-    DoorError as InstantMessageDoorError, InstantMessageDoor, OffRegionSend, OffRegionSendDoor,
+    DoorError as InstantMessageDoorError, InstantMessageDoor, OffRegionResult, OffRegionSendDoor,
     OutboundMessage, bucket, cap_message,
 };
 use crate::inventory_rez;
@@ -3146,6 +3146,17 @@ pub(crate) enum Request {
     OffRegionSendDoor {
         door: Option<Arc<dyn OffRegionSendDoor>>,
         reply: oneshot::Sender<()>,
+    },
+    /// The pin's callback answering `false` for an off-region give's message
+    /// (Q666): the giver's `SendAlertMessage` at `InventoryTransferModule.cs`
+    /// 268. The door's seat posts it from whatever thread the pin's own callback
+    /// runs on — the XML-RPC worker for the grid send
+    /// (`MessageTransferModule.cs` 183, 455-464, 540, 547, 595, 600) — so the
+    /// frame raises the alert on its loop and the door never waits on the wire.
+    /// No answer: the giver is not told whether the alert was raised, as
+    /// [`Self::GiveDone`] is not answered.
+    OffRegionUndelivered {
+        giver: Uuid,
     },
     /// `ParcelAccessListRequest` (Q651). The answer follows the two queued
     /// `ParcelAccessListReply` packets.
@@ -10275,6 +10286,18 @@ fn answer(
             scene.off_region_send = door;
             let _ = reply.send(());
         }
+        Request::OffRegionUndelivered { giver } => {
+            // 268: `client.SendAlertMessage` is `LLClientView.cs` 3186-3223,
+            // which builds an `AlertMessage` packet with an empty `AlertInfo` on
+            // the task throttle and prepends no `/` — unlike the
+            // `AgentAlertMessage` the refusals at 234 and 183 go through
+            // (3232-3240), and unlike those alerts, which the frame sends as
+            // `AgentAlert`.
+            scene.send(
+                &giver,
+                AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
+            );
+        }
         Request::ParcelAccessList {
             agent,
             local_id,
@@ -16738,7 +16761,8 @@ impl Scene {
 
     /// `InventoryTransferModule.cs` 260-271 (Q666): the recipient is outside the
     /// region and the copy is already stored, so the message goes to the region's
-    /// transfer module and the giver hears from it only when that send fails.
+    /// transfer module and the giver hears from it only when the module's callback
+    /// answers `false` (265-269).
     ///
     /// A door that is not installed sends nothing and alerts nothing, which is
     /// the pin's `m_TransferModule != null` guard at 263. The pin logs nothing on
@@ -16755,27 +16779,31 @@ impl Scene {
             self.im_region_id,
             self.im_parent_estate_id,
         );
-        let outcome = door.send(&message);
-        // 268 is the one arm that alerts. `Delivered` is the module answering
-        // true — a root presence in one of its scenes, a remembered child agent,
-        // or a hypergrid region whose `grid_instant_message` said
-        // `success == "TRUE"` (`MessageTransferModule.cs` 140-184).
-        // `NoCallback` is the callback never running: the module raised
-        // `OnUndeliveredMessage` instead (185-205 with a handler installed), or
-        // returned before it called back on zero recipients (140-141). A Ferroan
-        // bound is the `Err` arm, and the match below alerts on neither.
-        if !matches!(outcome, Ok(OffRegionSend::Undeliverable)) {
-            return;
-        }
-        // 268: `client.SendAlertMessage` is `LLClientView.cs` 3186-3223, which
-        // builds an `AlertMessage` packet with an empty `AlertInfo` on the task
-        // throttle and prepends no `/` — unlike the `AgentAlertMessage` the
-        // refusals at 234 and 183 go through (3232-3240), and unlike those
-        // alerts, which the frame sends as `AgentAlert`.
-        self.send(
-            &job.offer.sender,
-            AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
-        );
+        // The pin's send is `void` and its callback runs later — for the grid send
+        // on the XML-RPC worker (`MessageTransferModule.cs` 183, 455-464, 540,
+        // 547, 595, 600) — so the answer is not taken from this call. The seat
+        // posts it back onto the frame, whose request channel is unbounded and so
+        // never blocks the door, and `Request::OffRegionUndelivered` raises 268 on
+        // the loop. An `OnUndeliveredMessage` handler running before the callback
+        // does not change the answer (193-199), so nothing here asks whether a
+        // region has one installed.
+        let result = OffRegionResult::new({
+            let frame_tx = self.frame_tx.clone();
+            let giver = job.offer.sender;
+            move |success| {
+                if success {
+                    return;
+                }
+                // A frame that stopped has no loop to raise the alert on and the
+                // giver has gone with it, so the send failing is not a line the
+                // pin does not log either.
+                let _ = frame_tx.send(Request::OffRegionUndelivered { giver });
+            }
+        });
+        // `Err` is a bound the region refused and reported under its own limit id.
+        // The pin's module bounds nothing, so that answer has no pin path and runs
+        // no callback: the giver hears nothing, and the readout already says why.
+        let _ = door.send(&message, result);
     }
 
     /// Queue one element on an agent's event queue, as `emit_parcel` does for
@@ -34957,6 +34985,9 @@ mod tests {
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
+        // so a completion posted here goes nowhere, as the queues above do.
+        let (frame_tx, _frame_hold) = mpsc::channel::<Request>();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -35037,6 +35068,7 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            frame_tx,
             dialog_door: None,
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
@@ -58975,6 +59007,9 @@ mod tests {
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        // Q666's hand-off seat: a scene built by hand has no frame loop behind it,
+        // so a completion posted here goes nowhere, as the queues above do.
+        let (frame_tx, _frame_hold) = mpsc::channel::<Request>();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -59062,6 +59097,7 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            frame_tx,
             dialog_door: None,
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
@@ -77761,20 +77797,59 @@ mod tests {
         );
     }
 
+    /// Q666: how a door answers, which is the whole of what the frame can observe
+    /// about the region's side. The pin's send returns `void` —
+    /// `SendInstantMessage(GridInstantMessage im, MessageResultNotification
+    /// result, ...)` at `IMessageTransferModule.cs` 49 — so the answer is not a
+    /// return value, and the shapes below are the outcomes the pin's module
+    /// produces.
+    #[derive(Clone, Copy)]
+    enum OffRegionAnswer {
+        /// `result(true)` on the calling thread: a root presence in one of the
+        /// module's scenes, a remembered child agent, or a hypergrid region whose
+        /// `grid_instant_message` said `success == "TRUE"`
+        /// (`MessageTransferModule.cs` 140-184).
+        Delivered,
+        /// `result(false)` on the calling thread, with no undelivered handler
+        /// installed (204).
+        Undeliverable,
+        /// The `OnUndeliveredMessage` handler runs and *then* `result(false)`,
+        /// the order `HandleUndeliverableMessage` keeps (193-199). A handler does
+        /// not replace the callback, so a region with offline messages installed
+        /// still alerts its giver at 268.
+        HandlerThenUndeliverable,
+        /// The door takes the message and answers nothing, leaving the seat with
+        /// the test. This is the pin's grid send: the callback runs later, on the
+        /// XML-RPC worker (183, 455-464, 540, 547, 595, 600), after the send
+        /// returned.
+        Hold,
+        /// The callback never runs, which is the pin's zero-`toAgentID` return
+        /// before it calls back (143-144) and not the handler path above.
+        Silent,
+        /// A bound the region refused, which the pin has no path for and which
+        /// runs no callback.
+        Bound,
+    }
+
     /// Q666: a door the off-region branch hands a stored copy's message to. It
-    /// records every message and answers what the test told it to. The pin's
-    /// callback is a `bool` and [`OffRegionSend`] is that bool plus the two
-    /// paths where it never runs, so the spy's answer is the whole of what the
-    /// frame can observe about the region's side.
+    /// records every message and answers the way its [`OffRegionAnswer`] says.
     struct OffRegionSpy {
         sent: Mutex<Vec<OutboundMessage>>,
-        answer: Result<OffRegionSend, crate::instant_message::DoorError>,
+        /// What the door did, in order: the hand-off, and the undelivered handler
+        /// when the answer was the pin's.
+        log: Mutex<Vec<&'static str>>,
+        /// The seat of a [`OffRegionAnswer::Hold`] hand-off, for the test to
+        /// answer once the send has returned.
+        pending: Mutex<Option<OffRegionResult>>,
+        answer: OffRegionAnswer,
     }
 
     impl OffRegionSpy {
-        fn new(answer: Result<OffRegionSend, crate::instant_message::DoorError>) -> Arc<Self> {
+        fn new(answer: OffRegionAnswer) -> Arc<Self> {
             Arc::new(Self {
                 sent: Mutex::new(Vec::new()),
+                log: Mutex::new(Vec::new()),
+                pending: Mutex::new(None),
                 answer,
             })
         }
@@ -77788,18 +77863,65 @@ mod tests {
                     .unwrap_or_else(|poison| poison.into_inner()),
             )
         }
+
+        /// What the door did, in order.
+        fn log(&self) -> Vec<&'static str> {
+            std::mem::take(&mut *self.log.lock().unwrap_or_else(|poison| poison.into_inner()))
+        }
+
+        /// The seat a held hand-off left behind, taken once.
+        fn take_pending(&self) -> Option<OffRegionResult> {
+            self.pending
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take()
+        }
     }
 
     impl OffRegionSendDoor for OffRegionSpy {
         fn send(
             &self,
             message: &OutboundMessage,
-        ) -> Result<OffRegionSend, crate::instant_message::DoorError> {
+            result: OffRegionResult,
+        ) -> Result<(), crate::instant_message::DoorError> {
+            self.note("send");
             self.sent
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .push(message.clone());
-            self.answer
+            match self.answer {
+                OffRegionAnswer::Delivered => result.call(true),
+                OffRegionAnswer::Undeliverable => result.call(false),
+                OffRegionAnswer::HandlerThenUndeliverable => {
+                    // `OfflineMessageModule.cs` 227-232 stores the offer and
+                    // returns; `MessageTransferModule.cs` 195-199 then calls the
+                    // callback, and 199's `false` is every dialog but
+                    // `MessageFromAgent`, which an inventory offer is not.
+                    self.note("handler");
+                    result.call(false);
+                }
+                OffRegionAnswer::Hold => {
+                    *self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner()) = Some(result);
+                }
+                OffRegionAnswer::Silent => {}
+                OffRegionAnswer::Bound => {
+                    return Err(crate::instant_message::DoorError::Bound);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl OffRegionSpy {
+        /// One line of what the door did, in order.
+        fn note(&self, what: &'static str) {
+            self.log
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(what);
         }
     }
 
@@ -77942,7 +78064,7 @@ mod tests {
         let asset_id = Uuid::from_u128(0x666_0041);
         let object_folder = Uuid::from_u128(0x666_0010);
         let copy_id = Uuid::from_u128(0x666_0077);
-        let door = OffRegionSpy::new(Ok(OffRegionSend::Delivered));
+        let door = OffRegionSpy::new(OffRegionAnswer::Delivered);
         let (frame, sender_feed) = off_region_setup(
             sender,
             Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
@@ -78025,6 +78147,13 @@ mod tests {
     /// refusals use (3232-3240). The recipient here has a viewer entry and no
     /// presence — attached and never logged in — which is the frame's "offline"
     /// state and the same branch the pin takes at 254.
+    ///
+    /// The answer is the callback's and not the send's: `HandleUndeliverableMessage`
+    /// with no handler installed calls `result(false)`
+    /// (`MessageTransferModule.cs` 204), and `IMessageTransferModule.cs` 43-45
+    /// says that is what happens whenever delivery fails unless the dialog is
+    /// `MessageFromAgent`. The test below that installs a handler is the other
+    /// half of the same rule.
     #[test]
     fn an_off_region_item_offer_alerts_the_giver_when_the_sender_says_undeliverable() {
         use crate::inventory_transfer::{GiveOutcome, OFF_REGION_SAVED};
@@ -78036,7 +78165,7 @@ mod tests {
         let asset_id = Uuid::from_u128(0x666_0041);
         let object_folder = Uuid::from_u128(0x666_0010);
         let copy_id = Uuid::from_u128(0x666_0077);
-        let door = OffRegionSpy::new(Ok(OffRegionSend::Undeliverable));
+        let door = OffRegionSpy::new(OffRegionAnswer::Undeliverable);
         let (frame, sender_feed) = off_region_setup(
             sender,
             Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
@@ -78091,6 +78220,193 @@ mod tests {
         );
     }
 
+    /// Q666, the review's first finding: a region that has offline messages
+    /// installed. `OfflineMessageModule.RegionLoaded` subscribes an
+    /// `OnUndeliveredMessage` handler (`OfflineMessageModule.cs` 114) and its
+    /// handler stores an `InventoryOffered` and returns (227-232); the transfer
+    /// module then calls the callback anyway, `result(true)` only for
+    /// `MessageFromAgent` (0) and `result(false)` for every other dialog
+    /// (`MessageTransferModule.cs` 193-199), and an inventory offer is dialog 4.
+    /// So the handler's presence cannot cost the giver its alert at 268, and the
+    /// contract that told a door to answer "the callback never ran" for this path
+    /// had the region dropping the row's alert on every region that installs
+    /// offline messages.
+    #[test]
+    fn an_off_region_offer_alerts_the_giver_even_when_an_undelivered_handler_ran() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let offline = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::HandlerThenUndeliverable);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+        let (_offline_id, offline_feed, _) = attach(&frame, offline);
+        offline_feed.take_avatar_packets(64);
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(offline, bucket),
+        );
+        let copy = off_region_copy(sender, offline, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let alerts = wait_for_give("the giver's alert", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::Alert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(alerts, "User not online. Inventory has been saved");
+        // The handler ran before the callback the alert came from, which is the
+        // order `MessageTransferModule.cs` 195-199 keeps: raise the event, then
+        // call `result`.
+        assert_eq!(
+            door.log(),
+            vec!["send", "handler"],
+            "the undelivered handler ran, and the alert is none the weaker for it"
+        );
+        assert!(
+            offline_feed.take_avatar_packets(64).is_empty(),
+            "the handler is the region's own business and reaches no feed"
+        );
+    }
+
+    /// Q666, the review's second finding: the answer arrives after the send
+    /// returned, from a thread the frame did not call. The pin's `SendInstantMessage`
+    /// is `void` and its grid send's callback runs on the XML-RPC worker
+    /// (`MessageTransferModule.cs` 183, 455-464, 540, 547, 595, 600), so a door
+    /// that answered through its own return could not report the pin's failure
+    /// without blocking the frame on the wire — and the trait forbids blocking.
+    /// The door here takes the message and leaves the seat with the test; the
+    /// giver hears nothing while the callback has not run, and the alert lands
+    /// once a thread of its own answers `false`.
+    #[test]
+    fn an_off_region_offer_alerts_the_giver_when_the_callback_answers_after_the_send() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let offline = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::Hold);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+        let (_offline_id, offline_feed, _) = attach(&frame, offline);
+        offline_feed.take_avatar_packets(64);
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(
+            &frame,
+            &mut inbox,
+            sender,
+            off_region_offer(offline, bucket),
+        );
+        let copy = off_region_copy(sender, offline, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let sent = wait_for_give("the off-region hand-off", || {
+            let taken = door.taken();
+            (!taken.is_empty()).then_some(taken)
+        });
+        assert_eq!(sent.len(), 1, "260-271 hands the message over once");
+        assert_eq!(sent[0].im_session_id, copy_id);
+        // The send returned and the callback has not run, so the giver hears
+        // nothing: this is the window the pin's worker answers in, and the one a
+        // synchronous contract could not describe.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            sender_feed.take_avatar_packets(64).is_empty(),
+            "an unanswered hand-off alerts nobody"
+        );
+
+        let result = door
+            .take_pending()
+            .expect("a held hand-off leaves the seat for the test");
+        let worker = std::thread::spawn(move || result.call(false));
+        let alerts = wait_for_give("the giver's alert", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::Alert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        worker.join().expect("the answering thread did not panic");
+        assert_eq!(alerts, "User not online. Inventory has been saved");
+        assert!(
+            offline_feed.take_avatar_packets(64).is_empty(),
+            "the recipient in no region hears nothing from the frame"
+        );
+    }
+
+    /// Q666, the one path that skips the callback: a zero `toAgentID`, which the
+    /// pin returns on before it calls back (`MessageTransferModule.cs` 143-144).
+    /// The giver hears nothing, and this — and not the `OnUndeliveredMessage`
+    /// path, which calls the callback with `false` after raising the event
+    /// (193-199) — is what "the callback never ran" now names.
+    #[test]
+    fn an_off_region_offer_whose_callback_never_runs_alerts_nobody() {
+        use crate::inventory_transfer::GiveOutcome;
+
+        let sender = Uuid::from_u128(0x666_0001);
+        let absent = Uuid::from_u128(0x666_0002);
+        let creator = Uuid::from_u128(0x666_0004);
+        let item_id = Uuid::from_u128(0x666_0040);
+        let asset_id = Uuid::from_u128(0x666_0041);
+        let object_folder = Uuid::from_u128(0x666_0010);
+        let copy_id = Uuid::from_u128(0x666_0077);
+        let door = OffRegionSpy::new(OffRegionAnswer::Silent);
+        let (frame, sender_feed) = off_region_setup(
+            sender,
+            Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
+        );
+
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = off_region_job(&frame, &mut inbox, sender, off_region_offer(absent, bucket));
+        let copy = off_region_copy(sender, absent, asset_id, creator, object_folder, copy_id);
+        frame.give_done(job, GiveOutcome::Given(copy)).unwrap();
+
+        let sent = wait_for_give("the hand-off with no callback", || {
+            let taken = door.taken();
+            (!taken.is_empty()).then_some(taken)
+        });
+        assert_eq!(sent.len(), 1, "the branch still hands the message over");
+        assert_eq!(door.log(), vec!["send"], "and runs no handler");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            sender_feed.take_avatar_packets(64).is_empty(),
+            "a callback that never ran raises no alert at 268"
+        );
+    }
+
     /// Q666, a folder: the same hand-off, with the folder's id in the bucket
     /// (209's session and 250-252's rewrite) and the per-item refusal alerts the
     /// give raised inside `GiveInventoryFolder` (1512, 1578) still delivered to
@@ -78114,7 +78430,7 @@ mod tests {
         let elsewhere = Uuid::from_u128(0x666_0002);
         let given_folder = Uuid::from_u128(0x666_0080);
         let transaction = Uuid::from_u128(0x666_0090);
-        let door = OffRegionSpy::new(Ok(OffRegionSend::Delivered));
+        let door = OffRegionSpy::new(OffRegionAnswer::Delivered);
         let (frame, sender_feed) = off_region_setup(
             sender,
             Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),
@@ -78260,10 +78576,10 @@ mod tests {
     }
 
     /// Q666, a bound the region refused: the door answers it `Err` with
-    /// `DoorError::Bound` and not [`OffRegionSend::NoCallback`] the callback
-    /// never running; 268 alerts only on `Undeliverable`, so a refusal raises
-    /// nothing either way. The pin bounds nothing; the readout is the limit's
-    /// own, reported where the bound is hit and not on the giver's feed.
+    /// `DoorError::Bound`, which runs no callback, and 268 alerts only on a
+    /// callback answering `false` — so a refusal raises nothing. The pin bounds
+    /// nothing and this answer has no pin path; the readout is the limit's own,
+    /// reported where the bound is hit and not on the giver's feed.
     #[test]
     fn an_off_region_send_the_sender_refuses_alerts_nobody() {
         use crate::inventory_transfer::GiveOutcome;
@@ -78275,7 +78591,7 @@ mod tests {
         let asset_id = Uuid::from_u128(0x666_0041);
         let object_folder = Uuid::from_u128(0x666_0010);
         let copy_id = Uuid::from_u128(0x666_0077);
-        let door = OffRegionSpy::new(Err(crate::instant_message::DoorError::Bound));
+        let door = OffRegionSpy::new(OffRegionAnswer::Bound);
         let (frame, sender_feed) = off_region_setup(
             sender,
             Some(Arc::clone(&door) as Arc<dyn OffRegionSendDoor>),

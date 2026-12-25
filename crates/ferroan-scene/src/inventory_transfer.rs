@@ -987,9 +987,8 @@ pub fn instant_message(
 /// sent and the region's own `check_outbound` bounds it, reporting a cap through
 /// its own limit id rather than cutting silently. A give whose text crossed
 /// either cap therefore answers [`crate::instant_message::DoorError::Bound`],
-/// the `Err` arm and not [`crate::instant_message::OffRegionSend::NoCallback`],
-/// and the giver is not alerted, because the pin's module bounds nothing and so
-/// has no callback to answer.
+/// the `Err` arm, which runs no callback at all, and the giver is not alerted,
+/// because the pin's module bounds nothing and so has no callback to answer.
 pub fn off_region_message(
     job: &GiveJob,
     copy_id: Uuid,
