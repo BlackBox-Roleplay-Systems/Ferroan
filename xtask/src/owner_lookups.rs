@@ -4,12 +4,15 @@
 //! `cargo xtask live owner-lookups` proves the region's owner lookups against
 //! the pinned Robust services: `getaccount`, Groups V2 `GETGROUP` (remote and
 //! the same SQLite row), `getuserforalias` on MySQL, and — in the
-//! `groups-connector` phase Q748 adds — the nine region-side group calls over
-//! one SQLite file with the pinned Robust answering the Remote connector and
-//! the in-process service answering the Local one, so the two connectors'
-//! agreement is measured and the two places the pin's own connectors disagree
-//! are measured too. Response bodies stay in the scratch run. They are not
-//! republished.
+//! `groups-connector` phase Q748 adds and Q750 extends — the fourteen
+//! region-side group calls over one SQLite file with the pinned Robust
+//! answering the Remote connector and the in-process service answering the
+//! Local one, so the two connectors' agreement is measured and the two places
+//! the pin's own connectors disagree are measured too. Q750's five are the ban
+//! list, the ban and its lift, the notice write and the two notice reads, and
+//! the ban's two side effects — the withdrawn invitation and the membership
+//! that stays — are read off the same file with the `sqlite3` the phase seeds
+//! with. Response bodies stay in the scratch run. They are not republished.
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn run() -> Result<String, String> {
@@ -424,6 +427,186 @@ async fn member_keys(
         .map_err(|error| error.to_string())
 }
 
+/// One ban as a comparable key — the principal's text and the second the ban
+/// was stored, the two fields of `ExtendedGroupBanData`
+/// (`GroupsExtendedData.cs` 33-38) — for the reason [`alike_lists`] gives for
+/// the roles: `SQLiteGroupsData.RetrieveBans` (190) is `m_Bans.Get("GroupID",
+/// …)` with no `ORDER BY`, so the two readers may answer the rows in a
+/// different plan order.
+#[cfg(target_os = "linux")]
+async fn ban_keys(
+    client: &ferroan_region::groups::GroupsClient,
+    requesting: uuid::Uuid,
+    group: uuid::Uuid,
+) -> Result<Vec<(String, i32)>, String> {
+    client
+        .group_bans(requesting, group)
+        .await
+        .map(|bans| {
+            bans.unwrap_or_default()
+                .into_iter()
+                .map(|ban| (ban.agent_id, ban.ban_time))
+                .collect()
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// One notice of a group's list as a comparable key: the nine fields
+/// `ExtendedGroupNoticeData` carries (`GroupsExtendedData.cs` 75-99) and no
+/// message, because the struct carries none and `_NoticeDataToData`
+/// (1198-1216) does not read the column. Sorted by id for the reason
+/// [`ban_keys`] gives.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct NoticeKey {
+    notice_id: u128,
+    timestamp: u32,
+    from_name: String,
+    subject: String,
+    has_attachment: bool,
+    attachment_item_id: u128,
+    attachment_name: String,
+    attachment_type: u8,
+    attachment_owner_id: String,
+}
+
+#[cfg(target_os = "linux")]
+impl NoticeKey {
+    fn of(record: ferroan_services::groups::NoticeRecord) -> Self {
+        Self {
+            notice_id: record.notice_id.as_u128(),
+            timestamp: record.timestamp,
+            from_name: record.from_name,
+            subject: record.subject,
+            has_attachment: record.has_attachment,
+            attachment_item_id: record.attachment_item_id.as_u128(),
+            attachment_name: record.attachment_name,
+            attachment_type: record.attachment_type,
+            attachment_owner_id: record.attachment_owner_id,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn notice_keys(
+    client: &ferroan_region::groups::GroupsClient,
+    requesting: uuid::Uuid,
+    group: uuid::Uuid,
+) -> Result<Vec<NoticeKey>, String> {
+    client
+        .group_notices(requesting, group)
+        .await
+        .map(|records| records.into_iter().map(NoticeKey::of).collect())
+        .map_err(|error| error.to_string())
+}
+
+/// One row of a member list as a comparable key: the nine fields
+/// `ExtendedGroupMembersData` carries (`GroupsExtendedData.cs` 53-65), which
+/// `GetGroupMembers` (339-377) fills and `HandleGetGroupMembers` renders.
+/// Sorted by the principal's text for the reason [`ban_keys`] gives —
+/// `SQLiteGroupsData.RetrieveMembers` carries no `ORDER BY`, so the two readers
+/// may answer the rows in a different plan order — and `online_status` is in the
+/// key because the grid-user read behind it (359-371) answers `unknown` for a
+/// principal the account store carries no row for.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct MemberKey {
+    agent_id: String,
+    agent_powers: u64,
+    contribution: i32,
+    is_owner: bool,
+    accept_notices: bool,
+    list_in_profile: bool,
+    access_token: String,
+    online_status: String,
+    title: String,
+}
+
+#[cfg(target_os = "linux")]
+impl MemberKey {
+    fn of(record: ferroan_services::groups::MemberRecord) -> Self {
+        Self {
+            agent_id: record.agent_id,
+            agent_powers: record.agent_powers,
+            contribution: record.contribution,
+            is_owner: record.is_owner,
+            accept_notices: record.accept_notices,
+            list_in_profile: record.list_in_profile,
+            access_token: record.access_token,
+            online_status: record.online_status,
+            title: record.title,
+        }
+    }
+}
+
+/// A group's member list as keys, for [`alike_lists`]. The requester is the one
+/// the visibility rule at `GroupsService.cs` 326-330 reads, so the two calls
+/// below compare the same list from an insider and from an outsider.
+#[cfg(target_os = "linux")]
+async fn member_list_keys(
+    client: &ferroan_region::groups::GroupsClient,
+    requesting: uuid::Uuid,
+    group: uuid::Uuid,
+) -> Result<Vec<MemberKey>, String> {
+    client
+        .group_members(requesting, group)
+        .await
+        .map(|records| records.into_iter().map(MemberKey::of).collect())
+        .map_err(|error| error.to_string())
+}
+
+/// The roles one avatar holds in one group as [`RoleKey`]s, for [`alike_lists`].
+/// `GetAgentGroupRoles` (699-724) fills four of the six fields and leaves the
+/// description empty and the count zero, which is what the pin's own struct
+/// defaults to and what `HandleGetAgentRoles` therefore renders (698); the
+/// requester is not read on either arm, the pin carrying a `// TODO: check
+/// permissions` at 702.
+#[cfg(target_os = "linux")]
+async fn held_role_keys(
+    client: &ferroan_region::groups::GroupsClient,
+    agent: uuid::Uuid,
+    group: uuid::Uuid,
+) -> Result<Vec<RoleKey>, String> {
+    client
+        .agent_group_roles(uuid::Uuid::nil(), &agent.to_string(), group)
+        .await
+        .map(|roles| roles.into_iter().map(RoleKey::of).collect())
+        .map_err(|error| error.to_string())
+}
+
+/// One scalar the run's groups store holds, read with the `sqlite3` the phase
+/// seeds with. The pin's Robust and the in-process service share the one file,
+/// so a row either wrote is a row both see, and the counts are what a ban's
+/// two side effects rest on: the invitation withdrawn and the membership that
+/// stays. The busy timeout is the pragma's because the read runs while Robust
+/// holds the file open, and that pragma answers a row of its own — `sqlite3`
+/// prints the value it set — so the count is the last line the command writes.
+#[cfg(target_os = "linux")]
+fn stored_count(db: &std::path::Path, sql: &str) -> Result<i64, String> {
+    let output = std::process::Command::new("sqlite3")
+        .arg("-bail")
+        .arg(db)
+        .arg(format!("PRAGMA busy_timeout=5000; {sql}"))
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "could not read the groups store: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let count = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| "the groups store answered nothing".to_owned())?;
+    count
+        .trim()
+        .parse::<i64>()
+        .map_err(|error| format!("the groups store answered {text:?}: {error}"))
+}
+
 /// The rows the search's rules turn on and the recorded seed does not carry.
 /// The seed's two groups are unlisted, so `ShowInList = 1` is set on both, and
 /// then come the four the rules are about: a proxy, which carries a
@@ -449,13 +632,67 @@ INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) VALUES
  ('00000000-0000-0000-0000-00000000000f','00000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000000');
 "#;
 
+/// The rows Q750's ban and notice calls turn on and neither seed above carries:
+/// one pending invitation, for the avatar the ban is cast on, so the withdrawal
+/// `GroupsService.BanAgents` makes at 1320-1322 has a row to withdraw and
+/// the count below can see it gone. The invitation names East's Everyone role,
+/// which the seed stores as the zero UUID, and its principal is the member the
+/// seed puts in East.
+#[cfg(target_os = "linux")]
+const BAN_NOTICE_SEED: &str = r"
+INSERT INTO os_groups_invites(InviteID,GroupID,RoleID,PrincipalID) VALUES
+ ('00000000-0000-0000-0000-0000000000d1','00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000001');
+";
+
+/// The rows Q751's thirteen turn on, in a group of their own so that neither
+/// seed above changes and Q748's and Q750's assertions still read the rows they
+/// were written against. The group is unlisted (`ShowInList=0`) so the empty
+/// search at 738-748 still names exactly East, `Sale 100% _off` and West, and
+/// its name carries none of the nine queries the phase searches for.
+///
+/// It carries an owner who holds the role the group names and so every power
+/// (`GroupRules.PowersOf` 161-175) while selecting Everyone, whose title is
+/// `Member`: `MembershipOf` shows the title of the role the membership
+/// selects, not of the role the group names (`GroupsService.cs` 789-790 and
+/// 804-805), so the two readings differ here on purpose and the assertion
+/// below asks for both. A member holds Everyone and nothing else, and a guest
+/// is not a member and has one pending invitation naming Helpers.
+/// Everyone carries 8, which is `ChangeOptions` and neither `INVITE` (1<<1),
+/// `EJECT` (1<<2), `REMOVE_MEMBER` (1<<9) nor `ASSIGN_MEMBER` (1<<8), so the
+/// member is the avatar every refusal by power is cast on. No principal row is
+/// seeded, so the zero-group membership read has no active group to answer.
+#[cfg(target_os = "linux")]
+const Q751_SEED: &str = r"
+INSERT INTO os_groups_groups(GroupID,Name,Location,ShowInList,FounderID,InsigniaID,OwnerRoleID) VALUES
+ ('00000000-0000-0000-0000-000000000100','Q751 Band','',0,'00000000-0000-0000-0000-0000000000e1','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000101');
+INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers) VALUES
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000000','Everyone','Member',8),
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000101','Owners','Owner',0),
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000102','Helpers','Helper',0);
+INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) VALUES
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-0000000000e1','00000000-0000-0000-0000-000000000000'),
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-0000000000e2','00000000-0000-0000-0000-000000000000');
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) VALUES
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-0000000000e1'),
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-0000000000e1'),
+ ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-0000000000e2');
+INSERT INTO os_groups_invites(InviteID,GroupID,RoleID,PrincipalID) VALUES
+ ('00000000-0000-0000-0000-0000000000d3','00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-0000000000e6');
+";
+
 /// Q748's evidence: the nine region-side calls over one SQLite file, with the
 /// pinned C# Robust answering the Remote connector and the in-process service
 /// answering the Local one, so that "Local and remote connector give the same
 /// answers" is measured and not asserted. Where the pin's own two connectors
 /// disagree — an empty search, and an update of a group with no row — the
 /// disagreement is measured on both sides and expected, because reproducing it
-/// is what the row asks for (`docs/found/Q748.md` records the run).
+/// is what the row asks for (`docs/found/Q748.md` records the run). Q750 adds
+/// the five ban and notice calls to the same file and the same comparison, and
+/// reads the ban's two side effects off the file itself, because no connector
+/// member lists an invitation. Q751 adds the thirteen member, invite, role and
+/// membership calls to a group of their own, which keeps the rows Q748's and
+/// Q750's assertions were written against unchanged, and reads the six writes
+/// the interface declares `void` back off the file the same way.
 ///
 /// The writes are sequenced so that one side writes at a time: the create goes
 /// through the Local connector and both read it, the update and the three role
@@ -474,7 +711,12 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let seed = fs::read_to_string(fixture.join("group-memberships/seed.sql"))
         .map_err(|error| error.to_string())?;
-    for sql in [seed, SEARCH_SEED.to_string()] {
+    for sql in [
+        seed,
+        SEARCH_SEED.to_string(),
+        BAN_NOTICE_SEED.to_string(),
+        Q751_SEED.to_string(),
+    ] {
         let mut child = Command::new("sqlite3")
             .arg("-bail")
             .arg(&db)
@@ -523,6 +765,34 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
     let refused_role = Uuid::from_u128(0x51);
     let missing = Uuid::from_u128(99);
     let created_name = "Q748 test group";
+    // Q750's second banned avatar and the four notice ids. The two writes' ids
+    // are the ones the bodies below name, so they live here and not inside the
+    // block that makes the calls.
+    let third = Uuid::from_u128(3);
+    let plain_notice = Uuid::from_u128(0xf1);
+    let attached_notice = Uuid::from_u128(0xf2);
+    let refused_notice = Uuid::from_u128(0xf3);
+    let absent_notice = Uuid::from_u128(0xf4);
+    let item = Uuid::from_u128(0xb2);
+    let holder = Uuid::from_u128(0xc1);
+    // Q751's group and the four avatars in it: the owner who holds the role the
+    // group names and so every power, the member who holds Everyone and nothing
+    // else, the guest who is not a member and has the pending invitation, and
+    // the newcomer every add and every role write acts on.
+    let band = Uuid::from_u128(0x100);
+    let band_owner = Uuid::from_u128(0xe1);
+    let band_member = Uuid::from_u128(0xe2);
+    let guest = Uuid::from_u128(0xe6);
+    let newcomer = Uuid::from_u128(0xe4);
+    let band_invite = Uuid::from_u128(0xd3);
+    let band_helpers = Uuid::from_u128(0x102);
+    let band_owners = Uuid::from_u128(0x101);
+    let band_no_such_role = Uuid::from_u128(0xd9);
+    let band_token = Uuid::from_u128(0xe5).to_string();
+    let band_owner_text = band_owner.to_string();
+    let band_member_text = band_member.to_string();
+    let guest_text = guest.to_string();
+    let newcomer_text = newcomer.to_string();
     // The same readiness the `groups` phase takes: the service answers a record
     // before the phase's own calls start, and this one request goes direct to
     // Robust, so the capture below holds only the phase's calls.
@@ -941,6 +1211,772 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
                 .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
+        // ---- Q750: the bans and the notices, over the same file ----
+        //
+        // The founder holds East's Owners role, whose stored powers are `0` and
+        // whose holder `GroupRules.PowersOf` answers with all of them, so it may
+        // ban and send notices. `member` holds East's Everyone role and its Land
+        // role, whose eight and 33554432 carry neither `GroupBanAccess` (bit 51)
+        // nor `SendNotices` (bit 42), and is the refused side of both pairs.
+        // Each write goes through one connector and is read back by the other,
+        // which is what "through the one set of rules, local and remote" rests
+        // on: the Remote arm's answers come from the pin's own `GroupsService`
+        // over the pin's own SQLite plugin.
+        let east_text = east.to_string();
+        let member_text = member.to_string();
+
+        // The list before any write is empty on both, and a member's read of it
+        // is no answer on both: `GetGroupBans` answers null for a requester it
+        // may not read (1271-1275) and the remote connector reads a null
+        // `RESULT` as none (373-374).
+        let before = alike(
+            "the ban list before a write",
+            local.group_bans(founder, east).await,
+            remote.group_bans(founder, east).await,
+        )?
+        .ok_or_else(|| "East has no ban list to read".to_string())?;
+        if !before.is_empty() {
+            return fail(format!(
+                "East holds {before:?} bans before the run cast one"
+            ));
+        }
+        if alike(
+            "a member's ban list",
+            local.group_bans(member, east).await,
+            remote.group_bans(member, east).await,
+        )?
+        .is_some()
+        {
+            return fail("a member holding eight powers read East's ban list".to_string());
+        }
+
+        // What the ban must not touch: `member`'s membership in East and the two
+        // role memberships the seed leaves it. The viewer ejects a banned member
+        // itself (`GroupsService.cs` 1281-1282), so both stay until it does, and
+        // the invitation the seed added for it is the one row the ban takes.
+        let kept = |table: &str| -> Result<i64, String> {
+            stored_count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM {table} WHERE GroupID='{east_text}' AND PrincipalID='{member_text}'"
+                ),
+            )
+        };
+        let membership = kept("os_groups_membership")?;
+        let roles = kept("os_groups_rolemembership")?;
+        let invites = stored_count(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM os_groups_invites WHERE GroupID='{east_text}'"
+            ),
+        )?;
+        if (membership, roles, invites) != (1, 2, 1) {
+            return fail(format!(
+                "the seed left {membership} membership, {roles} role membership and \
+                 {invites} invitation rows in East; expected 1, 2 and 1"
+            ));
+        }
+
+        // The ban, cast by the pin's own service. `BanAgents` skips the
+        // requester and an owner (1299-1300) and one already banned
+        // (1301-1302), stores the second `Util.UnixTimeSinceEpoch` answered
+        // (1313) and withdraws the banned avatar's pending invitation
+        // (1320-1322), so the answer is a true and the two side effects are
+        // rows of the file both connectors read.
+        if !remote
+            .change_group_bans(founder, east, true, &[member.to_string()])
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the remote connector refused a ban the founder may cast".to_string());
+        }
+        if stored_count(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM os_groups_invites WHERE GroupID='{east_text}'"
+            ),
+        )? != 0
+        {
+            return fail("the pin's ban left the member's pending invitation".to_string());
+        }
+        if (kept("os_groups_membership")?, kept("os_groups_rolemembership")?) != (membership, roles)
+        {
+            return fail("the pin's ban ejected the member".to_string());
+        }
+        let after_pin = ban_keys(&local, founder, east).await?;
+        alike_lists(
+            "the ban list after the pin's ban",
+            after_pin.clone(),
+            ban_keys(&remote, founder, east).await?,
+        )?;
+        if after_pin.len() != 1 || after_pin[0].0 != member_text || after_pin[0].1 <= 0 {
+            return fail(format!(
+                "the ban list reads {after_pin:?}; expected one ban on {member_text} \
+                 with the second the pin stored"
+            ));
+        }
+
+        // The same call through the in-process service, on a second avatar, so
+        // the list holds two and both connectors read both.
+        if !local
+            .change_group_bans(founder, east, true, &[third.to_string()])
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the local connector refused a ban the founder may cast".to_string());
+        }
+        let both = ban_keys(&local, founder, east).await?;
+        alike_lists(
+            "the ban list after both bans",
+            both.clone(),
+            ban_keys(&remote, founder, east).await?,
+        )?;
+        if both.len() != 2 {
+            return fail(format!("the two bans left {both:?}"));
+        }
+
+        // The two refusals, and the lift. A member without the bit is refused by
+        // both (1288-1293), a ban of the requester changes nothing on both
+        // (1299-1300), `UnbanAgents` has neither test and answers the OR of the
+        // deletes (1328-1339), so a second lift of one avatar is false.
+        let refused_by_power = alike(
+            "a member's ban",
+            local
+                .change_group_bans(member, east, true, &[third.to_string()])
+                .await,
+            remote
+                .change_group_bans(member, east, true, &[third.to_string()])
+                .await,
+        )?;
+        let self_ban = alike(
+            "a ban of the requester",
+            local
+                .change_group_bans(founder, east, true, &[founder.to_string()])
+                .await,
+            remote
+                .change_group_bans(founder, east, true, &[founder.to_string()])
+                .await,
+        )?;
+        if refused_by_power || self_ban {
+            return fail(format!(
+                "a member's ban answered {refused_by_power} and a ban of the requester \
+                 {self_ban}; both are false"
+            ));
+        }
+        if !remote
+            .change_group_bans(founder, east, false, &[member.to_string(), third.to_string()])
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the remote connector refused a lift of two bans".to_string());
+        }
+        let lifted = ban_keys(&local, founder, east).await?;
+        alike_lists(
+            "the ban list after the lift",
+            lifted.clone(),
+            ban_keys(&remote, founder, east).await?,
+        )?;
+        if !lifted.is_empty() {
+            return fail(format!("the lift left {lifted:?}"));
+        }
+        if alike(
+            "a second lift",
+            local
+                .change_group_bans(founder, east, false, &[member.to_string()])
+                .await,
+            remote
+                .change_group_bans(founder, east, false, &[member.to_string()])
+                .await,
+        )? {
+            return fail("a second lift of one avatar answered true".to_string());
+        }
+
+        // The two notices: one the in-process service stores and one the pin's
+        // service stores with its four attachment fields. `AddGroupNotice` needs
+        // `SendNotices`, which neither of East's two seeded roles for `member`
+        // carries, so the member's notice is refused by both and the list below
+        // holds two and not three.
+        if !local
+            .add_group_notice(
+                founder,
+                east,
+                plain_notice,
+                "Ann",
+                "Plain",
+                "first line\nsecond",
+                false,
+                0,
+                "",
+                Uuid::nil(),
+                "",
+            )
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the local connector refused a notice the founder may send".to_string());
+        }
+        if !remote
+            .add_group_notice(
+                founder,
+                east,
+                attached_notice,
+                "Bob",
+                "With a file",
+                "see attached",
+                true,
+                3,
+                "notes.txt",
+                item,
+                &holder.to_string(),
+            )
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return fail("the remote connector refused a notice the founder may send".to_string());
+        }
+        if alike(
+            "a member's notice",
+            local
+                .add_group_notice(
+                    member,
+                    east,
+                    refused_notice,
+                    "Ann",
+                    "Refused",
+                    "text",
+                    false,
+                    0,
+                    "",
+                    Uuid::nil(),
+                    "",
+                )
+                .await,
+            remote
+                .add_group_notice(
+                    member,
+                    east,
+                    refused_notice,
+                    "Ann",
+                    "Refused",
+                    "text",
+                    false,
+                    0,
+                    "",
+                    Uuid::nil(),
+                    "",
+                )
+                .await,
+        )? {
+            return fail("a member without SendNotices stored a notice".to_string());
+        }
+        let listed = notice_keys(&local, founder, east).await?;
+        alike_lists(
+            "the notice list",
+            listed.clone(),
+            notice_keys(&remote, founder, east).await?,
+        )?;
+        if listed.len() != 2 {
+            return fail(format!("the two notices left {listed:?}"));
+        }
+        let plain = alike(
+            "the plain notice",
+            local.group_notice(founder, plain_notice).await,
+            remote.group_notice(founder, plain_notice).await,
+        )?
+        .ok_or_else(|| "the plain notice did not read back".to_string())?;
+        if plain.record.subject != "Plain"
+            || plain.message != "first line\nsecond"
+            || plain.record.has_attachment
+            || plain.record.timestamp == 0
+            || plain.record.from_name != "Ann"
+            || plain.group_id != east
+        {
+            return fail(format!("the plain notice read back as {plain:?}"));
+        }
+        let attached = alike(
+            "the attached notice",
+            local.group_notice(founder, attached_notice).await,
+            remote.group_notice(founder, attached_notice).await,
+        )?
+        .ok_or_else(|| "the attached notice did not read back".to_string())?;
+        if (
+            attached.record.attachment_name.as_str(),
+            attached.record.attachment_type,
+            attached.record.attachment_item_id,
+            attached.record.attachment_owner_id.as_str(),
+        ) != (
+            "notes.txt",
+            3,
+            item,
+            holder.to_string().as_str(),
+        ) {
+            return fail(format!(
+                "the attached notice's four fields read back as {attached:?}"
+            ));
+        }
+        if alike(
+            "an absent notice",
+            local.group_notice(founder, absent_notice).await,
+            remote.group_notice(founder, absent_notice).await,
+        )?
+        .is_some()
+        {
+            return fail("an absent notice read back".to_string());
+        }
+
+        // Q751's thirteen, over the band the seed added. The reads come first
+        // and change nothing, then the refusals, every one of them a power the
+        // band's member does not hold, then the writes — each through one
+        // connector and each read back through both, because seven of the
+        // thirteen answer nothing and the file is the only witness of what they
+        // did. The zero-group membership read is here and not later: no principal
+        // row is seeded, so it answers none, and W-f below gives the newcomer one.
+        alike_lists(
+            "the band's member list",
+            member_list_keys(&local, band_owner, band).await?,
+            member_list_keys(&remote, band_owner, band).await?,
+        )?;
+        // An outsider's list carries no title: `GetGroupMembers` filters the
+        // visible roles (326-330) and no role of the band carries `MemberVisible`.
+        alike_lists(
+            "an outsider's member list",
+            member_list_keys(&local, outsider, band).await?,
+            member_list_keys(&remote, outsider, band).await?,
+        )?;
+        alike_lists(
+            "the roles the band's owner holds",
+            held_role_keys(&local, band_owner, band).await?,
+            held_role_keys(&remote, band_owner, band).await?,
+        )?;
+        alike_lists(
+            "the roles the band's member holds",
+            held_role_keys(&local, band_member, band).await?,
+            held_role_keys(&remote, band_member, band).await?,
+        )?;
+        let owner_membership = alike(
+            "the owner's membership",
+            local
+                .group_membership(band_owner, &band_owner_text, band)
+                .await,
+            remote
+                .group_membership(band_owner, &band_owner_text, band)
+                .await,
+        )?
+        .ok_or_else(|| "the band's owner has no membership".to_string())?;
+        if owner_membership.group_name != "Q751 Band"
+            || owner_membership.group_title != "Member"
+            || owner_membership.group_powers != u64::MAX
+            || owner_membership.active_role != Uuid::nil()
+        {
+            return fail(format!(
+                "the band's owner read back as {owner_membership:?}; the title is the selected \
+                 role's and the seed selects Everyone for the owner, so it names a Member \
+                 whatever else the owner holds, while the powers are every bit because the \
+                 owner holds the role the group names, whose own stored mask is 0"
+            ));
+        }
+        if alike(
+            "a membership with no group",
+            local
+                .group_membership(band_owner, &band_owner_text, Uuid::nil())
+                .await,
+            remote
+                .group_membership(band_owner, &band_owner_text, Uuid::nil())
+                .await,
+        )?
+        .is_some()
+        {
+            return fail("the zero group answered an active membership".to_string());
+        }
+        let invitation = alike(
+            "the pending invitation",
+            local
+                .agent_to_group_invite(band_owner, band_invite)
+                .await,
+            remote
+                .agent_to_group_invite(band_owner, band_invite)
+                .await,
+        )?
+        .ok_or_else(|| "the seeded invitation did not read back".to_string())?;
+        if invitation.group_id != band
+            || invitation.role_id != band_helpers
+            || invitation.agent_id != guest_text
+        {
+            return fail(format!("the seeded invitation read back as {invitation:?}"));
+        }
+        if alike(
+            "an absent invitation",
+            local
+                .agent_to_group_invite(band_owner, absent_notice)
+                .await,
+            remote
+                .agent_to_group_invite(band_owner, absent_notice)
+                .await,
+        )?
+        .is_some()
+        {
+            return fail("an absent invitation read back".to_string());
+        }
+
+        // The refusals. Each is a call both arms answer alike, and the four that
+        // answer a value carry the service's own reason (488-493, 515-522,
+        // 523-529); the four void ones answer nothing, so the file is the witness
+        // that neither stored a row. The band's member holds Everyone and whose
+        // powers are 8, which is `ChangeOptions` and none of `INVITE` (1<<1),
+        // `EJECT` (1<<2), `REMOVE_MEMBER` (1<<9) or `ASSIGN_MEMBER` (1<<8).
+        if alike(
+            "an add by a member with no power",
+            local
+                .add_agent_to_group(band_member, &newcomer_text, band, band_helpers, "")
+                .await,
+            remote
+                .add_agent_to_group(band_member, &newcomer_text, band, band_helpers, "")
+                .await,
+        )?
+        .0
+        {
+            return fail("a member with no INVITE added an avatar".to_string());
+        }
+        if alike(
+            "an add to a group with no row",
+            local
+                .add_agent_to_group(band_owner, &newcomer_text, missing, band_helpers, "")
+                .await,
+            remote
+                .add_agent_to_group(band_owner, &newcomer_text, missing, band_helpers, "")
+                .await,
+        )?
+        .1
+            != "No such group"
+        {
+            return fail("an add to a group with no row answered no reason".to_string());
+        }
+        if alike(
+            "an add to a role with no row",
+            local
+                .add_agent_to_group(band_owner, &newcomer_text, band, band_no_such_role, "")
+                .await,
+            remote
+                .add_agent_to_group(band_owner, &newcomer_text, band, band_no_such_role, "")
+                .await,
+        )?
+        .1
+            != "No such role"
+        {
+            return fail("an add to a role with no row answered no reason".to_string());
+        }
+        if alike(
+            "a join to a group closed to enrollment",
+            local
+                .add_agent_to_group(newcomer, &newcomer_text, band, Uuid::nil(), "")
+                .await,
+            remote
+                .add_agent_to_group(newcomer, &newcomer_text, band, Uuid::nil(), "")
+                .await,
+        )?
+        .1
+            != "This group is not open to enrollment"
+        {
+            return fail("a closed group answered no reason".to_string());
+        }
+        if alike(
+            "an invite by a member with no power",
+            local
+                .add_agent_to_group_invite(band_member, band_invite, band, band_helpers, &newcomer_text)
+                .await,
+            remote
+                .add_agent_to_group_invite(band_member, band_invite, band, band_helpers, &newcomer_text)
+                .await,
+        )? {
+            return fail("a member with no INVITE sent an invitation".to_string());
+        }
+        if alike(
+            "an invite to one already a member",
+            local
+                .add_agent_to_group_invite(band_owner, band_invite, band, band_helpers, &band_member_text)
+                .await,
+            remote
+                .add_agent_to_group_invite(band_owner, band_invite, band, band_helpers, &band_member_text)
+                .await,
+        )? {
+            return fail("an invitation was sent to one already a member".to_string());
+        }
+        alike(
+            "a role assignment by a member with no power",
+            local
+                .add_agent_to_group_role(band_member, &newcomer_text, band, band_helpers)
+                .await,
+            remote
+                .add_agent_to_group_role(band_member, &newcomer_text, band, band_helpers)
+                .await,
+        )?;
+        alike(
+            "a role removal by a member with no power",
+            local
+                .remove_agent_from_group_role(band_member, &newcomer_text, band, band_helpers)
+                .await,
+            remote
+                .remove_agent_from_group_role(band_member, &newcomer_text, band, band_helpers)
+                .await,
+        )?;
+        alike(
+            "an eject by a member with no power",
+            local
+                .remove_agent_from_group(band_member, &band_owner_text, band)
+                .await,
+            remote
+                .remove_agent_from_group(band_member, &band_owner_text, band)
+                .await,
+        )?;
+        alike(
+            "an invitation withdrawal by a stranger",
+            local
+                .remove_agent_to_group_invite(outsider, band_invite)
+                .await,
+            remote
+                .remove_agent_to_group_invite(outsider, band_invite)
+                .await,
+        )?;
+        let band_roles = |principal: Uuid| {
+            format!(
+                "SELECT COUNT(*) FROM os_groups_rolemembership
+                 WHERE GroupID='{band}' AND RoleID='{band_helpers}' AND PrincipalID='{principal}'"
+            )
+        };
+        if (
+            stored_count(&db, &band_roles(newcomer))?,
+            stored_count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM os_groups_membership WHERE GroupID='{band}' AND PrincipalID='{newcomer}'"
+                ),
+            )?,
+            stored_count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM os_groups_invites WHERE InviteID='{band_invite}'"
+                ),
+            )?,
+        ) != (0, 0, 1)
+        {
+            return fail("a refusal stored a row".to_string());
+        }
+
+        // The two adds, one through each connector: the newcomer through the
+        // local one and the guest — who holds the pending invitation naming
+        // Helpers, so the invited branch at 510-512 admits them without a power —
+        // through the pin's. Both answer true and both store the same row, and
+        // both read back alike.
+        if !local
+            .add_agent_to_group(band_owner, &newcomer_text, band, band_helpers, "")
+            .await
+            .map_err(|error| error.to_string())?
+            .0
+        {
+            return fail("the local connector refused an add the owner may make".to_string());
+        }
+        if !remote
+            .add_agent_to_group(band_owner, &guest_text, band, band_helpers, &band_token)
+            .await
+            .map_err(|error| error.to_string())?
+            .0
+        {
+            return fail("the remote connector refused an invited add".to_string());
+        }
+        alike_lists(
+            "the band's member list after the two adds",
+            member_list_keys(&local, band_owner, band).await?,
+            member_list_keys(&remote, band_owner, band).await?,
+        )?;
+        for (who, token) in [(newcomer, ""), (guest, band_token.as_str())] {
+            let stored_membership = alike(
+                "the membership the add stored",
+                local
+                    .group_membership(band_owner, &who.to_string(), band)
+                    .await,
+                remote
+                    .group_membership(band_owner, &who.to_string(), band)
+                    .await,
+            )?
+            .ok_or_else(|| "the add stored no membership".to_string())?;
+            if stored_membership.group_title != "Helper"
+                || stored_membership.active_role != band_helpers
+                || stored_membership.access_token != token
+                || !stored_membership.accept_notices
+                || !stored_membership.list_in_profile
+                || stored_membership.group_powers != 8
+            {
+                return fail(format!(
+                    "the membership of {who} read back as {stored_membership:?}; the add stores \
+                     both flags, the token it was handed, Everyone and the named role, and \
+                     selects the named one"
+                ));
+            }
+        }
+
+        // The two role writes, through the pin's: the member takes Helpers and
+        // then gives it back. `AddAgentToGroupRole` does not change the title the
+        // member shows (`select: false`, 649), so the membership read still names
+        // Everyone between the two.
+        remote
+            .add_agent_to_group_role(band_owner, &band_member_text, band, band_helpers)
+            .await
+            .map_err(|error| error.to_string())?;
+        alike_lists(
+            "the roles the band's member holds after the assignment",
+            held_role_keys(&local, band_member, band).await?,
+            held_role_keys(&remote, band_member, band).await?,
+        )?;
+        if stored_count(&db, &band_roles(band_member))? != 1 {
+            return fail("the assignment stored no role row".to_string());
+        }
+        remote
+            .remove_agent_from_group_role(band_owner, &band_member_text, band, band_helpers)
+            .await
+            .map_err(|error| error.to_string())?;
+        if stored_count(&db, &band_roles(band_member))? != 0 {
+            return fail("the removal left the role row".to_string());
+        }
+        alike_lists(
+            "the roles the band's member holds after the removal",
+            held_role_keys(&local, band_member, band).await?,
+            held_role_keys(&remote, band_member, band).await?,
+        )?;
+
+        // The two active-group writes and the two flags, each with the refusal a
+        // call for another avatar answers. None of the three is a value the
+        // contract carries, so the reads beside them are the witness.
+        alike(
+            "a title chosen for another",
+            local
+                .set_agent_active_group_role(band_owner, &newcomer_text, band, Uuid::nil())
+                .await,
+            remote
+                .set_agent_active_group_role(band_owner, &newcomer_text, band, Uuid::nil())
+                .await,
+        )?;
+        alike(
+            "a title the member does not hold",
+            local
+                .set_agent_active_group_role(newcomer, &newcomer_text, band, band_owners)
+                .await,
+            remote
+                .set_agent_active_group_role(newcomer, &newcomer_text, band, band_owners)
+                .await,
+        )?;
+        remote
+            .set_agent_active_group_role(newcomer, &newcomer_text, band, Uuid::nil())
+            .await
+            .map_err(|error| error.to_string())?;
+        let titled = alike(
+            "the newcomer's membership after the title",
+            local
+                .group_membership(band_owner, &newcomer_text, band)
+                .await,
+            remote
+                .group_membership(band_owner, &newcomer_text, band)
+                .await,
+        )?
+        .ok_or_else(|| "the newcomer has no membership".to_string())?;
+        if titled.active_role != Uuid::nil() || titled.group_title != "Member" {
+            return fail(format!("the newcomer's title read back as {titled:?}"));
+        }
+        alike(
+            "an active group chosen for another",
+            local
+                .set_agent_active_group(band_owner, &newcomer_text, band)
+                .await,
+            remote
+                .set_agent_active_group(band_owner, &newcomer_text, band)
+                .await,
+        )?;
+        remote
+            .set_agent_active_group(newcomer, &newcomer_text, band)
+            .await
+            .map_err(|error| error.to_string())?;
+        let active = alike(
+            "the newcomer's active membership",
+            local.active_membership(newcomer).await,
+            remote.active_membership(newcomer).await,
+        )?
+        .ok_or_else(|| "the newcomer has no active membership".to_string())?;
+        if active.group_id != band || active.group_name != "Q751 Band" {
+            return fail(format!("the active membership read back as {active:?}"));
+        }
+        alike(
+            "a membership changed for another",
+            local
+                .update_membership(band_owner, &newcomer_text, band, true, false)
+                .await,
+            remote
+                .update_membership(band_owner, &newcomer_text, band, true, false)
+                .await,
+        )?;
+        remote
+            .update_membership(newcomer, &newcomer_text, band, false, true)
+            .await
+            .map_err(|error| error.to_string())?;
+        let flagged = alike(
+            "the newcomer's membership after the flags",
+            local
+                .group_membership(band_owner, &newcomer_text, band)
+                .await,
+            remote
+                .group_membership(band_owner, &newcomer_text, band)
+                .await,
+        )?
+        .ok_or_else(|| "the newcomer has no membership".to_string())?;
+        if flagged.accept_notices || !flagged.list_in_profile {
+            return fail(format!("the two flags read back as {flagged:?}"));
+        }
+
+        // The withdrawal and the eject, both through the pin's. The withdrawal is
+        // the invitee's own id and the owner's power alike; the eject removes the
+        // membership, every role row and the active group the add made.
+        remote
+            .remove_agent_to_group_invite(band_owner, band_invite)
+            .await
+            .map_err(|error| error.to_string())?;
+        if alike(
+            "the withdrawn invitation",
+            local
+                .agent_to_group_invite(band_owner, band_invite)
+                .await,
+            remote
+                .agent_to_group_invite(band_owner, band_invite)
+                .await,
+        )?
+        .is_some()
+        {
+            return fail("the withdrawal left the invitation".to_string());
+        }
+        remote
+            .remove_agent_from_group(band_owner, &guest_text, band)
+            .await
+            .map_err(|error| error.to_string())?;
+        let after_eject = member_list_keys(&local, band_owner, band).await?;
+        alike_lists(
+            "the band's member list after the eject",
+            after_eject.clone(),
+            member_list_keys(&remote, band_owner, band).await?,
+        )?;
+        if after_eject.len() != 3 || after_eject.iter().any(|key| key.agent_id == guest_text) {
+            return fail(format!("the eject left {after_eject:?}"));
+        }
+        if alike(
+            "the ejected guest's membership",
+            local
+                .group_membership(band_owner, &guest_text, band)
+                .await,
+            remote
+                .group_membership(band_owner, &guest_text, band)
+                .await,
+        )?
+        .is_some()
+        {
+            return fail("the eject left the membership".to_string());
+        }
+
         local.close().await;
         Ok(created)
     })?;
@@ -948,13 +1984,13 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
     drop(server);
 
     // The forms the Remote connector posted, in order: the METHOD of every
-    // request it made, and the exact body of eleven of them. A call the
+    // request it made, and the exact body of the ones listed below. A call the
     // connector did not make, or made twice or out of order, is a failure here
     // even when both answers above agree, and the bodies are the pin's
     // insertion order — `GroupsServiceRemoteConnector.cs` 79-455 with
     // `MakeRequest`'s `METHOD` last (711) — rendered by
-    // `ServerUtils.BuildQueryString` (355-412), which takes no `=` for an empty
-    // value and encodes a space as `+`.
+    // `ServerUtils.BuildQueryString` (355-414), which takes no `=` for an empty
+    // value (405-409) and encodes a space as `+`.
     let rows = exchanges(&capture)?;
     let posted: Vec<String> = rows
         .iter()
@@ -1007,6 +2043,74 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
         "PUTGROUP",
         // The created record, read once more for the evidence file.
         "GETGROUP",
+        // Q750's sixteen. A write through the Local connector posts nothing, so
+        // each ban list the run reads back is a single request here.
+        "GETBANS",
+        "GETBANS",
+        "BAN",
+        "GETBANS",
+        "GETBANS",
+        "BAN",
+        "BAN",
+        "BAN",
+        "GETBANS",
+        "BAN",
+        "ADDNOTICE",
+        "ADDNOTICE",
+        "GETNOTICES",
+        "GETNOTICES",
+        "GETNOTICES",
+        "GETNOTICES",
+        // Q751's forty-one, in the order the block above makes them: the two
+        // member lists and the two role lists the seeded reads answer, the
+        // owner's membership and the zero-group one, the seeded invitation and
+        // an absent id; then the ten refusals, four of them an add and two an
+        // invitation; then the two adds and the three reads back of them; then
+        // the two role writes with the role list read between them; then the
+        // three active-group writes, the newcomer's title and the active
+        // membership; then the two flag writes with the read between them; and
+        // finally the withdrawal, the eject and the three reads back of them.
+        "GETGROUPMEMBERS",
+        "GETGROUPMEMBERS",
+        "GETAGENTROLES",
+        "GETAGENTROLES",
+        "GETMEMBERSHIP",
+        "GETMEMBERSHIP",
+        "INVITE",
+        "INVITE",
+        "ADDAGENTTOGROUP",
+        "ADDAGENTTOGROUP",
+        "ADDAGENTTOGROUP",
+        "ADDAGENTTOGROUP",
+        "INVITE",
+        "INVITE",
+        "AGENTROLE",
+        "AGENTROLE",
+        "REMOVEAGENTFROMGROUP",
+        "INVITE",
+        "ADDAGENTTOGROUP",
+        "GETGROUPMEMBERS",
+        "GETMEMBERSHIP",
+        "GETMEMBERSHIP",
+        "AGENTROLE",
+        "GETAGENTROLES",
+        "AGENTROLE",
+        "GETAGENTROLES",
+        "SETACTIVE",
+        "SETACTIVE",
+        "SETACTIVE",
+        "GETMEMBERSHIP",
+        "SETACTIVE",
+        "SETACTIVE",
+        "GETMEMBERSHIP",
+        "UPDATEMEMBERSHIP",
+        "UPDATEMEMBERSHIP",
+        "GETMEMBERSHIP",
+        "INVITE",
+        "INVITE",
+        "REMOVEAGENTFROMGROUP",
+        "GETGROUPMEMBERS",
+        "GETMEMBERSHIP",
     ];
     if posted != expected {
         return Err(format!(
@@ -1072,6 +2176,104 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
             28,
             format!(
                 "AllowPublish=True&Charter=x&FounderID={zero}&FounderUUI&GroupID={missing}&GroupName&InsigniaID={zero}&MaturePublish=True&MembershipFee=0&OpenEnrollment=True&OwnerRoleID={zero}&ServiceLocation&ShownInList=False&MemberCount=0&RoleCount=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTGROUP"
+            ),
+        ),
+        // Q750's three: the ban the pin's service cast, the lift of both bans at
+        // once, and the notice whose four attachment keys the connector sends
+        // only because `HasAttachment` is true. The lift's two ids are joined
+        // with a comma the connector then encodes — `HttpUtility.UrlEncode` at
+        // `ServerUtils.cs` 408 escapes every byte RFC 1738 section 4 leaves
+        // out, and the comma is one of them — so the body carries `%2c` and the
+        // pin's own handler splits the decoded text back on `,` (571).
+        (
+            32,
+            format!(
+                "GroupID={east}&RequestingAgentID={founder}&OP=ADD&AgentIDs={member}&METHOD=BAN"
+            ),
+        ),
+        (
+            37,
+            format!(
+                "GroupID={east}&RequestingAgentID={founder}&OP=DELETE&AgentIDs={member}%2c{third}&METHOD=BAN"
+            ),
+        ),
+        (
+            40,
+            format!(
+                "GroupID={east}&NoticeID={attached_notice}&FromName=Bob&Subject=With+a+file&Message=see+attached&HasAttachment=True&AttachmentType=3&AttachmentName=notes.txt&AttachmentItemID={item}&AttachmentOwnerID={holder}&RequestingAgentID={founder}&METHOD=ADDNOTICE"
+            ),
+        ),
+        // Q751's eleven, the ones whose body carries something the eleven above
+        // do not: the member list's two keys and no agent key (273-283), a
+        // membership with the conditional `GroupID` present and absent
+        // (227-230), an `AccessToken` the add sends empty and so renders as the
+        // bare key (196, 405-409), the same key sent whole, the two `AGENTROLE`
+        // operations, the two `SETACTIVE` operations, and the two flags as
+        // `bool.ToString()` — capitol case, which `HandleUpdateMembership` reads
+        // with `bool.Parse` (764) and a text it refuses throws on, answering the
+        // dispatcher's `catch` (188) as `REASON=Unknown method`.
+        (
+            46,
+            format!("GroupID={band}&RequestingAgentID={band_owner}&METHOD=GETGROUPMEMBERS"),
+        ),
+        (
+            50,
+            format!(
+                "AgentID={band_owner_text}&GroupID={band}&RequestingAgentID={band_owner}&METHOD=GETMEMBERSHIP"
+            ),
+        ),
+        (
+            51,
+            format!(
+                "AgentID={band_owner_text}&RequestingAgentID={band_owner}&METHOD=GETMEMBERSHIP"
+            ),
+        ),
+        (
+            54,
+            format!(
+                "AgentID={newcomer}&GroupID={band}&RoleID={band_helpers}&RequestingAgentID={band_member}&AccessToken&METHOD=ADDAGENTTOGROUP"
+            ),
+        ),
+        (
+            64,
+            format!(
+                "AgentID={guest}&GroupID={band}&RoleID={band_helpers}&RequestingAgentID={band_owner}&AccessToken={band_token}&METHOD=ADDAGENTTOGROUP"
+            ),
+        ),
+        (
+            68,
+            format!(
+                "AgentID={band_member}&GroupID={band}&RoleID={band_helpers}&RequestingAgentID={band_owner}&OP=ADD&METHOD=AGENTROLE"
+            ),
+        ),
+        (
+            70,
+            format!(
+                "AgentID={band_member}&GroupID={band}&RoleID={band_helpers}&RequestingAgentID={band_owner}&OP=DELETE&METHOD=AGENTROLE"
+            ),
+        ),
+        (
+            74,
+            format!(
+                "AgentID={newcomer}&GroupID={band}&RoleID={zero}&RequestingAgentID={newcomer}&OP=ROLE&METHOD=SETACTIVE"
+            ),
+        ),
+        (
+            77,
+            format!(
+                "AgentID={newcomer}&GroupID={band}&RequestingAgentID={newcomer}&OP=GROUP&METHOD=SETACTIVE"
+            ),
+        ),
+        (
+            80,
+            format!(
+                "AgentID={newcomer}&GroupID={band}&AcceptNotices=False&ListInProfile=True&RequestingAgentID={newcomer}&METHOD=UPDATEMEMBERSHIP"
+            ),
+        ),
+        (
+            84,
+            format!(
+                "AgentID={guest}&GroupID={band}&RequestingAgentID={band_owner}&METHOD=REMOVEAGENTFROMGROUP"
             ),
         ),
     ] {

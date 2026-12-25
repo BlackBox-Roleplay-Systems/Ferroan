@@ -39,10 +39,11 @@ pub(super) struct Scene {
     pub(super) parcel_region: crate::parcels::ParcelRegion,
     /// The `[LandManagement]` ban-line keys the enforcement reads (Q653):
     /// `LandManagementModule`'s `m_showBansLines` (93), `m_allowedForcefulBans`
-    /// (92) and `m_BanLineSafeHeight` (111), at their field initialisers. The
-    /// ini read (143-148) and the `BanLineSafeHeight` setter's snap (111-120)
-    /// are Q704's (P5.12d); nothing on this row changes them yet, and the
-    /// enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
+    /// (92) and `m_BanLineSafeHeight` (111). Q704 (P5.12d) resolves the three
+    /// ini keys (143-148), the 147-148 fold and the kept-as-read height
+    /// included, and the region installs the result through `set_ban_lines`
+    /// before logins; the field initialisers are the defaults until then, and
+    /// the enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
     pub(super) ban_lines: scene_ban_enforcement::BanLines,
     /// The sink a given copy's bulk-update element is queued through
     /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
@@ -641,6 +642,18 @@ pub(super) struct Scene {
     /// reporting `region.settings-saves` when it is full.
     pub(super) settings_save_tx:
         tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
+    /// Script-driven environment stores [`Scene`] has admitted and the region's
+    /// environment worker has not taken yet (Q462), bounded by
+    /// [`ENVIRONMENT_STORE_JOBS`](crate::environment_door::ENVIRONMENT_STORE_JOBS)
+    /// and reporting `region.environment-stores` when it is full. A second queue
+    /// and not a second job on the settings-save sender above, because the two
+    /// workers hold different handles: the row writer holds an `ObjectStore` and
+    /// a region uuid, while this one holds the environment's own `Pool` and the
+    /// region's `CapsRegistry`, which the light-share walk needs. The sender
+    /// lives on the scene and the handle keeps only the receiver, for the same
+    /// reason the settings save's does.
+    pub(super) environment_store_tx:
+        tokio::sync::mpsc::Sender<crate::environment_door::EnvironmentStoreJob>,
     /// The frame's half of an OAR object load's two queues (Q219b): the job
     /// queue's writer, the event queue's reader, the load being drained and the
     /// shared summary. One per scene and one load at a time, which is what
@@ -856,6 +869,17 @@ pub(super) struct Scene {
     /// until the region installs it, so a bare scene logs the loss and drops
     /// the job, the shape [`Self::save_tx`]'s closed channel takes.
     pub(super) delete_tx: Option<tokio::sync::mpsc::Sender<crate::item_delete::ItemDelete>>,
+    /// Inventory saves of worn attachments bound for the region's save worker
+    /// (Q571h): `AttachmentsModule.UpdateDetachedObject`'s `UpdateKnownItem`
+    /// (1271 at Pin10 `7dbaf74dd6`), reached from the logout derez (546) and the
+    /// inventory detach (916). The moved-away delete (576) reaches no
+    /// `UpdateDetachedObject` at all and so posts nothing, as the pin's own
+    /// 586–591 loop does. `None` until the region installs it, so a bare scene
+    /// logs the loss and drops the job, the shape [`Self::delete_tx`]'s
+    /// no-worker arm takes. Bounded by
+    /// [`crate::attachment_save::ATTACHMENT_SAVE_JOBS`].
+    pub(super) attachment_save_tx:
+        Option<tokio::sync::mpsc::Sender<crate::attachment_save::AttachmentSave>>,
     /// Crossings bound for the region's crossing worker.
     pub(super) cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     /// Keeps the crossing channel open when no region task has taken the
@@ -968,6 +992,18 @@ pub(super) struct Scene {
     /// post count.
     #[cfg(test)]
     pub(super) sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
+    /// The target walk's hold (Q466's replay seam): `true` keeps
+    /// [`Scene::check_targets`] out of the tick, so a replay raises the walk by
+    /// hand through `Request::TargetWalk` the way the pin's own harness does —
+    /// `YEngineTargetsStateChangeTests.cs` 133, 147 and 179 call
+    /// `SceneObjectGroup.CheckAtTargets` itself. The pin's oracle harness never
+    /// runs `Scene.Update`, so its recordings carry the posts one raise
+    /// answers; Ferroan's frame loop does run, and an automatic walk at every
+    /// tick would post to the same 64-deep queues the hand raise fills.
+    /// Tests only, as the two seams above are: the production build carries no
+    /// field and no gate, and the walk runs every tick.
+    #[cfg(test)]
+    pub(super) targets_walk_held: bool,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,

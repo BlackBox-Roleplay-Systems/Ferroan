@@ -73,6 +73,20 @@
 //! It serves the nine reads and the eleven writes (Q33e); the change notifier
 //! the pin's `[Groups] SecretKey` selects is P1.10f.
 //!
+//! The hypergrid connector (P1.14f1, Q37f1) serves `POST /hg-groups` beside it
+//! over the same `[Groups]` section and the same stores, and is a second entry
+//! in `[ServiceList]` rather than a key of the first: `HGGroupsServiceRobustConnector`
+//! names its own module and reads `[Startup]`/`[Hypergrid]`/`[Groups] HomeURI`
+//! plus the `OfflineIMService` and `UserAccountService` plugins the invitations
+//! and the universal identifiers need. `POSTGROUP` and `ADDNOTICE` are the only
+//! two methods `ControlPlaneAccess.Authorize` gates, so they are refused 403
+//! from an address that is not a trusted control-plane host, and the other six
+//! are reached by any grid that holds the group's `AccessToken`. An entry that
+//! names a port of its own is refused at the start, as the estate and Experience
+//! entries are: this build opens one listener, and `GridServer.HG.ini.example`
+//! puts `HGGroupsServiceConnector` on `${Const|PublicPort}` (162), where the
+//! Groups V2 line (140) and `[Network] port` (168) are `${Const|PrivatePort}`.
+//!
 //! The user profiles service (`ferroan_services::profiles`, Q34f) serves
 //! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its
 //! eighteen names on — when `[UserProfilesService]` is present and `Enabled`
@@ -104,9 +118,10 @@ use ferroan_services::library::Library;
 use ferroan_services::login::{LLLoginService, PIN_MODULE, ServiceStores};
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
-    LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
-    authorization_router, listen_address, network_port, open_authorization, root::RootDispatch,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, HgGroupsHttp,
+    InventoryHttp, LoginHttp, LoginSetup, MapImageHttp, MuteListHttp, OfflineImHttp, PresenceHttp,
+    ProfilesHttp, authorization_router, listen_address, network_port, open_authorization,
+    root::RootDispatch,
 };
 
 use ferroan_robust::status;
@@ -184,7 +199,9 @@ fn run() -> Result<(), String> {
         let experiences =
             ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
         let groups = GroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let hg_groups = HgGroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
         let login = LoginSetup::selected(config, port).map_err(|error| error.to_string())?;
+        let mapimage = MapImageHttp::selected(config, port).map_err(|error| error.to_string())?;
         if !presence
             && !assets
             && !accounts
@@ -203,12 +220,14 @@ fn run() -> Result<(), String> {
             && !estates
             && !experiences
             && !groups
+            && !hg_groups
             && !login
+            && !mapimage
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService, MapImageService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -225,6 +244,7 @@ fn run() -> Result<(), String> {
         let mut shared_auth = None;
         let mut shared_grid_user = None;
         let mut shared_grid = None;
+        let mut shared_mapimage_grid = None;
         let mut shared_presence = None;
         let mut shared_avatar = None;
         let mut shared_inventory = None;
@@ -549,6 +569,12 @@ fn run() -> Result<(), String> {
                     .await
                     .map_err(|error| error.to_string())?,
             };
+            // The map image connectors' grid check (Q30): the pin's
+            // `MapAddServerConnector` loads its own `GridService` from the
+            // plugin path; this build serves it in-process, so the handle
+            // this block opens is stashed for the map image block below to
+            // take.
+            shared_mapimage_grid = Some(http.service().clone());
             // The six console commands the pin's `GridService` constructor
             // registers when console commands are not suppressed
             // (`GridService.cs` 92–135), on this process's remote console.
@@ -565,6 +591,18 @@ fn run() -> Result<(), String> {
             pools = pools.grid(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid service on {listen}:{port}");
+        }
+        if mapimage {
+            // The three map image connectors of the pin's `MapServer.ini.example`
+            // (Q30): the section's `LocalServiceModule`, the connectors'
+            // `Port` entries and the shard gate are read by `open`, which
+            // takes the grid handle the block above stashed when the section
+            // and the `GridService` key both ask for it.
+            let http = MapImageHttp::open(config, port, shared_mapimage_grid.take())
+                .await
+                .map_err(|error| error.to_string())?;
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: map image service on {listen}:{port}");
         }
         if agentprefs {
             let http = AgentPreferencesHttp::open(config)
@@ -654,6 +692,24 @@ fn run() -> Result<(), String> {
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: groups service on {listen}:{port}");
         }
+        // The hypergrid connector (Q37f1), after the one above it because
+        // `GridServer.HG.ini.example` lists it after it (140, 162). It is not
+        // added to `pools`: that readout carries one used/max pair per
+        // connector, and the four pools this one opens — the groups store, the
+        // grid user store, the offline IM service the invitation is stored
+        // with and the account store the universal identifiers are read from —
+        // are each a row of the connector that owns them when that connector is
+        // listed beside this one, so the readout already counts them and a
+        // second pair over the same file would read as a second pool. What it
+        // leaves unread when an owning connector is not listed beside this one
+        // is in `docs/found/Q37f1.md`.
+        if hg_groups {
+            let http = HgGroupsHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: hypergrid groups service on {listen}:{port}");
+        }
         if status::grid_info_enabled(config) {
             // `GridInfoServerInConnector.cs` 51's registration. Its three
             // simple-stream routes stay on `status_router`; only the root
@@ -710,11 +766,13 @@ fn run() -> Result<(), String> {
 
 async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), String> {
     // The served routes read the caller's address — the profiles wire layer's
-    // trust gate reads the peer the pin's server records for every request
-    // (`BaseHttpServer.cs`), and the replay tests carry it as
-    // `MockConnectInfo` — so every listener serves with the `ConnectInfo`
+    // trust gate extracts the peer the pin's server records for every request
+    // (`BaseHttpServer.cs`), and the hypergrid handler reads the extension the
+    // composition puts there — so every listener serves with the `ConnectInfo`
     // extension, the composition `child_drive`'s serve uses. A router that
-    // extracts nothing ignores the extension.
+    // extracts nothing ignores the extension. The wire-layer replays carry it
+    // as `MockConnectInfo`, which only the extractor falls back to; a route
+    // that reads the extension itself has to insert it.
     axum::serve(
         ferroan_http::accepted_nodelay(listener),
         router.into_make_service_with_connect_info::<SocketAddr>(),

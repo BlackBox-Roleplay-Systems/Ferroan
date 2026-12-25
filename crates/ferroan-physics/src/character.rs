@@ -32,6 +32,23 @@
 //! assignment. Creating the body, and whether a ray sees it, is the bind. The
 //! gravity scale `Gravity.Z * (1 - buoyancy)` sits inside `StepCharacter` and
 //! is not applied here.
+//!
+//! `JoltCharacter.cs` 466-497 and 510-581 (Q174) are the forces and hover an
+//! attachment hands to the wearer: `AddForce` the impulse, `SetConstantForce`
+//! the `llSetForce` acceleration turned by the orientation when local, and the
+//! hover height — `MAX_HOVER_HEIGHT` and `clamp_hover_height`, the `PIDHoverType`
+//! base `HoverKind` names, `HoverHeightAt` as `hover_height_at`, and the
+//! `HoverRequest` the height and base travel in, `None` being the pin's null
+//! delegate and so hover off. What holds them is `native/avatar.rs`: its
+//! `set_character_hover` stores the request and the tau, its `hovering` is the
+//! pin's `rec.HoverAt != null` (4122), and its hover velocity is the spring that
+//! acts on all three, which is also where `StepCharacter`'s force and hover
+//! branches are. The actor layer is ported nowhere: the four hover property
+//! setters with their non-finite refusals (522-551), and `PushHover`'s
+//! on-condition `active && height != 0 && tau > 0` (556-562), which is what makes
+//! the pin's delegate null, arrive with Phase 4's script calls.
+
+use crate::vehicle_math::{div_scalar, mul_quat};
 
 /// `DefaultAvatarMass`. Second Life's fixed avatar mass, in the same units as a prim.
 pub const DEFAULT_AVATAR_MASS: f32 = 1.954922;
@@ -323,8 +340,13 @@ pub fn marker_body_user_data(descriptor_user_data: u32) -> u32 {
     descriptor_user_data
 }
 
-/// `CreateCharacterInternal`. Contact events are wanted only when `subscribed_ms`
-/// is already above zero, which it is not at construction.
+/// `CreateCharacterInternal`. Contact events are wanted only when the request's
+/// `subscribed_ms` is already above zero: `CreateCharacter` passes
+/// `desc.mSubscribedEvents > 0` as the controller's contact-event flag, and a
+/// query marker's request carries zero, so a marker wants nothing. A character
+/// does carry the window at construction (Q153e raises it from zero to the pin's
+/// 100 ms, `pa.SubscribeEvents(100)`: `ScenePresence.cs` 5547 at Pin9, 5557 at
+/// Pin10), so an avatar's descriptor wants events from its first frame.
 #[must_use]
 pub fn marker_descriptor(request: MarkerRequest) -> MarkerDesc {
     let capsule = capsule_from_size(request.size);
@@ -504,6 +526,179 @@ pub fn contact_wanted_after_subscribe(ms: i32) -> bool {
 #[must_use]
 pub fn contact_wanted_after_unsubscribe() -> bool {
     false
+}
+
+// ---- Q174: the forces and hover an attachment hands to the wearer ----
+//
+// Ported from `JoltCharacter.cs` 466-497 and 510-581 at Pin9
+// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`, the Jolt oracle revision (D157);
+// the regions above are the earlier Pin8 port. The script calls that produce
+// these arrive with Phase 4, so nothing here has a caller yet. A worn attachment
+// is not a second body: `llSetForce`, `llApplyImpulse` and `llSetHoverHeight` on
+// it reach the wearer's actor, which forwards to the backend character.
+
+/// `JoltPrim.MaxHoverHeight` (`JoltPrim.Targets.cs` 62): the most a hover height
+/// may ask for, in metres. The `PIDHoverHeight` setter clamps to ±this.
+pub const MAX_HOVER_HEIGHT: f32 = 4096.0;
+
+/// `PIDHoverType` (`PhysicsActor.cs` 49-55): which base the hover height reads.
+/// `Ground` is the default and the `_` arm of the pin's switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HoverKind {
+    /// The terrain under the point.
+    #[default]
+    Ground,
+    /// The higher of the terrain and the water.
+    GroundAndWater,
+    /// The water.
+    Water,
+    /// The region's zero.
+    Absolute,
+}
+
+/// `Vector3 * Quaternion` (OpenMetaverse.Types), the rotation
+/// `PushConstantForce` turns a local force by (`JoltCharacter.cs` 495). `q` is
+/// `[x, y, z, w]`, the order the actor's `_orientation` and the descriptor's
+/// orientation carry. This is the library's expanded form, term for term, and
+/// delegates to `vehicle_math::mul_quat` — the same port the vehicle laws use,
+/// which pairs each product the way the hardware does (`x + x` before `x * (y +
+/// y)`) — so the force path cannot drift from it. A factored `2 * (x * y)` rounds
+/// one ulp away from the library on some inputs; the expanded form does not.
+#[must_use]
+pub fn rotate_by_quaternion(value: [f32; 3], q: [f32; 4]) -> [f32; 3] {
+    mul_quat(value, q)
+}
+
+/// `AddForce` (`JoltCharacter.cs` 466-471): an impulse an attachment's
+/// `llApplyImpulse` or a `llPushObject` hands to the wearer. A non-finite force
+/// is refused by the actor's guard and forwards nothing; otherwise the backend
+/// receives `force / mass`, when the character is valid and the mass is above
+/// zero. Second Life ignores the angular part on an avatar (`llPushObject`
+/// ignores it for agents and their attachments), so `AddAngularForce` (472) is
+/// inert and has no counterpart here.
+///
+/// `force / mass` is OpenMetaverse `Vector3 / float`, which forms one reciprocal
+/// `1 / mass` and multiplies every lane by it rather than dividing lane by lane.
+/// The two agree on most inputs but differ by an ulp on some, so the port forms
+/// the reciprocal first through `vehicle_math::div_scalar`, as the operator does.
+#[must_use]
+pub fn add_force(force: [f32; 3], mass: f32, character_valid: bool) -> Option<[f32; 3]> {
+    // C# guards `if (_character.IsValid && _mass > 0f)` (`JoltCharacter.cs`
+    // 469). The negated `_mass > 0f` is the form that rejects a NaN mass, as a
+    // NaN fails that guard there too (`NaN > 0f` is false).
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    if !finite3(force) || !character_valid || !(mass > 0.0) {
+        None
+    } else {
+        Some(div_scalar(force, mass))
+    }
+}
+
+/// The constant force an attachment's `llSetForce` leaves on the wearer
+/// (`JoltCharacter.cs` 476-477): the force in newtons and whether it is in the
+/// avatar's own axes. The actor starts at zero and not local.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct ConstantForce {
+    /// The stored force, in newtons.
+    pub force: [f32; 3],
+    /// Whether the stored force is local, so `PushConstantForce` turns it by the
+    /// orientation.
+    pub local: bool,
+}
+
+impl ConstantForce {
+    /// `SetConstantForce` (483-489) then `PushConstantForce` (491-497). A
+    /// non-finite force is refused by the actor's guard: nothing is stored and
+    /// nothing is forwarded. Otherwise the force and the flag are stored, and the
+    /// backend receives the acceleration — the force turned by the orientation
+    /// when local, then `force / mass` (OpenMetaverse `Vector3 / float`, a
+    /// reciprocal multiply through `vehicle_math::div_scalar`) — but only when
+    /// the character is valid and the mass is above zero. The return is that
+    /// acceleration, or `None` when nothing is forwarded.
+    ///
+    /// A zero force ends it: the backend is still called, with a zero
+    /// acceleration, which is how a cancelled force reaches `StepCharacter`.
+    pub fn set(
+        &mut self,
+        force: [f32; 3],
+        local: bool,
+        orientation: [f32; 4],
+        mass: f32,
+        character_valid: bool,
+    ) -> Option<[f32; 3]> {
+        if !finite3(force) {
+            return None;
+        }
+        self.force = force;
+        self.local = local;
+        // As `add_force`: the negated `_mass > 0f` (`JoltCharacter.cs` 493)
+        // rejects a NaN mass, which fails that guard there too.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !character_valid || !(mass > 0.0) {
+            return None;
+        }
+        let turned = if local {
+            rotate_by_quaternion(self.force, orientation)
+        } else {
+            self.force
+        };
+        // As `add_force`: `Vector3 / float` multiplies by one reciprocal, so the
+        // port does too rather than dividing lane by lane.
+        Some(div_scalar(turned, mass))
+    }
+}
+
+/// The `PIDHoverHeight` setter's clamp (`JoltCharacter.cs` 527): `Math.Clamp` to
+/// ±`MaxHoverHeight`. The pin refuses a non-finite height one line earlier (526,
+/// `NonFiniteGuard.Ok`); that refusal belongs to the actor layer Ferroan has not
+/// ported, so nothing here refuses one and this clamp is the only cut a height
+/// meets. A finite value outside the range is cut to it, a value inside unchanged.
+#[must_use]
+pub fn clamp_hover_height(value: f32) -> f32 {
+    clamp_axis(value, -MAX_HOVER_HEIGHT, MAX_HOVER_HEIGHT)
+}
+
+/// `HoverHeightAt` (`JoltCharacter.cs` 569-581): where hover holds the capsule
+/// centre over `(x, y)`, as a prim's hover reads its base. `ground` and `water`
+/// are the scene's terrain and water height at that point and `stand_half` keeps
+/// the result no lower than standing on the ground, so a negative height with the
+/// base on land cannot move the avatar below the ground. `kind` selects the base:
+/// the terrain, the higher of terrain and water, the water, or the region's zero.
+///
+/// `MathF.Max` on both the base and the floor, so a NaN on either side would be
+/// returned. The terrain and the water are finite; the height's finiteness is the
+/// actor layer's refusal (`JoltCharacter.cs` 526) to establish, and that refusal
+/// is not ported, so a caller that stores a NaN height reaches this and answers
+/// a NaN.
+#[must_use]
+pub fn hover_height_at(
+    ground: f32,
+    water: f32,
+    height: f32,
+    kind: HoverKind,
+    stand_half: f32,
+) -> f32 {
+    let base = match kind {
+        HoverKind::GroundAndWater => at_least(ground, water),
+        HoverKind::Water => water,
+        HoverKind::Absolute => 0.0,
+        HoverKind::Ground => ground,
+    };
+    at_least(base + height, ground + stand_half)
+}
+
+/// What `PushHover` (`JoltCharacter.cs` 556-562) forwards when hover is on: the
+/// height and base the pin's `HoverAt` delegate (`HoverHeightAt`, 569-581)
+/// closes over. The delegate reads the terrain, the water and the stand half
+/// live at each call, and a closure cannot cross the thread seam, so the backend
+/// stores this request and computes the height from them each step; `None` is the
+/// pin's null delegate, hover off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoverRequest {
+    /// The clamped height above the base, in metres.
+    pub height: f32,
+    /// Which base the height reads.
+    pub kind: HoverKind,
 }
 
 fn finite3(value: [f32; 3]) -> bool {

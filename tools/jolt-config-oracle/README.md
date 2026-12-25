@@ -202,7 +202,31 @@ unscaled. Flight ignores always-run, for both signs of Z. The latch clears
 when vertical velocity is above 0.5 or the avatar is not supported.
 `KeepInRegion` records an allow-outside return, an invalid character and a
 256 by 128 region. The descriptor's user data is the value the query marker
-would copy; the body is not created. Heartbeat and native code are not
+would copy; the body is not created. The same command drives the
+`PIDHoverHeight` setter, whose rows alone carry the
+heights outside its limit, and `PIDHoverType`'s four
+`HoverHeightAt` arms at a height above the ground and one below it, both
+inside that limit, and records the stored and the held values, so a port
+answering ground, water and zero alike does not match. It also reflects the
+pin's own `JoltPhysicsBackend.AdvanceForceCarry` (4463-4469) and
+`CapLength` (4474-4478), both private static and pure, and reads
+`PhysicsBackendSettings.JoltMaxLinearSpeed` (`IPhysicsBackend.cs` 1113), the
+constant `ForceSpeedCap` (4472) falls back to. The record channels never
+reach a fade, `avatar-force-across` falling and `avatar-force-weight`
+hanging, and the harness holds no scenario that flies or stands under a
+force, so those laws are pinned off the methods themselves. Their two
+`source` lines are written beside those rows and not in the header, which
+two documents cite by row number. `native/avatar.rs` replays them bit for
+bit at the port's two fades and at the no-fade branch. It also reflects
+the backend's two `internal const` hover bounds, `MinHoverTau` (4383) and
+`MaxHoverSpeed` (4386), which no recording fires: the harness acts tau 0.5
+(`AvatarForceScenarios.cs` 38) against a floor of two physics frames, and
+the hover recordings' 418 state rows peak at 5.54 m/s against a cap of 50.
+Those rows are the constants themselves; the spring that acts them is an
+instance method and cannot be invoked that way. `ForceSpeedCap`'s
+configured-cap branch and `FinishForceCarry`'s settled-zero cut (4501) take
+a backend instance and the record, so no reflection reaches them and both
+stay unwitnessed. Heartbeat and native code are not
 involved. A ray that would see the query marker, and the body-cap miss, wait
 for the bind. The matched-native trace waits for the upgrade. The gravity
 scale inside `StepCharacter` is not invoked; that multiply is P3.13b.
@@ -500,6 +524,31 @@ balloon's and the sled's do, so a run that is not stable cannot be recorded.
 `SailboatOracle.cs` is a recorder-only file; the no-native config project removes
 it, as it does the other harness recorders. The evidence is
 [docs/found/Q197.md](../../docs/found/Q197.md).
+
+The same command writes `avatar-sit-wide-top.txt` (`AvatarOracle.cs`):
+Q199c's wide-top landing sample, the P3.79c part. The sit channel's wide-top
+sentence (the plan, 343) is written against "the avatar's rest position" and
+"the landing sample", and no recording carried it: the harness's own
+`avatar-sit` (`AvatarHitScenarios.cs` 286–311, byte-identical at Pin9 and
+Pin10) removes the avatar's actor at 303 and never re-adds it, and its own
+description names the mechanism — "as core takes a seated avatar out
+(`ScenePresence.RemoveFromPhysicalScene`)" — so a seated avatar's rest is
+never sampled. The scenario is the oracle's own (`NewSitWideTopScenario`),
+assembled from the pin's `Scenario` and `Run` API over the sit-ray
+recording's `sphere-wide-top` seat (`sit-ray.txt` 51–53) as the staircase's
+is: a radius-1 m sphere at 128.5, 128.5, 40 whose reply offset is -0.35, 0, 2.04
+under an identity rotation, the wide top's status 3. Core seats the avatar at
+the part position plus that offset (`ScenePresence.cs` 3731) and then removes
+it from physics (3738); the scenario instead places the avatar's capsule
+centre at that seat point and lets it rest, so the landing and the rest both
+land in the recording. `AvatarSitWideTopText` captures twice and compares
+ordinal before writing, as the staircase's does. The recording's state 0 is
+the before sample, in air at the seat point, and state 1 the after, landed on
+the sphere — the one-heartbeat window the avatar channel proposes (the plan,
+341) — with the rest held for the window's remaining beats. `AvatarOracle.cs`
+is a recorder-only file; the no-native config project removes it, as it does
+the other harness recorders. The evidence is
+[docs/found/Q199c.md](../../docs/found/Q199c.md).
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

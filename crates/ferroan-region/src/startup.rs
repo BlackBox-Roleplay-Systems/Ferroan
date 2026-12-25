@@ -117,6 +117,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         mut buy_drive,
         mut appearance_save,
         mut item_delete,
+        mut attachment_save,
         mut terrain_save,
         mut notecard_store,
         mut cross_drive,
@@ -146,6 +147,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &object_backup,
     )
     .await?;
+    let mut environment_store_drive = None;
     let (mut region_write_drive, estate_connector) = stage_estate(
         &config,
         &mut simulation,
@@ -158,6 +160,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &experience_caps,
         region_info_inbox,
         region_write_drive,
+        &mut environment_store_drive,
     )
     .await?;
     let (
@@ -194,12 +197,14 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut buy_drive,
         &mut appearance_save,
         &mut item_delete,
+        &mut attachment_save,
         &mut terrain_save,
         &mut notecard_store,
         &mut cross_drive,
         &mut rez_drive,
         &mut script_rez_drive,
         &mut region_write_drive,
+        &mut environment_store_drive,
         &mut give_drive,
         &mut remote_load_drive,
         &mut response_drive,
@@ -242,12 +247,14 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut buy_drive,
         &mut appearance_save,
         &mut item_delete,
+        &mut attachment_save,
         &mut terrain_save,
         &mut notecard_store,
         &mut cross_drive,
         &mut rez_drive,
         &mut script_rez_drive,
         &mut region_write_drive,
+        &mut environment_store_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
         &mut account_drive,
@@ -859,6 +866,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<ferroan_region::attachment_save::SaveWorker>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
@@ -915,6 +923,7 @@ async fn stage_workers(
     let mut buy_drive = None;
     let mut appearance_save = None;
     let mut item_delete = None;
+    let mut attachment_save = None;
     let mut terrain_save = None;
     let mut notecard_store = None;
     let mut cross_drive = None;
@@ -1106,6 +1115,50 @@ async fn stage_workers(
             }
             None => {
                 tracing::warn!("ferroan-region: the item delete queue was already taken");
+            }
+        }
+        // The worn attachment's inventory save worker (Q571h). Two of the
+        // frame's three exits post — a logout or a dropped circuit, and an
+        // inventory detach — one job per worn attachment; a teleport away posts
+        // none, because `DeleteAttachmentsFromScene` (576) deletes and clears
+        // without reaching `UpdateDetachedObject`. The worker runs
+        // `AttachmentsModule.UpdateKnownItem` (1028) over the snapshot: read
+        // the item back, fold the permissions, store a new asset for the group
+        // and repoint the item at it. Like the item delete worker it needs both
+        // service URIs, and the receiver is taken either way so a region
+        // without them closes the queue instead of filling it. Unlike the item
+        // delete worker its stop is a bounded wait rather than an abort
+        // (`ferroan_region::attachment_save::SaveWorker::stop`), because a
+        // detach's save is the difference between an attachment that survives
+        // the logout and one that does not.
+        match frame.attachment_save_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match (inventory, assets) {
+                    (Some(inventory), Some(assets)) => {
+                        attachment_save = Some(ferroan_region::attachment_save::SaveWorker::spawn(
+                            inbox,
+                            inventory,
+                            assets,
+                            Arc::clone(frame),
+                            config.handle(),
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: worn attachment saves will not run; the inventory or asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the attachment save queue was already taken");
             }
         }
         // The terrain store worker (Q382). The frame's terrain tick hands a
@@ -1548,6 +1601,7 @@ async fn stage_workers(
         buy_drive,
         appearance_save,
         item_delete,
+        attachment_save,
         terrain_save,
         notecard_store,
         cross_drive,
@@ -1567,7 +1621,7 @@ async fn stage_workers(
 /// The estate rows and the frame's installs: the parcel
 /// administrator, the region values, the region-info model, the
 /// terrain row, the handshake builder, the estate connector (Q725), the
-/// write worker and the water height.
+/// write worker, the environment worker and the water height.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_estate(
@@ -1582,6 +1636,7 @@ async fn stage_estate(
     experience: &Arc<ferroan_region::experience_caps::ExperienceCaps>,
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
+    environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
 ) -> Result<
     (
         Option<tokio::task::JoinHandle<()>>,
@@ -1825,6 +1880,31 @@ async fn stage_estate(
                 ));
             }
         }
+        // The region's environment worker (Q462): the frame's script-driven
+        // environment-store queue, drained by its own task over the same object
+        // store and the same module and caps registry the frame writes. It is a
+        // second task and not a third leg of the write worker above, because the
+        // two hold different handles — `light_share_push.rs`'s own note gives the
+        // reason — and it starts here, after the module is installed on the frame
+        // and before the listener serves, so no job can precede either.
+        match frame.environment_store_inbox() {
+            Some(inbox) => {
+                *environment_store_drive = Some(
+                    ferroan_region::light_share_push::spawn_environment_store_worker(
+                        Arc::clone(frame),
+                        caps.clone(),
+                        simulation.environment(),
+                        inbox,
+                        config.object_store.clone(),
+                    ),
+                );
+            }
+            None => {
+                tracing::warn!(
+                    "ferroan-region: the environment-store queue was already taken, so a script's llSetEnvironment changes the module and the viewers but never stores the row"
+                );
+            }
+        }
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -2045,12 +2125,14 @@ async fn stage_register(
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
+    attachment_save: &mut Option<ferroan_region::attachment_save::SaveWorker>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_store: &mut Option<tokio::task::JoinHandle<()>>,
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2103,6 +2185,14 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
+        // The attachment save worker too (Q571h). Its bounded stop costs nothing
+        // here and loses nothing: logins are not enabled yet — the
+        // `INITIALIZATION COMPLETE` line below is the first one a region reaches
+        // with logins open, and the circuit dispatcher is spawned after this
+        // stage — so no avatar was ever worn and the queue is necessarily empty.
+        if let Some(worker) = attachment_save.as_mut() {
+            worker.stop().await;
+        }
         // The terrain store worker goes with it. The pin has no shutdown
         // terrain save — the tick is the only writer — so a region that
         // stops between ticks loses the change there too.
@@ -2133,6 +2223,15 @@ async fn stage_register(
         // A region-info write in flight dies here with its worker: the cap's
         // answer channel drops and the request answers 500.
         if let Some(task) = region_write_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // A script-driven environment store in flight dies here with its
+        // worker (Q462): the row it was to write is not written, the queued
+        // jobs' answer channels drop, and the module keeps whatever the setters
+        // wrote — the one window, which the pin has none of, in which the
+        // module and the row can disagree.
+        if let Some(task) = environment_store_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -2413,12 +2512,14 @@ async fn stage_shutdown(
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
+    attachment_save: &mut Option<ferroan_region::attachment_save::SaveWorker>,
     terrain_save: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_store: &mut Option<tokio::task::JoinHandle<()>>,
     cross_drive: &mut Option<tokio::task::JoinHandle<()>>,
     rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2467,6 +2568,17 @@ async fn stage_shutdown(
         task.abort();
         let _ = task.await;
     }
+    // The attachment save worker is the one worker here that is waited for
+    // rather than aborted first (Q571h): a detach that handed its save over
+    // before the stop gets to write it, under the same five seconds the three
+    // servers below are given, and reported through `region.attachment-save-drain`
+    // when it runs past. The pin has no shutdown save at all — `Scene.Close()`
+    // never derezes attachments — so a save the drain does not reach is lost the
+    // way the pin loses it, with the item still pointing at the asset it had
+    // before the detach.
+    if let Some(worker) = attachment_save.as_mut() {
+        worker.stop().await;
+    }
     if let Some(task) = terrain_save.as_mut() {
         task.abort();
         let _ = task.await;
@@ -2500,6 +2612,15 @@ async fn stage_shutdown(
     // row or fan-out — is abandoned the way the appearance save worker's row
     // write is, and the queued jobs' answer channels drop.
     if let Some(task) = region_write_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The environment worker goes with it (Q462): a store in flight — the row
+    // or the walk — is abandoned the way the write worker's is, and the queued
+    // jobs' answer channels drop. The module keeps whatever the setters wrote;
+    // the row behind it is the store's to write and this is the one window,
+    // which the pin has no, in which the two can disagree.
+    if let Some(task) = environment_store_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

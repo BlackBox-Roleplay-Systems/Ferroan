@@ -159,7 +159,14 @@ fn region_row(region: &GridRegion) -> RegionRow {
 /// can answer — a throw into the pin's catch. Ferroan answers null and the
 /// login proceeds with the region fields at their defaults;
 /// `docs/found/Q36g1.md` records the corner, which no recording reaches.
-fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
+///
+/// The map image connector reads the same endpoint the same way
+/// (`MapAddServerConnector.cs`'s `ExternalEndPoint.Address`), with one
+/// difference in what a null means there: the pin's NRE lands in the
+/// connector's catch and answers "Unexpected server error", so mapimage's
+/// grid check maps every `None` to that verdict rather than proceeding the
+/// way login does.
+pub(crate) fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
     let host = region.external_host_name.as_deref()?;
     if host.trim().is_empty() {
         return None;
@@ -504,13 +511,15 @@ impl LoginStores for ServiceStores {
     ///
     /// The list carries no bound of the adapter's own, and owes none:
     /// `RegionStore`'s provided `get_default_regions` delegates to
-    /// `get_flagged`, which every provider bounds at 1,024 answered rows
-    /// and refuses the whole lookup on the 1,025th, reporting under
-    /// `regions.results` with each row separately bounded at 16 KiB by
-    /// `regions.row-bytes`. The figure, the route on all three providers
-    /// and the witness are in `D-Q36g1-the-login-list-reads-share-one-bound`,
-    /// which also records why the reads carry no id of their own; the
-    /// fallback and online reads below ride the same bound.
+    /// `get_flagged`, which every provider answers up to `regions.results`
+    /// and reports a cut under, with each row separately bounded at 16 KiB by
+    /// `regions.row-bytes`. A cut is not an error here, so the read cannot
+    /// reach the `map_err` below as one: the seam answers the rows up to the
+    /// ceiling. What the ceiling answers and why it is soft is in
+    /// `D-Q823-region-list-reads-stop-at-the-ceiling`; the fallback and online
+    /// reads below ride the same bound, and
+    /// `D-Q36g1-the-login-list-reads-share-one-bound` still records why these
+    /// three reads carry no limit id of their own.
     fn default_regions(
         &self,
         scope: Uuid,
@@ -1041,9 +1050,10 @@ mod tests {
     /// The three list reads cannot be driven in this binary at all: a Null
     /// provider's flag list reads the process-wide `Instance`, which no test
     /// here may install, and `tests/regions_null_bounds.rs` is the separate
-    /// binary that does — it witnesses the `regions.results` bound all three
-    /// delegate to, and `D-Q36g1-the-login-list-reads-share-one-bound` names
-    /// the route. `region_by_uuid` and `region_by_name` are the pass-through
+    /// binary that does — it witnesses that the `regions.results` ceiling all
+    /// three delegate to sits above every region the Null provider holds, so
+    /// each answers whole and reports no cut, and
+    /// `D-Q36g1-the-login-list-reads-share-one-bound` names the route. `region_by_uuid` and `region_by_name` are the pass-through
     /// `region.as_ref().map(region_row)` whose mapping the row test above
     /// holds field by field, `region_by_name`'s `uri:` parse being the grid
     /// service's own and replayed from the pin's recordings in

@@ -4,15 +4,20 @@
 .github
 .scratch
 target
-# The terrain JPEG save embeds one fixture byte for byte: the production
-# `crates/ferroan-scene/src/terrain_image.rs` include_bytes!es
-# `fixtures/terrain-image/defaultstripe.png` (D263, TB391), so the image build
-# context must carry that one file or the release build cannot compile. The
-# staged exceptions let the file through and keep every other fixture out.
+# Two production includes embed fixture bytes, so the image build context
+# must carry those two files or the release build cannot compile: the terrain
+# JPEG save (`crates/ferroan-scene/src/terrain_image.rs` include_bytes!es
+# `fixtures/terrain-image/defaultstripe.png`, D263 and TB391) and the map
+# tile service's water reply (`crates/ferroan-services/src/mapimage/service.rs`
+# include_bytes!es `fixtures/mapimage/water.jpg`, D-Q30). The staged
+# exceptions let those two files through and keep every other fixture out.
 fixtures/*
 !fixtures/terrain-image
 fixtures/terrain-image/*
 !fixtures/terrain-image/defaultstripe.png
+!fixtures/mapimage
+fixtures/mapimage/*
+!fixtures/mapimage/water.jpg
 docs
 deploy
 *.md

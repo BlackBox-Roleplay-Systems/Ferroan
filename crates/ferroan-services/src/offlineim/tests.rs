@@ -23,6 +23,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -295,7 +296,7 @@ async fn url_service(url: &str, cap: i64) -> (OfflineImHttp, ferroan_db::PoolClo
         .unwrap_or_else(|error| panic!("IM_Store schema: {error}"));
     let store = OfflineImStore::new(pool, REALM).expect("store");
     (
-        OfflineImHttp::new(OfflineImService::new(store, cap), true),
+        OfflineImHttp::new(Arc::new(OfflineImService::new(store, cap)), true),
         closer,
     )
 }

@@ -1039,9 +1039,13 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelGodForceOwner { .. }
             | SceneCall::ParcelGodMark { .. }
             | SceneCall::ParcelObjectOwners { .. }
+            | SceneCall::ParcelFreeze { .. }
+            | SceneCall::ParcelEject { .. }
             | SceneCall::ObjectAttach { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::ObjectDrop(_)
+            | SceneCall::ObjectDetach(_)
+            | SceneCall::DetachAttachmentIntoInv(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
             | SceneCall::PrimFlags(_)
@@ -1067,6 +1071,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::CommitEstateTerrainTexture
             | SceneCall::EstateAccessDelta(_)
             | SceneCall::BakeTerrain
+            | SceneCall::RequestTerrain(_)
             | SceneCall::SoundTrigger { .. }
             | SceneCall::EstateInfoRequest { .. }
             | SceneCall::SimulatorBlueBox(_)
@@ -6869,6 +6874,280 @@ async fn the_god_parcel_packets_forward() {
     assert_eq!(calls.len(), 2, "the mark mismatch posted nothing");
 }
 
+// ---- Q658a: the parcel freeze and the eject ----
+
+/// The LLUUID and u32 fills `docs/PROTOCOL.md` 149-171 records for the
+/// libopenmetaverse datagrams, which is what
+/// `fixtures/oracle/packet/{FreezeUser,EjectUser}.bin` carry: every UUID field
+/// reads the same fill and every u32 reads `0x01020304`.
+const ORACLE_FILL_UUID: Uuid = Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+const ORACLE_FILL_U32: u32 = 0x0102_0304;
+
+/// One body read by hand from the template's layout
+/// (`message_template.msg` 3812-3824 and 3830-3842): AgentID, SessionID and
+/// TargetID as three UUIDs in the order the encoder writes them
+/// (`ferroan-protocol/src/lib.rs` 543, `Uuid::as_bytes`), then Flags as a
+/// little-endian u32 — 52 bytes, the datagram's own 62 less its 10-byte header.
+/// Both packets declare the same four fields, so this is what tells the two
+/// posts apart from each other rather than from the decoder.
+fn oracle_fill_body(body: &[u8]) {
+    assert_eq!(body.len(), 52, "the body is the template's 52 bytes");
+    for offset in [0usize, 16, 32] {
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&body[offset..offset + 16]);
+        assert_eq!(
+            Uuid::from_bytes(bytes),
+            ORACLE_FILL_UUID,
+            "the UUID at body byte {offset}"
+        );
+    }
+    let mut flags = [0u8; 4];
+    flags.copy_from_slice(&body[48..52]);
+    assert_eq!(
+        u32::from_le_bytes(flags),
+        ORACLE_FILL_U32,
+        "the flags at body bytes 48..52"
+    );
+}
+
+/// The identity both C# datagrams name: every UUID field of an oracle body
+/// carries the same fill, so the circuit's agent and session are that fill.
+fn fill_expect() -> CircuitExpect {
+    CircuitExpect {
+        agent_id: ORACLE_FILL_UUID,
+        session_id: ORACLE_FILL_UUID,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    }
+}
+
+/// A circuit whose scene records every call it is handed.
+fn recording_state() -> (State, Arc<Mutex<Vec<SceneCall>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    (state, seen)
+}
+
+/// One C# datagram through a circuit of its own, and the sink its calls went
+/// to. The two datagrams cannot share one circuit because both carry the
+/// oracle header's sequence 0 (`docs/PROTOCOL.md` 171), and a reliable packet
+/// whose sequence the circuit has already noted is a replay it drops
+/// (`circuit.rs` 3052-3054) — the second would post nothing and the test would
+/// read that as a missing arm.
+async fn posts_for(name: &str, number: u16) -> Arc<Mutex<Vec<SceneCall>>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet")
+        .join(format!("{name}.bin"));
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(number),
+        "{name} carries the number message_template.msg declares"
+    );
+    assert!(
+        valid_packet_ids(&packet, &fill_expect()),
+        "{name}'s ids match the circuit's"
+    );
+    oracle_fill_body(&packet.body);
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// Q658a's two inbound packets forward the way the pin's handlers pass them
+/// on, read off the C# datagrams `fixtures/oracle/packet/` keeps byte for
+/// byte. `HandleFreezeUser` (LLClientView.cs 8922-8932) and `HandleEjectUser`
+/// (8934-8944) read no id of their own: each invokes the handler with
+/// `c.m_agentId`, `Data.Flags` and `Data.TargetID`, so the circuit's own agent
+/// is what posts and the packet's `AgentID` only has to match it.
+///
+/// The mismatched-session case below is the templated encoder's rather than a
+/// third datagram, because the gate it exercises is Ferroan's own — the
+/// `IdCheck{agent: 0, session: 16}` the template gives both packets, which the
+/// two handlers above rely on before they read `c.m_agentId` — and the C#
+/// datagram passes it.
+#[tokio::test]
+async fn the_parcel_freeze_and_eject_packets_forward() {
+    let seen = posts_for("FreezeUser", 168).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the freeze datagram posts once");
+        match &calls[0] {
+            SceneCall::ParcelFreeze { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(*target, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a parcel freeze post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for("EjectUser", 167).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the eject datagram posts once");
+        match &calls[0] {
+            SceneCall::ParcelEject { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(*target, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a parcel eject post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops it at the generic check before either arm.
+    let (mut state, seen) = recording_state();
+    let mut foreign = ferroan_protocol::msgs::FreezeUser::default();
+    foreign.agent_data.agent_id = ORACLE_FILL_UUID;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.data.target_id = ORACLE_FILL_UUID;
+    foreign.data.flags = ORACLE_FILL_U32;
+    let bytes = wire(&foreign, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &fill_expect()));
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(calls.is_empty(), "the mismatch posted nothing");
+}
+
+/// Three ids that differ from one another and from `ORACLE_FILL_UUID`: the
+/// circuit's own agent and session in the case below, and the target its
+/// packet names.
+const DISTINCT_AGENT: Uuid = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+const DISTINCT_SESSION: Uuid = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+const DISTINCT_TARGET: Uuid = Uuid::from_u128(0x3333_3333_3333_3333_3333_3333_3333_3333);
+
+/// The identity the target-field case gives the circuit: three different ids,
+/// where both C# datagrams carry one fill in every UUID cell.
+fn distinct_expect() -> CircuitExpect {
+    CircuitExpect {
+        agent_id: DISTINCT_AGENT,
+        session_id: DISTINCT_SESSION,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    }
+}
+
+/// The three UUID cells of a `FreezeUser` or `EjectUser` body, read by hand at
+/// the offsets `oracle_fill_body` reads, so a case built here is proved to
+/// reach the arm with three different ids rather than resting on this
+/// repository's encoder and decoder agreeing with each other.
+fn body_uuids(body: &[u8]) -> [Uuid; 3] {
+    assert_eq!(body.len(), 52, "the body is the template's 52 bytes");
+    let mut ids = [DISTINCT_AGENT; 3];
+    for (slot, offset) in ids.iter_mut().zip([0usize, 16, 32]) {
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&body[offset..offset + 16]);
+        *slot = Uuid::from_bytes(bytes);
+    }
+    ids
+}
+
+/// One hand-built datagram through a circuit of its own, and the sink its calls
+/// went to. The body is read by hand before the circuit sees it, and the three
+/// cells must be three different ids: that is the whole of what the case below
+/// adds to the recorded datagrams.
+async fn posts_for_hand_built<M: Msg>(
+    message: &M,
+    expect: &CircuitExpect,
+) -> Arc<Mutex<Vec<SceneCall>>> {
+    let bytes = wire(message, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, expect),
+        "the packet's agent and session are the circuit's"
+    );
+    let ids = body_uuids(&packet.body);
+    assert_eq!(ids, [expect.agent_id, expect.session_id, DISTINCT_TARGET]);
+    assert!(
+        ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+        "the three UUID cells differ"
+    );
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// The field the pin's handlers take from the packet is `Data.TargetID`, and
+/// neither recorded datagram can show it. Both carry one fill in all three of
+/// their UUID cells, `fill_expect` makes the circuit's agent and session that
+/// same fill, and `valid_packet_ids` requires the packet's `AgentID` and
+/// `SessionID` to equal the circuit's before either arm runs — so in every
+/// recorded case the four id-bearing fields hold one value, and a port that
+/// posted the circuit's agent, or the packet's session, as the freeze or the
+/// eject target would pass `the_parcel_freeze_and_eject_packets_forward` byte
+/// for byte. Each packet here names a target that is a third id, and the post
+/// must carry that id. The templated encoder builds them for the same reason
+/// the mismatched-session case above does: the field is Ferroan's own reading
+/// of the template's layout, which the recorded datagrams anchor once.
+#[tokio::test]
+async fn the_parcel_freeze_and_eject_target_is_the_packets_own_id() {
+    let expect = distinct_expect();
+
+    let mut freeze = ferroan_protocol::msgs::FreezeUser::default();
+    freeze.agent_data.agent_id = DISTINCT_AGENT;
+    freeze.agent_data.session_id = DISTINCT_SESSION;
+    freeze.data.target_id = DISTINCT_TARGET;
+    freeze.data.flags = ORACLE_FILL_U32;
+    let seen = posts_for_hand_built(&freeze, &expect).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the freeze packet posts once");
+        match &calls[0] {
+            SceneCall::ParcelFreeze { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(
+                    *target, DISTINCT_TARGET,
+                    "the freeze target is the packet's own TargetID, not the circuit's agent or session"
+                );
+            }
+            other => panic!("expected a parcel freeze post, got {other:?}"),
+        }
+    }
+
+    let mut eject = ferroan_protocol::msgs::EjectUser::default();
+    eject.agent_data.agent_id = DISTINCT_AGENT;
+    eject.agent_data.session_id = DISTINCT_SESSION;
+    eject.data.target_id = DISTINCT_TARGET;
+    eject.data.flags = ORACLE_FILL_U32;
+    let seen = posts_for_hand_built(&eject, &expect).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the eject packet posts once");
+        match &calls[0] {
+            SceneCall::ParcelEject { flags, target } => {
+                assert_eq!(*flags, ORACLE_FILL_U32);
+                assert_eq!(
+                    *target, DISTINCT_TARGET,
+                    "the eject target is the packet's own TargetID, not the circuit's agent or session"
+                );
+            }
+            other => panic!("expected a parcel eject post, got {other:?}"),
+        }
+    }
+}
+
 // ---- Q651: the access and ban list packets ----
 
 /// Q651's two inbound packets forward the way the pin's handlers pass
@@ -8754,10 +9033,12 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
 /// first parameter block only, and the handler carries no parameter of the
 /// packet onward (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553). The
 /// gate at 11236 is the region's, so this posts for any client whose
-/// AgentData matches. The method's other parameter words — `download
-/// filename` (Q737) and `upload filename` (Q738) — post nothing here until
-/// they land, and neither does a doubled NUL in the name or the parameter, a
-/// packet with no block, or another method name carrying the same word.
+/// AgentData matches. The method's other parameter words post nothing for
+/// this call: `download filename` is Q737's and the test below carries its
+/// own post, `upload filename` is Q738's and has not landed, and a lone
+/// `download filename` posts nothing for either until its second block
+/// arrives. Neither does a doubled NUL in the name or the parameter, a packet
+/// with no block, or another method name carrying the same word.
 #[tokio::test]
 async fn estate_owner_message_terrain_bake_posts_the_call() {
     let expect = identity(Uuid::from_u128(1));
@@ -8841,7 +9122,9 @@ async fn estate_owner_message_terrain_bake_posts_the_call() {
         )
         .await
         .unwrap();
-    // The method's other parameter words post nothing here.
+    // The `terrain` case's other parameter words post nothing for the bake
+    // call: `download filename` needs the second block 11248 reads and this
+    // message does not carry one, and `upload filename` is Q738's.
     message.param_list[0].parameter = b"download filename".to_vec();
     let bytes = wire(&message, 8, &[]);
     state
@@ -8906,6 +9189,205 @@ async fn estate_owner_message_terrain_bake_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::BakeTerrain));
     assert!(matches!(seen[1], SceneCall::BakeTerrain));
+}
+
+/// The 260 `terrain`/`download filename` packet (Q737) posts the download
+/// call with the viewer's own file name: the case (`LLClientView.cs`
+/// 11235-11262) reads the method name and the first parameter block, then
+/// reads the second at 11248 only when the list is longer than one, and
+/// fires `OnRequestTerrain` with the client and
+/// `Utils.BytesToString(ParamList[1])`. `EstateManagementModule` subscribes
+/// that event at 2352 and runs `HandleTerrainRequest` (1858-1891), whose
+/// save, registration and `InitiateDownload` are the scene's, so what this
+/// witness carries is the post and the name on it. The gate at 11236 is the
+/// region's, so this posts for any client whose AgentData matches. No other
+/// parameter word of the case posts a download: `upload filename` is Q738's,
+/// which has not landed, and `bake` is the case's other arm, which the list
+/// below posts as a bake and nothing of this — the two arms stay disjoint.
+#[tokio::test]
+async fn estate_owner_message_terrain_download_posts_the_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"terrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"download filename".to_vec(),
+        });
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"my terrain".to_vec(),
+        });
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The matching packet posts the call, and the second block's own
+    // trailing NUL drops with the name it carries (Utils.BytesToString).
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.param_list[1].parameter = b"my terrain\0".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The method name's trailing NUL drops too, and the case still reads its
+    // two parameters.
+    message.method_data.method = b"terrain\0".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Blocks past the second ride along unseen: only ParamList[1] is the
+    // name, so the post carries the same one.
+    message.method_data.method = b"terrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"not the name".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The switch compares the decoded first block exactly (11243-11257): a
+    // doubled NUL, another case, a name of another case and a prefix are all
+    // the `default`'s nothing. The one word in the list that is not nothing
+    // is `bake`, the case's other arm: it posts Q739's call and no download,
+    // which is what keeps the two arms apart.
+    for word in [
+        b"bake".as_slice(),
+        b"upload filename".as_slice(),
+        b"download filename\0\0",
+        b"Download filename",
+        b"download",
+        b"",
+    ] {
+        message.param_list[0].parameter = word.to_vec();
+        let bytes = wire(&message, 8, &[]);
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    // 11248 reads the second block only when the list is longer than one: a
+    // lone `download filename` falls to the case's end (11262) and fires
+    // nothing. The word is set here because the loop above leaves the first
+    // block at its last word, the empty one, and an empty first block is the
+    // `default`'s nothing rather than this case's — which is what the loop's
+    // own last row already sends, with the second block still attached.
+    message.param_list[0].parameter = b"download filename".to_vec();
+    message.param_list.truncate(1);
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.param_list.clear();
+    let bytes = wire(&message, 10, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name carrying the same word posts nothing: `download
+    // filename` is the `terrain` case's parameter, not a command of its own.
+    message.method_data.method = b"setregionterrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"download filename".to_vec(),
+        });
+    let bytes = wire(&message, 11, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        seen.len(),
+        4,
+        "the three matching packets post the download, and the word list's one `bake` posts Q739's call"
+    );
+    let mut downloads = 0;
+    for call in seen.iter() {
+        match call {
+            SceneCall::RequestTerrain(name) => {
+                downloads += 1;
+                assert_eq!(name, "my terrain", "the post carries the viewer's name");
+            }
+            SceneCall::BakeTerrain => {}
+            other => panic!("a call this case does not have posted: {other:?}"),
+        }
+    }
+    assert_eq!(downloads, 3, "each matching packet posts the download once");
 }
 
 /// The 260 `estatechangecovenantid` packet posts the converted covenant ids.
@@ -16817,6 +17299,162 @@ async fn an_object_attach_packet_with_no_block_posts_nothing() {
 
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert!(calls.is_empty(), "no block, no post");
+}
+
+/// `ObjectDetach` (113, Q571h) posts one `SceneCall::ObjectDetach` per block,
+/// the way `HandleObjectDetach` (LLClientView.cs 9424–9435) invokes
+/// `Client_OnObjectDetach` (AttachmentsModule.cs 1505–1516) once per block with
+/// the client itself. Two blocks are the point: a post that collapsed them into
+/// one would still pass a single-block packet, and the loop is the difference
+/// from `ObjectAttach` above, whose handler reads `ObjectData[0]` and no later
+/// block.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `LLClientView.cs`
+/// 9424–9435, `AttachmentsModule.cs` 1505–1516 — and the template's own block
+/// shape at `message_template.msg` 2411–2417.
+#[tokio::test]
+async fn the_object_detach_packet_posts_one_call_per_block() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut detach = ferroan_protocol::msgs::ObjectDetach::default();
+    detach.agent_data.agent_id = expect.agent_id;
+    detach.agent_data.session_id = expect.session_id;
+    for local_id in [9u32, 10] {
+        detach
+            .object_data
+            .push(ferroan_protocol::msgs::object_detach::ObjectData {
+                object_local_id: local_id,
+            });
+    }
+    let bytes = wire(&detach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "one post per block");
+    let posted: Vec<u32> = calls
+        .iter()
+        .map(|call| match call {
+            SceneCall::ObjectDetach(local_id) => *local_id,
+            other => panic!("expected a detach post, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(posted, vec![9, 10], "the blocks travel in packet order");
+}
+
+/// `DetachAttachmentIntoInv` (397, Q571h) posts one
+/// `SceneCall::DetachAttachmentIntoInv` carrying the item id, the way
+/// `HandleDetachAttachmentIntoInv` (LLClientView.cs 9402–9412) invokes
+/// `Client_OnDetachAttachmentIntoInv` (AttachmentsModule.cs 1518–1534) once,
+/// and the frame then matches that id against the worn group's `FromItemID`
+/// (1525–1531). The id is a UUID and not a local id, which is what makes this
+/// packet's arm differ from the two above.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `LLClientView.cs`
+/// 9402–9412, `AttachmentsModule.cs` 1518–1534 — and the template at
+/// `message_template.msg` 8589–8595, whose `ObjectData` is a `Single` block of
+/// an agent and an item.
+#[tokio::test]
+async fn the_detach_attachment_into_inv_packet_posts_the_item() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // The worn item's `FromItemID`, which the frame matches against the group
+    // it is looking for (`AttachmentsModule.cs` 1525–1531).
+    let item = Uuid::from_u128(0x0571_0001);
+    let mut detach = ferroan_protocol::msgs::DetachAttachmentIntoInv::default();
+    detach.object_data.agent_id = expect.agent_id;
+    detach.object_data.item_id = item;
+    let bytes = wire(&detach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "one post per packet");
+    match &calls[0] {
+        SceneCall::DetachAttachmentIntoInv(posted) => {
+            assert_eq!(posted, &item, "the item the viewer named")
+        }
+        other => panic!("expected a detach-into-inv post, got {other:?}"),
+    }
+}
+
+/// 397 carries no `AgentData` block, so the template's id check finds no
+/// offsets for it and `valid_packet_ids` lets it through unchecked
+/// (`crates/ferroan-client/src/circuit.rs` 5805–5818). The arm therefore
+/// compares the agent itself, which is what `HandleDetachAttachmentIntoInv`
+/// does at 9408–9410 before it returns. This is the packet that proves the
+/// comparison is the circuit's own and not a check standing behind it: the
+/// first assertion is that the template's check passes for a foreign agent, so
+/// the second one cannot be satisfied by it.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `LLClientView.cs`
+/// 9402–9412 — and `crates/ferroan-protocol/build.rs` 668–674, which leaves
+/// `ID_CHECK` as `None` for a message with no `AgentData` block.
+#[tokio::test]
+async fn a_detach_attachment_into_inv_packet_from_another_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut detach = ferroan_protocol::msgs::DetachAttachmentIntoInv::default();
+    detach.object_data.agent_id = Uuid::from_u128(0xdead);
+    detach.object_data.item_id = Uuid::from_u128(0xbeef);
+    let bytes = wire(&detach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "397 has no AgentData block, so the template's id check does not cover it and \
+         the arm's own comparison is the only guard"
+    );
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(calls.is_empty(), "a foreign agent's detach posts nothing");
 }
 
 /// `SendRemoveInventoryItem` (270, Q571d) writes `Header.Zerocoded` on a packet

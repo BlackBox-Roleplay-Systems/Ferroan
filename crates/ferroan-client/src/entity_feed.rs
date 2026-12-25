@@ -235,6 +235,16 @@ pub enum AvatarPacket {
     /// writes it on the task category (3037), so the circuit carries it plain
     /// and not reliable, as it does `SimStats`.
     Xfer(ferroan_protocol::msgs::SendXferPacket),
+    /// `InitiateDownload` (Q737, P5.18e): the terrain download's opening
+    /// packet, built whole by the frame for the one viewer who asked — the
+    /// requesting agent, the Xfer file's name and the viewer's own file name.
+    /// C# writes it with `OutPacket` on the `Asset` category, reliable and
+    /// not zero-coded (`LLClientView.cs` 6068-6075; the template marks 403
+    /// `Unencoded`), so the circuit carries it plain and reliable as the
+    /// default encoding gives, on the task outbox the way `CreateUpdate`
+    /// rides it (Q213). The frame stamps `AgentData.AgentID`; there is no
+    /// session field for the circuit to add.
+    InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// access or the ban bucket, built by the frame for the requesting viewer.
     /// C# writes it reliable on the task category (`OutPacket`,
