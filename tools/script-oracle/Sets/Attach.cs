@@ -66,14 +66,17 @@
 //   attach, the read and its list again, the second attach, and the last read.
 //
 // What the recording does not carry, and why. The granted `llDetachFromAvatar`
-// is not recorded: 4029's `DetachSingleAttachmentToInv` and the inventory tail
-// behind it are lane X's Q571h, in review, and docs/found/Q478.md records the
-// gap — a recording of it would carry a state Ferroan deliberately does not
-// reach. The detach's two later gates never run at all: 4015's not-worn gate
-// answers it in every section, before 4018's permission gate and before 4024's
-// granter gate, and `fresh` — the one section whose detach holds no
-// PERMISSION_ATTACH — is the witness that the order is the pin's, a port that
-// ran 4018 first shouting a fourth time there. The
+// is not recorded: the batteries' one detach runs before the first attach, so
+// the recording holds the not-worn detach only. Its tail — 4029's
+// `DetachSingleAttachmentToInv`, Q571h's inventory form, landed and brought in
+// by this row's merge and called by the handler with the wearer and the group's
+// root — is held against the pin's text by
+// `crates/ferroan-scene/src/frame/tests/attach_gates.rs`, and
+// docs/found/Q478.md records it. The detach's two later gates never run at
+// all: 4015's not-worn gate answers it in every section, before 4018's
+// permission gate and before 4024's granter gate, and `fresh` — the one
+// section whose detach holds no PERMISSION_ATTACH — is the witness that the
+// order is the pin's, a port that ran 4018 first shouting a fourth time there. The
 // child-agent branches are not recorded either: the plain list and the int
 // filter answer `NOT FOUND` for a child agent (5095, 5113) and the options form
 // answers `NOT ON REGION` (10347), and this rig has no child agent to wear

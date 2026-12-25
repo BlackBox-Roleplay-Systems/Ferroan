@@ -14,16 +14,17 @@
 // side's — and the call ends at
 // `attachMod.DetachSingleAttachmentToInv(sp, m_host.ParentGroup)` (4029).
 //
-// That last call is lane X's Q571h, in review at this row's base: the
-// inventory form of the detach — the worn list's lift, the group-side mark,
-// the ground rez and the inventory row move — and this row adds no second way
-// to detach. The frame handler in
+// That last call is lane X's Q571h, landed and brought in by this row's
+// merge: the inventory form of the detach — the worn list's lift, the
+// group-side mark, the ground rez and the inventory row move — and this row
+// adds no second way to detach. The frame handler in
 // crates/ferroan-scene/src/frame/scene_script_attach.rs runs the pin's gates
 // in the pin's order, resolves the wearer through Q571a's stand-in for
 // `AttachedAvatar` (the group side carries no wearer), and where the pin would
-// have detached records the gap and answers void: the group stays worn until
-// Q571h lands and this tail calls the landed method (docs/found/Q478.md). The
-// frame thread answers this call (D39).
+// have detached calls the landed form with the wearer and the group's root:
+// the group leaves the wearer and the scene deletes it, and the answer stays
+// the pin's void (docs/found/Q478.md). The frame thread answers this call
+// (D39).
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
