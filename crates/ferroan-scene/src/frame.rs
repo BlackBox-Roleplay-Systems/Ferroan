@@ -363,6 +363,15 @@ mod scene_environment_door;
 // reached from the child by full path and the three clock helpers it reads are
 // `ferroan_scripting`'s, imported there.
 mod scene_sun_moon_day;
+// Q547: the four apparent-time names' frame half, in its own file per the
+// same rule, beside Q461's — the second row to read the region's installed
+// environment module from a scene call, and the first to read
+// `GetRegionDayFractionTime`, the getter Q803's note records as unseamable.
+// `frame.rs` carries the `mod` line and the four dispatch arms below, and adds
+// no import: the module's types are reached from the child by full path and the
+// two bodies and the one clock helper it reads are `ferroan_scripting`'s,
+// imported there.
+mod scene_apparent_time;
 // Q462: the three environment names' frame half, in its own file per the
 // row's busy-file rule, beside Q461's and reading the same door Q803 exposed —
 // the first row to *write* through it, where Q461's fifteen names only read.
@@ -21510,6 +21519,21 @@ impl Scene {
                 })
             }
             SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
+            // Q547's four apparent-time names: the two bodies of P4.G23.2 over
+            // the region's day fraction, each pair the same two lines, and the
+            // handlers are this row's own module,
+            // `frame/scene_apparent_time.rs`, and no body of one lives here. The
+            // row's edit to this file is this comment, the four arms, the `mod`
+            // line above and the `mod tests` line beside it. The markers carry no
+            // `gate=` key: every body opens with the bare `OsslCheck()`, the
+            // master switch alone, which is the test the generator's gated `ossl`
+            // arm runs (Q530's shape) and no threat level follows it.
+            SCENE_GET_APPARENT_TIME => self.scene_get_apparent_time(),
+            SCENE_GET_APPARENT_TIME_STRING => self.scene_get_apparent_time_string(call),
+            SCENE_GET_APPARENT_REGION_TIME => self.scene_get_apparent_region_time(),
+            SCENE_GET_APPARENT_REGION_TIME_STRING => {
+                self.scene_get_apparent_region_time_string(call)
+            }
             // Q494's ten detected pose and touch-surface reads: the answers
             // are the running event's detect array, published by the script
             // thread, and not the scene's — the group's own note below says
@@ -35573,6 +35597,7 @@ mod tests {
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
+    mod apparent_time_replay;
     mod attach;
     mod attach_gates;
     mod attach_replay;
