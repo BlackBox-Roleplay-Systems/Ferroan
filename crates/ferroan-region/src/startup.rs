@@ -293,6 +293,10 @@ async fn stage_config(
     RunError,
 > {
     let log_guard = ferroan_log::install(&config.logs)?;
+    // The map image module's one line, held by the configuration read that ran
+    // before this install and written here once the layer exists
+    // (`MapImageService::write_notice`).
+    config.map_image.write_notice();
     if ferroan_region::config::prioritization_scheme_differs(
         config.prioritization_scheme.as_deref(),
     ) {

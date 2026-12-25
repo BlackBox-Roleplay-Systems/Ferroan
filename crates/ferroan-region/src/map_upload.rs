@@ -275,6 +275,24 @@ pub struct UploadReport {
 #[derive(Clone)]
 pub struct MapImageService {
     inner: Option<Arc<Inner>>,
+    /// The one line this start writes about itself, held until the log layer
+    /// exists. [`MapImageService::write_notice`] is what puts it there.
+    notice: Option<Notice>,
+}
+
+/// One line [`MapImageService::from_config`] writes about the start it produced,
+/// and the level for it.
+///
+/// The read runs inside `RegionConfig::load`, which the region binary calls from
+/// `start_config` before `stage_config` installs its log layer, so an event
+/// written there reaches no subscriber and is dropped. The pin writes its own
+/// two enable lines inside `Initialise` (`MapImageServiceModule.cs` 117 and
+/// 122), where its console is long up, so the line is held here and written by
+/// [`MapImageService::write_notice`] once the layer exists.
+#[derive(Clone)]
+enum Notice {
+    Warn(String),
+    Info(String),
 }
 
 struct Inner {
@@ -340,7 +358,33 @@ impl MapImageService {
     /// region whose `[Modules]` or `[MapImageService]` key refuses the module
     /// gets.
     pub fn off() -> Self {
-        Self { inner: None }
+        Self {
+            inner: None,
+            notice: None,
+        }
+    }
+
+    /// `m_enabled` false, with the one line the start holds for its operator.
+    fn off_with(notice: Notice) -> Self {
+        Self {
+            inner: None,
+            notice: Some(notice),
+        }
+    }
+
+    /// Writes the one line this start holds about itself, and nothing when it
+    /// holds none.
+    ///
+    /// The region binary calls it from `stage_config` right after
+    /// `ferroan_log::install`, and once per start: every start reads the
+    /// configuration again and so holds a notice of its own, which is how the
+    /// pin writes one line per `Initialise`.
+    pub fn write_notice(&self) {
+        match self.notice.as_ref() {
+            Some(Notice::Warn(text)) => tracing::warn!("{text}"),
+            Some(Notice::Info(text)) => tracing::info!("{text}"),
+            None => {}
+        }
     }
 
     /// `Initialise` (69–124), with the connector's own `Initialise`
@@ -380,10 +424,10 @@ impl MapImageService {
             // 84-88: the warning and the return. A negative value is not the
             // same as an absent one; an absent key reads 0 and leaves the timer
             // off with the module on.
-            tracing::warn!(
+            return Ok(Self::off_with(Notice::Warn(
                 "ferroan-region: negative refresh time given in map image service config; module disabled"
-            );
-            return Ok(Self::off());
+                    .to_owned(),
+            )));
         }
         if minutes > MAX_REFRESH_MINUTES {
             // 108 would wrap. See the constant, and the measurement in
@@ -419,10 +463,10 @@ impl MapImageService {
             .unwrap_or("")
             .trim();
         if service.is_empty() {
-            tracing::warn!(
+            return Ok(Self::off_with(Notice::Warn(
                 "ferroan-region: no service dll given in map image service config; unable to proceed"
-            );
-            return Ok(Self::off());
+                    .to_owned(),
+            )));
         }
         // The connector's own `Initialise` (61-81): `MapImageServerURI`, and an
         // empty one is a `LogError` and a throw. The throw does not stop the
@@ -432,6 +476,9 @@ impl MapImageService {
         // 99-103) and returns with `m_enabled` false, and the region goes on.
         // Ferroan loads no plugin, so the connector and the module are one
         // branch here: the upload is off, one line, and the start continues.
+        // The line is held rather than written, because this read runs before
+        // the region installs its log layer (`Notice`) and an event written here
+        // would reach no subscriber.
         // This is the shipped standalone configuration -- `Standalone.ini` 23
         // and 128-129 name the module and a service object and carry no URI at
         // all, because at the pin that name loads the in-process service, which
@@ -441,10 +488,10 @@ impl MapImageService {
             .unwrap_or("")
             .trim();
         if uri.is_empty() {
-            tracing::warn!(
+            return Ok(Self::off_with(Notice::Warn(
                 "ferroan-region: no server URI named in map image service config; module disabled"
-            );
-            return Ok(Self::off());
+                    .to_owned(),
+            )));
         }
         // A URI that is present and unusable is not a gate at the pin: the
         // constructor trims it (79) and the region starts, and the post fails
@@ -460,15 +507,15 @@ impl MapImageService {
         } else {
             None
         };
-        if refresh.is_some() {
-            tracing::info!(
+        let notice = if refresh.is_some() {
+            Notice::Info(format!(
                 "ferroan-region: map image service enabled with refresh time {minutes} min and service object {service}"
-            );
+            ))
         } else {
-            tracing::info!(
+            Notice::Info(format!(
                 "ferroan-region: map image service enabled with no refresh and service object {service}"
-            );
-        }
+            ))
+        };
         let client = MapUploadClient::new(uri, basic_auth(config, "MapImageService")?)?;
         Ok(Self {
             inner: Some(Arc::new(Inner {
@@ -477,6 +524,7 @@ impl MapImageService {
                 trigger: Notify::new(),
                 busy: AtomicBool::new(false),
             })),
+            notice: Some(notice),
         })
     }
 
@@ -1157,6 +1205,28 @@ mod tests {
         }
     }
 
+    /// The log captured so far.
+    fn captured(lines: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .unwrap()
+    }
+
+    /// A subscriber writing into `lines`, installed as the process default for
+    /// the duration of `body`. `body` can read what it has written so far with
+    /// [`captured`], which is how the two halves of a held line are told apart.
+    fn capture_into<T>(lines: &Arc<Mutex<Vec<u8>>>, body: impl FnOnce() -> T) -> T {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedLines(Arc::clone(lines)))
+            .finish();
+        ferroan_testkit::log_capture::with_default(subscriber, body)
+    }
+
     /// The three configurations the shipped includes leave the module in: no
     /// `[Modules]` name, the name with no address, and the name with one. The
     /// first two leave the module off and the region running, and the second
@@ -1180,24 +1250,22 @@ mod tests {
         .unwrap();
         assert!(!MapImageService::from_config(&no_name).unwrap().enabled());
         // The name with no address, the key present and empty: `Ok`, the module
-        // off, and one line.
+        // off, and one line -- held by the read and written by `write_notice`,
+        // because the read runs before the region installs its log layer and an
+        // event written there reaches no subscriber.
         let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(CapturedLines(Arc::clone(&lines)))
-            .finish();
-        ferroan_testkit::log_capture::with_default(subscriber, || {
+        capture_into(&lines, || {
             let service = MapImageService::from_config(&ini("", "")).unwrap();
             assert!(!service.enabled());
             assert_eq!(service.endpoint(), None);
+            assert!(
+                !captured(&lines).contains("no server URI named"),
+                "the read holds the line rather than losing it: {}",
+                captured(&lines)
+            );
+            service.write_notice();
         });
-        let logged = String::from_utf8(
-            lines
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .clone(),
-        )
-        .unwrap();
+        let logged = captured(&lines);
         assert_eq!(
             logged
                 .matches("no server URI named in map image service config")
@@ -1205,8 +1273,13 @@ mod tests {
             1,
             "the pin writes one line for this gate, and the start goes on past it: {logged}"
         );
+        assert!(
+            logged.contains("WARN"),
+            "a gate refusal is a warning and not an info line: {logged}"
+        );
         // The name with no address, the key absent whole -- the shipped
-        // standalone shape, and the same answer.
+        // standalone shape, and the same answer: the line is held, written once,
+        // and the region goes on.
         let absent = Config::parse(
             "[Modules]\nMapImageService = MapImageServiceModule\n[MapImageService]\nLocalServiceModule = OpenSim.Services.MapImageService.dll:MapImageService\n",
         )
@@ -1214,6 +1287,16 @@ mod tests {
         let absent = MapImageService::from_config(&absent).unwrap();
         assert!(!absent.enabled());
         assert_eq!(absent.endpoint(), None);
+        let shipped = Arc::new(Mutex::new(Vec::<u8>::new()));
+        capture_into(&shipped, || absent.write_notice());
+        assert_eq!(
+            captured(&shipped)
+                .matches("no server URI named in map image service config")
+                .count(),
+            1,
+            "the shipped standalone shape is the one the merge queue started on: {}",
+            captured(&shipped)
+        );
         // The name with an address: the module on, and the endpoint the trimmed
         // URI plus `/map` (53, 79, 182).
         let on = MapImageService::from_config(&ini("http://127.0.0.1:9", "")).unwrap();
@@ -1253,6 +1336,90 @@ mod tests {
             );
             assert_eq!(service.endpoint(), Some("http://127.0.0.1:9/map"));
         }
+    }
+
+    /// Every line the pin's `Initialise` writes about a start, and whether the
+    /// module is on when it writes it: the three gate refusals (84–88, 90–95 and
+    /// the connector's 73–77) and the two "enabled" lines (117 and 122). The
+    /// read holds each one and `write_notice` writes it exactly once, at the
+    /// level the pin writes it at, because the read runs before the region
+    /// installs its log layer. A start that refused the module before any of
+    /// these gates holds nothing.
+    #[test]
+    fn every_line_is_held_by_the_read_and_written_once() {
+        let cases = [
+            (
+                ini("http://127.0.0.1:9", "RefreshTime = -1\n"),
+                "negative refresh time given in map image service config",
+                false,
+                "WARN",
+            ),
+            (
+                Config::parse(
+                    "[Modules]\nMapImageService = MapImageServiceModule\n[MapImageService]\nLocalServiceModule = \nMapImageServerURI = http://127.0.0.1:9\n",
+                )
+                .unwrap(),
+                "no service dll given in map image service config",
+                false,
+                "WARN",
+            ),
+            (
+                ini("", ""),
+                "no server URI named in map image service config",
+                false,
+                "WARN",
+            ),
+            (
+                ini("http://127.0.0.1:9", ""),
+                "enabled with no refresh and service object MapImageService",
+                true,
+                "INFO",
+            ),
+            (
+                ini("http://127.0.0.1:9", "RefreshTime = 5\n"),
+                "enabled with refresh time 5 min and service object MapImageService",
+                true,
+                "INFO",
+            ),
+        ];
+        for (config, phrase, on, level) in cases {
+            let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let service = capture_into(&lines, || {
+                let service = MapImageService::from_config(&config).unwrap();
+                assert!(
+                    !captured(&lines).contains(phrase),
+                    "the read holds the line rather than writing it to no subscriber: {phrase}"
+                );
+                service
+            });
+            assert_eq!(service.enabled(), on, "the module state for: {phrase}");
+            capture_into(&lines, || service.write_notice());
+            let logged = captured(&lines);
+            assert_eq!(
+                logged.matches(phrase).count(),
+                1,
+                "one line per start, written once: {phrase}"
+            );
+            assert!(
+                logged.contains(level),
+                "{phrase} is written at {level}, as the pin writes it: {logged}"
+            );
+        }
+        // The two gates before the lines both hold nothing: this configuration
+        // names no module and carries no `[MapImageService]` section, so it
+        // refuses at the second, and `off()` holds no line either.
+        let quiet = Arc::new(Mutex::new(Vec::<u8>::new()));
+        capture_into(&quiet, || {
+            MapImageService::off().write_notice();
+            MapImageService::from_config(&Config::parse("[Network]\n").unwrap())
+                .unwrap()
+                .write_notice();
+        });
+        assert_eq!(
+            captured(&quiet),
+            "",
+            "a gate before the lines writes nothing"
+        );
     }
 
     /// 106–123: `refreshminutes * 60 * 1000` and the timer only above zero, so
@@ -1522,6 +1689,9 @@ mod tests {
     #[tokio::test]
     async fn the_refresh_interval_arms_a_drawing_without_a_request() {
         let (port, seen, _gate, mut arrivals, server) = recording_stub(false).await;
+        // `notice: None` because this service is not one `from_config` produced,
+        // so it has no start line to hold; the held line is covered by
+        // `every_line_is_held_by_the_read_and_written_once`.
         let service = MapImageService {
             inner: Some(Arc::new(Inner {
                 client: MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap(),
@@ -1529,6 +1699,7 @@ mod tests {
                 trigger: Notify::new(),
                 busy: AtomicBool::new(false),
             })),
+            notice: None,
         };
         let frame = Arc::new(region_frame());
         let worker = service
