@@ -3547,9 +3547,20 @@ fn xml2_source(filename: &str) -> String {
 
 /// The XML file read behind v1's gate's second source (`SceneXmlLoader.cs`
 /// 49) and v2's ungated reader (235–240): the bytes, or the failure text
-/// [`xml_read_failure`] maps.
+/// [`xml_read_failure`] maps. The read stops one byte past
+/// `remote-admin.scene-xml-bytes`, so the body's charge guards an allocation
+/// and not only a parse: v2 carries no `is_file()` gate, and a name that
+/// opens but never ends would otherwise be read until the process dies. The
+/// charge then answers the refusal, with the cut's length in its text.
 fn read_xml_file(filename: &str) -> Result<Vec<u8>, Throw> {
-    std::fs::read(filename).map_err(|error| Throw::new(xml_read_failure(&error, filename)))
+    let mut file = std::fs::File::open(filename)
+        .map_err(|error| Throw::new(xml_read_failure(&error, filename)))?;
+    let mut document = Vec::new();
+    file.by_ref()
+        .take((MAX_SCENE_XML_BYTES + 1) as u64)
+        .read_to_end(&mut document)
+        .map_err(|error| Throw::new(xml_read_failure(&error, filename)))?;
+    Ok(document)
 }
 
 /// The XML read failure's text: `XmlTextReader` over a name that resolves to
@@ -5876,6 +5887,19 @@ mod p577a_rules {
             .unwrap_or(0)
     }
 
+    /// The serial guard on the `remote-admin.scene-xml-bytes` reporting site.
+    /// The counter behind it is process-wide and libtest runs these tests in
+    /// parallel, so every test that drives a refusal of the id — reading its
+    /// delta or not — takes this guard: a mover left unguarded reddens the
+    /// measuring test on one run and greens on the next. The guard is tokio's
+    /// because these tests await under it, and a std guard held across an
+    /// await is the lint the workspace turns into an error.
+    static BOUND_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn bound_guard() -> tokio::sync::MutexGuard<'static, ()> {
+        BOUND_GUARD.lock().await
+    }
+
     /// The v1 load reads the file (49's second source) and answers the pin's
     /// members: `switched` (1848) and `loaded` (1870), and no `success` —
     /// this body never writes one — and no `accepted`, which only the two
@@ -6169,6 +6193,7 @@ mod p577a_rules {
     /// itself.
     #[tokio::test]
     async fn the_scene_xml_bound_refuses_before_the_frame_parses() {
+        let _guard = bound_guard().await;
         let before = hits(REMOTE_ADMIN_SCENE_XML_BYTES);
         let dir = TempDir::new("ferroan-q734-bound");
         let file = dir.path().join("huge.xml");
@@ -6207,6 +6232,55 @@ mod p577a_rules {
         );
         assert!(has_boolean(&reply, "loaded", false), "{reply}");
         assert!(has_boolean(&reply, "switched", false), "{reply}");
+    }
+
+    /// The bound guards the read itself, not only the charge: the file read
+    /// stops one byte past it, so a document twice past the bound answers the
+    /// cut's length and not the file's own. Before the bound the reply named
+    /// the file's whole length, and a name that opens but never ends — v2
+    /// carries no `is_file()` gate — would have been read until the process
+    /// died. The file is sparse, so the test neither writes nor holds 128 MiB
+    /// of real data.
+    #[tokio::test]
+    async fn a_document_twice_past_the_bound_answers_the_cut_not_the_file() {
+        let _guard = bound_guard().await;
+        let before = hits(REMOTE_ADMIN_SCENE_XML_BYTES);
+        let dir = TempDir::new("ferroan-q734-read-bound");
+        let file = dir.path().join("huge.xml");
+        let huge = std::fs::File::create(&file).expect("a file");
+        huge.set_len(u64::try_from(MAX_SCENE_XML_BYTES).expect("fits") * 2)
+            .expect("a sparse file");
+        drop(huge);
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_XML,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8")),
+                    string_member("xml_version", "2")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!(
+                    "the scene XML document is {} bytes, past the remote-admin.scene-xml-bytes bound",
+                    MAX_SCENE_XML_BYTES + 1
+                )
+            ),
+            "{reply}"
+        );
+        assert_eq!(
+            hits(REMOTE_ADMIN_SCENE_XML_BYTES),
+            before + 1,
+            "the refusal reports the byte bound"
+        );
+        assert!(has_boolean(&reply, "loaded", false), "{reply}");
     }
 
     /// The save writes the pin's own text in both formats — the empty
