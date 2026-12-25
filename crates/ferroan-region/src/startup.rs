@@ -80,7 +80,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
     // the binary's loop only when it answers `RegionEnd::Restart`, and the next
     // start arms a channel at `false`, so a request made with no start running
     // is dropped and never fires on a start that did not ask for it.
-    let mut restart = ferroan_region::region_restart::arm();
+    let restart = ferroan_region::region_restart::arm();
     let (log_guard, terrain, region_settings) = stage_config(&mut config).await?;
     // Q445: the fifth element is the services holder — the strong `Arc` the
     // installed doors' weak references upgrade. Holding it to the end of the
@@ -226,7 +226,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut shutdown,
         &mut http,
         estate_handler,
-        &mut restart,
+        restart,
     )
     .await?;
     stage_shutdown(
@@ -2181,9 +2181,17 @@ async fn stage_register(
 /// A function and not an `async` block inside `stage_circuits` so that
 /// `a_signal_that_stands_with_a_restart_request_wins_it` drives the select the
 /// region runs, and not a copy of it.
+///
+/// The restart receiver is taken **by value** and not borrowed, so it is dropped
+/// when this function returns and the wait for an end is the whole of its life.
+/// That is what makes `ferroan_region::region_restart::request` answer `false`
+/// for a start that has left its wait: the send finds no receiver however full
+/// the process-wide slot is, and no statement in `stage_circuits` has to run for
+/// the answer to follow. `region_restart::disarm` is then the `requested`
+/// readout's close and not the caller's.
 async fn wait_for_an_end(
     mut shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
-    restart: &mut tokio::sync::watch::Receiver<bool>,
+    mut restart: tokio::sync::watch::Receiver<bool>,
 ) -> (Option<Result<(), RunError>>, bool) {
     tokio::select! {
         biased;
@@ -2232,7 +2240,7 @@ async fn stage_circuits(
     shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
-    restart: &mut tokio::sync::watch::Receiver<bool>,
+    restart: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(Result<(), RunError>, Option<Arc<TerrainFrame>>, bool), RunError> {
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
@@ -2279,11 +2287,15 @@ async fn stage_circuits(
         },
     };
     // Q819: this start has left its wait for an end and the answer above is
-    // decided, so the restart door stops answering `true` for it. `restart`'s
-    // receiver stays in scope through `stage_shutdown` and a send into a live
-    // channel succeeds, so without this a request arriving during the stop would
-    // be told the region is starting again by a start that has already answered.
-    // The next start arms a channel of its own.
+    // decided. `wait_for_an_end` took the receiver by value and dropped it when
+    // the wait returned, so `request`'s `false` is already structural and does
+    // not come from this call. What this closes is the readout: `requested`
+    // reports the sender's own value out of the process-wide slot, and it would go
+    // on reporting a restart for a start that has already answered through the
+    // whole of the stop — the deregistration, the three server joins and the
+    // final backup, bounded at 275 s on the drain path — and for the life of the
+    // process when the answer was a shut down. The next start arms a channel of
+    // its own.
     ferroan_region::region_restart::disarm();
     shutdown.abort();
     simulation.stop_accepting();
@@ -2569,17 +2581,24 @@ mod tests {
     /// what turns a coin flip into a witness: over `ROUNDS` of them, the
     /// restart arm winning once is `1/2^ROUNDS` under the bias and close to
     /// certain without it.
+    ///
+    /// Every round also requires the read end to be gone when the wait returns,
+    /// whichever arm fired. That is the structural half of the restart door's
+    /// close: `wait_for_an_end` takes the receiver by value, so a request
+    /// arriving after the wait finds no receiver to send into and
+    /// `region_restart::request` answers `false` on its own, and not through a
+    /// call `stage_circuits` has to remember to make.
     #[tokio::test]
     async fn a_signal_that_stands_with_a_restart_request_wins_it() {
         const ROUNDS: usize = 64;
         for round in 0..ROUNDS {
-            let (sender, mut restart) = watch::channel(false);
+            let (sender, restart) = watch::channel(false);
             let mut shutdown = finished_shutdown().await;
             // The request stands: the watch is already changed when the select
             // is entered, so `restart.changed()` is ready without a poll.
             sender.send_modify(|asked| *asked = true);
 
-            let (outcome, requested) = wait_for_an_end(&mut shutdown, &mut restart).await;
+            let (outcome, requested) = wait_for_an_end(&mut shutdown, restart).await;
             assert!(
                 outcome.is_some(),
                 "round {round} took the restart arm while a shutdown signal \
@@ -2590,17 +2609,29 @@ mod tests {
                 "round {round} recorded a restart the biased select should not \
                  have polled"
             );
+            // The wait owns the read end and takes it out with it, so a request
+            // arriving after this point finds no receiver to send into and
+            // `region_restart::request` answers `false` on its own. Borrowing the
+            // receiver instead would leave the channel live through the whole of
+            // the stop, and a request arriving there would be answered `true` by a
+            // start that has already answered. The close is this drop; the
+            // `disarm` at the call site beside it closes the readout.
+            assert_eq!(
+                sender.receiver_count(),
+                0,
+                "round {round} left the read end alive after the wait returned"
+            );
         }
 
         // The other direction, so the rounds above are not witnessed by an arm
         // that never fires: a request with no signal standing is a restart.
-        let (sender, mut restart) = watch::channel(false);
+        let (sender, restart) = watch::channel(false);
         let mut shutdown = tokio::spawn(async {
             std::future::pending::<()>().await;
             Ok::<(), std::io::Error>(())
         });
         sender.send_modify(|asked| *asked = true);
-        let (outcome, requested) = wait_for_an_end(&mut shutdown, &mut restart).await;
+        let (outcome, requested) = wait_for_an_end(&mut shutdown, restart).await;
         assert!(
             outcome.is_none(),
             "a request with no signal standing ended the region instead of \
@@ -2609,6 +2640,13 @@ mod tests {
         assert!(
             requested,
             "a request with no signal standing was not recorded as one"
+        );
+        // The arm that fired took the read end with it, as the rounds above
+        // require of the arm that did not.
+        assert_eq!(
+            sender.receiver_count(),
+            0,
+            "the restart arm left the read end alive after the wait returned"
         );
     }
 

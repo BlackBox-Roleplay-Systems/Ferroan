@@ -318,19 +318,33 @@ fn request_sender() -> &'static Mutex<Option<watch::Sender<bool>>> {
 
 /// Arm the restart request for the start now running, and hand back its read end.
 ///
-/// `serve` calls this at its top and carries the receiver into the stage that
-/// waits on the region, so every start watches a channel no earlier start could
+/// `serve` calls this at its top and hands the receiver to the stage that waits
+/// on the region, so every start watches a channel no earlier start could
 /// have written to: a request that arrived while no start was armed is not
 /// answered by the next one, because the next one arms a channel at `false`.
 ///
 /// The read end is the receiver the waiting stage selects on. `changed` answers
 /// when the sender sends, and an `Err` from it means the sender is gone, which
 /// is a start that ended and not a request.
+///
+/// The waiting stage takes the receiver **by value**, so the read end is gone the
+/// moment the wait returns and nothing has to remember to close it: from that
+/// statement on [`request`] answers `false` because there is no receiver left to
+/// send into, whatever the slot holds. [`disarm`] is then the readout's close and
+/// not the answer's.
 pub fn arm() -> watch::Receiver<bool> {
     let (sender, receiver) = watch::channel(false);
-    if let Ok(mut slot) = request_sender().lock() {
-        *slot = Some(sender);
-    }
+    // `into_inner` and not `if let Ok`, the shape `request`, `requested` and
+    // `disarm` take beside it. An `arm` that skipped a poisoned lock would leave
+    // the slot holding whatever the start before it left — nothing after a
+    // `disarm`, or a sender whose own read end is gone — while `serve` went on to
+    // wait on the receiver it was handed, so every later `request` would answer
+    // `false` for the life of that start with nothing reported: a start with no
+    // door at all. The install either happens or it is visible.
+    let mut slot = request_sender()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    *slot = Some(sender);
     receiver
 }
 
@@ -345,9 +359,12 @@ pub fn arm() -> watch::Receiver<bool> {
 ///
 /// `false` means nothing will start again: either no start was armed, which is
 /// the state a region at the end of its last start is in, or the one that was
-/// armed is no longer waiting for an end — [`disarm`] has taken its sender out
-/// of the slot, or the start ended between the lock and the send and the send
-/// found no receiver left. The caller is the only place that can turn that into
+/// armed is no longer waiting for an end — its read end is gone, because the
+/// wait for an end took it by value and dropped it when the wait returned, so
+/// the send finds no receiver however full the slot is, and [`disarm`] has taken
+/// the sender out of the slot as well. The structural half is the one that
+/// matters: it does not depend on a statement somewhere in `serve` remembering to
+/// run. The caller is the only place that can turn that into
 /// an answer — the pin's equivalent is a console command on a process with no
 /// scene, which answers "not found" — and it is why this returns rather than
 /// dropping the request. A row that told a caller the region was restarting when
@@ -365,18 +382,18 @@ pub fn request() -> bool {
     }
 }
 
-/// Close the door for the start that is ending, so [`request`] stops answering
-/// `true` for it.
+/// Empty the slot for the start that is ending, so [`requested`] stops reading a
+/// restart against a start that has already answered.
 ///
-/// `stage_circuits` calls this as soon as its wait for an end returns. From that
-/// statement on the start has answered why it ended and nothing is listening, but
-/// the receiver it carries is still alive — `stage_shutdown` runs the
-/// deregistration, the three server joins and the final backup with it in scope,
-/// and on the drain path that is bounded at 275 s — and a send into a live
-/// channel succeeds, so [`request`] would keep answering `true` for a start that
-/// has already answered. The answer has to follow the start and not the channel,
-/// which is why the sender leaves the slot here instead of standing until the
-/// next [`arm`] replaces it.
+/// [`request`] does not need this any more. The wait for an end takes the
+/// receiver by value, so the read end is gone before `stage_circuits` reaches
+/// this call and a send answers `false` on its own, whatever the slot holds. What
+/// still reads the slot is [`requested`], which reports the sender's own value
+/// and would go on reporting `true` for a start that has already answered — for
+/// the whole of the stop, which runs the deregistration, the three server joins
+/// and the final backup and is bounded at 275 s on the drain path, and for the
+/// life of the process when the answer was a shut down. The sender leaves the
+/// slot here instead of standing until the next [`arm`] replaces it.
 ///
 /// A start that fails before `stage_circuits` needs no call: `serve` drops its
 /// receiver on the way out, and a send with no receiver left already answers
@@ -400,7 +417,7 @@ pub fn disarm() {
 ///
 /// A readout for a test and for a caller that wants to know before it asks, not
 /// a gate: [`request`] does not consult it. It answers `false` once [`disarm`]
-/// has closed the door, because what it reports is the state of the start now
+/// has emptied the slot, because what it reports is the state of the start now
 /// running and there is no longer one waiting.
 pub fn requested() -> bool {
     request_sender()
@@ -612,5 +629,112 @@ mod tests {
         );
         next.changed().await.expect("the sender stands");
         assert!(*next.borrow());
+    }
+
+    /// A request after the start's read end is gone answers `false` on its own,
+    /// with the sender still standing in the process-wide slot.
+    ///
+    /// This is the structural half of the close. The wait for an end takes the
+    /// receiver by value, so the read end is gone the moment the wait returns and
+    /// a later send fails however full the slot is: the false answer follows the
+    /// start and not a statement in `serve` that has to remember to run.
+    /// [`disarm`] remains for [`requested`], which reads the slot and not the
+    /// channel.
+    ///
+    /// The sender is required to be in the slot below and not merely assumed,
+    /// because without that reading this case could not tell a dropped receiver
+    /// from an emptied slot: it would then pass on the very mutation it is meant
+    /// to refuse, `request` answering from the slot alone.
+    #[tokio::test]
+    async fn a_request_after_the_read_end_is_gone_answers_false_with_the_sender_still_in_the_slot()
+    {
+        let _hold = hold().await;
+        let receiver = arm();
+        assert!(
+            request(),
+            "the armed start did not take the request before its read end went"
+        );
+        drop(receiver);
+        assert!(
+            request_sender()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .is_some(),
+            "the sender left the slot, so this case witnesses nothing about the \
+             dropped receiver"
+        );
+        assert!(
+            !request(),
+            "a request after the start's read end was gone said the region was \
+             starting again"
+        );
+        disarm();
+    }
+
+    /// A poisoned slot lock does not skip the install, the way `request`,
+    /// `requested` and `disarm` already do not.
+    ///
+    /// An `arm` that dropped the lock silently would leave the slot holding
+    /// whatever the start before it left — nothing after a `disarm`, or a sender
+    /// whose own read end is gone — while `serve` went on to wait on the receiver
+    /// it was handed, so every later `request` would answer `false` for the life
+    /// of that start with nothing reported. The install either happens or it is
+    /// visible; this is the witness that it happens.
+    ///
+    /// The poison is raised on a thread of its own under `catch_unwind`, the shape
+    /// `script_http_door`'s `a_poisoned_module_lock_still_answers` takes, and the
+    /// poison is then read back before the arm, so a case that failed to poison
+    /// would report that instead of passing on a lock that was never poisoned.
+    ///
+    /// The slot is emptied first and read back empty before the arm, so the
+    /// install assert cannot pass on a sender some other case left behind. That
+    /// hole is not theoretical: with `arm` back to `if let Ok`, a leftover sender
+    /// made `is_some()` true and the case reddened one assert later than the
+    /// defect it names, which reports the install as sound while the door stays
+    /// shut.
+    #[tokio::test]
+    async fn a_poisoned_slot_lock_does_not_skip_the_arm() {
+        let _hold = hold().await;
+        disarm();
+        let slot: &'static Mutex<Option<watch::Sender<bool>>> = request_sender();
+        let handle = std::thread::spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = slot.lock().expect("the slot is fresh");
+                // A panic under the guard poisons the mutex.
+                panic!("poison");
+            }));
+        });
+        let _ = handle.join();
+        assert!(
+            request_sender().lock().is_err(),
+            "the slot was not poisoned, so this case witnesses nothing"
+        );
+        assert!(
+            request_sender()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .is_none(),
+            "the slot was not empty before the arm, so the install assert below \
+             witnesses nothing"
+        );
+
+        let mut receiver = arm();
+        assert!(
+            request_sender()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .is_some(),
+            "the arm skipped the install through the poisoned lock"
+        );
+        assert!(
+            request(),
+            "a start armed through a poisoned lock had no door"
+        );
+        receiver.changed().await.expect("the sender stands");
+        assert!(
+            *receiver.borrow(),
+            "the request did not reach the channel the armed start waits on"
+        );
+        disarm();
     }
 }

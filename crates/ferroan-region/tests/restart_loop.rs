@@ -74,7 +74,7 @@
 //! witnessed nothing. The shape is the one
 //! `crates/ferroan-scripting/tests/archive_space.rs` documents: it gates the
 //! same way and says why. The loop itself is not Linux-only —
-//! `ferroan_region::region_restart`'s four unit tests carry it on every
+//! `ferroan_region::region_restart`'s six unit tests carry it on every
 //! runner, and neither `crates/ferroan-log`'s nor `crates/ferroan-diag`'s test
 //! reads `/proc`.
 
