@@ -35411,9 +35411,9 @@ fn note_parcel_crossings(scene: &mut Scene) {
         if let Some(previous) = previous {
             scene.parcel_cross_check(agent, id, previous, hide, previous_hide);
         }
-        // `TriggerAvatarEnteringNewParcel` (LandManagementModule.cs 553), the
-        // trigger's only raiser, and the order its subscribers run in. The
-        // land-management module subscribes in `AddRegion` (169) and its
+        // `TriggerAvatarEnteringNewParcel` (LandManagementModule.cs 550), the
+        // pin's only production raiser, and the order its subscribers run in.
+        // The land-management module subscribes in `AddRegion` (169) and its
         // handler is the `SendLandUpdate` above; the environment module
         // subscribes in `RegionLoaded` (`EnvironmentModule.cs` 209) and its
         // handler is the refresh event (916-929). `AddRegion` runs before
@@ -35421,8 +35421,8 @@ fn note_parcel_crossings(scene: &mut Scene) {
         // order `PluginRegistration` lists them in. The pin raises on the
         // first entry too — `currentParcelUUID` starts at `UUID.Zero` — and
         // the guard above fires then as well. `send_parcel_at` is not a
-        // second raiser: it is `SendLandUpdateToClient` reached from
-        // `AgentMovementComplete`, which the pin calls directly.
+        // second raiser: the pin's parcel push is `SendLandUpdateToClient`,
+        // called at 517 from `SendLandUpdate`, which its handler calls at 462.
         scene.avatar_entering_new_parcel(agent);
     }
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
