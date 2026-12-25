@@ -371,7 +371,8 @@ fn check_push(f: &[&str]) {
 
 /// Q174: an angular impulse on an avatar is a no-op. `AddAngularForce`
 /// (`JoltCharacter.cs` 472) is inert and reaches no backend method, so nothing is
-/// forwarded; the port has no angular counterpart (`character.rs` 583-589).
+/// forwarded; the port has no angular counterpart, and `add_force`'s own doc in
+/// `character.rs` records why.
 fn check_angular(f: &[&str]) {
     assert_eq!(f.len(), 5, "{f:?}");
     assert_eq!(f[4], "0", "an angular impulse forwards nothing {f:?}");
