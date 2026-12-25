@@ -18,6 +18,7 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
+use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
 use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
 use ferroan_client::CircuitServer;

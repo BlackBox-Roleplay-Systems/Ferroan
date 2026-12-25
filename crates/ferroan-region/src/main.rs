@@ -53,8 +53,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
     CapsRegistry, HandshakeConfig, LandLayer, NameSource, RegionTerrainMessage, SceneAgentData,
-    SceneAnswer, SceneGroupMembership, SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate,
-    SceneRefused, SceneReply, TerrainHeightsMessage, TerrainTextureMessage, UserName,
+    SceneAnswer, SceneRefused, SceneReply, TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -102,6 +101,7 @@ use tokio::sync::watch;
 // in the child modules or restores the unsplit base and re-runs. The rest
 // of the map is in docs/found/Q795.md.
 mod circuit_dispatch;
+mod group_bridge;
 mod scene_call;
 mod startup;
 
@@ -1971,269 +1971,6 @@ fn agent_data_update(groups: GroupsClient, names: Arc<dyn NameSource>, agent: Uu
     })
 }
 
-/// `GroupsModule.ActivateGroup` (788-799) for one (368): the choice stored
-/// through `SetAgentActiveGroup`, then `SendAgentGroupDataUpdate(remoteClient,
-/// true)` (1529-1556), which is `SendDataUpdate` (1608-1650) — the same 387 the
-/// request above builds, from the same two reads — and then the membership rows
-/// `GetProfileListedGroupMemberships` (1564-1605) answers.
-///
-/// The requester is the agent itself on both reads, so the membership filter at
-/// 1580-1588 never runs and every row passes (1589-1592). `title` is the
-/// `activeGroupTitle` `SendDataUpdate` hands `SendScenePresenceUpdate` (1644),
-/// and the circuit posts it to the frame between the two packets.
-///
-/// A refusal to store is not a refusal to answer. `SetAgentActiveGroup`
-/// (`GroupsService.cs` 729-743) leaves a non-member's choice alone and answers
-/// no value, `ActivateGroup` ignores that and sends the data anyway (792-798),
-/// and the read-back therefore shows the group the agent was already in; the
-/// zero id is stored without the membership test and so clears the title. Both
-/// are why this path reads the active membership back rather than trusting the
-/// id it was given.
-///
-/// Divergence: the pin's (386) handler answers `SendAgentGroupDataUpdate(…,
-/// false)` too (`GroupsModule.cs` 316), so its membership rows go out as well.
-/// Ferroan's 386 answers the 387 alone; `docs/found/Q758.md` records it.
-fn group_activate(
-    groups: GroupsClient,
-    names: Arc<dyn NameSource>,
-    agent: Uuid,
-    group: Uuid,
-) -> SceneAnswer {
-    if !groups.registered() {
-        return SceneAnswer::Ready(Ok(SceneReply::Missing));
-    }
-    SceneAnswer::wait(async move {
-        let chosen = agent.to_string();
-        if let Err(error) = groups.set_agent_active_group(agent, &chosen, group).await {
-            tracing::error!("ferroan-region: active group choice failed: {error}");
-            return Err(SceneRefused);
-        }
-        let membership = match groups.active_membership(agent).await {
-            Ok(membership) => membership,
-            Err(error) => {
-                tracing::error!("ferroan-region: active group membership lookup failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        let name = names
-            .account(agent)
-            .await
-            .unwrap_or_else(|| UserName::new("Unknown", "Unknown"));
-        let (active_group_id, group_name, group_title, group_powers) = membership
-            .map_or((Uuid::nil(), String::new(), String::new(), 0), |m| {
-                (m.group_id, m.group_name, m.group_title, m.group_powers)
-            });
-        let rows = match groups.agent_group_memberships(agent, agent).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!("ferroan-region: group membership rows lookup failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        Ok(SceneReply::GroupUpdate(SceneGroupUpdate {
-            agent_data: SceneAgentData {
-                first_name: name.first,
-                last_name: name.last,
-                group_title: group_title.clone(),
-                group_name,
-                active_group_id,
-                group_powers,
-            },
-            title: group_title,
-            memberships: rows
-                .into_iter()
-                .map(|row| SceneGroupMembership {
-                    group_id: row.group_id,
-                    group_name: row.group_name,
-                    group_powers: row.group_powers,
-                    accept_notices: row.accept_notices,
-                    // `GroupInsigniaID = data[i].GroupPicture` (4238).
-                    group_insignia_id: row.group_picture,
-                    contribution: row.contribution,
-                    list_in_profile: row.list_in_profile,
-                })
-                .collect(),
-        }))
-    })
-}
-
-/// `GroupsModule.HandleUUIDGroupNameRequest` (323-340), once per block the (237)
-/// request carries: the group's record through `GetGroupRecord`, whose name
-/// answers when a row exists and `Unknown` when none does (329-337), and then
-/// `SendGroupNameReply` (3595-3610), which the circuit queues one per pair. A
-/// zero id answers `Unknown` too, as the pin's does — the local connector tests
-/// the id first and answers null for a zero id with a null name
-/// (`GroupsServiceLocalConnectorModule.cs` 160-168).
-///
-/// The name argument is null on this path (329) and not the empty string the
-/// profile passes (898); the two connectors read that difference one statement
-/// and neither finds a row by it (`groups.rs`'s `group_record`).
-///
-/// Divergence: the pin's `HandleUUIDGroupNameRequest` (8967-8981) drops the
-/// whole request when the client's presence is null, deleted, or in transit and
-/// not in local transit. Ferroan's frame carries no transit or deleted flag for
-/// this path to read, so a seated viewer's names are answered whatever the
-/// crossing state; `docs/found/Q758.md` records it.
-fn group_names(groups: GroupsClient, agent: Uuid, ids: Vec<Uuid>) -> SceneAnswer {
-    if !groups.registered() {
-        return SceneAnswer::Ready(Ok(SceneReply::Missing));
-    }
-    SceneAnswer::wait(async move {
-        let mut names = Vec::with_capacity(ids.len());
-        for id in ids {
-            let record = match groups.group_record(agent, id, None).await {
-                Ok(record) => record,
-                Err(error) => {
-                    tracing::error!("ferroan-region: group name lookup failed: {error}");
-                    return Err(SceneRefused);
-                }
-            };
-            names.push((
-                id,
-                record.map_or_else(|| "Unknown".to_string(), |record| record.group_name),
-            ));
-        }
-        Ok(SceneReply::GroupNames(names))
-    })
-}
-
-/// `GroupsModule.GroupTitlesRequest` (803-826) for one (375): the roles the
-/// agent holds in the group (808) and its membership row (809), then one title
-/// per role in the service's own order. `Selected` is the membership's active
-/// role compared with the role's id (815-820), and false when the agent holds no
-/// row at all — the pin leaves the field at its default inside that branch.
-///
-/// The reply goes out whatever the list holds: `HandleGroupTitlesRequest`
-/// (11846-11876) builds a block per title and sends, so a group the agent does
-/// not belong to — or a zero id, whose role list is empty — answers an empty
-/// (376) rather than nothing. Neither the zero id nor a repeat is suppressed
-/// here; the (375) has no quiet window, which is the (351)'s alone.
-fn group_titles(groups: GroupsClient, agent: Uuid, group: Uuid) -> SceneAnswer {
-    if !groups.registered() {
-        return SceneAnswer::Ready(Ok(SceneReply::Missing));
-    }
-    SceneAnswer::wait(async move {
-        let agent_id = agent.to_string();
-        let roles = match groups.agent_group_roles(agent, &agent_id, group).await {
-            Ok(roles) => roles,
-            Err(error) => {
-                tracing::error!("ferroan-region: group role lookup failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        let membership = match groups.group_membership(agent, &agent_id, group).await {
-            Ok(membership) => membership,
-            Err(error) => {
-                tracing::error!("ferroan-region: group membership lookup failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        let selected = membership.map(|membership| membership.active_role);
-        Ok(SceneReply::GroupTitles(
-            roles
-                .into_iter()
-                .map(|role| SceneGroupTitle {
-                    // `title.Name = role.Name` (815): the role's `Name` column,
-                    // "Everyone" and not its `Title` "Member", which is what the
-                    // (376) block carries and what a viewer lists.
-                    title: role.name,
-                    role_id: role.role_id,
-                    selected: selected.is_some_and(|active| active == role.role_id),
-                })
-                .collect(),
-        ))
-    })
-}
-
-/// `GroupsModule.GroupProfileRequest` (891-924) for one (351): the group record
-/// for the fourteen fields the group owns and the membership row for the two the
-/// member owns, `MemberTitle` and `PowersMask` left at their defaults when the
-/// agent holds no row (917-921), and `Money` always zero (911) because the pin
-/// assigns it nothing.
-///
-/// Laid over that is the god override `LLClientView.HandleGroupProfileRequest`
-/// (11925-11935) puts on the reply: an administrator who is not a member of the
-/// group, whose viewer carries god mode, reads `OpenEnrollment` true and
-/// `MembershipFee` zero. `Permissions.IsGod` (`Scene.Permissions.cs` 883-895)
-/// is the permissions module's handler, [`StaffGate::is_administrator`], and
-/// `IsGroupMember` (421) is the client's membership cache, which Ferroan reads
-/// from the service instead — the same rows the cache is filled from, since the
-/// fill walks the agent's own unfiltered list (1589-1592).
-///
-/// A group with no row answers [`SceneReply::Missing`], which posts nothing:
-/// that is the pin's `d.GroupID.IsZero()` test (11903-11904) reached from the
-/// other side, and it is also what the module-off case answers, so the circuit
-/// needs no third answer. The ten-second suppression is the circuit's, read and
-/// written before this bridge is posted (11888-11892).
-fn group_profile(groups: GroupsClient, staff: StaffGate, agent: Uuid, group: Uuid) -> SceneAnswer {
-    if !groups.registered() {
-        return SceneAnswer::Ready(Ok(SceneReply::Missing));
-    }
-    SceneAnswer::wait(async move {
-        let agent_id = agent.to_string();
-        let record = match groups.group_record(agent, group, Some("")).await {
-            Ok(record) => record,
-            Err(error) => {
-                tracing::error!("ferroan-region: group profile lookup failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        let Some(record) = record else {
-            return Ok(SceneReply::Missing);
-        };
-        let membership = match groups.group_membership(agent, &agent_id, group).await {
-            Ok(membership) => membership,
-            Err(error) => {
-                tracing::error!("ferroan-region: group membership lookup failed: {error}");
-                return Err(SceneRefused);
-            }
-        };
-        let god = staff.is_administrator(agent) && !is_member(&groups, agent, group).await?;
-        // `p.IsViewerUIGod` (11930), the override's second half: a grid god who
-        // has not turned god mode on reads it false and gets the stored values.
-        let override_god = god && staff.viewer_ui_god(agent, staff.god_level(agent).await);
-        Ok(SceneReply::GroupProfile(SceneGroupProfile {
-            group_id: record.group_id,
-            name: record.group_name,
-            charter: record.charter,
-            show_in_list: record.show_in_list,
-            member_title: membership
-                .as_ref()
-                .map_or_else(String::new, |m| m.group_title.clone()),
-            powers_mask: membership.map_or(0, |m| m.group_powers),
-            insignia_id: record.group_picture,
-            founder_id: record.founder_id,
-            membership_fee: if override_god {
-                0
-            } else {
-                record.membership_fee
-            },
-            open_enrollment: record.open_enrollment || override_god,
-            // `Money = 0` (911): the pin never assigns it, and the (352) block
-            // carries it.
-            money: 0,
-            membership_count: record.member_count,
-            roles_count: record.role_count,
-            allow_publish: record.allow_publish,
-            mature_publish: record.mature_publish,
-            owner_role: record.owner_role_id,
-        }))
-    })
-}
-
-/// `LLClientView.IsGroupMember` (421), read from the service rather than the
-/// client's cache. A failed lookup refuses the whole profile rather than
-/// answering the override on a membership it could not read.
-async fn is_member(groups: &GroupsClient, agent: Uuid, group: Uuid) -> Result<bool, SceneRefused> {
-    match groups.memberships(agent).await {
-        Ok(memberships) => Ok(memberships.contains_key(&group)),
-        Err(error) => {
-            tracing::error!("ferroan-region: group membership list lookup failed: {error}");
-            Err(SceneRefused)
-        }
-    }
-}
-
 /// How many movement-complete events one circuit may queue for the region's
 /// Hypergrid arrival listener before a full channel drops one. A dropped
 /// firing costs nothing the pin would have delivered: the wiring holds its
@@ -2898,12 +2635,15 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 
 #[cfg(test)]
 mod tests {
+    use ferroan_client::SceneGroupTitle;
+
     // Q648's full-channel shutdown test drives the send helper the process
     // shutdown's `finish_object_backup` calls, and Q805 moved that helper and
     // `LiveBackup` into the library, so the test reaches it from there. Q224's
     // shutdown tests reach the one-message `send_backup` the same way.
     use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
+    use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
     use super::*;
 
     /// The serialization lock over this binary's reads of the process-global

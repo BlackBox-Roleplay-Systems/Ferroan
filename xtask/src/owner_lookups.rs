@@ -2399,9 +2399,7 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
         // `METHOD` last (711).
         (
             87,
-            format!(
-                "AgentID={member}&ALL=true&RequestingAgentID={member}&METHOD=GETMEMBERSHIP"
-            ),
+            format!("AgentID={member}&ALL=true&RequestingAgentID={member}&METHOD=GETMEMBERSHIP"),
         ),
     ] {
         let row = rows
