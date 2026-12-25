@@ -3870,9 +3870,10 @@ fn restart_rows(success: bool, rebooting: bool) -> Vec<(String, Value)> {
 /// the total to zero and add every entry to it, which is where
 /// [`remote-admin.alert-count`](../../../docs/limits/remote-admin.alert-count.md)
 /// bites: the pin sums a list of any length its body bound admits, and Ferroan
-/// counts the entries and refuses past sixty-four before it converts any of
-/// them, so a crossing costs one split and one count and not one parse per
-/// entry. Under that bound the running total cannot overflow an `i64` —
+/// counts the entries and refuses past sixty-four before it splits the text or
+/// converts any entry, so a crossing costs one count of the separators and not
+/// one split, one allocation or one parse per entry. Under that bound the
+/// running total cannot overflow an `i64` —
 /// sixty-four entries of [`i32::MAX`] is well inside it — so the additions are
 /// plain and the count the pin's `int` wraps at is not a face here.
 ///
@@ -3890,18 +3891,25 @@ pub(crate) enum RestartWait {
 fn restart_wait(members: &[(String, Value)]) -> Result<RestartWait, String> {
     if let Some(alerts) = find(members, "alerts") {
         let text = member_text(alerts)?;
-        let times: Vec<&str> = text.split(',').collect();
-        // The bound, counted before any entry is converted.
-        if times.len() > ALERT_COUNT_LIMIT as usize {
+        // The bound, counted before the split and before any entry is converted.
+        // The count comes from the separators and not from the split's own
+        // length: `split` builds one fat pointer per entry, so on a member the
+        // body bound admits it would allocate on the order of a gigabyte before
+        // the bound could refuse it, and a bound that costs more than the work
+        // it bounds is not a bound. Counting the commas scans the text and
+        // allocates nothing, and reports the count the list really held.
+        let entries = text.matches(',').count() + 1;
+        if entries > ALERT_COUNT_LIMIT as usize {
             ferroan_diag::refuse(
                 REMOTE_ADMIN_ALERT_COUNT,
                 Kind::Hard,
                 ALERT_COUNT_LIMIT,
-                times.len() as u64,
+                entries as u64,
                 "remote-admin",
             );
             return Err(ALERT_COUNT_EXCEEDED.to_owned());
         }
+        let times: Vec<&str> = text.split(',').collect();
         // 300: the cancel test, whose entry is read with `Convert.ToInt32`
         // and which an empty member splits into one empty entry that reads the
         // format fault rather than zero.
