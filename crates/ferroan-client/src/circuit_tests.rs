@@ -1043,6 +1043,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectAttach { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::ObjectDrop(_)
+            | SceneCall::ObjectDetach(_)
+            | SceneCall::DetachAttachmentIntoInv(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
             | SceneCall::PrimFlags(_)
@@ -16923,6 +16925,162 @@ async fn an_object_attach_packet_with_no_block_posts_nothing() {
 
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert!(calls.is_empty(), "no block, no post");
+}
+
+/// `ObjectDetach` (113, Q571h) posts one `SceneCall::ObjectDetach` per block,
+/// the way `HandleObjectDetach` (LLClientView.cs 9424–9435) invokes
+/// `Client_OnObjectDetach` (AttachmentsModule.cs 1505–1516) once per block with
+/// the client itself. Two blocks are the point: a post that collapsed them into
+/// one would still pass a single-block packet, and the loop is the difference
+/// from `ObjectAttach` above, whose handler reads `ObjectData[0]` and no later
+/// block.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `LLClientView.cs`
+/// 9424–9435, `AttachmentsModule.cs` 1505–1516 — and the template's own block
+/// shape at `message_template.msg` 2411–2417.
+#[tokio::test]
+async fn the_object_detach_packet_posts_one_call_per_block() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut detach = ferroan_protocol::msgs::ObjectDetach::default();
+    detach.agent_data.agent_id = expect.agent_id;
+    detach.agent_data.session_id = expect.session_id;
+    for local_id in [9u32, 10] {
+        detach
+            .object_data
+            .push(ferroan_protocol::msgs::object_detach::ObjectData {
+                object_local_id: local_id,
+            });
+    }
+    let bytes = wire(&detach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "one post per block");
+    let posted: Vec<u32> = calls
+        .iter()
+        .map(|call| match call {
+            SceneCall::ObjectDetach(local_id) => *local_id,
+            other => panic!("expected a detach post, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(posted, vec![9, 10], "the blocks travel in packet order");
+}
+
+/// `DetachAttachmentIntoInv` (397, Q571h) posts one
+/// `SceneCall::DetachAttachmentIntoInv` carrying the item id, the way
+/// `HandleDetachAttachmentIntoInv` (LLClientView.cs 9402–9412) invokes
+/// `Client_OnDetachAttachmentIntoInv` (AttachmentsModule.cs 1518–1534) once,
+/// and the frame then matches that id against the worn group's `FromItemID`
+/// (1525–1531). The id is a UUID and not a local id, which is what makes this
+/// packet's arm differ from the two above.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `LLClientView.cs`
+/// 9402–9412, `AttachmentsModule.cs` 1518–1534 — and the template at
+/// `message_template.msg` 8589–8595, whose `ObjectData` is a `Single` block of
+/// an agent and an item.
+#[tokio::test]
+async fn the_detach_attachment_into_inv_packet_posts_the_item() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // The worn item's `FromItemID`, which the frame matches against the group
+    // it is looking for (`AttachmentsModule.cs` 1525–1531).
+    let item = Uuid::from_u128(0x0571_0001);
+    let mut detach = ferroan_protocol::msgs::DetachAttachmentIntoInv::default();
+    detach.object_data.agent_id = expect.agent_id;
+    detach.object_data.item_id = item;
+    let bytes = wire(&detach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "one post per packet");
+    match &calls[0] {
+        SceneCall::DetachAttachmentIntoInv(posted) => {
+            assert_eq!(posted, &item, "the item the viewer named")
+        }
+        other => panic!("expected a detach-into-inv post, got {other:?}"),
+    }
+}
+
+/// 397 carries no `AgentData` block, so the template's id check finds no
+/// offsets for it and `valid_packet_ids` lets it through unchecked
+/// (`crates/ferroan-client/src/circuit.rs` 5805–5818). The arm therefore
+/// compares the agent itself, which is what `HandleDetachAttachmentIntoInv`
+/// does at 9408–9410 before it returns. This is the packet that proves the
+/// comparison is the circuit's own and not a check standing behind it: the
+/// first assertion is that the template's check passes for a foreign agent, so
+/// the second one cannot be satisfied by it.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `LLClientView.cs`
+/// 9402–9412 — and `crates/ferroan-protocol/build.rs` 668–674, which leaves
+/// `ID_CHECK` as `None` for a message with no `AgentData` block.
+#[tokio::test]
+async fn a_detach_attachment_into_inv_packet_from_another_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut detach = ferroan_protocol::msgs::DetachAttachmentIntoInv::default();
+    detach.object_data.agent_id = Uuid::from_u128(0xdead);
+    detach.object_data.item_id = Uuid::from_u128(0xbeef);
+    let bytes = wire(&detach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "397 has no AgentData block, so the template's id check does not cover it and \
+         the arm's own comparison is the only guard"
+    );
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(calls.is_empty(), "a foreign agent's detach posts nothing");
 }
 
 /// `SendRemoveInventoryItem` (270, Q571d) writes `Header.Zerocoded` on a packet

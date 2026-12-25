@@ -874,6 +874,17 @@ pub(super) struct Scene {
     /// until the region installs it, so a bare scene logs the loss and drops
     /// the job, the shape [`Self::save_tx`]'s closed channel takes.
     pub(super) delete_tx: Option<tokio::sync::mpsc::Sender<crate::item_delete::ItemDelete>>,
+    /// Inventory saves of worn attachments bound for the region's save worker
+    /// (Q571h): `AttachmentsModule.UpdateDetachedObject`'s `UpdateKnownItem`
+    /// (1271 at Pin10 `7dbaf74dd6`), reached from the logout derez (546) and the
+    /// inventory detach (916). The moved-away delete (576) reaches no
+    /// `UpdateDetachedObject` at all and so posts nothing, as the pin's own
+    /// 586–591 loop does. `None` until the region installs it, so a bare scene
+    /// logs the loss and drops the job, the shape [`Self::delete_tx`]'s
+    /// no-worker arm takes. Bounded by
+    /// [`crate::attachment_save::ATTACHMENT_SAVE_JOBS`].
+    pub(super) attachment_save_tx:
+        Option<tokio::sync::mpsc::Sender<crate::attachment_save::AttachmentSave>>,
     /// Crossings bound for the region's crossing worker.
     pub(super) cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     /// Keeps the crossing channel open when no region task has taken the
@@ -986,6 +997,18 @@ pub(super) struct Scene {
     /// post count.
     #[cfg(test)]
     pub(super) sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
+    /// The target walk's hold (Q466's replay seam): `true` keeps
+    /// [`Scene::check_targets`] out of the tick, so a replay raises the walk by
+    /// hand through `Request::TargetWalk` the way the pin's own harness does —
+    /// `YEngineTargetsStateChangeTests.cs` 133, 147 and 179 call
+    /// `SceneObjectGroup.CheckAtTargets` itself. The pin's oracle harness never
+    /// runs `Scene.Update`, so its recordings carry the posts one raise
+    /// answers; Ferroan's frame loop does run, and an automatic walk at every
+    /// tick would post to the same 64-deep queues the hand raise fills.
+    /// Tests only, as the two seams above are: the production build carries no
+    /// field and no gate, and the walk runs every tick.
+    #[cfg(test)]
+    pub(super) targets_walk_held: bool,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,
