@@ -439,6 +439,10 @@ impl TerrainFrame {
             http_shard,
             http_in_flight_throttle,
             instant_message: None,
+            off_region_send: None,
+            // Q666's hand-off seat: the frame's own request channel, so a door
+            // can post the pin's callback answer back onto this loop.
+            frame_tx: tx.clone(),
             dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
