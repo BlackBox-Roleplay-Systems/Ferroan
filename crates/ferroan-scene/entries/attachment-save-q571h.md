@@ -17,20 +17,39 @@ before the parcel-hide return and 7626 past the kill loops.
 `DetachSingleAttachmentToInv` (916–977) is the viewer-driven form, reached from
 packets 113 and 397 through `Client_OnObjectDetach` (1505–1516) and
 `Client_OnDetachAttachmentIntoInv` (1518–1534): the wearer refusal and its
-warning, the two script clears, the temp branch at 932–950 that leaves the
-appearance and the presence and deletes the group without writing, the debug
+warning, the two script clears, the temp branch at 932–950 whose appearance lift
+finds no record and answers false, since a nil item id matches nothing, and which
+lifts the presence's list, deletes the group and writes nothing, the debug
 line, then under the lock the appearance record's lift and the save queue behind
 it, the presence lift and `UpdateDetachedObject` (1242–1277).
 
 `UpdateDetachedObject` is the one helper the first and the third reach: the group
 leaves the scene, three fields clear and, when the wearer is saved for, the item
-the group came from is rewritten. Ferroan inverts the pin's first step only —
+the group came from is rewritten. Its first step, 1257's
+`DeleteSceneObject(so, false, false)`, also owes every viewer a kill, and
+`DeleteGroupFromScene` (3014–3052) sends it at 3044 and queues the
+`PrimUpdateFlags.Kill` at 3046 for every presence, withholding both from a viewer
+who is not the wearer when the group is still an attachment at a private HUD
+point (3039–3041). Ferroan's `kill_derezed_group` is that broadcast and runs it
+**ahead** of the delete it belongs to, so the group is still an attachment while
+3039–3041's skip is tested; the temp branch at 945 raises the same delete and
+owes the same kill, and gets it from the same call. Ferroan inverts the pin's
+second step only —
 the snapshot is taken **before** `remove_group`, because that door retires every
 per-root runtime map the snapshot reads and `link_meta` carries `FromItemID` —
 and the two un-attach writes (1262's parent word and 1269's group position at the
 root's attached position) land on the snapshot rather than on the scene, the
 group having left it. Nothing between the two orders is observable, as
 [docs/found/Q571h.md](../../../docs/found/Q571h.md) records with the rest.
+
+`DeleteAttachmentsFromScene` writes nothing to the inventory and is silent, so
+3034's `if (!silent)` skips its kill block and the kills those two arms owe come
+from `HasMovedAway` itself: 7621's `SendKillTo(p)` hands each other viewer the
+leaver's worn roots in list order and then the leaver's own local id, 7623 hands
+the leaver each other root's local id, and the near arm's 7603 does the same to
+the leaver from the other presence's side and nothing to the other viewer. Both
+are raised before 7590's and 7626's delete, and Ferroan's far arm reads the worn
+roots for that reason, before the delete clears the list they come from.
 
 Every write in `UpdateKnownItem` (1028–1108) is a service call, so the frame
 thread runs none of them (D6): it takes the snapshot and hands one
@@ -50,21 +69,23 @@ sender field and receiver slot, the inbox door, the two public doors beside
 `object_drop`, the two inbound variants and their apply arms, and the two call
 sites.
 
-The tests are `src/frame/tests/attachment_save.rs`, seven per exit and one beside
-it. The seven: packet 113 on the root and on a linkset member that resolves to
-it, packet 397 on the item the packet names and on an item no worn group carries,
-the logout derez, the moved-away delete that writes nothing, the temp attachment
-that writes nothing, and the NPC whose logout derez leaves the scene and writes
-nothing because 1250 excludes it. Each builds its scene the way Q571d's detach
-tests do — a two-prim box over land the wearer holds, one seated viewer, the
-module installed and the group worn at the pin's own harness point — and reads
-the job back off the queue, so what they pin is which exit posts, what it posts,
+The tests are `src/frame/tests/attachment_save.rs`. They cover packet 113 on the
+root and on a linkset member that resolves to it, packet 397 on the item the
+packet names and on an item no worn group carries, the logout derez at a body
+point and at the private HUD point 31, the temp attachment that writes nothing,
+the moved-away delete that writes nothing and clears the list, the far hop's kill
+ahead of its delete and the near hop's list with no attachment root on it, and
+the NPC whose logout derez leaves the scene and writes nothing because 1250
+excludes it. Each builds its scene the way Q571d's detach tests do — a two-prim
+box over land the wearer holds, one seated viewer, the module installed and the
+group worn at the pin's own harness point — and reads the job back off the queue,
+so what they pin is which exit posts, what it posts, which viewers the kill names
 and that the group has left the scene and the wearer's list by the time it does.
 The snapshot's two writes are pinned against a parent word and an attached
 position no default carries, so a dropped write reddens rather than cancelling
 out.
 
-The eighth is not about an exit, and no exit reaches it alone, because an exit
+One test is not about an exit, and no exit reaches it alone, because an exit
 posts one job and the cap is the queue's depth: it fills the queue through the
 scene's own sender, posts one past it, and asserts that the drop reports once
 under the id with the bound, the depth past it, the route and the agent whose
@@ -75,3 +96,26 @@ The pin has no queue to fill, the helper running `UpdateKnownItem` synchronously
 (1271), so that case pins Ferroan's bound and not a behavior the pin dictates.
 The worker's own half is tested over the real HTTP path in
 [`ferroan-region`](../../ferroan-region/README.md).
+
+The exits are replayed against the pin's own recording as well.
+[`fixtures/attachments/exit.txt`](../../../fixtures/attachments/README.md) is the
+pinned `AttachmentsModule`, `ScenePresence.HasMovedAway` and
+`SceneObjectGroup.DeleteGroupFromScene` run over a real Scene, and
+`the_exit_outcomes_match_the_exit_oracle` drives each of its cases from the
+fixture's own `wear`, `call`, `point` and `hide` lines and compares the kill and
+entity-update rows of both clients, the three write counts against the jobs the
+exit posted, and the group's and the wearer's state. Two things in it are not
+comparisons. The frame's `known_by` loop has no counterpart in the pin and adds
+the leaver's own id to every other root viewer's list, so the two hop cases hold
+that list to the pin's rows plus the one entry the loop adds, and name it. And
+the pin deletes a worn group on three of the six exits without retiring its
+attachment flags — 945's `DeleteSceneObject` returns at 948 before
+`UpdateDetachedObject`'s 1261–1263 can run, and `DeleteAttachmentsFromScene`
+deletes silently on both hop arms, so 3034's `if (!silent)` skips the block —
+while Ferroan retires its attachment registry with the group and carries no
+group-side flag of its own to leave set (Q571a). The test asserts that divergence
+rather than skipping it. The keys the recording carries and this side cannot read
+are named in `EXIT_SKIPPED` with their reasons, among them the three
+inventory-service writes: the pin's rig seeds its part through
+`SceneHelpers.AddSceneObject` and Ferroan's through its own group builder, so
+only their counts are compared and not their entries.
