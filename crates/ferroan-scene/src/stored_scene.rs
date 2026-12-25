@@ -7758,6 +7758,152 @@ impl StoredScene {
         true
     }
 
+    /// `LSLSystemAPI.GiveToTempWearer`'s store half (3977–4010 at Pin10): the
+    /// group moved to a temp wearer who is not its owner, the way the scene
+    /// sells an object as original. [`crate::buy::apply_set_owner`] carries
+    /// the ownership and the fold (3981's `SetOwner`),
+    /// [`crate::buy::apply_propagate_inventory`] the propagate loop (3983–4000:
+    /// `ChangeInventoryOwner` and `ApplyNextOwnerPermissions` per part), the
+    /// grant zeroing lands for every item of every part, the root's sale
+    /// resets to Not and 10 (4004–4005), and the two wire-CRC steps
+    /// `SetOwner`'s schedule (3941) and the branch's own (4008) leave on the
+    /// root step once each, taking the `FullUpdate` word when a client is
+    /// connected. The sale overlay the `ObjectSaleInfo` writes leaves the root
+    /// here, as on [`Self::buy_original`]: the reset lands on the part itself.
+    ///
+    /// The grant zeroing is the pin's two branches' one effect:
+    /// `ChangeInventoryOwner`'s per-item `PermsMask = 0, PermsGranter =
+    /// UUID.Zero` on the propagate branch (`SceneObjectPartInventory.cs`
+    /// 234–261) and the else branch's own walk (3992–3997, whose comment at
+    /// 3992 carries why it zeroes by hand). Ferroan's propagate helper does
+    /// not zero, so the method zeroes every item here after the owner moves;
+    /// the fold reads none of the two words —
+    /// [`crate::prim_flags::apply_next_owner`] narrows the base masks and the
+    /// items' `*_permissions`, not the grant — so the order against it is
+    /// free. The pin's `item` parameter reaches only through `PermsChange`
+    /// (4002, 3201–3221), which zeroes the same two words on the calling
+    /// script's own row, so this method takes no item and the blanket covers it.
+    ///
+    /// Three of the pin's words have no counterpart, as on the buy path:
+    /// `InvalidateDeepEffectivePerms` (4001) — the effective masks are computed
+    /// on read and no cache waits to be invalidated; `ForgetExperienceGrant`
+    /// inside `PermsChange` (4002) — no experience rides a grant here (Q571c);
+    /// and `HasGroupChanged` (4006) — no aggregate to flip, and the
+    /// persistence stamp carries its read ([`Self::set_item_grant`]'s
+    /// registered reading). The `Changed.OWNER` event per part (3999) and the
+    /// root's properties and full update (4007–4008) are the frame's to post
+    /// and offer, and its caller does both after this method returns true.
+    ///
+    /// The owner-changed trigger `SetOwner` ends with (3943; its
+    /// `TriggerOwnerOrGroupChanged` 410–421 reaches `PhloxEngine.cs` 478's
+    /// subscription and the handler at 1358–1363, which queue
+    /// `RequestOwnerChanged` 2637–2640 — the comment there says a new owner
+    /// ends every grant and the controls the old grants took) has no
+    /// counterpart on Ferroan's owner-change paths either: the buy commits
+    /// and ends no permissions, and the one sender of `Request::PermsEnd` is
+    /// the drive's reset arm. The grants' half lands here as the zeroing
+    /// above, and `docs/found/Q478.md` registers the divergence.
+    ///
+    /// The pin's one false (3979) is the missing transfer right, which the
+    /// frame's caller reads off `LinksetPermissions::from_parts` before it
+    /// gets here; the false that remains is Ferroan's own structural one, a
+    /// hidden or unknown root, and nothing changes for it. `cgroup` is the
+    /// packet-less group id the caller passes (`wearer.ControllingClient
+    /// .ActiveGroupId`, zero by default — Ferroan's frame tracks no active
+    /// group), as on [`Self::buy_original`].
+    pub(crate) fn give_to_temp_wearer(
+        &self,
+        root: u32,
+        wearer: Uuid,
+        cgroup: Uuid,
+        propagate: bool,
+        bypass: bool,
+    ) -> bool {
+        if root == 0 || self.hidden(root) {
+            return false;
+        }
+        let Some(ids) = self.group_local_ids(root) else {
+            return false;
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        crate::buy::apply_set_owner(&mut parts, wearer, cgroup, bypass);
+        if propagate {
+            crate::buy::apply_propagate_inventory(&mut parts, wearer);
+        }
+        // The grant zeroing both branches carry (3987's
+        // `ChangeInventoryOwner` and 3992–3997's own walk).
+        for part in &mut parts {
+            for item in &mut part.items {
+                item.perms_granter = Uuid::nil();
+                item.perms_mask = 0;
+            }
+        }
+        // The root's sale reset (4004–4005): the type to Not and the price
+        // to 10 — and not the click action, which the buy's reset zeroes
+        // (148–150) and `GiveToTempWearer` leaves.
+        if let Some(root_part) = parts.first_mut() {
+            root_part.sale_type = crate::buy::SALE_TYPE_NOT;
+            root_part.sale_price = 10;
+        }
+        // The two schedules both land on the root (`SetOwner`'s 3941 and the
+        // branch's own 4008); no child part is scheduled.
+        let mut steps: Vec<(u32, u32)> = Vec::new();
+        if let Some(root_part) = parts.first() {
+            steps.push((root_part.local_id, 2));
+        }
+        let Some((root_part, children)) = parts.split_first() else {
+            return false;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            let taken = steps
+                .iter()
+                .find(|(id, _)| *id == part.local_id)
+                .map(|(_, steps)| *steps)
+                .unwrap_or(0);
+            if part == previous && taken == 0 {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, taken, self.attachment(root)),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+            if part.local_id == root {
+                // The reset owns the sale now.
+                runtime.sale.remove(&root);
+            }
+        }
+        // `HasGroupChanged = true` (4006).
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        true
+    }
+
     /// The group's live parts for the buy's readings: the root first, then the
     /// children, each with the pending text and sale overlays applied — the
     /// state `BuyObject` reads off the group it holds (`EffectiveOwnerPerms`

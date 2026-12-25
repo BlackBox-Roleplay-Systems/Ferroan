@@ -119,8 +119,9 @@ use ferroan_services::login::{LLLoginService, PIN_MODULE, ServiceStores};
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
     EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, HgGroupsHttp,
-    InventoryHttp, LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
-    authorization_router, listen_address, network_port, open_authorization, root::RootDispatch,
+    InventoryHttp, LoginHttp, LoginSetup, MapImageHttp, MuteListHttp, OfflineImHttp, PresenceHttp,
+    ProfilesHttp, authorization_router, listen_address, network_port, open_authorization,
+    root::RootDispatch,
 };
 
 use ferroan_robust::status;
@@ -200,6 +201,7 @@ fn run() -> Result<(), String> {
         let groups = GroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
         let hg_groups = HgGroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
         let login = LoginSetup::selected(config, port).map_err(|error| error.to_string())?;
+        let mapimage = MapImageHttp::selected(config, port).map_err(|error| error.to_string())?;
         if !presence
             && !assets
             && !accounts
@@ -220,11 +222,12 @@ fn run() -> Result<(), String> {
             && !groups
             && !hg_groups
             && !login
+            && !mapimage
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService, MapImageService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -241,6 +244,7 @@ fn run() -> Result<(), String> {
         let mut shared_auth = None;
         let mut shared_grid_user = None;
         let mut shared_grid = None;
+        let mut shared_mapimage_grid = None;
         let mut shared_presence = None;
         let mut shared_avatar = None;
         let mut shared_inventory = None;
@@ -565,6 +569,12 @@ fn run() -> Result<(), String> {
                     .await
                     .map_err(|error| error.to_string())?,
             };
+            // The map image connectors' grid check (Q30): the pin's
+            // `MapAddServerConnector` loads its own `GridService` from the
+            // plugin path; this build serves it in-process, so the handle
+            // this block opens is stashed for the map image block below to
+            // take.
+            shared_mapimage_grid = Some(http.service().clone());
             // The six console commands the pin's `GridService` constructor
             // registers when console commands are not suppressed
             // (`GridService.cs` 92–135), on this process's remote console.
@@ -581,6 +591,18 @@ fn run() -> Result<(), String> {
             pools = pools.grid(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid service on {listen}:{port}");
+        }
+        if mapimage {
+            // The three map image connectors of the pin's `MapServer.ini.example`
+            // (Q30): the section's `LocalServiceModule`, the connectors'
+            // `Port` entries and the shard gate are read by `open`, which
+            // takes the grid handle the block above stashed when the section
+            // and the `GridService` key both ask for it.
+            let http = MapImageHttp::open(config, port, shared_mapimage_grid.take())
+                .await
+                .map_err(|error| error.to_string())?;
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: map image service on {listen}:{port}");
         }
         if agentprefs {
             let http = AgentPreferencesHttp::open(config)
