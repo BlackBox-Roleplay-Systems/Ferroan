@@ -940,8 +940,8 @@ mod tests {
         };
         // The fixture seeds through `set_managers` and not by writing the list
         // itself, so the nil filter that method applies to a store-loaded estate
-        // is exercised by every gate this helper builds — the thirty-eight call
-        // sites below, counted rather than estimated, and thirty-nine gates at
+        // is exercised by every gate this helper builds — the fifty-six call
+        // sites below, counted rather than estimated, and fifty-seven gates at
         // run time because one of them sits in a two-iteration loop — and not
         // only by the tests that call it directly. The initializer starts empty
         // rather than carrying the answer, so a
@@ -1208,6 +1208,109 @@ mod tests {
         let send = gate.estate_access_delta(Uuid::from_u128(3), invoice, MANAGER_ADD as i16, owner);
         assert_eq!(send, EstateDeltaSend::default());
         assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
+    }
+
+    /// The fan-out facts (Q719): the gate builds them only for a send that is
+    /// not a drop and only when one of the two `doOtherEstates` bits (920) is
+    /// set, and the region's admission reads exactly that test to decide whether
+    /// a verdict takes a queue slot
+    /// (`crates/ferroan-region/src/main.rs`). So this pins the answers the
+    /// admission turns on — no facts for a routed delta carrying neither
+    /// modifier, facts for one carrying either, none for a drop — and the two
+    /// manager flags the arms set when their loop ran, plus the administrator
+    /// read (927) that short-circuits every per-estate filter the walk runs
+    /// (951–952).
+    #[test]
+    fn estate_access_delta_carries_the_fan_out_facts_only_with_a_modifier_bit() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(3);
+        let added = Uuid::from_u128(10);
+        let invoice = Uuid::from_u128(77);
+
+        // Neither modifier: a routed delta carries no facts, so the region
+        // spends no queue slot on a walk that would change nothing.
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_ADD as i16, added);
+        assert!(!send.is_drop());
+        assert!(
+            send.fan_out.is_none(),
+            "a delta with neither bit walks nothing"
+        );
+
+        // Bit 1 alone beside a routed bit: the facts, with the requester's
+        // administrator read (927) false in enforcement and the manager add's
+        // flag set because the arm ran past the owner-only gate (1206–1210) and
+        // the cap (1214–1222).
+        let send = gate.estate_access_delta(owner, invoice, (MANAGER_ADD | 1) as i16, added);
+        let facts = send
+            .fan_out
+            .expect("bit 1 beside a routed bit carries the facts");
+        assert_eq!(facts.agent, owner);
+        assert_eq!(facts.target, added);
+        assert!(!facts.is_admin, "the owner is not an administrator here");
+        assert!(facts.manager_add, "the add arm ran");
+        assert!(!facts.manager_remove);
+        assert_eq!(
+            gate.managers(),
+            vec![manager, added],
+            "the arm still commits"
+        );
+
+        // Bit 2 alone carries the same facts — 920 tests the two together — and
+        // the remove arm sets its own flag with no cap in front of it (1244).
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(owner, invoice, (MANAGER_REMOVE | 2) as i16, manager);
+        let facts = send.fan_out.expect("bit 2 alone carries the facts");
+        assert!(facts.manager_remove);
+        assert!(!facts.manager_add);
+        assert!(gate.managers().is_empty(), "the remove arm commits");
+
+        // The two modifiers alone route nothing: every branch tests its own bit
+        // (960, 995, 1015, 1047, 1067, 1159, 1212, 1244), so the request drops
+        // and the drop carries no facts — the gate builds them after its
+        // routed-bits test.
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(owner, invoice, (1 | 2) as i16, added);
+        assert!(send.is_drop());
+        assert!(send.fan_out.is_none(), "a drop never carries the facts");
+        assert_eq!(gate.managers(), vec![manager], "and nothing commits");
+
+        // A stranger drops at the outer gate (11149) and a delta naming the
+        // owner drops at 816–817, both with the bits set: each answers the
+        // default send, the facts included.
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(stranger, invoice, (MANAGER_ADD | 1) as i16, added);
+        assert_eq!(send, EstateDeltaSend::default());
+        let send = gate.estate_access_delta(owner, invoice, (MANAGER_ADD | 2) as i16, owner);
+        assert_eq!(send, EstateDeltaSend::default());
+
+        // The owner-only gate's refusal (1206–1210) is not a drop: the send
+        // carries the alert, no list, and the facts with both manager flags
+        // false — the shape 1209's `continue` leaves, where the allow, group and
+        // ban loops before it are the ones that ran and marked `changed`.
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(manager, invoice, (MANAGER_ADD | 1) as i16, added);
+        assert_eq!(send.alert.as_deref(), Some(PERMISSIONS_ALERT));
+        assert!(send.managers.is_none());
+        let facts = send.fan_out.expect("the refusal still carries the facts");
+        assert_eq!(facts.agent, manager);
+        assert!(
+            !facts.manager_add && !facts.manager_remove,
+            "the arm never ran"
+        );
+        assert_eq!(
+            gate.managers(),
+            vec![manager],
+            "the refusal commits nothing"
+        );
+
+        // The administrator read is the permissions world's, the same fold as
+        // the ban target's at 1068: `region_manager_is_god` makes the estate
+        // manager an administrator, and the facts say so.
+        let gate = sample(false, false, true, false);
+        let send = gate.estate_access_delta(manager, invoice, (ALLOW_ADD | 1) as i16, added);
+        assert!(send.fan_out.expect("the facts").is_admin);
     }
 
     /// The full list (`Constants.MaxEstateManagers`, `Constants.cs` 38 and
