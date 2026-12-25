@@ -4886,3 +4886,102 @@ fn hg_answer(record: &FieldMap) -> Value {
     }
     Value::Object(fields)
 }
+
+/// Opens the hypergrid connector and answers the refusal's message, panicking
+/// where the pin throws. Every face the test below drives is one the pin
+/// refuses in its constructor, so an open is a failure and the message is the
+/// answer worth comparing.
+async fn hg_open_refusal(config: Config) -> String {
+    let origin = Arc::new(RecordingOrigin::new());
+    match HgGroupsHttp::open_with_origin(&config, origin).await {
+        Ok(http) => {
+            http.close().await;
+            panic!("the connector opened where the pin throws");
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+/// The connector's ini pass refuses before it can serve: the `HomeURI` chain's
+/// empty answer and the two plugin keys' missing or unserved name are the pin's
+/// throws at `HGGroupsServiceRobustConnector.cs` 65-66, 74-75 and 83-84, and
+/// each carries its own message. None of the three was driven before, the
+/// connector's own fixture setting one `[Startup] HomeURI` and both plugin keys
+/// to names this build serves, so a chain that stopped at the first section, or
+/// a key read with a fallback, would have stayed green.
+///
+/// Every face is driven through `HgGroupsHttp::open_with_origin` — the real
+/// path, and not through `home_uri` or `served_module` themselves — from
+/// `hg_config` with the one key changed, so the refusal is that key's and not
+/// some other part of the ini. `served_module` reads both keys through
+/// `setting`, whose default is the empty string, so an absent key and a key set
+/// to nothing are one read; the absent spelling is driven for
+/// `OfflineIMService`, the empty one for `UserAccountService`. The last two
+/// faces reach `open_user_accounts` with the offline IM pool already open, so
+/// they also drive the close that refusal performs on the way out.
+#[tokio::test]
+async fn the_connector_ini_pass_refuses_before_it_opens_a_pool() {
+    let sealed = hg_sealed("ferroan-hg-ini-refusals");
+    const PREFIX: &str = "[Groups.RobustHGConnector]: ";
+
+    // `[Startup]` carries a URI and the last section of the chain, `[Groups]`,
+    // carries the key set to nothing: an empty value is a value, so it
+    // overwrites the URI beside it and the chain answers nothing.
+    let mut ini = hg_config(&sealed);
+    ini.set("Groups", "HomeURI", "");
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide the HomeURI [Startup] or in section Groups")
+    );
+
+    // Neither `[Startup]`, `[Hypergrid]` nor `[Groups]` carries the key, and no
+    // database is named anywhere: the chain answers empty before the ini is
+    // read for anything else.
+    let ini = config(&sealed.groups_db, &sealed.user_db);
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide the HomeURI [Startup] or in section Groups")
+    );
+
+    // `[Groups] OfflineIMService` absent — the connector stops at the first of
+    // the two plugin keys, so nothing behind it is read.
+    let mut ini = config(&sealed.groups_db, &sealed.user_db);
+    ini.set("Startup", "HomeURI", HOME_URI);
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide OfflineIMService in section Groups")
+    );
+
+    // ...and naming a module this build does not serve, which is the load that
+    // fails at `ServerUtils.LoadPlugin<IOfflineIMService>` (76-77).
+    let mut ini = hg_config(&sealed);
+    ini.set("Groups", "OfflineIMService", "OpenSim.Addons.Groups.dll");
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}could not load OpenSim.Addons.Groups.dll")
+    );
+
+    // `[Groups] UserAccountService` set to nothing (83-84).
+    let mut ini = hg_config(&sealed);
+    ini.set("Groups", "UserAccountService", "");
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide UserAccountService in section Groups")
+    );
+
+    // ...and naming the offline IM module where the account service belongs,
+    // which is a module this build serves for the other key and not for this
+    // one, so the load still fails.
+    let mut ini = hg_config(&sealed);
+    ini.set(
+        "Groups",
+        "UserAccountService",
+        "OpenSim.Addons.OfflineIM.dll",
+    );
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}could not load OpenSim.Addons.OfflineIM.dll")
+    );
+
+    sealed.dir.assert_removed();
+}

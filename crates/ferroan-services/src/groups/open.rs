@@ -1107,4 +1107,71 @@ mod tests {
         service.close().await;
         stores.dir.assert_removed();
     }
+
+    /// `Util.GetConfigVarFromSections`'s chain rule over `HomeURI`
+    /// (`HGGroupsServiceRobustConnector.cs` 63-64 over `Util.cs` 2154-2174):
+    /// all three sections are walked, a section that has the key replaces what
+    /// came before it, and a section that is absent or present without the key
+    /// leaves the running value alone. An empty value is a value, so the last
+    /// section to carry the key wins even when it carries nothing and the chain
+    /// then answers empty — the pin's throw at 65-66, whose message names
+    /// `[Startup]` and the config section and leaves `[Hypergrid]` out of its
+    /// own text.
+    ///
+    /// The accepted values are read off `home_uri` itself, because an opened
+    /// connector does not expose the URI it was built with and the four pools
+    /// behind `open_with_origin` are not the point of a chain rule. The two
+    /// empty results are driven through the connector's real open in
+    /// `tests/groups_service.rs`'s `the_connector_ini_pass_refuses_before_it_opens_a_pool`.
+    #[test]
+    fn the_home_uri_chain_takes_the_last_section_that_has_the_key() {
+        /// The pin's throw message, written out rather than read from the
+        /// product: a test that quotes `home_uri`'s own string cannot notice
+        /// the message moving.
+        const EMPTY_HOME: &str = "[Groups.RobustHGConnector]: please provide the HomeURI \
+                                  [Startup] or in section Groups";
+        let chain = |text: &str| {
+            home_uri(&Config::parse(text).expect("config")).map_err(|error| error.to_string())
+        };
+
+        // `[Startup]` alone, and `[Hypergrid]` replacing it.
+        assert_eq!(
+            chain("[Startup]\nHomeURI=http://startup.example/\n"),
+            Ok("http://startup.example/".to_string())
+        );
+        assert_eq!(
+            chain(
+                "[Startup]\nHomeURI=http://startup.example/\n\
+                  [Hypergrid]\nHomeURI=http://hypergrid.example/\n"
+            ),
+            Ok("http://hypergrid.example/".to_string())
+        );
+        // A section that is absent, and one present without the key, leave the
+        // running value alone: `[Groups]` is last of the three and holds only a
+        // realm here.
+        assert_eq!(
+            chain(
+                "[Hypergrid]\nHomeURI=http://hypergrid.example/\n\
+                  [Groups]\nRealm=os_groups\n"
+            ),
+            Ok("http://hypergrid.example/".to_string())
+        );
+        // The last section wins even when what it carries is nothing, which is
+        // the face a `[Startup]` URI alone cannot reach: an empty `[Groups]
+        // HomeURI` overwrites both URIs beside it and the chain answers nothing.
+        assert_eq!(
+            chain(
+                "[Startup]\nHomeURI=http://startup.example/\n\
+                  [Hypergrid]\nHomeURI=http://hypergrid.example/\n\
+                  [Groups]\nHomeURI=\n"
+            ),
+            Err(EMPTY_HOME.to_string())
+        );
+        assert_eq!(chain("[Startup]\nHomeURI=\n"), Err(EMPTY_HOME.to_string()));
+        // No section carries the key at all.
+        assert_eq!(
+            chain("[Groups]\nRealm=os_groups\n"),
+            Err(EMPTY_HOME.to_string())
+        );
+    }
 }
