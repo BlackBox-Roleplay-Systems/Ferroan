@@ -62,6 +62,10 @@ static class Program
                 // MapImageServicesConnector posts to <uri>/map and what it makes
                 // of the answer.
                 MapCases.Run(directory, revision, args[0] == "map-generate");
+                // And the row's acceptance fetch: the pin's own map image
+                // service taking a tile Ferroan's production worker drew and
+                // posting it, and handing it back.
+                MapServiceCases.Run(directory, revision, args[0] == "map-generate");
                 return 0;
             }
             if (args[0].StartsWith("status-", StringComparison.Ordinal))

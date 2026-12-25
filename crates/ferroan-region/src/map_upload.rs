@@ -970,6 +970,63 @@ fn extract_subset(tile: &Bitmap, left: i32, top: i32, width: i32, height: i32) -
     Some(out)
 }
 
+/// The region frame the row's evidence names, and the only description of it:
+/// the ignored test that writes the tile the C# service oracle posts draws from
+/// here, and this crate's own tests draw from here too, so the tile the oracle
+/// records and the tile this side posts are the same drawing of the same scene
+/// and not two scenes that look alike.
+///
+/// A 256 by 256 heightmap, so the drawn tile is one [`CELL`] square and one post
+/// carries it, and one visible prim, so the drawing goes through the frame's
+/// `map_prims` walk and not only through the terrain. The frame starts a thread
+/// of its own (D6) and answers the worker's reading on it, which is what makes a
+/// test of it a test of the worker and not of the frame.
+///
+/// Not part of the crate's interface. It is public so an integration test and
+/// the fixture generator can reach it; nothing outside this crate should build a
+/// region on it.
+#[doc(hidden)]
+pub fn evidence_frame() -> TerrainFrame {
+    let mut part = ferroan_scene::blank_part();
+    // `pcode` 9 with a zero state is the pin's box, and the scale is inside
+    // every default `PhysicsScaleLimits` bound, as in the frame's own tests:
+    // 8 is under `phys_max` 10.0 as well as under `nonphys_max` 256.0.
+    //
+    // The side is 8 metres and not 1 or 2 because the tile is one pixel per
+    // metre, so a 1 by 2 by 3 box projects to a 2 by 2 block whose every pixel
+    // is an antialiased edge: four pixels at about three quarters coverage of
+    // the dot colour, which the pin's quality-80 re-encode inside `AddMapTile`
+    // erases entirely — measured, and recorded in
+    // [docs/found/Q675.md](../../../docs/found/Q675.md). At 8 metres the same
+    // prim draws a solid 8 by 8 block of 64 pixels at the dot colour exactly,
+    // which is the "visible prim" the row's acceptance names and the size the
+    // committed tile is drawn at.
+    part.shape.pcode = 9;
+    part.shape.state = 0;
+    part.shape.scale = [8.0, 8.0, 8.0];
+    part.group_position = [10.0, 20.0, 30.0];
+    let mut entry = ferroan_types::TextureEntry::new(Uuid::nil());
+    entry.apply_default(&ferroan_types::TextureFaceSet {
+        rgba: Some(ferroan_types::Color4::from_bytes(200, 100, 50, 255)),
+        ..ferroan_types::TextureFaceSet::default()
+    });
+    part.shape.texture = entry.to_bytes();
+    TerrainFrame::with_objects(
+        Some(ferroan_scene::Heightmap::from_cells(
+            256,
+            256,
+            vec![12.0f32; 256 * 256],
+        )),
+        Arc::new(vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+    )
+    .expect("a region with a heightmap starts a frame")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1161,40 +1218,10 @@ mod tests {
         assert_eq!(MapImageService::off().request(), Trigger::Disabled);
     }
 
-    /// A region frame with the geometry the row's evidence names: a 256 by 256
-    /// heightmap, so the drawn tile is one [`CELL`] square and one post carries
-    /// it, and one visible prim, so the drawing goes through the frame's
-    /// `map_prims` walk and not only through the terrain. The frame starts a
-    /// thread of its own (D6) and answers the worker's reading on it, which is
-    /// what makes this a test of the worker and not of the frame.
+    /// The frame the row's evidence names, built by the one description the
+    /// crate and the fixture generator share.
     fn region_frame() -> TerrainFrame {
-        let mut part = ferroan_scene::blank_part();
-        // `pcode` 9 with a zero state is the pin's box, and the scale is inside
-        // every default `PhysicsScaleLimits` bound, as in the frame's own tests.
-        part.shape.pcode = 9;
-        part.shape.state = 0;
-        part.shape.scale = [1.0, 2.0, 3.0];
-        part.group_position = [10.0, 20.0, 30.0];
-        let mut entry = ferroan_types::TextureEntry::new(Uuid::nil());
-        entry.apply_default(&ferroan_types::TextureFaceSet {
-            rgba: Some(ferroan_types::Color4::from_bytes(200, 100, 50, 255)),
-            ..ferroan_types::TextureFaceSet::default()
-        });
-        part.shape.texture = entry.to_bytes();
-        TerrainFrame::with_objects(
-            Some(ferroan_scene::Heightmap::from_cells(
-                256,
-                256,
-                vec![12.0f32; 256 * 256],
-            )),
-            Arc::new(vec![ferroan_scene::ObjectGroup {
-                from_item_id: Uuid::nil(),
-                rez_parameter: None,
-                parts: vec![part],
-            }]),
-            None,
-        )
-        .expect("a region with a heightmap starts a frame")
+        evidence_frame()
     }
 
     /// A loopback map service that records every posted body and announces each
