@@ -1,0 +1,5 @@
+# `http.max-idle`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `http.max-idle` | 180 s | `crates/ferroan-http/src/serve.rs` | hard | no | `HttpClientContext.cs` 44 declares `TimeoutMaxIdle = 180000`, and `ContextTimeoutManager.cs` 311-316 measures it from `LastActivityTimeMS` last in the order, so it is the budget a connection that has already been served runs under. Nothing reads the field from configuration. At the pin the handler runs inline on the connection's own receive task — `BaseHttpServer.cs` 559 raises the request from the completion path and 591 handles it there, with no handler queue and no task per request — so a handler that outlives the budget loses the connection with it. Ferroan serves through axum, which spawns a task per connection, so a slow handler does not stop this listener accepting; the budget still bounds it, and what a handler that outlives it owes a client that has gone is the point this item's split leaves open. On timeout the pin answers with a bare close and no status line, and this matches. The readout's configured and observed values are milliseconds. |

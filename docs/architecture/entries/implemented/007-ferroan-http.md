@@ -1,1 +1,1 @@
-| [`ferroan-http`](../../../../crates/ferroan-http/README.md) | Robust forms, XML replies, LLSD over HTTP, and the `ControlPlaneAccess` trusted-host policy shared by the region and the grid services | 0 | Done |
+| [`ferroan-http`](../../../../crates/ferroan-http/README.md) | Robust forms, XML replies, LLSD over HTTP, the `ControlPlaneAccess` trusted-host policy shared by the region and the grid services, and the connection silence budgets and open-connection caps every listener serves under | 0 | Done |

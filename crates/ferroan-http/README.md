@@ -17,6 +17,25 @@ Robust form bodies, `<ServerResponse>` XML and LLSD over HTTP, on axum and reqwe
 
 `control_plane::ControlPlaneAccess` ports `Source/OpenSim.Server.Handlers/Base/ControlPlaneAccess.cs` (the general `Authorize` address policy; header and revision in the file). It moved here from `ferroan-region` (Q433) so the region, `ferroan-services` and `ferroan-robust` share one implementation. `from_config` reads both `ControlPlaneTrustedHosts` and `TrustedControlPlaneHosts` from `[Security]` and `[Network]`, plus `[Network] hostname`; `resolve` resolves names before listening; `allows` trusts loopback and the listed addresses and refreshes names on an untrusted call at most once a minute. `normalize_address` maps IPv4-mapped IPv6 to IPv4. The policy details are in the [region guide](../ferroan-region/README.md). The tests compare against `fixtures/pin3/trust.json`, which calls the C# class through the [Pin3 oracle](../../tools/pin3-oracle/README.md). Its bounds are `control.hosts`, `control.host-bytes` and `control.addresses` in [LIMITS.md](../../docs/LIMITS.md); over one, `from_config` or `resolve` returns `ControlPlaneError::Limit`.
 
+## Listening
+
+`src/serve.rs` is the listener a Ferroan HTTP server serves through, and it carries the two families of bound the pin puts on an accepted connection and `axum::serve` does not.
+
+The four silence budgets are the pin's, at the figures `HttpClientContext.cs` 42-46 declares and nothing in the tree overrides from configuration. A connection walks four phases, and each phase's budget is a *silence* budget measured from the last byte read or written, which is the pin's own rule (`ContextTimeoutManager.cs` 256-318):
+
+| phase | entered when | limit id | pin |
+| --- | --- | --- | --- |
+| nothing read | the socket was accepted | `http.header-timeout` | `TimeoutFirstLine`, 10 s |
+| request line ended | a complete request line | `http.request-timeout` | `TimeoutRequestReceived`, 30 s |
+| header block ended | its blank line | `http.max-idle` | `TimeoutMaxIdle`, 180 s |
+| response written | the first byte went out | `http.idle-timeout` | the 60 s `m_keepAlive` default `HttpResponse.Send` writes over `TimeoutKeepAlive` with |
+
+A connection that runs past its budget is closed with no status line, which is what the pin does: `ProcessContextTimeouts` ends it through `Disconnect`, and `Disconnect` flushes only on `SocketError.Success` (`HttpClientContext.cs` 309-340). The pin measures from one process-wide thread that scans at most once a second; this measures from the connection's own last activity on the connection's own task, so the close lands at the budget rather than at the next scan and no watcher is spent per connection. One divergence is recorded in the module: the pin's whole-request budget covers a body as well as its headers, so a client that sends headers and then stalls its body is under `http.request-timeout` there and under `http.max-idle` here.
+
+The two caps are Ferroan's, because the pin has none: `HttpListener.cs` 123-209 accepts with no counter and `HttpContextFactory.m_activeContexts`'s `Count` is never read. `http.connections` is the process total across every listener and `http.connections-per-peer` is one address's share of it, keyed on the address and not on the endpoint, so the many connections a region or a proxy holds from one address are what gets counted. A connection over a cap is accepted and then closed without a byte — the answer a full backlog gives — and the listener keeps accepting.
+
+`served` returns the listener `axum::serve` takes. It sets `TCP_NODELAY` on every socket it accepts, as `accepted_nodelay` does for a listener that is not wrapped, and taps the result because axum's `Connected` impl for a connection address is written for `TapIo` and not for a bare custom listener.
+
 ## Limits
 
 | Limit | Value | Tranquillity |
@@ -27,6 +46,12 @@ Robust form bodies, `<ServerResponse>` XML and LLSD over HTTP, on axum and reqwe
 | Fields in one map | 4096 | none |
 | Built query | 2 MiB (`http.built-bytes`) | none; `BuildQueryString` appends without a cap |
 | HTTP body | 50_000_000 bytes | the server's own buffering |
+| First-line silence | 10 s (`http.header-timeout`) | `TimeoutFirstLine` |
+| Request silence | 30 s (`http.request-timeout`) | `TimeoutRequestReceived` |
+| Idle before a response | 180 s (`http.max-idle`) | `TimeoutMaxIdle` |
+| Idle keep-alive | 60 s (`http.idle-timeout`) | `m_keepAlive` as `HttpResponse.Send` writes it |
+| Open connections | 16,384 (`http.connections`) | none |
+| Open connections per address | 1,024 (`http.connections-per-peer`) | none |
 
 Over a limit, Ferroan returns `HttpError::Limit`. Tranquillity's XML parser returns an empty dictionary when the reader throws, including when the character cap is hit. A malformed document still becomes an empty map here, matching that swallow. Depth is the extra refusal, in both places that walk nesting — the reader's `type="List"` children and the scan that looks for the `ServerResponse` root: a 64-deep reply is not a document a connector sends, and following the nesting without a bound uses the stack without one.
 
