@@ -1141,7 +1141,7 @@ mod tests {
     /// The pin returns null at 921 before it asks the asset service; Ferroan's
     /// worker fetches first and has no client-send path of its own, so the fetch
     /// is spent before the plan refuses. Nothing a viewer reads differs, and
-    /// `docs/found/Q571e1.md` records the difference.
+    /// `crates/ferroan-scene/entries/arrival-walk-q571e1.md` records it.
     #[tokio::test]
     async fn a_coalesced_attachment_is_refused_on_the_workers_path_and_an_ordinary_one_seats() {
         use ferroan_scene::inventory_rez::AttachmentRez;
