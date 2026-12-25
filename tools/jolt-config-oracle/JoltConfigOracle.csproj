@@ -110,6 +110,10 @@
          scenario and reads the run's Summary, the scene's gravity, the section's
          two sled keys and the controller's effective parameter set. -->
     <Compile Remove="SledOracle.cs" />
+    <!-- The crash recorder (Q205). Same reason: it runs the pinned harness's four
+         crash scenarios and reads the run's Summary collision figures and both
+         bodies' state per heartbeat. -->
+    <Compile Remove="CrashOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />
