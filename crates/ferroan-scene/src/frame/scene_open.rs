@@ -533,6 +533,8 @@ impl TerrainFrame {
             attached_seam: Arc::clone(&attached_seam),
             #[cfg(test)]
             sale_seam: None,
+            #[cfg(test)]
+            targets_walk_held: false,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
             return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
