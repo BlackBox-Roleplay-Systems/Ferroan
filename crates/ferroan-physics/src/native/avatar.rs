@@ -182,8 +182,12 @@
 //! scene's ring carries the avatar side now — `SceneContactPhase::End`, and the
 //! four user-data fields `JoltScene.cs` 3351-3362 reads to tell an avatar from a
 //! body and one avatar from another — and `scene_contacts()` delivers them.
-//! What the frame does with a report (the collision plane, the feet, the script
-//! collision events) is P3.15c (Q153c) and is not here.
+//! P3.15e (Q153e) is the row that reads them: the heartbeat's `ReportStep`
+//! dispatch hands the drained ring to `ActorSets::dispatch` and the collision
+//! plane each avatar's set names rides back with the character states
+//! (`dispatch_avatar_planes`). The script collision events are still a later
+//! row; the feet the animator reads come from `ApplyCharacterState`'s
+//! `IsSupported` and not from a report here.
 //!
 //! What is still left to its own row, and why it is inert here:
 //!   - `SweepCharacterAgainstSensors` (the sensor rows): the scene holds no

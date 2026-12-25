@@ -698,6 +698,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
     // in for it, so each fires at the first tick past its deadline.
     scene.appearance_due(Instant::now());
+    // `OnEndParcelFrozen` (Q658a): the parcel freeze's end, drained here
+    // because C#'s `System.Threading.Timer` (`LandManagementModule.cs` 2573)
+    // is a separate loop the frame cannot ride, and because a deadline that
+    // rides the presence leaves with it when the avatar logs out. The same
+    // stand-in as the two above: each fires at the first tick past its
+    // deadline, and the sitting and crossing drops run on the same pass.
+    scene.freeze_due(Instant::now());
     // `BotManager`'s nav poll (Q634): the same 500 ms stand-in for the pin's
     // timer (BotManager.cs 161-162, 190-193), reading the poses `step_avatars`
     // integrated above and advancing waypoints, waits and follows.
@@ -725,6 +732,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
     }
+    // Q466's target walk: `Scene.Update` calls `CheckAtTargets` at 1832 every
+    // frame, and it is the one driver of that loop not behind a `Frame % n`
+    // test, so the tick runs it every frame too and the frame's clock stands in
+    // for the pin's (D6). The pose steps above have run, so the walk reads the
+    // poses this frame produced and not the last one's. A replay holds it off
+    // and raises it by hand (`Scene::check_targets`'s own gate).
+    scene.check_targets();
     // The frame's OnFrame (`Scene.cs` 1871–1878), which `WindModule.WindUpdate`
     // subscribes to: the rate gate, the prune, the generation and the packet
     // every open viewer gets.

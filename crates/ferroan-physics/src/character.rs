@@ -323,8 +323,13 @@ pub fn marker_body_user_data(descriptor_user_data: u32) -> u32 {
     descriptor_user_data
 }
 
-/// `CreateCharacterInternal`. Contact events are wanted only when `subscribed_ms`
-/// is already above zero, which it is not at construction.
+/// `CreateCharacterInternal`. Contact events are wanted only when the request's
+/// `subscribed_ms` is already above zero: `CreateCharacter` passes
+/// `desc.mSubscribedEvents > 0` as the controller's contact-event flag, and a
+/// query marker's request carries zero, so a marker wants nothing. A character
+/// does carry the window at construction (Q153e raises it from zero to the pin's
+/// 100 ms, `pa.SubscribeEvents(100)`: `ScenePresence.cs` 5547 at Pin9, 5557 at
+/// Pin10), so an avatar's descriptor wants events from its first frame.
 #[must_use]
 pub fn marker_descriptor(request: MarkerRequest) -> MarkerDesc {
     let capsule = capsule_from_size(request.size);
