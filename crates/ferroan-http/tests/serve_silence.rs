@@ -48,17 +48,19 @@ struct Serving {
 }
 
 async fn serve_with(limits: Limits) -> Serving {
+    serve_router(limits, Router::new().route("/", get(|| async { "ok" }))).await
+}
+
+/// The same listener behind a router of the caller's own.
+async fn serve_router(limits: Limits, router: Router) -> Serving {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let budget = ConnectionBudget::new(limits);
     let shared = Arc::clone(&budget);
     tokio::spawn(async move {
-        axum::serve(
-            served(shared, "test listener", listener),
-            Router::new().route("/", get(|| async { "ok" })),
-        )
-        .await
-        .unwrap();
+        axum::serve(served(shared, "test listener", listener), router)
+            .await
+            .unwrap();
     });
     Serving { addr, budget }
 }
@@ -157,6 +159,52 @@ async fn a_connection_that_sends_its_request_line_and_stops_is_closed_on_the_sec
         elapsed >= limits.request,
         "closed after {elapsed:?}, inside the {:?} request budget",
         limits.request
+    );
+}
+
+/// A handler slower than the pre-response budget is not answered, which is the
+/// outcome the pin has. `TimeoutMaxIdle` is measured from the last byte and the
+/// handler runs before any byte goes out, so a handler that outlives the budget
+/// loses the connection with it: at the pin the handler runs inline on the
+/// connection's own receive task (`BaseHttpServer.cs` 559, 591), and here the
+/// budget is enforced at the connection's next read, which hyper makes while the
+/// handler is still running, so the response is never written. What the budget
+/// does not do is let the handler finish for a client that has gone — it is
+/// dropped with the connection — and that is the point this item's split leaves
+/// open.
+#[tokio::test]
+async fn a_handler_slower_than_the_pre_response_budget_is_not_answered() {
+    let limits = test_limits();
+    let slow = limits.max_idle * 3;
+    let server = serve_router(
+        limits,
+        Router::new().route(
+            "/",
+            get(move || async move {
+                tokio::time::sleep(slow).await;
+                "ok"
+            }),
+        ),
+    )
+    .await;
+    let mut socket = TcpStream::connect(server.addr).await.unwrap();
+    socket
+        .write_all(b"GET / HTTP/1.1\r\nHost: grid.example\r\n\r\n")
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let bytes = closed_within(&mut socket).await;
+    let elapsed = started.elapsed();
+    assert!(
+        bytes.is_empty(),
+        "a handler slower than the {:?} pre-response budget was answered with {} bytes: {bytes:?}",
+        limits.max_idle,
+        bytes.len()
+    );
+    assert!(
+        elapsed >= limits.max_idle,
+        "closed after {elapsed:?}, inside the {:?} pre-response budget",
+        limits.max_idle
     );
 }
 

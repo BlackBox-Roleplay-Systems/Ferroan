@@ -86,9 +86,20 @@
 //! The pin's `TimeoutMaxIdle` is the budget a handler runs under, and at the pin
 //! the handler runs inline on the connection's own receive task
 //! (`BaseHttpServer.cs` 559, 591), so a handler that outlives it loses the
-//! connection. Ferroan's handlers run in their own tasks, so today
-//! `http.max-idle` bounds the silence before and after a response rather than
-//! the handler itself; closing that gap is the point the split leaves open.
+//! connection with it. This keeps the outcome and not the route. The budget is
+//! enforced at the connection's next read or write, and hyper makes the next read
+//! while the handler is still running, so a handler that outlives
+//! `http.max-idle` of silence ends its connection there and its response is never
+//! written. A grid's own database waits have to fit inside the budget. What the
+//! budget does not do is let a handler finish for a client that has gone: the
+//! handler is dropped with the connection it was serving, and running a
+//! state-changing request to its end anyway is the point this item's split leaves
+//! open.
+//!
+//! The write carries the same check as the read, for the case the read cannot
+//! reach: a client that stops reading while a response is still going out blocks
+//! the write, and no read is made meanwhile, so a response that cannot finish
+//! inside the phase's budget is ended by its own write.
 
 use std::collections::HashMap;
 use std::io;
@@ -766,6 +777,53 @@ mod tests {
         assert_eq!(limits.limit_id(Phase::Line), "http.request-timeout");
         assert_eq!(limits.limit_id(Phase::Request), "http.max-idle");
         assert_eq!(limits.limit_id(Phase::KeepAlive), "http.idle-timeout");
+    }
+
+    /// The write carries the budget the read carries, for the case no read can
+    /// reach: a client that stops reading blocks the response write and hyper
+    /// makes no read meanwhile, so a response that cannot finish inside its
+    /// phase's budget is ended by its own write and reported under that phase's
+    /// id. A socket-level test cannot reach this arm without a response larger
+    /// than the socket buffer, so the budget is driven here directly.
+    #[tokio::test]
+    async fn a_write_past_its_budget_is_refused_and_reported() {
+        let limits = Limits {
+            max_idle: Duration::from_millis(1),
+            ..Limits::pin()
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dialling = tokio::spawn(async move { TcpStream::connect(addr).await.unwrap() });
+        let (inner, peer) = listener.accept().await.unwrap();
+        let _client = dialling.await.unwrap();
+        let budget = ConnectionBudget::new(limits);
+        let guard = ConnectionBudget::admit(&budget, peer.ip(), "test listener").unwrap();
+        let mut io = TimedIo::new(
+            inner,
+            limits,
+            Arc::from("test listener"),
+            guard,
+            Deadline::now(),
+        );
+        io.phase = Phase::Request;
+        // The silence the budget measures runs past it while nothing is read.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let written = io.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+        assert!(
+            written.is_err(),
+            "a write past its {:?} budget was allowed through",
+            limits.max_idle
+        );
+        assert_eq!(
+            written.unwrap_err().kind(),
+            io::ErrorKind::TimedOut,
+            "the write ended for a reason other than its budget"
+        );
+        assert!(
+            io.reported,
+            "the refusal left no readout behind under {}",
+            limits.limit_id(io.phase)
+        );
     }
 
     #[tokio::test]
