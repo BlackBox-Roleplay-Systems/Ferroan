@@ -447,6 +447,18 @@ pub enum RanEvent {
     /// `attach` handler — leaves no ran entry, as the pin's trace never runs a
     /// dropped event.
     Attach,
+    /// A posted `at_target` event ran to completion (Q466): one reached
+    /// position target, posted per target by the frame's check.
+    AtTarget,
+    /// A posted `not_at_target` event ran to completion (Q466): a script that
+    /// missed at least one position target, posted once per script per check.
+    NotAtTarget,
+    /// A posted `at_rot_target` event ran to completion (Q466): one reached
+    /// rotation target, posted per target.
+    AtRotTarget,
+    /// A posted `not_at_rot_target` event ran to completion (Q466): a script
+    /// that missed at least one rotation target, posted once per script.
+    NotAtRotTarget,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -490,7 +502,11 @@ impl RanEvent {
             | Self::OnDamage
             | Self::FinalDamage
             | Self::RunTimePermissions
-            | Self::Attach => return None,
+            | Self::Attach
+            | Self::AtTarget
+            | Self::NotAtTarget
+            | Self::AtRotTarget
+            | Self::NotAtRotTarget => return None,
         })
     }
 
@@ -508,11 +524,11 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-seven: the
+    /// (the drive's own completion list only carries these thirty-one: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
     /// `linkset_data`, the two damage events Q474 adds, Q809's
-    /// `run_time_permissions` and Q478's `attach`). The codes are
-    /// `ferroan_executor.h`'s ran-event codes.
+    /// `run_time_permissions`, the four target events Q466 adds and Q478's
+    /// `attach`). The codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -541,7 +557,11 @@ impl RanEvent {
             24 => Some(Self::OnDamage),
             25 => Some(Self::FinalDamage),
             26 => Some(Self::RunTimePermissions),
-            27 => Some(Self::Attach),
+            27 => Some(Self::AtTarget),
+            28 => Some(Self::NotAtTarget),
+            29 => Some(Self::AtRotTarget),
+            30 => Some(Self::NotAtRotTarget),
+            31 => Some(Self::Attach),
             _ => None,
         }
     }
@@ -590,6 +610,10 @@ impl fmt::Display for RanEvent {
             Self::FinalDamage => "FINAL_DAMAGE",
             Self::RunTimePermissions => "RUN_TIME_PERMISSIONS",
             Self::Attach => "ATTACH",
+            Self::AtTarget => "AT_TARGET",
+            Self::NotAtTarget => "NOT_AT_TARGET",
+            Self::AtRotTarget => "AT_ROT_TARGET",
+            Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
         })
     }
 }
@@ -1164,6 +1188,22 @@ struct FerroanUrlBridge {
     release: Option<UrlReleaseEntry>,
 }
 
+/// The C struct of `ferroan_executor.h`, mirrored: the values one posted
+/// target event carries (Q466). The script thread fills one per kind-15 head
+/// and passes its address for the call; the shim copies it and validates the
+/// engine's event index before anything runs. Every field is four bytes, so
+/// the layout carries no padding and the two declarations cannot drift in
+/// size; the field order is the header's.
+#[repr(C)]
+struct FerroanTargetHead {
+    event: i32,
+    handle: i32,
+    target: [f32; 3],
+    pos: [f32; 3],
+    target_rot: [f32; 4],
+    rot: [f32; 4],
+}
+
 /// The boxed host the bridge's `user` points at. The box lives from the
 /// open until the session's handle closes; only the script thread calls
 /// through it.
@@ -1451,6 +1491,32 @@ pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
 pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
     const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
     session_event_handlers(session) & TOUCH_BIT != 0
+}
+
+/// Whether the session's script declares the handler one of the four target
+/// events raises (Q466): the pin's `m_scriptListens_atTarget` and its three
+/// siblings (`SceneObjectGroup.cs` 578-581 at Pin10), which
+/// `aggregateScriptEvents` (3076-3129) builds from the object's scripts' own
+/// handler masks and `CheckAtTargets` gates each kind's whole block on (6392,
+/// 6434). The four events are indices 20-23 in the engine's registry, so their
+/// bits are `1 << 19` through `1 << 22`, the same `1 << (index - 1)`
+/// [`session_handles_touch`] takes for `Touch`.
+///
+/// Ferroan has no per-group aggregated event mask this turn, so the gate is the
+/// session's own and not the group's. That is observationally the same — a post
+/// to a script with no handler for it drops at its delivery either way, as the
+/// pin's `FindEventHandler` does — and it costs what the aggregate would have
+/// saved, the frame's walk running its arithmetic for every root whether or not
+/// anyone listens. What it buys is the queue: an automatic walk at the frame's
+/// rate would otherwise fill a handler-less script's posted queue with the
+/// events it cannot take and refuse the real ones behind them, which the
+/// group's aggregate never lets happen.
+/// [docs/found/Q466.md](../../../docs/found/Q466.md) §4 records the gap.
+pub(crate) fn session_handles_target(
+    session: &RegionSession,
+    event: crate::events::TargetEvent,
+) -> bool {
+    session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
 }
 
 /// The script text the pin's asset boundary produces.
@@ -3260,11 +3326,12 @@ fn region_continue_inner(
         // `TriggerOnAttach` (743), and the shim pushes it as the handler's
         // one LSL argument (`event attach( key avatar )`, `builtins.txt`
         // 1638). The boundary refuses a null key for this kind and ignores it
-        // for every other. Code 15 — `FERROAN_HEAD_ATTACH` in
-        // `ferroan_executor.h`, one past the run_time_permissions kind's 14,
-        // which origin/main's Q809 published.
+        // for every other. Code 16 — `FERROAN_HEAD_ATTACH` in
+        // `ferroan_executor.h`, one past the target kind's 15, which
+        // origin/main's Q466 published on the merge behind this row; the
+        // chase left this kind the next free one.
         Some(crate::events::PostRef::Attach(_)) => {
-            head_kind = 15;
+            head_kind = 16;
             head_channel = 0;
             head_name = core::ptr::null();
             head_name_len = 0;
@@ -3302,6 +3369,61 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
+        // A target head (Q466) carries none of the listen, remote_data,
+        // object, dataserver, link-message, packed-mail, http-response,
+        // object-rez or linkset-data payloads: its engine event index, its
+        // handle and its four value pairs ride the `FerroanTargetHead` the
+        // post-match block below builds (kind 15,
+        // FERROAN_HEAD_TARGET_EVENT in `ferroan_executor.h` — the damage kind
+        // published 13 and main's Q809 published 14 on the merge behind this
+        // row, and the chase left this kind the next free one, with the
+        // whitelist beside it). The flat head variables stay at their empty
+        // values.
+        Some(crate::events::PostRef::Target(_)) => {
+            head_kind = 15;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            // head_rtp_mask is Q809's run-time-permissions mask, newer than
+            // this arm, which origin/main wrote; a target head carries no
+            // permission mask, so it takes the default the `None` arm gives
+            // it, like the http_response fields above.
             head_rtp_mask = 0;
         }
         None => {
@@ -3368,6 +3490,26 @@ fn region_continue_inner(
     // inherit by accident.
     let head_attach_key: *const u8 = match head {
         Some(crate::events::PostRef::Attach(key)) => key.as_ptr(),
+        _ => core::ptr::null(),
+    };
+    // The target head's values (Q466): the C struct the boundary reads for a
+    // kind-15 head, built from the posted payload, which stays in the session's
+    // queue for the call's duration as the other payloads do. The value is owned
+    // by this frame and lives to the call below; every other kind passes null,
+    // and the boundary refuses a kind-15 head without one.
+    let target_head;
+    let head_target = match head {
+        Some(crate::events::PostRef::Target(target)) => {
+            target_head = FerroanTargetHead {
+                event: target.event.index(),
+                handle: target.handle,
+                target: target.target,
+                pos: target.pos,
+                target_rot: target.target_rot,
+                rot: target.rot,
+            };
+            core::ptr::addr_of!(target_head)
+        }
         _ => core::ptr::null(),
     };
     // The `email` head's packed mail (Q273a). The four texts are not one
@@ -3471,7 +3613,15 @@ fn region_continue_inner(
     // from the `PostRef` the session's queue handed this drive, non-null
     // exactly for that kind and null for every other, which the boundary
     // refuses for its own, and crossing as neither a length nor an owned
-    // buffer for the reasons the object_rez key's does.
+    // buffer for the reasons the object_rez key's does. A target head's
+    // `head_target` (Q466) points at the `target_head` above, owned by this
+    // frame and valid for the call; its `event` is one of the four indices the
+    // shim checks against (`at_target` 20 through `not_at_rot_target` 23) and
+    // it refuses the call for any other, its `handle` is the registration's own
+    // integer, and its sixteen floats hold finite values `post_target` checked
+    // when the post was submitted. The struct is fixed size with no length
+    // field and no pointer inside, so there is no outside size for the shim to
+    // bound and no borrow it can outlive.
     // `ran_codes` is the ran-event array, and its length crosses the
     // boundary as the fill capacity (`ran_count`), the way `says_cap` and
     // `err_cap` do. The two event arrays are `REGION_START_SLICES` entries
@@ -3532,6 +3682,7 @@ fn region_continue_inner(
             head_oz_key,
             head_attach_key,
             head_rtp_mask,
+            head_target,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -6045,6 +6196,7 @@ unsafe extern "C" {
         head_oz_key: *const u8,
         head_attach_key: *const u8,
         head_rtp_mask: i32,
+        head_target: *const FerroanTargetHead,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
