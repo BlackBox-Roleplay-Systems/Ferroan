@@ -1,0 +1,38 @@
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+mode endpoint
+service OpenSim.Framework.Util
+
+Util.getEndPoint(string, int) (Util.cs 1835-1883) is the login reply's
+sim_ip and sim_port source: IGridRegion.ExternalEndPoint
+(IGridService.cs 473-476) hands the row's host to it and
+LLLoginResponse.FillOutRegionData (397-413) writes the answer, a null
+leaving both region address fields at their defaults while the reply
+still succeeds. The flow mode beside this one reaches the function, but
+only over a registered literal address, recorded as external_endpoint
+beside the region rows that resolve one; no recorded row registers a host
+name, so the resolver arm and the any-address nulls are recorded nowhere
+else, and the wire mode's rows are replies.
+
+Two rows are not reproducible on every host.
+
+scope-named records fe80::1%nosuchif0 rather than the D206 representative
+fe80::1%eth0, because .NET's IPAddress.Parse resolves a named scope
+against the machine's interfaces: a host without eth0 drops the scope and
+a host with it records the interface index, which reddened a byte-compared
+fixture in Q689. The interface name no host has answers the same face
+everywhere - the scope dropped, fe80::1 - and the representative itself is
+asserted by the Rust tests, where Rust's refusal of the text does not
+depend on the host.
+
+name-resolved records this host's own resolver output for localhost. The
+pin's answer is 127.0.0.1 wherever the list carries an IPv4, but the list
+is the machine's: a host whose localhost answers one family alone records a
+shorter list and cannot witness the IPv4 preference at 1870-1876, which the
+run log names when that happens. The Rust side reads the recorded list and
+drives its own resolver with it, so the rule it checks does not depend on
+the host that recorded it.
+
+The pin's dnscache is a static shared by every row and no row repeats a
+host, so no row reads another's entry. The runtime version is host-local
+metadata and is named in the run log, not written here, as in the login
+mode beside it.

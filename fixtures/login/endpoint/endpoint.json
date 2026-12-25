@@ -1,0 +1,213 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "kind": "endpoint",
+  "cases": [
+    {
+      "id": "any-ipv4",
+      "rule": "the literal arm\u0027s any-address: the pin parses 0.0.0.0, sees IPAddress.Any and answers null at 1846-1847, and remembers nothing (1849 is past the return)",
+      "host": "0.0.0.0",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "0.0.0.0",
+      "any": true,
+      "address_list": null,
+      "endpoint": null
+    },
+    {
+      "id": "any-ipv6",
+      "rule": "the literal arm\u0027s IPv6 any-address: IPAddress.IPv6Any, the same null at 1846-1847",
+      "host": "::",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "::",
+      "any": true,
+      "address_list": null,
+      "endpoint": null
+    },
+    {
+      "id": "any-octal-zeros",
+      "rule": "the any-address with four zero octets: the runtime\u0027s parse reads the leading zeros as octal, so it is still 0.0.0.0 and still the any-null, while Rust\u0027s parse refuses the text and D206 keeps it refused",
+      "host": "000.000.000.000",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "0.0.0.0",
+      "any": true,
+      "address_list": null,
+      "endpoint": null
+    },
+    {
+      "id": "any-padded-last-part",
+      "rule": "the any-address with a padded last part, still 0.0.0.0 to the runtime\u0027s parse and still the any-null",
+      "host": "0.0.0.00",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "0.0.0.0",
+      "any": true,
+      "address_list": null,
+      "endpoint": null
+    },
+    {
+      "id": "any-padded-first-part",
+      "rule": "the any-address with a padded first part, still 0.0.0.0 and still the any-null",
+      "host": "00.0.0.0",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "0.0.0.0",
+      "any": true,
+      "address_list": null,
+      "endpoint": null
+    },
+    {
+      "id": "any-lone-zero",
+      "rule": "the any-address as one number: a lone part is the whole 32-bit value, so 0 reads as 0.0.0.0 and answers the any-null",
+      "host": "0",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "0.0.0.0",
+      "any": true,
+      "address_list": null,
+      "endpoint": null
+    },
+    {
+      "id": "octal-leading-zero",
+      "rule": "D206\u0027s first representative: the runtime\u0027s parse reads the leading zero as octal and answers 8.1.1.1, which the pin caches at 1849 and returns; Rust refuses the text, so the port answers null and must not ask the resolver",
+      "host": "010.1.1.1",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "8.1.1.1",
+      "any": false,
+      "address_list": null,
+      "endpoint": "8.1.1.1:9001"
+    },
+    {
+      "id": "shorthand-two-part",
+      "rule": "D206\u0027s second representative: two parts, which the runtime reads as 0.0.0.10 and caches",
+      "host": "10",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "0.0.0.10",
+      "any": false,
+      "address_list": null,
+      "endpoint": "0.0.0.10:9001"
+    },
+    {
+      "id": "hex-part",
+      "rule": "D206\u0027s third representative: a part behind 0x, which the runtime reads as hex and answers 127.0.0.1",
+      "host": "0x7f.0.0.1",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "127.0.0.1",
+      "any": false,
+      "address_list": null,
+      "endpoint": "127.0.0.1:9001"
+    },
+    {
+      "id": "bracketed-ipv6",
+      "rule": "D206\u0027s fourth representative: the bracketed loopback, which the runtime\u0027s parse reads as ::1 and which is neither any-address, so the pin returns [::1]:9001",
+      "host": "[::1]",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "::1",
+      "any": false,
+      "address_list": null,
+      "endpoint": "[::1]:9001"
+    },
+    {
+      "id": "scope-named",
+      "rule": "D206\u0027s fifth representative, recorded with an interface name no host has: the runtime resolves a named scope against the machine\u0027s interfaces (Q689), so the row records the face every host answers the same - the scope dropped and fe80::1 returned",
+      "host": "fe80::1%nosuchif0",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "fe80::1",
+      "any": false,
+      "address_list": null,
+      "endpoint": "[fe80::1]:9001"
+    },
+    {
+      "id": "shorthand-three-part",
+      "rule": "three parts, which the runtime reads as 1.2.0.3",
+      "host": "1.2.3",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "1.2.0.3",
+      "any": false,
+      "address_list": null,
+      "endpoint": "1.2.0.3:9001"
+    },
+    {
+      "id": "shorthand-loopback",
+      "rule": "the two-part loopback, which the runtime reads as 127.0.0.1",
+      "host": "127.1",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "127.0.0.1",
+      "any": false,
+      "address_list": null,
+      "endpoint": "127.0.0.1:9001"
+    },
+    {
+      "id": "hex-whole",
+      "rule": "one hex part carrying the whole 32-bit value, which the runtime reads as 127.0.0.1",
+      "host": "0x7f000001",
+      "port": 9001,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "127.0.0.1",
+      "any": false,
+      "address_list": null,
+      "endpoint": "127.0.0.1:9001"
+    },
+    {
+      "id": "literal-refused-port",
+      "rule": "a literal the port refuses: new IPEndPoint(ia, 70000) throws at 1827 and the catch at 1829-1832 answers null, after the literal was cached at 1849",
+      "host": "192.0.2.20",
+      "port": 70000,
+      "blank": false,
+      "try_parse": true,
+      "parsed": "192.0.2.20",
+      "any": false,
+      "address_list": null,
+      "endpoint": null
+    },
+    {
+      "id": "name-resolved",
+      "rule": "a real host name: the pin\u0027s resolver arm at 1857, whose address list this row records in the pin\u0027s own order, and whose first IPv4 wins at 1872-1875 even where an IPv6 stands before it at 1870",
+      "host": "localhost",
+      "port": 9001,
+      "blank": false,
+      "try_parse": false,
+      "parsed": null,
+      "any": false,
+      "address_list": [
+        "::1",
+        "127.0.0.1"
+      ],
+      "endpoint": "127.0.0.1:9001"
+    },
+    {
+      "id": "name-unresolved",
+      "rule": "a name no host resolves: the pin\u0027s catch at 1859-1862 answers null and nothing is remembered, so the reply\u0027s region fields keep their defaults",
+      "host": "nowhere.invalid",
+      "port": 9001,
+      "blank": false,
+      "try_parse": false,
+      "parsed": null,
+      "any": false,
+      "address_list": null,
+      "endpoint": null
+    }
+  ]
+}

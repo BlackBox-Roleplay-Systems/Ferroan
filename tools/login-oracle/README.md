@@ -224,3 +224,47 @@ trailing carriage return is trimmed.
 The mode never starts a server or a region, and `verify` fails on a stray file
 in the directory: a fixture the Rust side reads and nothing regenerates would be
 compared against nothing.
+
+## The endpoint mode (Q825)
+
+`cargo xtask login endpoint generate` and `cargo xtask login endpoint verify`
+run the same tool in a third mode, which writes `fixtures/login/endpoint/`
+instead of `fixtures/login/`. Both modes above record what the handler, the
+reply serializer and the service decide; this one calls the pin's
+`Util.getEndPoint(string, int)` (Util.cs 1835–1883) directly. That method is
+where the launch's `sim_ip` and `sim_port` come from —
+`IGridRegion.ExternalEndPoint` (IGridService.cs 473–476) hands the registered
+row's host to it and `LLLoginResponse.FillOutRegionData` (397–413) writes the
+answer, a null leaving both region fields at their defaults while the reply
+still succeeds — and the flow mode reaches it only over a registered literal
+address, so its resolver arm and the any-address nulls are recorded nowhere
+else.
+
+Every row carries the host and port it was asked with, the endpoint
+`getEndPoint` answered, and the facts the pin's own arms read to decide it:
+whether the blank guard took the name (1837–1838), what `IPAddress.TryParse`
+(1844) parsed it to and whether that literal is one of the two any-addresses
+the check at 1846–1847 refuses, and — for the rows that are not literals — the
+address list `Dns.GetHostEntry` (1857) answered, in the pin's own order. The
+rows are the six any-address spellings, the address texts D206 keeps at Rust's
+stricter parse with the values the 22 December 2026 measurement in
+[docs/found/Q36g1.md](../../docs/found/Q36g1.md) recorded, a literal the
+`IPEndPoint` constructor refuses at the port (1820–1833), and two real names:
+one that resolves and one no host answers.
+
+The resolving row's list is recorded in the order the pin saw it and not
+sorted, because an IPv4 wins wherever it stands in that list (1870–1876) and a
+sorted list destroys the rule. `localhost`'s list is this host's resolver
+output, so a host whose localhost answers one family alone records a shorter
+list and cannot witness that preference; the run log names when it happens,
+and the Rust side drives its own resolver with the recorded list rather than
+with the machine's, so the rule it checks does not depend on the host that
+recorded it. The scope-id row records `fe80::1%nosuchif0` instead of D206's
+`fe80::1%eth0` representative, because .NET resolves a named scope against the
+machine's interfaces and that reddened a byte-compared fixture in Q689; the
+substitution and its reason are in `endpoint/manifest.txt`, which also names
+the revision and the mode.
+
+No row repeats a host, so the pin's static `dnscache` carries no row into
+another. The mode starts no server and loads no plugin, and `verify` fails on
+a stray file in the directory as the flow mode does.

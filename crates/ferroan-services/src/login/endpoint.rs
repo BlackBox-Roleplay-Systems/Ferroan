@@ -543,7 +543,8 @@ mod tests {
     /// 1846–1847 nulls. D206 keeps the stricter parse, so each answers null
     /// here — and the stub answers `192.0.2.254` for every name, so one that
     /// reached the resolver would land an address the decision refuses rather
-    /// than pass as a miss.
+    /// than pass as a miss. `fixtures/login/endpoint/endpoint.json` records what the
+    /// pin's `getEndPoint` answers for the representatives instead.
     #[tokio::test]
     async fn an_address_spelling_answers_null_and_is_never_looked_up() {
         let mut table = Recording::new(&[]);
@@ -828,5 +829,139 @@ mod tests {
     fn the_documented_lifetimes_are_the_ones_the_code_holds() {
         assert_eq!(CACHE_MS, 300_000);
         assert_eq!(CACHE_CAP, 4096);
+    }
+
+    /// The pin's recorded answers for `Util.getEndPoint(string, int)`, which
+    /// `cargo xtask login endpoint generate` writes from the clean Pin10 clone
+    /// and `cargo xtask login endpoint verify` re-derives byte for byte. Every
+    /// expectation the conformance test below takes comes from this file and
+    /// nowhere else: the host, the port, what the runtime's parse made of it,
+    /// the address list the pin's resolver arm saw and in the pin's own order,
+    /// and the endpoint `getEndPoint` answered. The shape is `launch.rs`'s
+    /// `osd_numbers`, and the file's own manifest names the two rows that are
+    /// not reproducible on every host.
+    fn recorded_endpoints() -> serde_json::Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/login/endpoint/endpoint.json");
+        let text = std::fs::read_to_string(&path)
+            .expect("the recording cargo xtask login endpoint generate writes");
+        serde_json::from_str(&text).expect("endpoint.json is JSON")
+    }
+
+    /// The production resolver against those answers, row by row.
+    ///
+    /// Three things are read off the recording and off nothing else. Whether
+    /// the pin reached its resolver arm — `try_parse` false and the blank guard
+    /// not taken — decides whether this side may ask the resolver at all, and
+    /// the ask is what witnesses the turn-away: a row the runtime read as an
+    /// address is the row D206 keeps at Rust's stricter parse, and asking the
+    /// resolver for it is how `010.1.1.1` would become `8.1.1.1` here. Whether
+    /// Rust's own parse refuses the text decides which side of that decision
+    /// the row falls on, and a refusing row answers null whatever the pin
+    /// answered. And the address list the pin's resolver saw decides the
+    /// answer, in the pin's own order, so the IPv4 preference at 1870–1876 is
+    /// exercised by a recorded list whose IPv6 stands first rather than by a
+    /// table this side wrote.
+    #[tokio::test]
+    async fn the_production_lookup_answers_the_pins_recorded_endpoints() {
+        let recording = recorded_endpoints();
+        assert_eq!(
+            recording["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the recording is of the pin docs/REFERENCES.md names"
+        );
+        assert_eq!(recording["kind"].as_str(), Some("endpoint"));
+        let cases = recording["cases"].as_array().expect("the recorded cases");
+        assert!(!cases.is_empty(), "the recording carries rows");
+
+        // The rows the review's FIX 2 names, so a recording that lost one of
+        // them cannot leave the loop below answering for what is left.
+        let hosts: Vec<&str> = cases
+            .iter()
+            .filter_map(|case| case["host"].as_str())
+            .collect();
+        for host in [
+            "0.0.0.0",
+            "::",
+            "010.1.1.1",
+            "10",
+            "0x7f.0.0.1",
+            "[::1]",
+            "fe80::1%nosuchif0",
+            "192.0.2.20",
+            "localhost",
+            "nowhere.invalid",
+        ] {
+            assert!(
+                hosts.contains(&host),
+                "the recording carries no row for {host}"
+            );
+        }
+        // Both arms the loop compares are exercised: a row the pin answered
+        // with an endpoint, so the equality is not null against null
+        // everywhere, and a row the runtime read as an address Rust refuses, so
+        // the divergence is not vacuous.
+        assert!(
+            cases.iter().any(|case| case["endpoint"].as_str().is_some()),
+            "the recording carries a row the pin answered"
+        );
+        assert!(
+            cases.iter().any(|case| {
+                case["try_parse"].as_bool().unwrap_or(false)
+                    && case["host"]
+                        .as_str()
+                        .is_some_and(|host| host.parse::<IpAddr>().is_err())
+            }),
+            "the recording carries a row D206 keeps at Rust's parse"
+        );
+
+        for case in cases {
+            let id = case["id"].as_str().expect("the row's id");
+            let host = case["host"].as_str().expect("the row's host");
+            let port = i32::try_from(case["port"].as_i64().expect("the row's port"))
+                .expect("the row's port fits the port the pin was asked with");
+            let blank = case["blank"].as_bool().expect("the row's blank guard");
+            let runtime_read = case["try_parse"]
+                .as_bool()
+                .expect("the row's runtime parse");
+
+            // The list the pin's resolver arm saw, in the pin's own order, and
+            // for a row the pin never asked of it a fallback that answers a
+            // wrong address: a row that slipped through to the resolver then
+            // reddens on the answer and not only on the ask count.
+            let addresses: Vec<IpAddr> = case["address_list"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .map(|text| text.as_str().expect("a recorded address"))
+                        .map(|text| text.parse().expect("the recording's own addresses"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let pin_resolved = !blank && !runtime_read;
+            let mut table = Recording::new(&[(host, addresses.as_slice())]);
+            if !pin_resolved {
+                table.answering_every(&[ipv4(254)]);
+            }
+            let endpoints = EndpointResolver::with(&table, Hand::default());
+            let answer = endpoints.endpoint(host, Some(port)).await;
+
+            let divergent = runtime_read && host.parse::<IpAddr>().is_err();
+            let want = if divergent {
+                None
+            } else {
+                case["endpoint"].as_str().map(str::to_string)
+            };
+            assert_eq!(
+                answer.map(|address| address.to_string()),
+                want,
+                "{id}: the answer for {host}"
+            );
+            assert_eq!(
+                table.asked().len(),
+                usize::from(pin_resolved),
+                "{id}: the resolver's asks for {host}"
+            );
+        }
     }
 }

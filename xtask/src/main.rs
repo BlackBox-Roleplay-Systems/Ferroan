@@ -65,6 +65,11 @@
 //! path does, into `fixtures/login/flow`. The god-kill and the welcome
 //! download land on a loopback listener the tool runs, so neither starts a
 //! server or a region.
+//! `login endpoint generate` and `login endpoint verify` record what the
+//! pinned `Util.getEndPoint` answers for the host texts the login's region
+//! endpoint carries — the any-addresses, the address spellings D206 keeps at
+//! Rust's stricter parse and the two names — into `fixtures/login/endpoint`.
+//! Neither starts a server.
 //!
 //! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
 //! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
@@ -593,6 +598,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask login verify
        cargo xtask login flow generate
        cargo xtask login flow verify
+       cargo xtask login endpoint generate
+       cargo xtask login endpoint verify
        cargo xtask remote-admin generate
        cargo xtask remote-admin verify
        cargo xtask compressed-split generate
@@ -1170,6 +1177,18 @@ fn main() -> ExitCode {
             "LoginOracle.csproj",
             &repo_root().join("fixtures/login/flow"),
             "flow-verify",
+        ),
+        ["login", "endpoint", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/endpoint"),
+            "endpoint-generate",
+        ),
+        ["login", "endpoint", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/endpoint"),
+            "endpoint-verify",
         ),
         ["xmlrpc", "generate"] => fixture_oracle::run(
             "xmlrpc",
