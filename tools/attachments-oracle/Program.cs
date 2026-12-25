@@ -80,6 +80,8 @@ static class AttachmentsOracle
     const string DetachDigestFile = "detach-digest.txt";
     const string AttachFile = "attach.txt";
     const string AttachDigestFile = "attach-digest.txt";
+    const string ExitFile = "exit.txt";
+    const string ExitDigestFile = "exit-digest.txt";
 
     static int Main(string[] args)
     {
@@ -118,6 +120,7 @@ static class AttachmentsOracle
         string commands = RenderCommands(revision);
         string detach = RenderDetach(revision);
         string attach = RenderAttach(revision);
+        string exit = RenderExit(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
@@ -132,14 +135,17 @@ static class AttachmentsOracle
         File.WriteAllText(Path.Combine(scratch, DetachDigestFile), Sha256Line(detach));
         File.WriteAllText(Path.Combine(scratch, AttachFile), attach);
         File.WriteAllText(Path.Combine(scratch, AttachDigestFile), Sha256Line(attach));
+        File.WriteAllText(Path.Combine(scratch, ExitFile), exit);
+        File.WriteAllText(Path.Combine(scratch, ExitDigestFile), Sha256Line(exit));
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
             "generate: " + ConfigVariants.Length + " config variants, "
             + ReportCases().Count + " report cases, "
-            + CommandCases().Count + " command cases and "
+            + CommandCases().Count + " command cases, "
             + DetachCases().Count + " detach cases, "
-            + AttachCases().Count + " attach cases over the pinned stack");
+            + AttachCases().Count + " attach cases and "
+            + ExitCases().Count + " exit cases over the pinned stack");
     }
 
     static void Verify(string directory, string revision)
@@ -149,12 +155,14 @@ static class AttachmentsOracle
         Compare(directory, CommandsFile, CommandsDigestFile, RenderCommands(revision));
         Compare(directory, DetachFile, DetachDigestFile, RenderDetach(revision));
         Compare(directory, AttachFile, AttachDigestFile, RenderAttach(revision));
+        Compare(directory, ExitFile, ExitDigestFile, RenderExit(revision));
         Console.WriteLine(
             "verify: " + ConfigVariants.Length + " config variants, "
             + ReportCases().Count + " report cases, "
-            + CommandCases().Count + " command cases and "
-            + DetachCases().Count + " detach cases and "
-            + AttachCases().Count + " attach cases match the pin");
+            + CommandCases().Count + " command cases, "
+            + DetachCases().Count + " detach cases, "
+            + AttachCases().Count + " attach cases and "
+            + ExitCases().Count + " exit cases match the pin");
     }
 
     static void Compare(string directory, string file, string digestFile, string expected)
@@ -195,6 +203,8 @@ static class AttachmentsOracle
                 DetachDigestFile,
                 AttachFile,
                 AttachDigestFile,
+                ExitFile,
+                ExitDigestFile,
             }
         )
         {
@@ -1724,7 +1734,11 @@ static class AttachmentsOracle
     /// comment at 844 names) or `unworn` (the object is added to the scene and
     /// never worn). `Call` is the unpositioned ground form (818), the
     /// positioned one (826), or one of the three save-queue close-out paths,
-    /// which are the avatar factory's and not the module's.
+    /// which are the avatar factory's and not the module's. `Point` is the wear
+    /// point and every detach case leaves it null, which is Chest (2059); the
+    /// exit round's HUD case is the one that sets it, because
+    /// `HasPrivateAttachmentPoint` (467–474) is the third conjunct of 3039–3041
+    /// and no detach case turns on it.
     /// </summary>
     sealed record DetachCase(
         string Id,
@@ -1735,7 +1749,8 @@ static class AttachmentsOracle
         bool DenyRez,
         string Enabled,
         Vector3? Position,
-        Quaternion? Rotation);
+        Quaternion? Rotation,
+        uint? Point = null);
 
     static List<DetachCase> DetachCases() => new()
     {
@@ -2056,7 +2071,13 @@ static class AttachmentsOracle
                 // UpdateUserInventoryWithAttachment (753) and leaves
                 // FromItemID nil — the shape the gate at 845 refuses.
                 Attached = Module.AttachObject(
-                    Wearer, Group, (uint)AttachmentPoint.Chest, true, c.Wear == "worn", false, UUID.Zero);
+                    Wearer,
+                    Group,
+                    c.Point ?? (uint)AttachmentPoint.Chest,
+                    true,
+                    c.Wear == "worn",
+                    false,
+                    UUID.Zero);
                 FromItemIdBefore = Group.FromItemID;
             }
 
@@ -2336,7 +2357,7 @@ static class AttachmentsOracle
         text.Append("attached ").Append(rig.Attached ? "true" : "false").Append('\n');
         text.Append("group ").Append(rig.Group.UUID.ToString()).Append('\n');
         text.Append("prim-count ").Append(rig.Group.PrimCount).Append('\n');
-        text.Append("worn-point ").Append((int)AttachmentPoint.Chest).Append('\n');
+        text.Append("worn-point ").Append((int)(c.Point ?? (uint)AttachmentPoint.Chest)).Append('\n');
         // The scene's local ids are not fixture values: its constructor seeds the
         // allocation counter from Random.Shared (Scene.cs 870) and
         // SceneBase.AllocateLocalId (290-293) increments it, so the worn group's
@@ -2959,6 +2980,562 @@ static class AttachmentsOracle
                 .Append(' ').Append(entry.ZeroAsset ? "asset-zero" : "asset-set").Append('\n');
         text.Append(side).Append(" save-queue ").Append(state.SaveQueued ? "present" : "absent").Append('\n');
     }
+
+    // --- the exit round (Q571h) ------------------------------------------------
+
+    /// <summary>
+    /// One exit case: the wear it sets up, the point it wears at and the pin's
+    /// call. The four calls are the four ways a worn attachment leaves a scene:
+    /// `DeRezAttachments` (546–574), which `Scene.RemoveClient` raises at 4083;
+    /// `DetachSingleAttachmentToInv` (916–977), whose temp branch stops at 945
+    /// and whose real one reaches `UpdateDetachedObject` at 975; and the two
+    /// arms of `ScenePresence.HasMovedAway` (7586–7628), which raise
+    /// `DeleteAttachmentsFromScene` (576–592) at 7590 and at 7626. `Hide` is the
+    /// near arm's 7592 gate, and `Point` the wear point the detach rig reads off
+    /// the case it is handed.
+    /// </summary>
+    sealed record ExitCase(string Id, string Wear, string Call, string Point, bool Hide);
+
+    static List<ExitCase> ExitCases() => new()
+    {
+        // The logout derez at a body point, where 3039–3041's third conjunct is
+        // false and so 3044 and 3046 reach every presence in the scene.
+        new ExitCase("logout-body-point", "worn", "logout-derez", "chest", false),
+        // The same exit at a HUD point, where `HasPrivateAttachmentPoint`
+        // (467–474) is true and 3040 spares every viewer but the wearer.
+        new ExitCase("logout-private-hud", "worn", "logout-derez", "hud", false),
+        // The inventory detach's real branch, which reaches 975's
+        // `UpdateDetachedObject` and so the write set below.
+        new ExitCase("detach-inventory-body-point", "worn", "detach-inventory", "chest", false),
+        // ... and its temp branch, which stops at 945 and so writes nothing.
+        new ExitCase("detach-inventory-temp", "temp", "detach-inventory", "chest", false),
+        // `HasMovedAway(false)`: 7621's list, 7623's return kill, then 7626's
+        // silent delete, in that order.
+        new ExitCase("moved-away-far", "worn", "moved-away-far", "chest", false),
+        // `HasMovedAway(true)` past 7592's gate: 7590's delete first, then 7603's
+        // list, which `SendKillTo` (7632–7642) builds from the other presence's
+        // worn roots and its own local id, so 7590's `ClearAttachments` on the
+        // leaver does not empty it.
+        new ExitCase("moved-away-near-hidden", "worn", "moved-away-near", "chest", true),
+    };
+
+    /// <summary>
+    /// One presence's side of the exit round. Three sends are recorded and kept
+    /// apart because the pin makes them from three places: 3044's
+    /// `SendKillObject`, 3046's `SendEntityUpdate` carrying
+    /// `PrimUpdateFlags.Kill` — the delayed half, which `LLClientView`
+    /// coalesces into `m_killRecord` (5055–5060) and flushes at the end of the
+    /// same pump pass (5788–5793) — and 1106's
+    /// `SendInventoryItemCreateUpdate`. `SendKillTo` (7632–7642) sends the first
+    /// alone, so the two are not a pair everywhere.
+    /// </summary>
+    public sealed class ExitClientLog
+    {
+        public readonly List<uint> Kills = new();
+        public readonly List<string> EntityUpdates = new();
+        public readonly List<string> InventoryUpdates = new();
+    }
+
+    /// <summary>
+    /// A recording proxy over the exit round's three sends, on top of the detach
+    /// round's two. It cannot be `sealed`: `DispatchProxy.Create` generates a
+    /// type that derives from it.
+    /// </summary>
+    public class ExitClientProxy : ClientProxy
+    {
+        /// <summary>
+        /// Not `Log`: the base class already has a `ClientSendLog` of that name,
+        /// and hiding it would drop the two sends it records. The base field is
+        /// given a fresh log here so 1857 and 1859 have somewhere to write.
+        /// </summary>
+        public ExitClientLog Exit = new();
+        public SceneObjectGroup Root;
+
+        public new static OpenSim.Framework.IClientAPI For(
+            OpenSim.Framework.IClientAPI target,
+            ExitClientLog log,
+            SceneObjectGroup root)
+        {
+            ExitClientProxy proxy = (ExitClientProxy)(object)Create<OpenSim.Framework.IClientAPI, ExitClientProxy>();
+            proxy.Target = target;
+            proxy.Log = new ClientSendLog();
+            proxy.Exit = log;
+            proxy.Root = root;
+            return (OpenSim.Framework.IClientAPI)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            switch (method.Name)
+            {
+                case "SendKillObject" when args[0] is System.Collections.IEnumerable ids:
+                    foreach (uint id in ids)
+                        Exit.Kills.Add(id);
+                    break;
+                case "SendEntityUpdate" when args[0] is OpenSim.Framework.ISceneEntity entity:
+                    Exit.EntityUpdates.Add(EntityUpdateText(entity, args[1]));
+                    break;
+                case "SendInventoryItemCreateUpdate"
+                    when args[0] is OpenSim.Framework.InventoryItemBase item:
+                    Exit.InventoryUpdates.Add(ItemText(item));
+                    break;
+            }
+            return base.Invoke(method, args);
+        }
+
+        /// <summary>
+        /// The flag's own name and which part of the linkset it names. 3037
+        /// restricts both halves of the broadcast to the root, so a recording
+        /// that named the part's random local id would record nothing portable.
+        /// </summary>
+        static string EntityUpdateText(OpenSim.Framework.ISceneEntity entity, object flags) =>
+            entity is SceneObjectPart part && ReferenceEquals(part.ParentGroup?.RootPart, part)
+                ? $"{flags} root"
+                : $"{flags} part";
+    }
+
+    /// <summary>
+    /// The inventory writes `UpdateKnownItem`'s half makes, by role. `GetItem`
+    /// (1058) is asked for the group's own `FromItemID`, which the wear generated
+    /// with `UUID.Random()`, so the answer is recorded as found or missing and by
+    /// whose name it is; the item itself is recorded by the fields 1070–1103
+    /// write and not by its ids.
+    /// </summary>
+    public sealed class ExitWriteLog
+    {
+        public readonly List<string> Gets = new();
+        public readonly List<string> Updates = new();
+    }
+
+    /// <summary>
+    /// A recording proxy over the scene's inventory service for the exit round.
+    /// It is wrapped over the one `DetachRig` already installed, so the detach
+    /// round's own recording still runs, and it forwards everything to that.
+    /// </summary>
+    public class ExitInventoryProxy : DispatchProxy
+    {
+        public object Target;
+        public ExitWriteLog Log;
+        public UUID FromItemId;
+        public UUID Wearer;
+
+        public static IInventoryService For(IInventoryService target, ExitWriteLog log, UUID fromItemId, UUID wearer)
+        {
+            ExitInventoryProxy proxy = (ExitInventoryProxy)(object)Create<IInventoryService, ExitInventoryProxy>();
+            proxy.Target = target;
+            proxy.Log = log;
+            proxy.FromItemId = fromItemId;
+            proxy.Wearer = wearer;
+            return (IInventoryService)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            // The answer is recorded, so the call is made first here and not in
+            // the base class's record-then-forward order.
+            object result;
+            try
+            {
+                result = method.Invoke(Target, args);
+            }
+            catch (TargetInvocationException wrapped) when (wrapped.InnerException is not null)
+            {
+                throw wrapped.InnerException;
+            }
+            switch (method.Name)
+            {
+                case "GetItem" when args.Length >= 2 && args[1] is UUID asked:
+                    Log.Gets.Add(GetText(asked, result));
+                    break;
+                case "UpdateItem" when args[0] is OpenSim.Framework.InventoryItemBase item:
+                    Log.Updates.Add(ItemText(item));
+                    break;
+            }
+            return result;
+        }
+
+        string GetText(UUID asked, object result)
+        {
+            var text = new StringBuilder();
+            text.Append("asked ").Append(asked.Equals(FromItemId) ? "from-item" : "other");
+            if (result is null)
+                text.Append(" found missing");
+            else if (result is OpenSim.Framework.InventoryItemBase item)
+                text.Append(" found ").Append(item.Owner.Equals(Wearer) ? "owner-wearer" : "owner-other");
+            else
+                text.Append(" found ").Append(result.GetType().Name);
+            return text.ToString();
+        }
+    }
+
+    /// <summary>
+    /// The assets `UpdateInventoryItemAsset` stores. 1105's call is the write
+    /// set's last step and the only one whose answer 1106 reads, so a case that
+    /// stored nothing is told apart from one that stored an item by this log and
+    /// not by the update alone.
+    /// </summary>
+    public sealed class AssetStoreLog
+    {
+        public readonly List<string> Entries = new();
+    }
+
+    /// <summary>
+    /// A recording `IAssetService`, installed where the test scene has none:
+    /// `Scene.AssetService` (Scene.cs 609–623) throws "No IAssetService
+    /// available." with no module registered, and 431's `Store` is the first
+    /// thing `BasicInventoryAccessModule.UpdateInventoryItemAsset` does, so
+    /// without this the write dies there and 1105 never answers. Nothing
+    /// forwards — there is no target — and every member answers `default`, which
+    /// the pin does not read at that call site: 431 ignores `Store`'s string.
+    /// </summary>
+    public class AssetProxy : DispatchProxy
+    {
+        public AssetStoreLog Log;
+        public UUID Wearer;
+
+        public static IAssetService For(AssetStoreLog log, UUID wearer)
+        {
+            AssetProxy proxy = (AssetProxy)(object)Create<IAssetService, AssetProxy>();
+            proxy.Log = log;
+            proxy.Wearer = wearer;
+            return (IAssetService)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            if (method.Name == "Store" && args[0] is OpenSim.Framework.AssetBase asset)
+                Log.Entries.Add(AssetText(asset, Wearer));
+            return method.ReturnType.IsValueType ? Activator.CreateInstance(method.ReturnType) : null;
+        }
+    }
+
+    /// <summary>
+    /// What `Scene.CreateAsset` (Scene.Inventory.cs 1650–1657) built. Its id is
+    /// a `UUID.Random()`, so it is recorded by role and never as a value; its
+    /// `CreatorID` is the wearer's uuid as a string (1653), which is what makes
+    /// the creator witnessable at all.
+    /// </summary>
+    static string AssetText(OpenSim.Framework.AssetBase asset, UUID wearer)
+    {
+        var text = new StringBuilder();
+        text.Append("type ").Append((int)asset.Type)
+            .Append(" name ").Append(asset.Name)
+            .Append(" desc ").Append(Escape(asset.Description))
+            .Append(" creator ").Append(asset.CreatorID.Equals(wearer.ToString()) ? "wearer" : "other")
+            .Append(" data ").Append(DataText(asset.Data));
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// What 1093's asset carries. Its byte length is not a fixture value: the
+    /// serializer names every part by the local id the scene allocated from
+    /// `Random.Shared` (Scene.cs 870), so the length moves between two runs of
+    /// the same rig and the digest would never verify. The group element and the
+    /// part count are stable, and they are what tells a stored linkset from a
+    /// stored single prim and from no data at all.
+    /// </summary>
+    static string DataText(byte[] data)
+    {
+        if (data is null)
+            return "none";
+        string xml = Encoding.UTF8.GetString(data);
+        int parts = 0;
+        for (int at = xml.IndexOf("<SceneObjectPart", StringComparison.Ordinal); at >= 0;
+            at = xml.IndexOf("<SceneObjectPart", at + 1, StringComparison.Ordinal))
+            parts++;
+        return (xml.Contains("<SceneObjectGroup", StringComparison.Ordinal) ? "group" : "not-group")
+            + " parts " + parts;
+    }
+
+    /// <summary>
+    /// The fields 1070–1103 write, in the order it writes them. The asset id is
+    /// the pin's own random one from `CreateAsset`, so it is recorded by role
+    /// and never as a value, for the reason the local ids are.
+    /// </summary>
+    static string ItemText(OpenSim.Framework.InventoryItemBase item)
+    {
+        var text = new StringBuilder();
+        text.Append("flags ").Append(item.Flags)
+            .Append(" base-perms ").Append(item.BasePermissions)
+            .Append(" current-perms ").Append(item.CurrentPermissions)
+            .Append(" next-perms ").Append(item.NextPermissions)
+            .Append(" everyone-perms ").Append(item.EveryOnePermissions)
+            .Append(" groupperms ").Append(item.GroupPermissions)
+            .Append(" name ").Append(Escape(item.Name))
+            .Append(" desc ").Append(Escape(item.Description))
+            .Append(" asset ").Append(item.AssetID.IsZero() ? "zero" : "set")
+            .Append(" asset-type ").Append(item.AssetType)
+            .Append(" inv-type ").Append(item.InvType);
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// One exit case's scene, its wear and its recordings. It wraps the detach
+    /// round's `DetachRig`, which builds the stack, seeds the wearer's inventory,
+    /// adds the two-prim linkset with its script item and wears it; what this
+    /// round adds on top is the second presence's client, the two service
+    /// recordings `UpdateKnownItem`'s write set needs, and the client proxy that
+    /// tells the immediate kill, the delayed one and the inventory update apart.
+    /// </summary>
+    sealed class ExitRig
+    {
+        public readonly ExitCase Case;
+        public readonly DetachRig Rig;
+        public readonly Scene Scene;
+        public readonly ScenePresence Wearer;
+        public readonly ScenePresence Other;
+        public readonly SceneObjectGroup Group;
+        public readonly AttachmentsModule Module;
+        public readonly ExitClientLog WearerSends = new();
+        public readonly ExitClientLog OtherSends = new();
+        public readonly ExitWriteLog Writes = new();
+        public readonly AssetStoreLog Assets = new();
+
+        /// The three local ids, taken before the call: every exit disposes the
+        /// group, and the ids are what the kill lines are told apart by.
+        public readonly uint RootLocalId;
+        public readonly uint WearerLocalId;
+        public readonly uint OtherLocalId;
+        public string Threw = "";
+
+        public ExitRig(ExitCase c)
+        {
+            Case = c;
+            // `Actor == "other"` is what makes the detach rig seat the second
+            // presence, which this round always needs: 3029's
+            // `ForEachScenePresence` and 7618's loop both reach it, and
+            // `SendKillTo` (7641) has no null guard on the recipient's client.
+            Rig = new DetachRig(
+                new DetachCase(
+                    c.Id,
+                    c.Wear,
+                    "detach-ground",
+                    false,
+                    "other",
+                    false,
+                    "on",
+                    null,
+                    null,
+                    c.Point == "hud" ? (uint)AttachmentPoint.HUDCenter2 : (uint)AttachmentPoint.Chest));
+            Scene = Rig.Scene;
+            Wearer = Rig.Wearer;
+            Other = Rig.Other;
+            Module = Rig.Module;
+            Group = Rig.Group;
+            RootLocalId = Group.RootPart.LocalId;
+            WearerLocalId = Wearer.LocalId;
+            OtherLocalId = Other.LocalId;
+
+            // The recording proxies go on after the wear, which the detach rig
+            // has already run, and before the call under test.
+            Wearer.ControllingClient = ExitClientProxy.For(Wearer.ControllingClient, WearerSends, Group);
+            Other.ControllingClient = ExitClientProxy.For(Other.ControllingClient, OtherSends, Group);
+            IInventoryService connector = Scene.InventoryService;
+            PrivateField(typeof(Scene), "m_InventoryService")
+                .SetValue(Scene, ExitInventoryProxy.For(connector, Writes, Group.FromItemID, Wearer.UUID));
+            PrivateField(typeof(Scene), "m_AssetService")
+                .SetValue(Scene, AssetProxy.For(Assets, Wearer.UUID));
+
+            if (c.Hide)
+            {
+                // 7592's gate. `ParcelHideThisAvatar` (275–281) is get-only and
+                // its backing field is written only from a land parcel's
+                // `SeeAVs` (224 and 2430), so the field is set here the way the
+                // detach rig reaches the factory's private queue: without it the
+                // near arm returns at 7593 and 7603's list — the thing this case
+                // is about — is never reached.
+                FieldInfo hide = typeof(ScenePresence).GetField(
+                    "m_currentParcelHide", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (hide is null)
+                    throw new InvalidOperationException("ScenePresence lost its m_currentParcelHide field");
+                hide.SetValue(Wearer, true);
+                // 7601's gate, and the second reason this case exists. The two
+                // logins do not leave the presences on one parcel, so the gate
+                // withholds 7603's list and the case records nothing about it;
+                // the wearer's parcel is therefore copied onto the other
+                // presence's field. The property (203–230) is not used for it:
+                // its setter clears `m_currentParcelHide` back to what the land
+                // says and fires `ParcelCrossCheck` (7415), which sends kills of
+                // its own into the recording this case is about.
+                FieldInfo parcel = typeof(ScenePresence).GetField(
+                    "m_currentParcelUUID", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (parcel is null)
+                    throw new InvalidOperationException("ScenePresence lost its m_currentParcelUUID field");
+                parcel.SetValue(Other, Wearer.currentParcelUUID);
+            }
+        }
+
+        /// <summary>
+        /// The case's call, caught so a leg that throws is recorded as one
+        /// rather than ending the run. The save queue is drained first for the
+        /// reason `DetachRig.Run` gives: the presence's login (267) and the wear
+        /// (1421) each queue an entry, and none of the four exits posts to the
+        /// factory, so an entry left standing would report the wear and not the
+        /// exit.
+        /// </summary>
+        public void Run()
+        {
+            Rig.SaveQueue.TryRemove(Wearer.UUID, out _);
+            Writes.Gets.Clear();
+            Writes.Updates.Clear();
+            Assets.Entries.Clear();
+            try
+            {
+                switch (Case.Call)
+                {
+                    case "logout-derez":
+                        // `Scene.RemoveClient` (4009) raises it at 4083 inside
+                        // `lock (m_removeClientPrivLock)`, and 4085–4091 then
+                        // kills the avatar alone. The presence is still in the
+                        // scene here, which is what makes the two kills distinct.
+                        Module.DeRezAttachments(Wearer);
+                        break;
+                    case "detach-inventory":
+                        Module.DetachSingleAttachmentToInv(Wearer, Group);
+                        break;
+                    case "moved-away-far":
+                        Wearer.HasMovedAway(false);
+                        break;
+                    case "moved-away-near":
+                        Wearer.HasMovedAway(true);
+                        break;
+                    default:
+                        throw new InvalidOperationException($"the exit round knows no call {Case.Call}");
+                }
+            }
+            catch (Exception exception)
+            {
+                Threw = "threw " + exception.GetType().Name + ": " + (exception.Message ?? "");
+            }
+        }
+
+        static FieldInfo PrivateField(Type owner, string name)
+        {
+            FieldInfo field = owner.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field is null)
+                throw new InvalidOperationException($"{owner.Name} lost its {name} field");
+            return field;
+        }
+
+        /// <summary>
+        /// A local id told apart by role, for the reason `EntityUpdateText`
+        /// gives: the scene seeds its allocation counter from `Random.Shared`
+        /// (Scene.cs 870), so the ids are not fixture values.
+        /// </summary>
+        public string Role(uint localId) => localId == RootLocalId
+            ? "root"
+            : localId == WearerLocalId ? "wearer" : localId == OtherLocalId ? "other" : "unknown";
+    }
+
+    static string RenderExit(string revision)
+    {
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("openmetaverse ").Append(OpenMetaverseVersion()).Append('\n');
+        text.Append("env culture=").Append(CultureInfo.CurrentCulture.Name).Append('\n');
+        text.Append("source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (DeRezAttachments 546-574, DeleteAttachmentsFromScene 576-592, DetachSingleAttachmentToInv 916-977, UpdateDetachedObject 1242-1277, UpdateKnownItem 1028-1108)\n");
+        text.Append("source Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs (AttachmentPoint 445-458, HasPrivateAttachmentPoint 467-474, DeleteGroupFromScene 3014-3052), ScenePresence.cs (HasMovedAway 7586-7628, SendKillTo 7632-7642, GetAttachments 5882-5886, RemoveAttachment 5991-5997, ClearAttachments 5999-6008)\n");
+        text.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.cs (m_AssetService 335, AssetService 609-623, DeleteSceneObject 2923-2926 and 2934-2983, RemoveClient 4009-4112 with its derez block 4081-4092 and its kill 4085-4091, SendKillObject 4156-4169, GetScenePresences 5778, GetSceneObjectGroup 5823), Scene.Inventory.cs (CreateAsset 1650-1657)\n");
+        text.Append("source Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (SendEntityUpdate 4900-4919, ProcessEntityUpdates 5055-5060, the m_killRecord flush 5788-5793), Source/OpenSim.Region.Framework/Scenes/GodController.cs (HasMovedAway 248-256), Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs (BasicInventoryAccessModule.UpdateInventoryItemAsset 422-440)\n");
+        text.Append("sender the pin's own methods run over a real test scene: AttachmentsModule.DeRezAttachments, DetachSingleAttachmentToInv, DeleteAttachmentsFromScene and UpdateKnownItem, ScenePresence.HasMovedAway and SendKillTo, Scene, SceneObjectGroup.DeleteGroupFromScene, SceneObjectSerializer, LocalInventoryServicesConnector and TestClient\n");
+        text.Append("harness one fresh SceneHelpers and Scene per case on the detach round's stack, with the detach round's wear and its two-prim linkset; the second presence is seated in every case, because 3029's ForEachScenePresence and 7618's loop both reach it and SendKillTo (7641) has no null guard on the recipient's client\n");
+        text.Append("harness the fixture's four call values are three of the pin's own methods and none is a transcription of them: DeRezAttachments (546) is what RemoveClient 4083 raises, DetachSingleAttachmentToInv (916) is what packets 113 and 397 reach on both the worn and the temp case, and HasMovedAway (7586) is what the entity transfer raises on both hop arms, deleting at 7590 and 7626\n");
+        text.Append("harness the near arm's 7592 gate is reached by setting ScenePresence's private m_currentParcelHide: ParcelHideThisAvatar (275-281) is get-only and its field is written only from a land parcel's SeeAVs (224 and 2430), so without that the near arm returns at 7593 and 7603's list is never reached\n");
+        text.Append("harness the same case copies the wearer's private m_currentParcelUUID onto the second presence, because 7601 compares the two presences' parcels and the property setter (203-230) both clears the hide flag back to what the land says and fires ParcelCrossCheck (7415), whose own kills would land in the recording; parcel-match reports the two after that copy\n");
+        text.Append("harness the scene registers no asset-service module, so Scene.AssetService (609-623) throws with none; the harness installs a recording IAssetService in its place, because UpdateInventoryItemAsset's first act (431) is AssetService.Store and 1105's answer is what 1106 reads. The proxy forwards to nothing and answers default, which the pin does not read at that call site\n");
+        text.Append("harness no local id, no asset id and no item id is a fixture value: the scene seeds its allocation counter from Random.Shared (Scene.cs 870), CreateAsset makes the asset with UUID.Random() (Scene.Inventory.cs 1652) and the wear's copy path makes the item with UUID.Random(), so kills and entity updates are recorded by role (root|wearer|other|unknown), the item's asset by set|zero, the inventory update's answer by found|missing and the stored asset's xml by its group element and its part count rather than by its length, which the same counter moves between two runs of one rig\n");
+        text.Append("harness the exit disposes the group — 1276 and 947 on the two module paths, 2981 on the delete path's removeScripts true — so the after side reads IsDeleted, the scene's own lookup, the attachment list and the appearance record, and never a disposed part\n");
+        text.Append("harness the save queue is drained before the call: the presence's login (AvatarFactoryModule 267) and the wear (1421) each queue an entry and none of the four exits posts to the factory, so an entry left standing would report the wear rather than the exit\n");
+        text.Append("harness no absolute time reaches the file: Rezzed is not read, the save deadline is not rendered and floats are invariant R\n");
+        foreach (ExitCase c in ExitCases())
+            text.Append(RenderExitCase(c));
+        return text.ToString();
+    }
+
+    static string RenderExitCase(ExitCase c)
+    {
+        ExitRig rig = new(c);
+        var text = new StringBuilder();
+        text.Append("case ").Append(c.Id).Append('\n');
+        text.Append("wear ").Append(c.Wear).Append('\n');
+        text.Append("call ").Append(c.Call).Append('\n');
+        text.Append("point ").Append(c.Point == "hud" ? (int)AttachmentPoint.HUDCenter2 : (int)AttachmentPoint.Chest).Append('\n');
+        text.Append("hide ").Append(c.Hide ? "true" : "false").Append('\n');
+        text.Append("enabled ").Append(rig.Module.Enabled ? "true" : "false").Append('\n');
+        text.Append("attached ").Append(rig.Rig.Attached ? "true" : "false").Append('\n');
+        text.Append("group ").Append(rig.Group.UUID.ToString()).Append('\n');
+        text.Append("prim-count ").Append(rig.Group.PrimCount).Append('\n');
+        text.Append("witnesses ").Append(1).Append('\n');
+        text.Append("before is-attachment ").Append(rig.Group.IsAttachment ? "true" : "false").Append('\n');
+        text.Append("before attached-avatar ").Append(AvatarRole(rig.Group.AttachedAvatar, rig.Wearer.UUID, rig.Other.UUID)).Append('\n');
+        text.Append("before attachment-count ").Append(rig.Wearer.GetAttachments().Count).Append('\n');
+        text.Append("before from-item-id ").Append(rig.Group.FromItemID.IsZero() ? "zero" : "set").Append('\n');
+        text.Append("before group-changed ").Append(rig.Group.HasGroupChanged ? "true" : "false").Append('\n');
+        text.Append("before save-queue ").Append(rig.Rig.SaveQueue.ContainsKey(rig.Wearer.UUID) ? "present" : "absent").Append('\n');
+        if (c.Call == "moved-away-near")
+            text.Append("parcel-match ").Append(
+                rig.Other.currentParcelUUID.Equals(rig.Wearer.currentParcelUUID) ? "true" : "false").Append('\n');
+
+        rig.Run();
+
+        text.Append("threw ").Append(rig.Threw.Length == 0 ? "none" : Escape(rig.Threw)).Append('\n');
+        text.Append("after is-deleted ").Append(rig.Group.IsDeleted ? "true" : "false").Append('\n');
+        text.Append("after group-gone ").Append(rig.Scene.GetSceneObjectGroup(rig.Group.UUID) is null ? "true" : "false").Append('\n');
+        text.Append("after is-attachment ").Append(rig.Group.IsAttachment ? "true" : "false").Append('\n');
+        text.Append("after attached-avatar ").Append(AvatarRole(rig.Group.AttachedAvatar, rig.Wearer.UUID, rig.Other.UUID)).Append('\n');
+        text.Append("after attachment-count ").Append(rig.Wearer.GetAttachments().Count).Append('\n');
+        var appearance = new List<AppearanceEntry>();
+        foreach (OpenSim.Framework.AvatarAttachment entry in rig.Wearer.Appearance.GetAttachments())
+            appearance.Add(new AppearanceEntry(
+                entry.AttachPoint,
+                entry.ItemID.Equals(rig.Group.FromItemID) && !rig.Group.FromItemID.IsZero(),
+                entry.AssetID.IsZero()));
+        appearance.Sort((left, right) => left.Point.CompareTo(right.Point));
+        text.Append("after appearance ").Append(appearance.Count).Append('\n');
+        foreach (AppearanceEntry entry in appearance)
+            text.Append("after appearance-entry ").Append(entry.Point)
+                .Append(' ').Append(entry.FromItem ? "from-item" : "other")
+                .Append(' ').Append(entry.ZeroAsset ? "asset-zero" : "asset-set").Append('\n');
+        text.Append("after group-changed ").Append(rig.Group.HasGroupChanged ? "true" : "false").Append('\n');
+        text.Append("after save-queue ").Append(rig.Rig.SaveQueue.ContainsKey(rig.Wearer.UUID) ? "present" : "absent").Append('\n');
+
+        AppendExitClient(text, "wearer", rig.WearerSends, rig);
+        AppendExitClient(text, "other", rig.OtherSends, rig);
+        text.Append("get-item ").Append(rig.Writes.Gets.Count).Append('\n');
+        int index = 1;
+        foreach (string entry in rig.Writes.Gets)
+            text.Append("get-item-entry ").Append(index++).Append(' ').Append(entry).Append('\n');
+        text.Append("asset-store ").Append(rig.Assets.Entries.Count).Append('\n');
+        index = 1;
+        foreach (string entry in rig.Assets.Entries)
+            text.Append("asset-store-entry ").Append(index++).Append(' ').Append(entry).Append('\n');
+        text.Append("update-item ").Append(rig.Writes.Updates.Count).Append('\n');
+        index = 1;
+        foreach (string entry in rig.Writes.Updates)
+            text.Append("update-item-entry ").Append(index++).Append(' ').Append(entry).Append('\n');
+        return text.ToString();
+    }
+
+    static void AppendExitClient(StringBuilder text, string side, ExitClientLog log, ExitRig rig)
+    {
+        text.Append(side).Append(" kills ").Append(log.Kills.Count).Append('\n');
+        int index = 1;
+        foreach (uint localId in log.Kills)
+            text.Append(side).Append(" kill-entry ").Append(index++).Append(' ').Append(rig.Role(localId)).Append('\n');
+        text.Append(side).Append(" entity-updates ").Append(log.EntityUpdates.Count).Append('\n');
+        index = 1;
+        foreach (string entry in log.EntityUpdates)
+            text.Append(side).Append(" entity-update-entry ").Append(index++).Append(' ').Append(entry).Append('\n');
+        text.Append(side).Append(" inventory-updates ").Append(log.InventoryUpdates.Count).Append('\n');
+        index = 1;
+        foreach (string entry in log.InventoryUpdates)
+            text.Append(side).Append(" inventory-update-entry ").Append(index++).Append(' ').Append(entry).Append('\n');
+    }
+
+    static string AvatarRole(UUID avatar, UUID wearer, UUID other) => avatar.IsZero()
+        ? "zero"
+        : avatar.Equals(wearer) ? "wearer" : avatar.Equals(other) ? "other" : "unknown";
 
     // --- the shared helpers --------------------------------------------------
 
