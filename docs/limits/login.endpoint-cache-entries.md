@@ -1,0 +1,5 @@
+# `login.endpoint-cache-entries`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `login.endpoint-cache-entries` | 4096 entries, each lasting 300 seconds | `crates/ferroan-services/src/login/endpoint.rs` | hard | no | `Util.getEndPoint` remembers a resolved address in a static `ExpiringCacheOS<string, IPAddress>` (`Util.cs` 1743) written with `AddOrUpdate(hostname, ia, 300)` at 1840, 1857 and 1880 and read with `TryGetValue(hostname, 300000, out ia)` at 1840, which rewrites the expiry on every hit, so a name read inside each 300-second window is asked of the resolver once. The pin's dictionary has no entry cap and grows with however many distinct names a grid registers. Ferroan keeps 4096, slides an entry's expiry on every read the way `TryGetValue` does, drops every expired entry on the next use rather than on a timer, and past 4096 entries drops the soonest and reports here, so the name dropped is the one the next read asks for again. A miss is remembered by neither: 1857–1866 return before the write. |

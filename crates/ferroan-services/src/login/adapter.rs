@@ -19,9 +19,9 @@
 //!   [`RegionRow::resolved_server_uri`] mirrors.
 //! - `Source/OpenSim.Services.Interfaces/IGridService.cs` (150–177,
 //!   473–476) with `Source/OpenSim.Framework/Util.cs` (1835–1883): the
-//!   `ServerURI` getter and `ExternalEndPoint`'s resolution, which the row
-//!   conversion below carries with the literal-address-only policy
-//!   (`docs/found/Q36e.md` records the DNS divergence).
+//!   `ServerURI` getter and `ExternalEndPoint`'s resolution, whose literal arm
+//!   the row conversion below carries and whose host-name arm
+//!   [`super::endpoint`] resolves when the login reads a row's endpoint.
 //! - `Source/OpenSim.Services.LLLoginService/GridUserService.cs` (233–255):
 //!   `LoggedIn`'s read-create-store-cache-answer, which Ferroan's
 //!   grid-user service already is.
@@ -49,6 +49,7 @@ use crate::griduser::{GridUserHttp, Vec3, parse_vector};
 use crate::inventory::{FolderBase, FolderView, InventoryHttp, ItemBase, ItemView};
 use crate::presence::{PresenceHttp, PresenceInfo};
 
+use super::endpoint::EndpointResolver;
 use super::god_kill::Session;
 use super::native::{AccountRow, AuthToken, Failure, GridUserInfoRow, LoginStores, RegionRow};
 use super::service::LoginFuture;
@@ -75,11 +76,17 @@ pub struct ServiceStores {
     /// when it configures none — the pin's null `m_FriendsService`, whose
     /// guard at 658 the seam's `None` answer carries.
     friends: Option<FriendsHttp>,
+    /// `Util.getEndPoint`'s resolver and its `dnscache` (Util.cs 1743,
+    /// 1835–1883), which [`LoginStores::region_endpoint`] answers from. One
+    /// per process, as the pin's static cache is one per process.
+    endpoints: EndpointResolver,
 }
 
 impl ServiceStores {
     /// The mount's one construction: the seven services the login mount
-    /// requires and the friends service the grid may or may not configure.
+    /// requires, the friends service the grid may or may not configure, and
+    /// the endpoint resolver the mount configures nothing for — the pin's
+    /// `dnscache` is a static with no key, so neither is this.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         account: AccountHttp,
@@ -100,6 +107,7 @@ impl ServiceStores {
             avatar,
             inventory,
             friends,
+            endpoints: EndpointResolver::new(),
         }
     }
 }
@@ -119,8 +127,9 @@ fn account_row(account: Account) -> AccountRow {
 }
 
 /// `GridRegion` as the login seam reads it: the raw URI the god-kill posts
-/// to, the sizes and location the clamp reads, the resolved endpoint and the
-/// two inputs the `ServerURI` getter's fallback reads.
+/// to, the sizes and location the clamp reads, the resolved endpoint, the two
+/// inputs the `ServerURI` getter's fallback reads, and the internal endpoint
+/// port the `ExternalEndPoint` getter resolves the host name over.
 fn region_row(region: &GridRegion) -> RegionRow {
     RegionRow {
         server_uri: region.server_uri.clone().unwrap_or_default(),
@@ -132,6 +141,7 @@ fn region_row(region: &GridRegion) -> RegionRow {
         region_loc_y: region.region_loc_y,
         external_endpoint: endpoint_of(region),
         external_host_name: region.external_host_name.clone(),
+        internal_end_point_port: region.internal_end_point_port,
         http_port: region.http_port,
     }
 }
@@ -140,10 +150,11 @@ fn region_row(region: &GridRegion) -> RegionRow {
 /// `Util.getEndPoint` (Util.cs 1835–1883): a blank host name answers null,
 /// a literal address resolves beside the row's internal endpoint port — the
 /// any-addresses answering null and a port the `IPEndPoint` constructor
-/// refuses answering null the way the pin's catch does — and a host name
-/// that is not a literal would need the pin's DNS lookup and its 300 s
-/// cache, which no Ferroan code performs: it answers null and
-/// `docs/found/Q36e.md` records the divergence.
+/// refuses answering null the way the pin's catch does. This is the getter's
+/// literal arm and the only part of it a row conversion can answer without
+/// asking the runtime: a host name that is not a literal answers null here and
+/// [`super::endpoint`] resolves it when the login reads the row's endpoint, so
+/// a null from this function is the row that read is for.
 ///
 /// The literal's own parse is Rust's `IpAddr` parse, stricter than the
 /// runtime's `IPAddress.TryParse` (Util.cs 1844) at the exotic spellings it
@@ -387,6 +398,19 @@ impl LoginStores for ServiceStores {
                 .map_err(|_| Failure)?;
             Ok(region.as_ref().map(region_row))
         })
+    }
+
+    /// `IGridRegion.ExternalEndPoint` (IGridService.cs 473–476) over the row's
+    /// host name and internal endpoint port: [`super::endpoint`]'s resolver,
+    /// which is the pin's `Util.getEndPoint` with its 300-second cache and its
+    /// two-second wait. A row that already carries an address never reaches
+    /// here — [`region_row`] is the getter's literal arm — and a row whose host
+    /// name is null answers the pin's null, which an empty name does too
+    /// (Util.cs 1837–1838).
+    fn region_endpoint(&self, row: &RegionRow) -> LoginFuture<'_, Option<SocketAddr>> {
+        let host = row.external_host_name.clone().unwrap_or_default();
+        let port = row.internal_end_point_port;
+        Box::pin(async move { self.endpoints.endpoint(&host, port).await })
     }
 
     /// `IPresenceService.GetAgents(new[] { userID })` (1238). Ferroan's

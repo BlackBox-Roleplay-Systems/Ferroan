@@ -36,7 +36,9 @@ sha1 = "0.10.6"
 sha2 = "0.10.9"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "mysql", "postgres", "uuid"] }
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+# `net` is the login's host-name lookup (`login/endpoint.rs`), the same
+# feature `ferroan-region`'s neighbour resolution already pulls in.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 tracing = "0.1"
 uuid = { version = "1.27.0", features = ["v4"] }
 xml = "1.4.0"
