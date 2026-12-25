@@ -282,6 +282,7 @@ async fn held_reporting_keeps_transport_running_and_allows_completion_logout_or_
                     home: None,
                     name: None,
                     throttles: None,
+                    peers: None,
                     seated: None,
                 },
             )
@@ -447,6 +448,7 @@ async fn a_served_circuit_answers_a_map_block_request_on_land() {
                 home: None,
                 name: None,
                 throttles: None,
+                peers: None,
                 seated: None,
             },
         )
@@ -897,4 +899,171 @@ async fn a_child_circuit_moves_to_a_new_endpoint_and_cannot_teleport() {
         ferroan_protocol::field_str(&failed.info.reason),
         FAIL_INCOMPLETE
     );
+}
+
+/// Q374a: open `expect`'s circuit from `from`, as [`connect`] does for the
+/// identity and the loopback peer. The address a viewer's circuit is reached
+/// from is the only input the published address has, so a test that varies it
+/// varies the transport and nothing else.
+async fn connect_from(
+    state: &mut State,
+    io: &RecordedIo,
+    expect: &CircuitExpect,
+    from: SocketAddr,
+) {
+    let mut login = UseCircuitCode::default();
+    login.circuit_code.id = expect.agent_id;
+    login.circuit_code.session_id = expect.session_id;
+    login.circuit_code.code = expect.circuit_code;
+    assert!(
+        !state
+            .handle(io, from, expect, &wire(&login, 1), 0)
+            .await
+            .unwrap()
+    );
+}
+
+/// Q374a, the owner-absent case and the serve's own lifetime. The pin's
+/// `IsFromOwnersViewerInRegion` answers false when it finds no presence for the
+/// group's owner (`LSLSystemAPI.cs` 15384), so Ferroan holds no address for an
+/// agent whose viewer has not published one either, and the lease removes it
+/// when the serve ends — the way the pin's `ControllingClient` goes null with
+/// the presence.
+#[tokio::test]
+async fn the_published_viewer_address_is_the_circuit_peer_and_leaves_with_the_serve() {
+    let board = ViewerPeerBoard::new();
+    let (mut first_state, _first_notification) = state();
+    // The owner is absent: nothing has published for this agent yet.
+    assert_eq!(board.address(identity().agent_id), None);
+    first_state.peers = Some(Arc::clone(&board));
+    let io = RecordedIo::default();
+    connect(&mut first_state, &io).await;
+    assert_eq!(board.address(identity().agent_id), Some(peer()));
+
+    // A proxy header must not count where the pin does not count it. The pin
+    // reads `x-remote-ip` off the request and compares it to the owner's own
+    // `RemoteEndPoint.Address` (`LSLSystemAPI.cs` 15387, 15389–15390) and never
+    // reads `x-forwarded-for`; Ferroan's circuit opens no HTTP socket at all, so
+    // the only value that can reach this board is the UDP peer the serve was
+    // handed. A second viewer from a second endpoint proves the entry follows
+    // its own transport peer and is not a value derived from the first.
+    let second = CircuitExpect {
+        agent_id: Uuid::from_u128(11),
+        ..identity()
+    };
+    let other: SocketAddr = "203.0.113.9:40000".parse().unwrap();
+    let (mut second_state, _second_notification) = state();
+    second_state.peers = Some(Arc::clone(&board));
+    connect_from(&mut second_state, &io, &second, other).await;
+    assert_eq!(board.address(second.agent_id), Some(other));
+    assert_eq!(board.address(identity().agent_id), Some(peer()));
+
+    // Each serve ended, so each lease removed its own entry and the other's
+    // stayed until its own serve ended.
+    drop(second_state);
+    assert_eq!(board.address(second.agent_id), None);
+    assert_eq!(board.address(identity().agent_id), Some(peer()));
+    drop(first_state);
+    assert_eq!(board.address(identity().agent_id), None);
+}
+
+/// Q374a, two viewers behind one address. The board is keyed by the agent the
+/// circuit serves and not by the address, so two agents reached from one UDP
+/// peer each hold their own entry and both read back the same address; neither
+/// removal takes the other's with it.
+#[tokio::test]
+async fn two_viewers_behind_one_address_keep_their_own_entries() {
+    let board = ViewerPeerBoard::new();
+    let first = CircuitExpect {
+        agent_id: Uuid::from_u128(21),
+        ..identity()
+    };
+    let second = CircuitExpect {
+        agent_id: Uuid::from_u128(22),
+        ..identity()
+    };
+    let shared: SocketAddr = "203.0.113.8:9000".parse().unwrap();
+    let io = RecordedIo::default();
+    let (mut first_state, _a) = state();
+    let (mut second_state, _b) = state();
+    first_state.peers = Some(Arc::clone(&board));
+    second_state.peers = Some(Arc::clone(&board));
+    connect_from(&mut first_state, &io, &first, shared).await;
+    connect_from(&mut second_state, &io, &second, shared).await;
+    assert_eq!(board.address(first.agent_id), Some(shared));
+    assert_eq!(board.address(second.agent_id), Some(shared));
+
+    drop(second_state);
+    assert_eq!(board.address(second.agent_id), None);
+    assert_eq!(
+        board.address(first.agent_id),
+        Some(shared),
+        "one viewer leaving does not take the address the other still holds"
+    );
+}
+
+/// Q374a, the child-presence case. A child viewer that re-opens the circuit from
+/// another endpoint moves the published address with the peer, and the earlier
+/// lease — superseded at the assignment — does not remove the newer entry. The
+/// pin's address follows the presence's `ControllingClient` rather than the
+/// arrival that created it (`LSLSystemAPI.cs` 15387).
+#[tokio::test]
+async fn a_child_reopening_from_another_endpoint_moves_the_published_address() {
+    let board = ViewerPeerBoard::new();
+    let (mut state, _slot, _notification) = child_state(true);
+    state.peers = Some(Arc::clone(&board));
+    let io = RecordedIo::default();
+    connect(&mut state, &io).await;
+    assert_eq!(board.address(identity().agent_id), Some(peer()));
+
+    let other: SocketAddr = "127.0.0.1:9001".parse().unwrap();
+    let mut login = UseCircuitCode::default();
+    login.circuit_code.id = identity().agent_id;
+    login.circuit_code.session_id = identity().session_id;
+    login.circuit_code.code = identity().circuit_code;
+    assert!(
+        state
+            .retarget_child(&io, other, &identity(), &wire(&login, 2))
+            .await
+            .unwrap()
+    );
+    assert_eq!(state.peer, Some(other));
+    // The superseded lease for `peer()` is gone by the time this runs, and the
+    // entry still names the child's new endpoint: the generation guard held.
+    assert_eq!(board.address(identity().agent_id), Some(other));
+
+    drop(state);
+    assert_eq!(board.address(identity().agent_id), None);
+}
+
+/// Q374a, IPv4 mapped into IPv6. The expectation is the oracle's and not ours:
+/// `tools/lsl-http-oracle` on .NET 10.0.14 records
+/// `IPAddress.Parse("::ffff:203.0.113.8").ToString()` as the string
+/// `::ffff:203.0.113.8`, mapped form kept, and the plain and pure-IPv6 readings
+/// of the same run as `203.0.113.8` and `::1` (fixture digest
+/// `c04b505271369bd27bff515c03ba68ac634bf228285f96c80cf8483411322384`). The pin
+/// compares that string to the `x-remote-ip` header, which the URL module writes
+/// from `request.RemoteIPEndPoint.Address.ToString()` (`UrlModule.cs` 781) — the
+/// same call — so both sides of the comparison carry the mapped form. Q374a
+/// therefore holds the peer the circuit was given, verbatim: un-mapping it here
+/// would make Q374's comparison disagree with the pin for exactly this client.
+#[tokio::test]
+async fn an_ipv4_mapped_circuit_peer_is_carried_in_the_mapped_form() {
+    let board = ViewerPeerBoard::new();
+    let (mut state, _notification) = state();
+    state.peers = Some(Arc::clone(&board));
+    let io = RecordedIo::default();
+    let from: SocketAddr = "[::ffff:203.0.113.8]:9000".parse().unwrap();
+    connect_from(&mut state, &io, &identity(), from).await;
+
+    let published = board.address(identity().agent_id).expect("published");
+    assert_eq!(published, from, "the peer is carried whole");
+    assert_eq!(
+        published.ip().to_string(),
+        "::ffff:203.0.113.8",
+        "the string the pin compares, as .NET 10.0.14 records it"
+    );
+    // The port is the circuit's and not part of the pin's read, which is the
+    // `.Address` half alone; carrying it is what lets Q374 take that half.
+    assert_eq!(published.port(), 9000);
 }

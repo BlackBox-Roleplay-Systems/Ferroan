@@ -1518,6 +1518,14 @@ struct State {
     /// Scene parent plus this circuit's category buckets.
     throttle: ThrottleShare,
     throttle_clock: ThrottleClock,
+    /// The region's viewer-address board, published on `UseCircuitCode` so the
+    /// scene can read this viewer's circuit address back (Q374a). Absent in unit
+    /// tests that do not drive a login scene.
+    peers: Option<Arc<ViewerPeerBoard>>,
+    /// The lease removing this serve's published address when the serve ends, so
+    /// a logout clears the address the way the pin's `ControllingClient` goes
+    /// null with the presence.
+    viewer_peer_lease: Option<ViewerPeerLease>,
     /// Entity updates the region queues for this viewer.
     feed: Option<EntityFeed>,
     /// `m_nextOnQueueEmpty`: the feed is asked again from this instant.
@@ -1605,6 +1613,8 @@ impl State {
             root_arrival: None,
             connection_opened: None,
             arrival_completion: None,
+            peers: None,
+            viewer_peer_lease: None,
             timing,
             rto: timing.default_rto,
             resend_at: now + RESEND_INTERVAL,
@@ -3003,6 +3013,13 @@ impl State {
                 return Ok(false);
             }
             self.peer = Some(from);
+            // Q374a: record the viewer's circuit address for the region to carry
+            // into the scene at the arrival seat. The lease is replaced when a
+            // child re-opens the circuit from another endpoint and removed when
+            // this serve ends.
+            if let Some(board) = &self.peers {
+                self.viewer_peer_lease = Some(board.publish(expect.agent_id, from));
+            }
             self.seat_bake(expect);
             if let Some((hub, name)) = self.pending_chat.take() {
                 self.chat = Some(hub.seat(expect.agent_id, name));
@@ -5583,6 +5600,12 @@ impl State {
             return Ok(true);
         }
         self.peer = Some(from);
+        // Q374a: a child re-opening the circuit from another endpoint moves the
+        // published address with the peer, the way the pin's `ControllingClient`
+        // follows the presence.
+        if let Some(board) = &self.peers {
+            self.viewer_peer_lease = Some(board.publish(expect.agent_id, from));
+        }
         self.seat_bake(expect);
         self.last_received = Instant::now();
         let handshake = self
@@ -6003,6 +6026,87 @@ impl Drop for ThrottleLease {
     }
 }
 
+struct PublishedPeer {
+    generation: u64,
+    address: SocketAddr,
+}
+
+/// The viewer's circuit address the region can read back, keyed by the agent the
+/// circuit serves (Q374a). The pin's `IsFromOwnersViewerInRegion` reads the
+/// owner viewer's own address off `ControllingClient.RemoteEndPoint.Address`
+/// (`LSLSystemAPI.cs` 15387); Ferroan's circuit keeps that peer in its private
+/// `State`, so this board is the public per-agent lookup beside it, published
+/// when `UseCircuitCode` opens the peer and again when a child re-opens it from
+/// another endpoint. It mirrors [`ThrottleBoard`]: the lease removes this
+/// generation's entry when the serve ends, so a logout clears the address the
+/// way the pin's `ControllingClient` goes null with the presence, and a re-login
+/// that overlaps an ending serve cannot have the older lease drop the newer
+/// entry.
+struct ViewerPeerBoard {
+    slots: Mutex<HashMap<Uuid, PublishedPeer>>,
+    generation: AtomicU64,
+}
+
+impl ViewerPeerBoard {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slots: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(1),
+        })
+    }
+
+    /// Record `address` for `agent` and return the lease that removes it when
+    /// the serve ends. A later publish for the same agent replaces the entry and
+    /// its generation, so the earlier lease leaves the newer one in place.
+    fn publish(self: &Arc<Self>, agent: Uuid, address: SocketAddr) -> ViewerPeerLease {
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        let published = PublishedPeer {
+            generation,
+            address,
+        };
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(agent, published);
+        ViewerPeerLease {
+            board: Arc::clone(self),
+            agent,
+            generation,
+        }
+    }
+
+    fn address(&self, agent: Uuid) -> Option<SocketAddr> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .map(|slot| slot.address)
+    }
+}
+
+/// Removes this generation's published address when the circuit, or the test, ends.
+struct ViewerPeerLease {
+    board: Arc<ViewerPeerBoard>,
+    agent: Uuid,
+    generation: u64,
+}
+
+impl Drop for ViewerPeerLease {
+    fn drop(&mut self) {
+        let mut slots = self
+            .board
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slots
+            .get(&self.agent)
+            .is_some_and(|slot| slot.generation == self.generation)
+        {
+            slots.remove(&self.agent);
+        }
+    }
+}
+
 struct CircuitInner {
     shared: Arc<SharedUdp>,
     handshake: Mutex<HandshakeConfig>,
@@ -6013,6 +6117,9 @@ struct CircuitInner {
     scene_throttle: Mutex<Arc<SceneThrottle>>,
     /// Live category trees, keyed by the agent the circuit is serving.
     throttles: Arc<ThrottleBoard>,
+    /// The viewer circuit addresses the region reads back per agent (Q374a),
+    /// published on `UseCircuitCode` and cleared when the serve ends.
+    peers: Arc<ViewerPeerBoard>,
     /// Shared by every serve on this socket. Empty until [`CircuitServer::enable_chat`].
     chat: Mutex<Option<RegionChat>>,
     /// Login metadata awaiting its serve. It cannot receive chat.
@@ -6369,6 +6476,7 @@ impl CircuitServer {
                 next_id: AtomicU64::new(1),
                 scene_throttle: Mutex::new(SceneThrottle::configured(CircuitThrottle::default())),
                 throttles: ThrottleBoard::new(),
+                peers: ViewerPeerBoard::new(),
                 chat: Mutex::new(None),
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
@@ -6686,6 +6794,17 @@ impl CircuitServer {
         Ok(self.inner.shared.socket.local_addr()?)
     }
 
+    /// The viewer's circuit address for `agent` (Q374a), published when its
+    /// `UseCircuitCode` opened the peer and cleared when the serve ends. The
+    /// region reads this at the arrival seat to carry the owner viewer's address
+    /// into the scene; the pin's `IsFromOwnersViewerInRegion` compares it to the
+    /// request's trimmed `x-remote-ip` (`LSLSystemAPI.cs` 15387, 15389–15390),
+    /// reading the IP half with no port and no forwarded-for header. `None` while
+    /// the viewer has no peer yet or the serve has ended.
+    pub fn peer_address(&self, agent: Uuid) -> Option<SocketAddr> {
+        self.inner.peers.address(agent)
+    }
+
     /// Reserve `expect` when the login is accepted, before the group and
     /// avatar lookups. A pending `UseCircuitCode` for that code is kept past
     /// the 60 second cache until this login is served or `until`. `None`
@@ -6931,6 +7050,7 @@ impl CircuitServer {
                 home,
                 name,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
+                peers: Some(Arc::clone(&self.inner.peers)),
                 #[cfg(test)]
                 seated: None,
             },
@@ -6961,6 +7081,10 @@ struct ServeExtra<'a> {
     /// (Q511). Absent with `home`.
     name: Option<Arc<dyn TeleportNameSource>>,
     throttles: Option<Arc<ThrottleBoard>>,
+    /// The region's viewer-address board, published on `UseCircuitCode` so the
+    /// scene can read the owner viewer's circuit address back (Q374a). Absent in
+    /// unit tests that do not drive a login scene.
+    peers: Option<Arc<ViewerPeerBoard>>,
     /// A viewer already seated, so the first reliable send can be its chat.
     #[cfg(test)]
     seated: Option<SeatedViewer>,
@@ -7002,6 +7126,7 @@ async fn serve_socket(
             home: None,
             name: None,
             throttles: None,
+            peers: None,
             #[cfg(test)]
             seated: None,
         },
@@ -7047,6 +7172,7 @@ async fn serve_socket_reporting(
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;
     state.login_scene = extra.login_scene;
+    state.peers = extra.peers;
     state.groups_module = extra.groups_module;
     // The 386 bridges answer off this loop, as C#'s async packet registration
     // does; the channel carries finished answers back to the select loop.
@@ -7669,6 +7795,7 @@ impl SeatedSend {
                     home: None,
                     name: None,
                     throttles: None,
+                    peers: None,
                     seated: Some(SeatedViewer { peer, seat }),
                 },
             )
