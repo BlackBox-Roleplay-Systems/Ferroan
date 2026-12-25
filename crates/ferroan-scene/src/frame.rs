@@ -3127,6 +3127,18 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// One reading of the scene for the region's map upload worker to draw,
+    /// cut and post (Q675, P5.59): the heightmap as a `ferroan_modules`
+    /// `Terrain`, every part as the prim pass reads them, and the four
+    /// `RegionInfo` fields `MapImageServiceModule.UploadMapTile
+    /// (`MapImageServiceModule.cs` 194–279) and `ConvertAndUploadMaptile`
+    /// (282–314) use. `None` is the pin's `if (m_scene.Heightmap == null)
+    /// return` at `WorldMapModule.cs` 1529–1530. The drawing runs off the
+    /// frame thread — see [`crate::map_tile_snapshot`] — so the frame answers
+    /// the reading and never waits for the tile.
+    MapTileSnapshot {
+        reply: oneshot::Sender<Option<crate::map_tile_snapshot::MapTileSnapshot>>,
+    },
     /// The resolved `[Economy]` section, installed before logins (Q614).
     MoneyConfig {
         config: crate::money::MoneyModuleConfig,
@@ -5855,6 +5867,20 @@ impl TerrainFrame {
     pub fn baked_terrain(&self) -> Result<Pending<Option<Heightmap>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::BakedTerrain { reply })?;
+        Ok(answer)
+    }
+
+    /// One reading of the scene for the region's map upload worker (Q675,
+    /// P5.59). The frame thread takes the reading and answers; the drawing,
+    /// the cut into 256 m cells and the post to the map image service all
+    /// happen off this thread, in the region's upload worker, so the frame
+    /// never waits for a tile. `None` is a region with no heightmap, the
+    /// pin's early return at `WorldMapModule.cs` 1529–1530.
+    pub fn map_tile_snapshot(
+        &self,
+    ) -> Result<Pending<Option<crate::map_tile_snapshot::MapTileSnapshot>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::MapTileSnapshot { reply })?;
         Ok(answer)
     }
 
@@ -10643,6 +10669,25 @@ fn answer(
                 viewer.initial.made_child();
             }
             let _ = reply.send(());
+        }
+        Request::MapTileSnapshot { reply } => {
+            // Q675: the one reading the frame thread takes for the region's
+            // map upload. The live map the loop owns, not `scene.baked` — the
+            // pin draws `m_scene.Heightmap`, and a brush, a terraform and a
+            // rez between two refreshes are all in the live one. The drawing
+            // and the post run on the region's worker, so nothing here waits
+            // for them.
+            let answer = crate::map_tile_snapshot::build(
+                map,
+                &scene.terrain,
+                &scene.region_info.settings,
+                scene.sim_geo.size,
+                scene.script_clock.location,
+                scene.sim_geo.scope_id,
+                &scene.region_info.sim_name,
+                &scene.objects,
+            );
+            let _ = reply.send(answer);
         }
         Request::MoneyConfig { config, reply } => {
             scene.money = crate::money::MoneyModule::new(config);
@@ -35520,6 +35565,7 @@ mod tests {
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
+    mod map_tile_snapshot;
     mod name_requests_async_cap_replay;
     mod name_requests_scene_replay;
     mod notecard_oracle_replay;

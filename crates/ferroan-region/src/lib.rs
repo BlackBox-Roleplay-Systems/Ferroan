@@ -45,6 +45,7 @@ pub use ferroan_services::library;
 pub mod landmark_drive;
 pub mod light_share_push;
 pub mod lsl_http;
+pub mod map_upload;
 pub mod names;
 pub mod notecard_drive;
 pub mod notecard_store;
