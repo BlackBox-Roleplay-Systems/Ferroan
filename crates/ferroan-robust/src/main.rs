@@ -4,11 +4,32 @@
 //! The grid-services process. This build listens for the asset, user-account,
 //! user-alias, authentication, authorization, avatar, agent-preferences,
 //! user-profiles, estate, Experience, friends, inventory, grid and mute-list
-//! routes whose ini sections are present. It also serves the configured XBakes
-//! connector on this listener. When the appearance connector is selected, the
-//! viewer bake read is served on the connector's public port. A port of 0, or
-//! `[Network] port`, shares this listener. Any other port is its own
-//! listener, and `GET /texture` is not mounted here.
+//! routes whose ini sections are present, and serves each on the port its
+//! `[ServiceList]` entry names (Q821). The pin opens one `BaseHttpServer` per
+//! distinct port (`MainServer.GetHttpServer`, `MainServer.cs` 375-400) and
+//! hands every connector the server its entry names, so a route is on one
+//! listener's table and no other's; this build does the same, with one
+//! `Router` and one root dispatch per port. An entry with no port, an entry on
+//! port 0, and `[Network] port` itself are the one listener
+//! `GridHttpServerFactory` opens first, and every listener binds the one
+//! `[Network] bind_ip_address`.
+//!
+//! `[Network] ConsolePort` names the listener the remote console is wired to,
+//! and `0` or its absence is `[Network] port` (`GridHttpServerFactory.cs`
+//! 124-127). `[Network] https_main` and `https_listener` refuse the start: this
+//! build serves HTTP only. The start logs one line per listener naming its
+//! address, port and routes, and warns when one listener that is not on
+//! loopback serves both a connector the shipped ini names on
+//! `${Const|PublicPort}` and one it names on `${Const|PrivatePort}`.
+//!
+//! A connector the list does not name serves no route. Its section still opens
+//! the store the services that read it in this process need: the pin's
+//! `LLLoginService` loads the seven services the login seam requires from their
+//! own sections and not through their connectors, so an ini that lists login on
+//! the public port and leaves `[UserAccountService]` unlisted still logs in,
+//! and simply serves no account route. An ini with no connector list at all
+//! keeps serving every section it has, on `[Network] port`, which is what this
+//! build did before Q821 and what the live harness's ini does.
 //!
 //! The login connector gates the same way — listed in `[ServiceList]` or
 //! `[Startup] ServiceConnectors`, or, with no list, when `[LoginService]` is
@@ -24,7 +45,8 @@
 //! `/` by content type over one table shared by every connector, and
 //! `ferroan_services::root` owns that path for all of them (Q816, which
 //! closes what D-Q34f-the-profiles-and-grid-info-root-pair-is-refused
-//! recorded).
+//! recorded). One table per listener since Q821, so the profiles and grid-info
+//! methods join the root only where their own entries put them.
 //! `docs/found/Q36g2.md` records the harness wiring a run with the Rust login
 //! needs around the mount.
 //!
@@ -81,32 +103,46 @@
 //! and the universal identifiers need. `POSTGROUP` and `ADDNOTICE` are the only
 //! two methods `ControlPlaneAccess.Authorize` gates, so they are refused 403
 //! from an address that is not a trusted control-plane host, and the other six
-//! are reached by any grid that holds the group's `AccessToken`. An entry that
-//! names a port of its own is refused at the start, as the estate and Experience
-//! entries are: this build opens one listener, and `GridServer.HG.ini.example`
-//! puts `HGGroupsServiceConnector` on `${Const|PublicPort}` (162), where the
-//! Groups V2 line (140) and `[Network] port` (168) are `${Const|PrivatePort}`.
+//! are reached by any grid that holds the group's `AccessToken`. The entry is a
+//! row of the plan's service table like any other, so nothing is refused for its
+//! naming a port of its own and it is served on the listener that name gives,
+//! `[Network] port` when it names none: `GridServer.HG.ini.example` puts
+//! `HGGroupsServiceConnector` on `${Const|PublicPort}` (162), where the Groups V2
+//! line (140) and `[Network] port` (168) are `${Const|PrivatePort}`, so the two
+//! connectors answer on two listeners and not one.
+//!
+//! The three map image connectors (Q30) are rows of the same table: each is
+//! served on the listener its own entry names, `MapImageHttp::open` reads the
+//! `[MapImageService]` section's keys, the shard gate and the grid check for
+//! the port it is given, and the grid handle the grid block stashes is passed
+//! on when the section and the `GridService` key both ask for it. A map
+//! listener answers the paths no other route claimed with the pin's dispatch
+//! tail rather than the unknown-path page the other listeners answer with, so
+//! its router joins that listener as its fallback
+//! (`docs/found/Q821.md`).
 //!
 //! The user profiles service (`ferroan_services::profiles`, Q34f) serves
 //! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its
-//! eighteen names on — when `[UserProfilesService]` is present and `Enabled`
-//! is true, the pin's own gate (`UserProfilesConnector.cs` 71-75): a section
-//! that is not enabled registers nothing and the route answers every method
-//! `-32600`, the pin's answer for an empty handler table that
-//! `fixtures/profiles/trust.json` records. The store must already be a
+//! eighteen names on — when its entry is listed and `[UserProfilesService]` is
+//! present with `Enabled` true, the pin's own gate
+//! (`UserProfilesConnector.cs` 71-75): a section that is not enabled registers
+//! nothing and the route answers every method `-32600`, the pin's answer for an
+//! empty handler table that `fixtures/profiles/trust.json` records. The store
+//! must already be a
 //! Tranquillity UserProfiles database (SQLite version 4, MySQL version 5, or
 //! PostgreSQL version 6); this program does not create or migrate it. The
 //! section's `UserAccountService` key names the account plugin the service
 //! loads for the preference email lookups (`UserProfilesService.cs` 49-60),
 //! over the `[UserAccountService]` section; a shape that leaves the pin
 //! without one degrades to the settings-error refusal Q34e recorded. An ini
-//! that selects `[GridInfoService]` beside it serves both on the one root:
-//! the pin's one server answers the root path by content type, and the merged
-//! router carries the JSON-RPC and the grid-info XML surfaces there together
-//! (Q816).
+//! that selects `[GridInfoService]` beside it on the same port serves both on
+//! the one root: the pin's one server answers the root path by content type,
+//! and the merged router carries the JSON-RPC and the grid-info XML surfaces
+//! there together (Q816).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -116,14 +152,16 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::library::Library;
 use ferroan_services::login::{LLLoginService, PIN_MODULE, ServiceStores};
+use ferroan_services::root::RootDispatch;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
     EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, HgGroupsHttp,
-    InventoryHttp, LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
-    authorization_router, listen_address, network_port, open_authorization, root::RootDispatch,
+    InventoryHttp, LoginHttp, LoginSetup, MapImageHttp, MuteListHttp, OfflineImHttp, PresenceHttp,
+    ProfilesHttp, authorization_router, listen_address, network_port, open_authorization,
 };
 
-use ferroan_robust::status;
+use ferroan_robust::plan::Plan;
+use ferroan_robust::status::{self, StatusRoutes};
 use ferroan_services::grid::{GridService, SystemClock};
 use ferroan_services::regions::RegionStore;
 use tokio::net::TcpListener;
@@ -135,6 +173,92 @@ fn main() -> ExitCode {
             eprintln!("ferroan-robust: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// One listener: the routers merged onto it, the `/` table its connectors
+/// registered on, and — for a listener that serves a map image connector — the
+/// router answering the paths nobody else claimed. The pin's one server holds
+/// one handler table (`BaseHttpServer.cs` 659-693), so a connector's `/`
+/// methods join the table of the port its entry names and of no other.
+#[derive(Default)]
+struct Listener {
+    /// The connectors' routers, in the order they were opened.
+    routers: Vec<Router>,
+    root: RootDispatch,
+    /// The map image dispatch of the three connectors' entries, when this
+    /// listener serves one. It answers the port's unmatched paths itself, so
+    /// it joins the listener as that listener's fallback and not as one of
+    /// `routers`: axum keeps one fallback per router, and the mount's
+    /// unknown-path page would replace it.
+    map_fallback: Option<Router>,
+}
+
+/// Every listener this process opens, in the order [`Plan`] gives them:
+/// `[Network] port` first, then each port a connector's entry names, and the
+/// console's.
+#[derive(Default)]
+struct Listeners {
+    order: Vec<u16>,
+    by_port: HashMap<u16, Listener>,
+}
+
+impl Listeners {
+    /// One listener per port the plan opens, empty and in the plan's order.
+    fn new(plan: &Plan) -> Self {
+        Self {
+            order: plan.ports.clone(),
+            by_port: plan
+                .ports
+                .iter()
+                .map(|port| (*port, Listener::default()))
+                .collect(),
+        }
+    }
+
+    /// The listener for `port`, opening it when a connector's entry names a
+    /// port the list has not opened yet.
+    fn listener(&mut self, port: u16) -> &mut Listener {
+        if !self.by_port.contains_key(&port) {
+            self.order.push(port);
+        }
+        self.by_port.entry(port).or_default()
+    }
+
+    /// Merge one connector's router onto the listener its entry names.
+    fn merge(&mut self, port: u16, router: Router) {
+        self.listener(port).routers.push(router);
+    }
+
+    /// The map image router answering `port`'s unmatched paths — the pin's
+    /// dispatch tail — as this listener's fallback. One port serving two of
+    /// the three connectors' entries opens one router for both, so a listener
+    /// takes this once.
+    fn map_fallback(&mut self, port: u16, router: Router) {
+        self.listener(port).map_fallback = Some(router);
+    }
+
+    /// One `/` arm on `port`'s table. The arms are applied in the order this
+    /// binary registers them — login's two names and its LLSD arm, then the
+    /// profiles connector's registry, then grid info's, then the gatekeeper's
+    /// pair — and the XML-RPC table's rule is the pin's indexer, so a name two
+    /// connectors register is answered by the later one. That is not the pin's
+    /// `[ServiceList]` order, which registers grid info before login: its entry
+    /// is line 114 of the shipped list and login's 119. No two connectors this
+    /// build serves register one XML-RPC name — `get_grid_info` beside
+    /// `login_to_simulator` and `set_login_level`, the gatekeeper's
+    /// `link_region` and `get_region` beside them, the profiles connector's
+    /// names living in the JSON-RPC arm — so the two orders answer the same
+    /// today.
+    fn arm(&mut self, port: u16, arm: impl FnOnce(RootDispatch) -> RootDispatch) {
+        let listener = self.listener(port);
+        let current = std::mem::take(&mut listener.root);
+        listener.root = arm(current);
+    }
+
+    /// The ports, `[Network] port` first.
+    fn ports(&self) -> &[u16] {
+        &self.order
     }
 }
 
@@ -157,79 +281,86 @@ fn run() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     runtime.block_on(async move {
         let config = &resolved.config;
-        let assets = config.section_names().any(|name| name == "AssetService");
-        let accounts = config
-            .section_names()
-            .any(|name| name == "UserAccountService");
-        let aliases = config
-            .section_names()
-            .any(|name| name == "UserAliasService");
-        let auth = config
-            .section_names()
-            .any(|name| name == "AuthenticationService");
-        let authorization = config
-            .section_names()
-            .any(|name| name == "AuthorizationService");
-        let avatars = config.section_names().any(|name| name == "AvatarService");
-        let bakes = Bakes::configured(config, port).map_err(|e| e.to_string())?;
-        let griduser = config.section_names().any(|name| name == "GridUserService");
-        let grid = config.section_names().any(|name| name == "GridService");
-        // `GatekeeperServiceInConnector`'s own gate, which lives with the
-        // wiring so `tests/gatekeeper_registration.rs` drives it (Q37a2a).
-        let gatekeeper = ferroan_robust::gatekeeper_wiring::gatekeeper_enabled(config);
-        let presence = config.section_names().any(|name| name == "PresenceService");
+        // The listener plan: one walk of `connector::SERVICES` through the one
+        // shared `selected`, so every connector's listener and section comes
+        // from the same rule, and `tests/service_ports.rs` replays the shipped
+        // ini through this call and not through a copy of it.
+        let plan = ferroan_robust::plan::plan(config)?;
+        let assets = plan.port("AssetService");
+        let accounts = plan.port("UserAccountService");
+        let aliases = plan.port("UserAliasService");
+        let auth = plan.port("AuthenticationService");
+        let authorization = plan.port("AuthorizationService");
+        let avatars = plan.port("AvatarService");
+        // The two connectors the services crate opens further than the plan
+        // does — the baked-texture cache reads its section's keys, and the
+        // appearance read needs the avatar and asset handles — so `main` asks
+        // each of them for its own route. Both go through the same
+        // `connector::selected` the plan walked, so the two agree by
+        // construction and the listener the plan opens is the one they name.
+        let bakes = Bakes::configured(config, port).map_err(|error| error.to_string())?;
         let appearance = AppearanceHttp::selected(config, port).map_err(|error| error.to_string())?;
-        if appearance.is_some() && (!avatars || !assets) {
+        // The sections whose stores open for reads this process makes directly,
+        // whether or not the list names a connector for them: the account
+        // plugins (`[UserAccountService]` loads its inventory and avatar
+        // plugins from its own keys, `UserAccountService.cs` 76-82) and the
+        // appearance read (whose modules come from the avatar and asset
+        // sections, `AppearanceService.cs` 70-76 and 91-99). The plan's ports
+        // gate the routes; these gate the opens, so a section the list leaves
+        // out mounts no route and still opens for what the process reads from
+        // it directly, the rule the friends gate below asks of its section.
+        let has_avatar_section = config.section_names().any(|name| name == "AvatarService");
+        let has_asset_section = config.section_names().any(|name| name == "AssetService");
+        let has_inventory_section = config
+            .section_names()
+            .any(|name| name == "InventoryService");
+        if appearance.is_some() && (!has_avatar_section || !has_asset_section) {
             return Err(
                 "AppearanceService requires AvatarService and AssetService".to_string(),
             );
         }
-        let agentprefs = config
-            .section_names()
-            .any(|name| name == "AgentPreferencesService");
-        let profiles = config
-            .section_names()
-            .any(|name| name == "UserProfilesService");
-        let friends = config
-            .section_names()
-            .any(|name| name == "FriendsService");
-        let inventory =
-            InventoryHttp::selected(config, port).map_err(|error| error.to_string())?;
-        let mutelist = config
-            .section_names()
-            .any(|name| name == "MuteListService");
-        let offlineim = OfflineImHttp::selected(config);
-        let estates = EstateHttp::selected(config, port).map_err(|error| error.to_string())?;
-        let experiences =
-            ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
-        let groups = GroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
-        let hg_groups = HgGroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
-        let login = LoginSetup::selected(config, port).map_err(|error| error.to_string())?;
-        if !presence
-            && !assets
-            && !accounts
-            && !aliases
-            && !auth
-            && !authorization
-            && !griduser
-            && !grid
-            && !avatars
-            && !agentprefs
-            && !profiles
-            && !friends
-            && !inventory
-            && !mutelist
-            && !offlineim
-            && !estates
-            && !experiences
-            && !groups
-            && !hg_groups
-            && !login
-            && bakes.is_none()
-            && appearance.is_none()
+        let griduser = plan.port("GridUserService");
+        let grid = plan.port("GridService");
+        // `GatekeeperServiceInConnector`'s own gate, which lives with the
+        // wiring so `tests/gatekeeper_registration.rs` drives it (Q37a2a). The
+        // plan has no row for the connector, so the gate is the section alone.
+        let gatekeeper = ferroan_robust::gatekeeper_wiring::gatekeeper_enabled(config);
+        let presence = plan.port("PresenceService");
+        let agentprefs = plan.port("AgentPreferencesService");
+        let profiles = plan.port("UserProfilesService");
+        let friends = plan.port("FriendsService");
+        let inventory = plan.port("InventoryService");
+        let mutelist = plan.port("MuteListService");
+        let offlineim = plan.port("OfflineIMService");
+        let estates = plan.port("EstateService");
+        let experiences = plan.port("ExperienceService");
+        let groups = plan.port("GroupsService");
+        let hg_groups = plan.port("HgGroupsService");
+        let login = plan.port("LoginService");
+        let grid_info = plan.port("GridInfoService");
+        let helo = plan.port("HeloService");
+        // The three map image connectors (Q30), read through the same plan the
+        // rest of the block walks. The shipped ini carries the add and get
+        // entries at `GridServer.ini.example` 125 and 126; the mount block
+        // below opens one router per distinct listener their entries name, and
+        // two of them can name one.
+        let map_add = plan.port("MapAddService");
+        let map_remove = plan.port("MapRemoveService");
+        let map_get = plan.port("MapGetService");
+        let mut map_mounts: Vec<u16> = Vec::new();
+        for candidate in [map_add, map_remove, map_get].into_iter().flatten() {
+            if !map_mounts.contains(&candidate) {
+                map_mounts.push(candidate);
+            }
+        }
+        let mut listeners = Listeners::new(&plan);
+        if plan
+            .selections
+            .iter()
+            .all(|(_, selection)| selection.port().is_none())
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService, MapImageService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -246,6 +377,7 @@ fn run() -> Result<(), String> {
         let mut shared_auth = None;
         let mut shared_grid_user = None;
         let mut shared_grid = None;
+        let mut shared_mapimage_grid = None;
         // The grid service the gatekeeper answers over, handed down by the grid
         // block below when the grid connector is selected (Q37a2a).
         let mut gatekeeper_grid: Option<
@@ -255,17 +387,7 @@ fn run() -> Result<(), String> {
         let mut shared_avatar = None;
         let mut shared_inventory = None;
         let mut shared_friends = None;
-        // The one owner of `/`: `BaseHttpServer`'s root switch
-        // (`BaseHttpServer.cs` 659-693) over the tables the selected
-        // connectors register, so no section pair is refused for sharing the
-        // path (Q816, beside D-Q34f). Each block below adds its own arm; the
-        // XML-RPC table's rule is the pin's indexer, so a name two connectors
-        // register is answered by the later one. The pin's `[ServiceList]`
-        // orders the three root registrars grid info (122), login (127) and the
-        // gatekeeper (154); the blocks below run login first, and no two of the
-        // three share a method name, so the difference is not observable.
-        let mut root = RootDispatch::new();
-        if login {
+        if let Some(login_port) = login {
             // The connector's reads first (P1.13a, Q36a), then the pin's own
             // constructor reads in the pin's order (`startup::open`, whose
             // welcome download sits where 174-193 puts it), then the build's
@@ -307,7 +429,20 @@ fn run() -> Result<(), String> {
                     missing.join(", ")
                 ));
             }
-            if !startup.friends_service.trim().is_empty() && !friends {
+            // The seam reads the friends store from the section and not from
+            // the route, so this gate asks whether the grid carries the
+            // section and not whether a connector is mounted on it. An ini
+            // whose list does not name the friends connector mounts no route
+            // and still opens the section, which is the rule every other
+            // connector follows, and the login branch opens the store itself
+            // where it stashes it for the router block. Reading the mount here
+            // instead would refuse a grid that carries the section, and would
+            // say so in words that name a section the ini has.
+            if !startup.friends_service.trim().is_empty()
+                && !config
+                    .section_names()
+                    .any(|name| name == "FriendsService")
+            {
                 return Err(
                     "the login section names a friends service and the grid carries no [FriendsService] section"
                         .to_string(),
@@ -410,12 +545,13 @@ fn run() -> Result<(), String> {
                 login_service.clone(),
             );
             // `LLLoginServiceInConnector.cs` 111–113's three registrations,
-            // into the one table and the one LLSD default.
+            // into the table of the listener its entry names.
             let login_http = LoginHttp::new(login_service, setup.proxy);
-            root = root
-                .with_xml_rpc(login_http.root_table())
-                .with_llsd(login_http.root_llsd());
-            tracing::info!("ferroan-robust: login service on {listen}:{port}");
+            let table = login_http.root_table();
+            let llsd = login_http.root_llsd();
+            listeners.arm(login_port, |root| root.with_xml_rpc(table));
+            listeners.arm(login_port, |root| root.with_llsd(llsd));
+            tracing::info!("ferroan-robust: login service on {listen}:{login_port}");
             shared_account = Some(account);
             shared_auth = Some(auth);
             shared_grid_user = Some(grid_user);
@@ -425,20 +561,27 @@ fn run() -> Result<(), String> {
             shared_inventory = Some(inventory);
             shared_friends = friends_service;
         }
-        let mut router = Router::new();
         let mut pools = status::Pools::default();
         let mut opened_assets = None;
         let mut opened_avatars = None;
-        if assets {
+        // The store opens for the route the list names, and also for the reads
+        // this process makes directly: the appearance read resolves its asset
+        // module from the section whatever `[ServiceList]` names
+        // (`AppearanceService.cs` 70-76 and 91-99), and the early check above
+        // has refused an appearance selection without the section. The route is
+        // merged only where the list names a listener.
+        if assets.is_some() || appearance.is_some() {
             let http = AssetHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.asset(http.clone());
             opened_assets = Some(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: asset service on {listen}:{port}");
+            if let Some(mount) = assets {
+                listeners.merge(mount, http.into_router());
+                tracing::info!("ferroan-robust: asset service on {listen}:{mount}");
+            }
         }
-        if accounts {
+        if let Some(mount) = accounts {
             let http = match shared_account.take() {
                 Some(http) => http,
                 // Login is not selected, so nothing has opened these two yet.
@@ -446,10 +589,15 @@ fn run() -> Result<(), String> {
                 // is opened once per process, so each service is opened here when
                 // its own section exists and its handle handed over; the blocks
                 // below take the same handle instead of opening a second pool.
-                // `open_with` drops a handle the ini does not name, which is the
-                // pin's null plugin field.
+                // The gate is the section and not the list: the pin loads these
+                // two plugins from the account section's own keys whatever
+                // `[ServiceList]` names (`UserAccountService.cs` 76-82), so a
+                // list that leaves the connector out still gets its store, and
+                // the route follows the list from the blocks below. `open_with`
+                // drops a handle the ini does not name, which is the pin's null
+                // plugin field.
                 None => {
-                    let avatar = if avatars {
+                    let avatar = if has_avatar_section {
                         Some(
                             AvatarHttp::open(config)
                                 .await
@@ -458,7 +606,7 @@ fn run() -> Result<(), String> {
                     } else {
                         None
                     };
-                    let inventory_http = if inventory {
+                    let inventory_http = if has_inventory_section {
                         Some(
                             InventoryHttp::open(config)
                                 .await
@@ -480,18 +628,18 @@ fn run() -> Result<(), String> {
                 }
             };
             pools = pools.account(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: user account service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: user account service on {listen}:{mount}");
         }
-        if aliases {
+        if let Some(mount) = aliases {
             let http = AliasHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.alias(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: user alias service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: user alias service on {listen}:{mount}");
         }
-        if auth {
+        if let Some(mount) = auth {
             let http = match shared_auth.take() {
                 Some(http) => http,
                 None => AuthHttp::open(config)
@@ -499,15 +647,20 @@ fn run() -> Result<(), String> {
                     .map_err(|error| error.to_string())?,
             };
             pools = pools.auth(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: authentication service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: authentication service on {listen}:{mount}");
         }
-        if authorization {
+        if let Some(mount) = authorization {
             open_authorization(config).map_err(|error| error.to_string())?;
-            router = router.merge(authorization_router());
-            tracing::info!("ferroan-robust: authorization service on {listen}:{port}");
+            listeners.merge(mount, authorization_router());
+            tracing::info!("ferroan-robust: authorization service on {listen}:{mount}");
         }
-        if avatars {
+        // As the asset store above: the store opens for the route the list
+        // names, and also for the appearance read and for the handle login or
+        // the account plugins already opened, which is taken rather than opened
+        // a second time. The route is merged only where the list names a
+        // listener.
+        if avatars.is_some() || appearance.is_some() || shared_avatar.is_some() {
             let http = match shared_avatar.take() {
                 Some(http) => http,
                 None => AvatarHttp::open(config)
@@ -516,39 +669,35 @@ fn run() -> Result<(), String> {
             };
             pools = pools.avatar(http.clone());
             opened_avatars = Some(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: avatar service on {listen}:{port}");
+            if let Some(mount) = avatars {
+                listeners.merge(mount, http.into_router());
+                tracing::info!("ferroan-robust: avatar service on {listen}:{mount}");
+            }
         }
         // `public_port` is set only when the connector names a port other than
-        // 0 and other than `[Network] port` (`MainServer.GetHttpServer`).
-        // That listener alone serves `GET /texture`. The appearance tests bind
-        // both ports and fetch the bake on the advertised one.
-        let mut texture_serve = None;
+        // `[Network] port`, which is the listener the viewer fetches the bake
+        // from and the one the shipped list puts this connector on (139). That
+        // listener alone serves `GET /texture`, because a route is on the table
+        // of the port its entry names. The appearance tests bind both ports and
+        // fetch the bake on the advertised one.
         if let Some(route) = appearance {
             let avatars = opened_avatars.ok_or("AppearanceService requires AvatarService")?;
             let assets = opened_assets.ok_or("AppearanceService requires AssetService")?;
             let http = AppearanceHttp::open(config, &route.section, &avatars, assets)
                 .await
                 .map_err(|error| error.to_string())?;
-            let bake_port = match route.public_port {
-                Some(public_port) => {
-                    texture_serve = Some((public_port, http.into_router()));
-                    public_port
-                }
-                None => {
-                    router = router.merge(http.into_router());
-                    port
-                }
-            };
+            let bake_port = route.public_port.unwrap_or(port);
+            listeners.merge(bake_port, http.into_router());
             tracing::info!("ferroan-robust: viewer bake read on {listen}:{bake_port}");
         }
-        if let Some(cache) = bakes {
-            router = router.merge(cache.clone().into_router());
+        if let Some(route) = bakes {
+            listeners.merge(route.port, route.cache.clone().into_router());
+            let cache = route.cache;
             log_guard.register_console_command(&["delete", "bakes"], Bakes::DELETE_HELP,
                 move |args| cache.delete(args).to_owned());
-            tracing::info!("ferroan-robust: baked-texture cache on {listen}:{port}");
+            tracing::info!("ferroan-robust: baked-texture cache on {listen}:{}", route.port);
         }
-        if presence {
+        if let Some(mount) = presence {
             let http = match shared_presence.take() {
                 Some(http) => http,
                 None => PresenceHttp::open(config)
@@ -556,10 +705,10 @@ fn run() -> Result<(), String> {
                     .map_err(|error| error.to_string())?,
             };
             pools = pools.presence(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: presence service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: presence service on {listen}:{mount}");
         }
-        if griduser {
+        if let Some(mount) = griduser {
             let http = match shared_grid_user.take() {
                 Some(http) => http,
                 None => GridUserHttp::open(config)
@@ -567,16 +716,22 @@ fn run() -> Result<(), String> {
                     .map_err(|error| error.to_string())?,
             };
             pools = pools.griduser(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: grid user service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: grid user service on {listen}:{mount}");
         }
-        if grid {
+        if let Some(mount) = grid {
             let http = match shared_grid.take() {
                 Some(http) => http,
                 None => GridHttp::open(config)
                     .await
                     .map_err(|error| error.to_string())?,
             };
+            // The map image connectors' grid check (Q30): the pin's
+            // `MapAddServerConnector` loads its own `GridService` from the
+            // plugin path; this build serves it in-process, so the handle
+            // this block opens is stashed for the map image block below to
+            // take.
+            shared_mapimage_grid = Some(http.service().clone());
             // The gatekeeper answers over this service, so its seat below takes
             // it from here rather than opening a second one (Q37a2a).
             gatekeeper_grid = Some(http.service().clone());
@@ -594,18 +749,35 @@ fn run() -> Result<(), String> {
                 &tokio::runtime::Handle::current(),
             );
             pools = pools.grid(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: grid service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: grid service on {listen}:{mount}");
         }
-        if agentprefs {
+        for mount in map_mounts {
+            // The map image connectors (Q30), each on the listener the plan
+            // gives its entry. `open` reads the section's `LocalServiceModule`,
+            // the shard gate and the grid check for the port it is given,
+            // taking a clone of the grid handle the block above stashed — a
+            // clone because two entries can name one listener and each open
+            // asks for the handle. The router answers its port's unmatched
+            // paths itself, so it joins the listener as that listener's
+            // fallback and not as one of the merged routers: axum keeps one
+            // fallback per router, and the mount's unknown-path page would
+            // replace it (`status::mount_root_and_status_with_fallback`).
+            let http = MapImageHttp::open(config, mount, shared_mapimage_grid.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+            listeners.map_fallback(mount, http.into_router());
+            tracing::info!("ferroan-robust: map image service on {listen}:{mount}");
+        }
+        if let Some(mount) = agentprefs {
             let http = AgentPreferencesHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.agentprefs(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: agent preferences service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: agent preferences service on {listen}:{mount}");
         }
-        if profiles {
+        if let Some(mount) = profiles {
             // `UserProfilesConnector`'s seat: the section's `Enabled` gate,
             // the plugin load and the eighteen `POST /` registrations
             // (Q34f). A disabled section registers nothing and answers every
@@ -615,15 +787,18 @@ fn run() -> Result<(), String> {
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.profiles(http.clone());
-            // The eighteen names join the root's JSON-RPC arm, and the route
-            // is no longer the connector's own: `/` has one owner
+            // The eighteen names join the root's JSON-RPC arm on the listener
+            // this connector's entry names, and the route is no longer the
+            // connector's own: `/` has one owner per server
             // (`BaseHttpServer.cs` 659-693). The registry is a clone of the
             // connector's, so it keeps the service and its pool alive while
             // the router serves, as `pools` does beside it (Q34f).
-            root = root.with_json_rpc(http.root_json_registry());
-            tracing::info!("ferroan-robust: user profiles service on {listen}:{port}");
+            listeners.arm(mount, |root| {
+                root.with_json_rpc(http.root_json_registry())
+            });
+            tracing::info!("ferroan-robust: user profiles service on {listen}:{mount}");
         }
-        if friends {
+        if let Some(mount) = friends {
             let http = match shared_friends.take() {
                 Some(http) => http,
                 None => FriendsHttp::open(config)
@@ -631,10 +806,10 @@ fn run() -> Result<(), String> {
                     .map_err(|error| error.to_string())?,
             };
             pools = pools.friends(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: friends service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: friends service on {listen}:{mount}");
         }
-        if inventory {
+        if let Some(mount) = inventory {
             let http = match shared_inventory.take() {
                 Some(http) => http,
                 None => InventoryHttp::open(config)
@@ -642,48 +817,48 @@ fn run() -> Result<(), String> {
                     .map_err(|error| error.to_string())?,
             };
             pools = pools.inventory(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: inventory service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: inventory service on {listen}:{mount}");
         }
-        if mutelist {
+        if let Some(mount) = mutelist {
             let http = MuteListHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.mutelist(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: mute list service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: mute list service on {listen}:{mount}");
         }
-        if offlineim {
+        if let Some(mount) = offlineim {
             let http = OfflineImHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.offlineim(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: offline IM service on {listen}:{mount}");
         }
-        if estates {
+        if let Some(mount) = estates {
             let http = EstateHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.estate(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: estate service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: estate service on {listen}:{mount}");
         }
-        if experiences {
+        if let Some(mount) = experiences {
             let http = ExperienceHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.experience(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: experience service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: experience service on {listen}:{mount}");
         }
-        if groups {
+        if let Some(mount) = groups {
             let http = GroupsHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.groups(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: groups service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: groups service on {listen}:{mount}");
         }
         // The hypergrid connector (Q37f1), after the one above it because
         // `GridServer.HG.ini.example` lists it after it (140, 162). It is not
@@ -696,26 +871,35 @@ fn run() -> Result<(), String> {
         // second pair over the same file would read as a second pool. What it
         // leaves unread when an owning connector is not listed beside this one
         // is in `docs/found/Q37f1.md`.
-        if hg_groups {
+        if let Some(mount) = hg_groups {
             let http = HgGroupsHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: hypergrid groups service on {listen}:{port}");
+            listeners.merge(mount, http.into_router());
+            tracing::info!("ferroan-robust: hypergrid groups service on {listen}:{mount}");
         }
-        if status::grid_info_enabled(config) {
+        if let Some(mount) = grid_info {
             // `GridInfoServerInConnector.cs` 51's registration. Its three
-            // simple-stream routes stay on `status_router`; only the root
-            // method joins the merged table, and the pin's `[ServiceList]`
-            // order puts it after the login connector's two names.
-            root = root.with_xml_rpc(status::grid_info_root_table(config));
+            // simple-stream routes join this listener's status router below;
+            // only the root method joins the merged table. The pin registers
+            // that method before the login connector's two names, its entry
+            // being line 114 of the shipped `[ServiceList]` and login's 119,
+            // while this binary registers login's first; the two orders differ
+            // only where one name is shared, and `get_grid_info` is not one of
+            // login's.
+            let table = status::grid_info_root_table(config);
+            listeners.arm(mount, |root| root.with_xml_rpc(table));
         }
         if gatekeeper {
             // `GatekeeperServerConnector.cs` 89-90's two registrations, into
-            // the one table. The pin's `[ServiceList]` lists the connector after
-            // the grid info and the login connectors (122, 127 and 154), so the
-            // arm is last of the three; no other connector names either method,
-            // so the table's later-registration rule is not exercised here.
+            // the table of the listener `[Network] port` opens. The plan has no
+            // row for the connector, so no entry names a listener for it, and
+            // the default listener keeps the seat the one root table held
+            // before the plan (Q821). The pin's `[ServiceList]` lists the
+            // connector after the grid info and the login connectors (122, 127
+            // and 154), so the arm is last of the three; no other connector
+            // names either method, so the table's later-registration rule is
+            // not exercised here.
             //
             // The pin's gatekeeper loads `GridService` as a plugin of its own
             // (`GatekeeperService.cs` 100 and 145) and can serve with the grid
@@ -733,17 +917,20 @@ fn run() -> Result<(), String> {
             };
             if let Some(table) = ferroan_robust::gatekeeper_wiring::gatekeeper_root(config, service)?
             {
-                root = root.with_xml_rpc(table);
+                listeners.arm(port, |root| root.with_xml_rpc(table));
                 tracing::info!("ferroan-robust: gatekeeper answers link_region and get_region on the root");
             }
         }
-        if let Some(console) = log_guard.console_router() {
-            router = router.merge(console);
+        // `[Network] ConsolePort` of 0 wires the console to the
+        // `DefaultServer`, the listener `[Network] port` opens; any other value
+        // is a listener `MainServer.GetHttpServer` creates and starts for it and
+        // that no connector names (`GridHttpServerFactory.cs` 124-127,
+        // `MainServer.cs` 375-400). The plan opened it either way.
+        let console = log_guard.console_router();
+        let console_mounted = console.is_some();
+        if let Some(router) = console {
+            listeners.merge(plan.console_port, router);
         }
-        // The root dispatch and the status routes are mounted last, together:
-        // `/` has one owner, and every service router above has already been
-        // merged, so nothing here can collide with a connector's own path.
-        router = status::mount_root_and_status(router, config, root);
         let meters = std::sync::Arc::new(status::RobustMeters::new(pools));
         ferroan_diag::set_context("ferroan-robust", "");
         ferroan_diag::set_configuration(&format!("server=ferroan-robust listen={listen}:{port}"));
@@ -751,36 +938,93 @@ fn run() -> Result<(), String> {
             let meters = std::sync::Arc::clone(&meters);
             std::sync::Arc::new(move || meters.diag_lines())
         });
-        router = status::with_request_counts(router, meters.clone());
         let metrics = status::metrics_listen(config)?;
-        let listener = TcpListener::bind((listen, port))
-            .await
-            .map_err(|error| error.to_string())?;
-        let texture_job = match texture_serve {
-            Some((public_port, texture_router)) => {
-                let texture_listener = TcpListener::bind((listen, public_port))
-                    .await
-                    .map_err(|error| error.to_string())?;
-                Some(axum_serve(texture_listener, texture_router))
+        // Every listener is bound before any of them serves, the way the
+        // factory creates every server and then starts them all
+        // (`GridHttpServerFactory.cs` 86-115): a port already in use refuses
+        // the startup with no listener serving.
+        let mut bound = Vec::new();
+        for mount in listeners.ports().to_vec() {
+            let taken = listeners.by_port.remove(&mount).unwrap_or_default();
+            let mut router = taken
+                .routers
+                .into_iter()
+                .fold(Router::new(), |merged, router| merged.merge(router));
+            let routes = StatusRoutes {
+                grid_info: grid_info == Some(mount),
+                helo: helo == Some(mount),
+            };
+            // The root dispatch and the status routes are mounted last,
+            // together: `/` has one owner per listener, and every service
+            // router above has already been merged, so nothing here can
+            // collide with a connector's own path. The map image router,
+            // when this listener serves one, joins as the mount's fallback:
+            // it answers the port's unmatched paths itself, and a fallback
+            // already on a router is replaced by the next one set.
+            router = match taken.map_fallback {
+                Some(fallback) => status::mount_root_and_status_with_fallback(
+                    router,
+                    config,
+                    taken.root,
+                    routes,
+                    fallback,
+                ),
+                None => status::mount_root_and_status(router, config, taken.root, routes),
+            };
+            router = status::with_request_counts(router, meters.clone());
+            let listener = TcpListener::bind((listen, mount))
+                .await
+                .map_err(|error| error.to_string())?;
+            // One line per listener: the address it binds, the port, and the
+            // routes on it — the connectors whose entry names this port, and the
+            // remote console when `ConsolePort` wires it here. Listeners serving
+            // no map image connector answer a path they serve no route for with
+            // the pin's unknown-path answer, which the mount above put on it;
+            // the map listeners answer with their dispatch's own tail instead
+            // (`Listener::map_fallback`).
+            let console_here = console_mounted && plan.console_port == mount;
+            let mut served = plan.on(mount);
+            if console_here {
+                served.push("console");
             }
-            None => None,
-        };
-        let metrics_job = match metrics {
-            Some(address) => {
-                let metrics_listener = TcpListener::bind(address)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                Some(axum_serve(metrics_listener, status::metrics_router(meters)))
+            if served.is_empty() {
+                tracing::info!("ferroan-robust: listener on {listen}:{mount}, no routes");
+            } else {
+                tracing::info!(
+                    "ferroan-robust: listener on {listen}:{mount}, routes: {}",
+                    served.join(", ")
+                );
             }
-            None => None,
-        };
-        let service = axum_serve(listener, router);
-        match (metrics_job, texture_job) {
-            (Some(scrape), Some(texture)) => tokio::try_join!(service, scrape, texture).map(|_| ()),
-            (Some(scrape), None) => tokio::try_join!(service, scrape).map(|_| ()),
-            (None, Some(texture)) => tokio::try_join!(service, texture).map(|_| ()),
-            (None, None) => service.await,
+            // The shipped ini keeps a public connector and a private one on two
+            // ports, and leaves the console on `[Network] port`. An ini that
+            // puts both on one listener — a connector's entry, or `ConsolePort`
+            // wiring the console here — leaves the private routes wherever that
+            // listener binds, so say so when it is not loopback.
+            if !listen.is_loopback() && plan.mixed(mount, console_here) {
+                tracing::warn!(
+                    "ferroan-robust: listener on {listen}:{mount} serves public and private surfaces together: {}",
+                    served.join(", ")
+                );
+            }
+            bound.push(axum_serve(listener, router));
         }
+        let mut serving = tokio::task::JoinSet::new();
+        for job in bound {
+            serving.spawn(job);
+        }
+        if let Some(address) = metrics {
+            let listener = TcpListener::bind(address)
+                .await
+                .map_err(|error| error.to_string())?;
+            serving.spawn(axum_serve(listener, status::metrics_router(meters)));
+        }
+        while let Some(joined) = serving.join_next().await {
+            match joined {
+                Ok(result) => result.map_err(|error| error.to_string())?,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(())
     })
 }
 

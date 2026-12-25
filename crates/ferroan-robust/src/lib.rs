@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The library face of the grid-services process: the status forms and the
-//! Prometheus listener ([`status`]), the grid console registration's wiring
+//! Prometheus listener ([`status`]), the listener plan every connector's port
+//! comes from ([`plan`]), the grid console registration's wiring
 //! ([`console_wiring`]) and the gatekeeper's seat on the root dispatch
 //! ([`gatekeeper_wiring`]), so the fixture replays in `tests/` drive the same
 //! router the binary serves and a test drives both arms of the pin's
@@ -13,4 +14,5 @@
 
 pub mod console_wiring;
 pub mod gatekeeper_wiring;
+pub mod plan;
 pub mod status;

@@ -41,7 +41,9 @@ use std::path::PathBuf;
 
 use axum::serve;
 use ferroan_config::Config;
-use ferroan_robust::status::{grid_info_enabled, grid_info_root_table, mount_root_and_status};
+use ferroan_robust::status::{
+    StatusRoutes, grid_info_enabled, grid_info_root_table, helo_enabled, mount_root_and_status,
+};
 use ferroan_services::root::RootDispatch;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -153,18 +155,28 @@ async fn exchange(
 /// The mount under test: the grid-info connector's XML-RPC method on the one
 /// owner of `/`, beside `status_router`'s simple-stream routes. This is the
 /// production assembly's grid-info half, gate and all — `ferroan-robust`'s
-/// `main` registers the method only where `[GridInfoService]` is present, and
-/// folds the login and profiles arms into the same dispatch before it calls
-/// [`mount_root_and_status`] — so the recording replays through the path the
-/// process serves and not through a copy of it. `/` has one owner, so
-/// `status_router` mounts no route for it and a router built from that alone
-/// answers the fixture's root steps with a 404 the pin never sent.
+/// `main` registers the method on the listener the connector's entry names,
+/// and on `[Network] port` when the ini carries no list, which is what both
+/// these fixtures do — and folds the login and profiles arms into the same
+/// dispatch before it calls [`mount_root_and_status`] — so the recording
+/// replays through the path the process serves and not through a copy of it.
+/// `/` has one owner, so `status_router` mounts no route for it and a router
+/// built from that alone answers the fixture's root steps with a 404 the pin
+/// never sent.
 fn router_for(config: &Config) -> axum::Router {
     let mut root = RootDispatch::new();
     if grid_info_enabled(config) {
         root = root.with_xml_rpc(grid_info_root_table(config));
     }
-    mount_root_and_status(axum::Router::new(), config, root)
+    mount_root_and_status(
+        axum::Router::new(),
+        config,
+        root,
+        StatusRoutes {
+            grid_info: grid_info_enabled(config),
+            helo: helo_enabled(config),
+        },
+    )
 }
 
 #[tokio::test]

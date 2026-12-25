@@ -46,8 +46,10 @@ use ferroan_diag::{BAKES_BYTES, BAKES_ID_BYTES, Kind, refuse};
 use uuid::Uuid;
 
 use crate::auth::{AuthError, config_bool_either, refuse_transport};
+use crate::connector::{self, Selection};
 
-const SECTION: &str = "BakedTextureService";
+pub const SECTION: &str = "BakedTextureService";
+pub const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:XBakesConnector";
 // HttpRequestParser.OnHeader checks this before HttpRequest's larger limit.
 const MAX_BYTES: usize = 64 * 1024 * 1204;
 const MAX_NAME: usize = 255;
@@ -59,49 +61,32 @@ pub struct Bakes {
     reject_shard: bool,
 }
 
+/// The cache and the listener it is served on.
+#[derive(Clone)]
+pub struct BakesRoute {
+    pub cache: Bakes,
+    pub port: u16,
+}
+
 impl Bakes {
     pub const DELETE_HELP: &str = r#"<Level Name="delete"><Level Name="bakes"><Command><Module>fs</Module><Shared>False</Shared><HelpText>delete bakes &lt;ID&gt;</HelpText><LongHelp>Delete agent's baked textures from server</LongHelp><Description></Description></Command></Level></Level>"#;
 
     /// A full GridServer ini contains the service section even with the
-    /// connector commented out. Section-only Ferroan configurations opt in directly.
-    pub fn configured(config: &Config, listen_port: u16) -> Result<Option<Self>, AuthError> {
-        let startup = config.get("Startup", "ServiceConnectors");
-        let has_list = config.section_names().any(|s| s == "ServiceList");
-        if startup.is_none() && !has_list {
-            return config
-                .section_names()
-                .any(|s| s == SECTION)
-                .then(|| Self::open(config, SECTION))
-                .transpose();
-        }
-        let entries = startup
-            .into_iter()
-            .chain(config.keys("ServiceList").map(|(_, value)| value));
-        let mut selected = None;
-        for entry in entries.flat_map(|list| list.split([',', ' ', '\n', '\r', '\t'])) {
-            let (prefix, module) = entry.split_once('/').unwrap_or(("", entry));
-            if module != "OpenSim.Server.Handlers.dll:XBakesConnector" {
-                continue;
-            }
-            let (section, port) = prefix.split_once('@').unwrap_or((SECTION, prefix));
-            if !port.is_empty() {
-                let port: u16 = port
-                    .parse()
-                    .map_err(|_| AuthError::Config("invalid XBakesConnector port"))?;
-                if port != 0 && port != listen_port {
-                    return Err(AuthError::Config(
-                        "XBakesConnector port must match the Robust listener",
-                    ));
-                }
-            }
-            if selected.is_none() {
-                selected = Some(Self::open(
-                    config,
-                    if section.is_empty() { SECTION } else { section },
-                )?);
-            }
-        }
-        Ok(selected)
+    /// connector commented out. Section-only Ferroan configurations opt in
+    /// directly, on `[Network] port`, and an entry that names another port
+    /// opens that listener instead of refusing the entry: the parse and the
+    /// port rule are the shared [`crate::connector::selected`], so the bakes
+    /// cache is served wherever the rest of the list puts its connector.
+    pub fn configured(config: &Config, listen_port: u16) -> Result<Option<BakesRoute>, AuthError> {
+        let selection = connector::selected(config, SECTION, CONNECTOR, listen_port)
+            .map_err(AuthError::Message)?;
+        let Selection::Serve { port, section } = selection else {
+            return Ok(None);
+        };
+        Ok(Some(BakesRoute {
+            cache: Self::open(config, &section)?,
+            port,
+        }))
     }
 
     fn open(config: &Config, section: &str) -> Result<Self, AuthError> {

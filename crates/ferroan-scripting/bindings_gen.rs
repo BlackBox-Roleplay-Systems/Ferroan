@@ -42,9 +42,12 @@
 //   bound and the struct mirrors having moved together. A scene marker
 //   takes `s` text, `i` integer, `k` key, `f` float, `v` vector, `r`
 //   rotation and `l` list arguments (at most four `s` and `k` between them,
-//   five `i`, four `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
+//   five `i`, four `f`, three `v`, two `r` and two `l`: `FerroanSceneArgs`
 //   holds that many), and the counts are the tuple the generated arm
-//   checks.
+//   checks. The third vector slot is Q511a's — `osLocalTeleportAgent`
+//   declares three vectors and no marker before it took more than two —
+//   the bound, the two struct mirrors and the shim's slot guard having
+//   moved together.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
 //   which the generated arm wraps in `Outcome::Int`/`Outcome::Str`, or
 //   `outcome`, for a body that answers an `Outcome` itself, a binding whose
@@ -130,8 +133,13 @@ const MAX_SCENE_INT_ARGS: usize = 5;
 // at three until Q469 named the next.
 const MAX_SCENE_FLOAT_ARGS: usize = 4;
 
-// The most vector slots `FerroanSceneArgs` holds.
-const MAX_SCENE_VECTOR_ARGS: usize = 2;
+// The most vector slots `FerroanSceneArgs` holds. Q432c set it at two and no
+// marker needed a third until Q511a's `osLocalTeleportAgent`, whose pin
+// declaration takes three vectors (`position`, `velocity` and `lookat`,
+// `ISystemAPI.cs` 614). The bound, the two struct mirrors and the shim's slot
+// guard moved together here; each mirror carries a size and an offset assert
+// per field, so a later widening that leaves one behind fails the build.
+const MAX_SCENE_VECTOR_ARGS: usize = 3;
 
 // The most rotation slots `FerroanSceneArgs` holds.
 const MAX_SCENE_ROTATION_ARGS: usize = 2;

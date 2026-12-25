@@ -440,6 +440,13 @@ pub enum RanEvent {
     /// script whose `llRequestPermissions` the granter's viewer answered took
     /// the mask the frame posted with it.
     RunTimePermissions,
+    /// A posted `attach` event ran to completion (Q478): a script of the
+    /// attached prim took the wearer's key the region posted to it
+    /// (`AttachmentsModule.cs` 743 into `PhloxEngine.OnAttach`,
+    /// `PhloxEngine.cs` 1315-1323 at Pin10). A dropped post — the state has no
+    /// `attach` handler — leaves no ran entry, as the pin's trace never runs a
+    /// dropped event.
+    Attach,
     /// A posted `at_target` event ran to completion (Q466): one reached
     /// position target, posted per target by the frame's check.
     AtTarget,
@@ -495,6 +502,7 @@ impl RanEvent {
             | Self::OnDamage
             | Self::FinalDamage
             | Self::RunTimePermissions
+            | Self::Attach
             | Self::AtTarget
             | Self::NotAtTarget
             | Self::AtRotTarget
@@ -516,11 +524,11 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these thirty: the
+    /// (the drive's own completion list only carries these thirty-one: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
     /// `linkset_data`, the two damage events Q474 adds, Q809's
-    /// `run_time_permissions` and the four target events Q466 adds). The codes
-    /// are `ferroan_executor.h`'s ran-event codes.
+    /// `run_time_permissions`, the four target events Q466 adds and Q478's
+    /// `attach`). The codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -553,6 +561,7 @@ impl RanEvent {
             28 => Some(Self::NotAtTarget),
             29 => Some(Self::AtRotTarget),
             30 => Some(Self::NotAtRotTarget),
+            31 => Some(Self::Attach),
             _ => None,
         }
     }
@@ -600,6 +609,7 @@ impl fmt::Display for RanEvent {
             Self::OnDamage => "ON_DAMAGE",
             Self::FinalDamage => "FINAL_DAMAGE",
             Self::RunTimePermissions => "RUN_TIME_PERMISSIONS",
+            Self::Attach => "ATTACH",
             Self::AtTarget => "AT_TARGET",
             Self::NotAtTarget => "NOT_AT_TARGET",
             Self::AtRotTarget => "AT_ROT_TARGET",
@@ -3306,6 +3316,61 @@ fn region_continue_inner(
             head_hr_body_len = 0;
             head_rtp_mask = *mask;
         }
+        // An attach head (Q478) carries the tuple's defaults and nothing
+        // else of them: its one value, the wearer's key, is the 16 bytes the
+        // queue's payload holds and crosses as the binding below borrows, the
+        // way the object_rez head's root does. The pin's post builds the key
+        // from `avatarID.ToString()` in `PhloxEngine.OnAttach`'s
+        // `EventParams("attach", …)` (`PhloxEngine.cs` 1315-1323 at Pin10),
+        // reached from `AttachmentsModule.AttachObjectInternal`'s
+        // `TriggerOnAttach` (743), and the shim pushes it as the handler's
+        // one LSL argument (`event attach( key avatar )`, `builtins.txt`
+        // 1638). The boundary refuses a null key for this kind and ignores it
+        // for every other. Code 16 — `FERROAN_HEAD_ATTACH` in
+        // `ferroan_executor.h`, one past the target kind's 15, which
+        // origin/main's Q466 published on the merge behind this row; the
+        // chase left this kind the next free one.
+        Some(crate::events::PostRef::Attach(_)) => {
+            head_kind = 16;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
         // A target head (Q466) carries none of the listen, remote_data,
         // object, dataserver, link-message, packed-mail, http-response,
         // object-rez or linkset-data payloads: its engine event index, its
@@ -3413,6 +3478,18 @@ fn region_continue_inner(
     // not a default a later kind could inherit by accident.
     let head_oz_key: *const u8 = match head {
         Some(crate::events::PostRef::ObjectRez(root)) => root.as_ptr(),
+        _ => core::ptr::null(),
+    };
+    // The posted `attach`'s key (Q478): the wearer's 16 bytes, borrowed out
+    // of the queue's payload for the call's duration, the way the object_rez
+    // head's root is and for the same reason — the engine interns them as a
+    // key and reads them whole while it sets up the handler's argument. Every
+    // other kind passes null, and the boundary refuses a null for this kind
+    // alone (`FERROAN_HEAD_ATTACH` in `ferroan_executor.h`), so the null
+    // below is the kind's own statement and not a default a later kind could
+    // inherit by accident.
+    let head_attach_key: *const u8 = match head {
+        Some(crate::events::PostRef::Attach(key)) => key.as_ptr(),
         _ => core::ptr::null(),
     };
     // The target head's values (Q466): the C struct the boundary reads for a
@@ -3530,7 +3607,13 @@ fn region_continue_inner(
     // boundary refuses for its own. Like the control agent it crosses as
     // neither a length nor an owned buffer: the payload is owned by the
     // session and outlives the call, and the shim reads it only while the
-    // engine sets up the handler's argument, inside this call. A target head's
+    // engine sets up the handler's argument, inside this call. An `attach`
+    // head's `head_attach_key` (Q478) is the queue's fixed 16 bytes in the
+    // same way — `SessionPost::Attach`'s payload, borrowed by `key.as_ptr()`
+    // from the `PostRef` the session's queue handed this drive, non-null
+    // exactly for that kind and null for every other, which the boundary
+    // refuses for its own, and crossing as neither a length nor an owned
+    // buffer for the reasons the object_rez key's does. A target head's
     // `head_target` (Q466) points at the `target_head` above, owned by this
     // frame and valid for the call; its `event` is one of the four indices the
     // shim checks against (`at_target` 20 through `not_at_rot_target` 23) and
@@ -3597,6 +3680,7 @@ fn region_continue_inner(
             head_hr_body,
             head_hr_body_len,
             head_oz_key,
+            head_attach_key,
             head_rtp_mask,
             head_target,
             says.as_mut_ptr(),
@@ -6110,6 +6194,7 @@ unsafe extern "C" {
         head_hr_body: *const u8,
         head_hr_body_len: usize,
         head_oz_key: *const u8,
+        head_attach_key: *const u8,
         head_rtp_mask: i32,
         head_target: *const FerroanTargetHead,
         says: *mut u8,
@@ -7744,10 +7829,12 @@ pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), five integers, four floats, two
-/// vectors, two rotations and two lists, in call order within each kind. A
-/// list argument is the flat preorder the engine's own type numbers mark;
-/// the pointers it carries are the shim's for the duration of the call.
+/// between them, a key crossing as its text), five integers, four floats,
+/// three vectors, two rotations and two lists, in call order within each kind.
+/// The third vector slot is Q511a's, for the three vectors
+/// `osLocalTeleportAgent` declares. A list argument is the flat preorder the
+/// engine's own type numbers mark; the pointers it carries are the shim's for
+/// the duration of the call.
 #[repr(C)]
 pub(crate) struct FerroanSceneArgs {
     pub text_ptr: [*const u8; 4],
@@ -7757,7 +7844,7 @@ pub(crate) struct FerroanSceneArgs {
     pub int_count: c_int,
     pub floats: [f32; 4],
     pub float_count: c_int,
-    pub vectors: [[f32; 3]; 2],
+    pub vectors: [[f32; 3]; 3],
     pub vector_count: c_int,
     pub rotations: [[f32; 4]; 2],
     pub rotation_count: c_int,
@@ -7768,6 +7855,32 @@ pub(crate) struct FerroanSceneArgs {
     pub list_tops: [usize; 2],
     pub list_count: c_int,
 }
+
+// The shim fills this block and `scene_arm` decodes it through this
+// definition, so the two mirrors' layouts are one contract held in two
+// languages: a field that moves on one side only would leave the other
+// reading a neighbour's bytes and the script a wrong argument, not a
+// failed build. `executor.cpp` asserts the same size and the same fifteen
+// offsets below its struct; these are the numbers this crate computes, and
+// a widening that reaches one mirror and not the other fails that side's
+// build, which is what stops the two disagreeing. Q511a moved the seven
+// fields from `vector_count` on and grew the block from 232 to 248 bytes.
+const _: () = assert!(std::mem::size_of::<FerroanSceneArgs>() == 248);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_ptr) == 0);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_len) == 32);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_count) == 64);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, ints) == 68);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, int_count) == 88);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, floats) == 92);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, float_count) == 108);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, vectors) == 112);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, vector_count) == 148);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, rotations) == 152);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, rotation_count) == 184);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, lists) == 192);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_slots) == 208);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_tops) == 224);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_count) == 240);
 
 /// One element of a scene list, mirroring `FerroanSceneElement` in
 /// `executor.cpp`. `kind` is the engine's own `LSLIType` number
@@ -13921,7 +14034,7 @@ seen = 1
             int_count: 0,
             floats: [0.0; 4],
             float_count: 0,
-            vectors: [[0.0; 3]; 2],
+            vectors: [[0.0; 3]; 3],
             vector_count: 0,
             rotations: [[0.0; 4]; 2],
             rotation_count: 0,
@@ -14014,6 +14127,182 @@ seen = 1
         args.list_count = 1;
         let error = decode_scene_args(&args).expect_err("the kind is impossible");
         assert!(error.contains("kind the engine does not have"), "{error}");
+    }
+
+    /// Q511a's evidence: the block's three vector slots read back out of the
+    /// decode the bridge is handed, with text, integers and a rotation beside
+    /// them in the same call. The call runs through [`scene_arm`], the body
+    /// every generated scene arm calls with its marker's counts tuple, so
+    /// this is the runtime path a three-vector marker's arm takes; the
+    /// marker grammar's half — three `v` accepted, a fourth refused at the
+    /// scan, the tuple carrying three — is
+    /// `tests/bindings_generated.rs`'s `the_scene_vector_cap_refuses_a_fourth`.
+    /// No shipped binding declares three vectors yet: `osLocalTeleportAgent`
+    /// is Q511b and Q511c's, and its trampoline is what would fill the third
+    /// slot, so this is the executor-level entry the widened half of the
+    /// marshalling can have until then, as
+    /// `a_list_argument_decodes_the_way_the_shim_fills_it` is for the list
+    /// slots, and the gap is recorded in docs/found/Q511a.md.
+    ///
+    /// The three vectors are distinct component by component, so a slot that
+    /// lands in its neighbour, a count that stops at the two the block held
+    /// before Q511a, or an order the decode reverses each reddens an
+    /// assertion here. The mutations that prove it are measured:
+    /// `decode_scene_args` reading `.get(..vector_count.min(2))` reddens the
+    /// three-vector assertion holding two vectors, dropping
+    /// `args.vector_count != counts.3` from [`scene_arm`]'s count check
+    /// reddens the refusal half with `Ok(Void)` where the internal status
+    /// stands, and of the comparison's four one-sided forms `<` answers the
+    /// pre-Q511a tuple's call Ok, `>` answers the short block's Ok, and `>=`
+    /// and `<=` alike redden the positive call at the top. What no mutation in
+    /// this file can reach is `scene_vector`'s slot guard in the shim: no
+    /// trampoline fills slot 2 yet, so the guard's three is witnessed by the
+    /// two mirrors' layout asserts and by nothing at run time until the
+    /// binding lands (docs/found/Q511a.md).
+    #[test]
+    fn three_vectors_cross_the_argument_block_intact_and_in_order() {
+        /// The bridge that records every call the decode handed it.
+        struct RecordingBridge {
+            calls: Arc<std::sync::Mutex<Vec<SceneCall>>>,
+        }
+
+        impl SceneBridge for RecordingBridge {
+            fn call(&self, call: SceneCall) -> SceneAnswer {
+                self.calls
+                    .lock()
+                    .expect("the test's mutex is not poisoned")
+                    .push(call);
+                SceneAnswer::Value(SceneValue::Void)
+            }
+        }
+
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RecordingBridge {
+            calls: Arc::clone(&calls),
+        });
+        let text = b"agent".to_vec();
+        let mut args = args_block();
+        args.text_ptr[0] = text.as_ptr();
+        args.text_len[0] = text.len();
+        args.text_count = 1;
+        args.ints[0] = 7;
+        args.ints[1] = -3;
+        args.int_count = 2;
+        args.vectors[0] = [1.0, 2.0, 3.0];
+        args.vectors[1] = [4.0, 5.0, 6.0];
+        args.vectors[2] = [7.0, 8.0, 9.0];
+        args.vector_count = 3;
+        args.rotations[0] = [0.0, 0.5, 0.0, 0.866];
+        args.rotation_count = 1;
+        let mut err = [0 as c_char; 512];
+        // The counts tuple a marker reading `siivvvr` generates: a text, two
+        // integers, no float, three vectors, a rotation and no list — the six
+        // positions `scene_arm` checks the block in.
+        let answer = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 3, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert!(
+            answer.is_ok(),
+            "the arm refused the three-vector block: {answer:?}"
+        );
+        {
+            let calls = calls.lock().expect("the test's mutex is not poisoned");
+            assert_eq!(calls.len(), 1, "the arm made no call");
+            let call = &calls[0];
+            assert_eq!(call.args.texts, vec![text.clone()]);
+            assert_eq!(call.args.ints, vec![7, -3]);
+            assert!(
+                call.args.floats.is_empty(),
+                "the call carried a float the marker does not name"
+            );
+            assert_eq!(
+                call.args.vectors,
+                vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]],
+                "the three vectors did not cross intact and in order"
+            );
+            assert_eq!(call.args.rotations, vec![[0.0, 0.5, 0.0, 0.866]]);
+            assert!(call.args.lists.is_empty());
+        }
+
+        // The arity check keeps its behaviour over the widened position, and
+        // both of its directions are run, because a check written one-sided
+        // answers only one of them. The first is the block short of the
+        // marker: a three-vector tuple against a block that filled two slots.
+        args.vector_count = 2;
+        let short_block = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 3, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(
+            short_block,
+            Err(SCENE_INTERNAL),
+            "the block short of the marker's vectors was not refused as a count mismatch"
+        );
+        // SAFETY: `write_err` NUL-terminated the refusal's text within the
+        // buffer's capacity, this test thread owns the buffer, and nothing
+        // else reaches it for the whole read.
+        let refusal = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(refusal, "scene call argument count");
+
+        // The second is the shape every marker shipped before Q511a reads — a
+        // two-vector tuple — against the block this widening filled to three.
+        // The two refusal calls are what tie the comparison to `!=` rather
+        // than to a direction: measured, `<` answers this call Ok and reddens
+        // its assertion, `>` answers the one above Ok and reddens its, and
+        // `>=` and `<=` alike redden the positive call at the top of the test.
+        args.vector_count = 3;
+        let old_marker = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 2, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(
+            old_marker,
+            Err(SCENE_INTERNAL),
+            "a pre-Q511a two-vector tuple did not refuse the widened block"
+        );
+        // SAFETY: as above — the second refusal wrote this buffer's text
+        // within its capacity, and this thread holds it for the whole read.
+        let refusal = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(refusal, "scene call argument count");
+        let calls = calls.lock().expect("the test's mutex is not poisoned");
+        assert_eq!(
+            calls.len(),
+            1,
+            "the refused call reached the bridge after all"
+        );
     }
 
     /// The no-host refusal (D181): a script the region did not start on a
