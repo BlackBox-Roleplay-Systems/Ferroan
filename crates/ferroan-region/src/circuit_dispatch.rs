@@ -145,6 +145,11 @@ pub(super) async fn dispatch_circuits(
             groups: groups.clone(),
             marks: Arc::new(AtomicUsize::new(0)),
         };
+        // The two wear posts' cap (Q571e1), per region as the god marks' is: the
+        // posts are tasks of their own, the frame's request channel refuses for
+        // no room, and this count is the only bound a flood of 395s or 396s
+        // leaves.
+        let wear_posts = Arc::new(AtomicUsize::new(0));
         // The commands module's presence for the (260) `setregiondebug`
         // request (Q741), resolved from `[Modules]` at startup and copied out
         // for the same reason.
@@ -316,12 +321,24 @@ pub(super) async fn dispatch_circuits(
             // The viewer's own two wear requests, which the pin subscribes at
             // `AttachmentsModule.cs` 997–998 and answers synchronously on its
             // scene thread. Neither sends anything back (9385 and 9399 invoke
-            // and drop), so both post and answer applied.
+            // and drop), so both post and answer applied, and both take one of
+            // the region's wear-post slots before either asks the frame.
             if let SceneCall::RezSingleAttachmentFromInv(item_id, point) = call {
-                return rez_single_attachment_post(Arc::clone(&frame), agent, item_id, point);
+                return rez_single_attachment_post(
+                    Arc::clone(&frame),
+                    &wear_posts,
+                    agent,
+                    item_id,
+                    point,
+                );
             }
             if let SceneCall::RezMultipleAttachmentsFromInv(items) = call {
-                return rez_multiple_attachments_post(Arc::clone(&frame), agent, items);
+                return rez_multiple_attachments_post(
+                    Arc::clone(&frame),
+                    &wear_posts,
+                    agent,
+                    items,
+                );
             }
             scene_call(&frame, agent, call)
         }));
@@ -986,6 +1003,61 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     .await;
 }
 
+/// Wear posts one region holds in flight, bounded as [`MAX_GOD_MARKS`] bounds the
+/// region's god marks (Q571e1). Both 395 and 396 start a task of their own, and
+/// the frame's request channel is a `std::sync::mpsc` one that refuses for no
+/// room (`frame.rs`'s `Request` sender), so this is the only count between a flood
+/// of either packet and an unbounded task set: one slot per packet, held until
+/// the frame's answer arrives and the rez is posted.
+///
+/// 64 is above what a region's agents produce in one tick. A post lives one frame
+/// round trip and the frame answers its requests on its next tick, so the count a
+/// flood reaches is a same-tick burst and not a rate; an arrival's own rezzes ride
+/// the arrival walk under `region.attachment-walks` and not this count, and a
+/// viewer wears in one packet per gesture, a batch being one packet however many
+/// pairs it carries.
+const MAX_WEAR_POSTS: usize = 64;
+
+/// One wear post's slot in [`MAX_WEAR_POSTS`], returned on every exit path.
+///
+/// The task that holds one gives its slot back when it ends, and the post that
+/// never starts a task — the frame's door answering an error — gives it back on
+/// the way out of the function. A task that ends early, a panic in the wait or a
+/// cancellation added later, drops this and so holds no slot.
+struct WearSlot(Arc<AtomicUsize>);
+
+impl Drop for WearSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Take one of the region's wear-post slots, or report the bound and answer
+/// `None` past the cap.
+///
+/// The count is raised before the frame's door is asked and lowered again here,
+/// so a post the cap refuses queues no request nobody reads: a refused post costs
+/// its caller one comparison and one readout under
+/// `region.attachment-wear-posts`
+/// ([docs/limits/region.attachment-wear-posts.md](../../../docs/limits/region.attachment-wear-posts.md)),
+/// observed at the count that would have been in flight, as [`god_mark_post`]
+/// observes `parcel.god-marks` at `MAX_GOD_MARKS + 1`.
+fn wear_slot(posts: &Arc<AtomicUsize>) -> Option<WearSlot> {
+    let waiting = posts.fetch_add(1, Ordering::AcqRel);
+    if waiting >= MAX_WEAR_POSTS {
+        posts.fetch_sub(1, Ordering::AcqRel);
+        ferroan_diag::refuse(
+            ferroan_diag::REGION_ATTACHMENT_WEAR_POSTS,
+            ferroan_diag::Kind::Hard,
+            MAX_WEAR_POSTS as u64,
+            waiting as u64 + 1,
+            "attachment wear posts",
+        );
+        return None;
+    }
+    Some(WearSlot(Arc::clone(posts)))
+}
+
 /// The viewer's one wear request (395, Q571e1): ask the frame for the plan its
 /// gates leave, then post the rez that plan answers.
 ///
@@ -1004,29 +1076,39 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
 /// be dropped unpolled. A 396 is one task however many blocks it carries,
 /// because the frame's own door loops as 802–816 does.
 ///
-/// The task carries no cap of its own and owes none, which is the one place it
-/// parts ways with the precedent it names. `god_mark_post` caps its resolutions
-/// because each of its tasks awaits two account and group lookups over HTTP,
-/// whose latency belongs to a remote server; this one awaits the frame's own
-/// answer, which the frame gives on its next tick, and its only outward effect
-/// is [`TerrainFrame::rez_object`] — a `try_send` into the region's rez worker,
-/// capped at 16 jobs and refusing with a readout under
+/// And counted as `god_mark_post`'s marks are, because nothing else counts them.
+/// The frame's request channel is a `std::sync::mpsc` one that refuses for no
+/// room, so [`MAX_WEAR_POSTS`] slots per region are the only bound on the task
+/// set a flood of 395s leaves, and [`wear_slot`] takes one before the frame's
+/// door is asked, so a refused post queues no request nobody reads. The post's
+/// own outward effect stays [`TerrainFrame::rez_object`] — a `try_send` into the
+/// region's rez worker, capped at 16 jobs and refusing with a readout under
 /// `region.inventory-rez-jobs`
 /// ([docs/limits/region.inventory-rez-jobs.md](../../../docs/limits/region.inventory-rez-jobs.md))
-/// when the worker is behind. What a flood of 395s can hold, then, is one tick's
-/// worth of oneshot receivers, and what it can get rezzed is the cap's 16 at a
-/// time and reported.
+/// when the worker is behind — which is why this cap is not that one: the two
+/// count different things, and a post past this one is reported under
+/// `region.attachment-wear-posts`
+/// ([docs/limits/region.attachment-wear-posts.md](../../../docs/limits/region.attachment-wear-posts.md)).
 fn rez_single_attachment_post(
     frame: Arc<TerrainFrame>,
+    posts: &Arc<AtomicUsize>,
     agent: Uuid,
     item_id: Uuid,
     point: u8,
 ) -> SceneAnswer {
+    let Some(slot) = wear_slot(posts) else {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    };
     // The handle is dropped, as `god_mark_post` drops its own: the task lives
-    // one frame round trip and the circuit holds no join point for it.
+    // one frame round trip and the circuit holds no join point for it. The slot
+    // rides the task and is given back when it ends, and is given back here too
+    // when the frame refused the door and no task was started.
     match frame.rez_attachment_from_inv(agent, item_id, point) {
         Ok(pending) => {
             tokio::spawn(async move {
+                // A named binding, not `let _`: that drops the slot at the end
+                // of the statement and spends it on every post.
+                let _slot = slot;
                 match pending.wait().await {
                     // 765–766's disabled gate and 777–794's already-worn
                     // refusal both answer null, and the pin sends nothing for
@@ -1070,15 +1152,28 @@ fn rez_single_attachment_post(
 /// `rez.ObjectData` (9396–9397) and never consults it, and the count byte that
 /// does precede the blocks is decode's own, so an over-claimed one fails decode
 /// and the circuit's arm posts nothing rather than posting a short batch.
+///
+/// [`rez_single_attachment_post`]'s cap applies here as it does there: a batch
+/// holds one slot of [`MAX_WEAR_POSTS`] however many pairs it carries, as it
+/// starts one task, and a batch past the cap queues no request at all.
 fn rez_multiple_attachments_post(
     frame: Arc<TerrainFrame>,
+    posts: &Arc<AtomicUsize>,
     agent: Uuid,
     items: Vec<(Uuid, u8)>,
 ) -> SceneAnswer {
     let count = items.len();
+    let Some(slot) = wear_slot(posts) else {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    };
+    // The slot is taken before the frame's door, and the batch holds one whatever
+    // the pair count is, as the packet holds one task.
     match frame.rez_attachments_from_inv(agent, items) {
         Ok(pending) => {
             tokio::spawn(async move {
+                // A named binding, not `let _`: that drops the slot at the end of
+                // the statement and spends it on every post.
+                let _slot = slot;
                 match pending.wait().await {
                     Ok(requests) => {
                         for request in requests {
@@ -1109,4 +1204,182 @@ fn rez_multiple_attachments_post(
         }
     }
     SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn agent(tail: u128) -> Uuid {
+        Uuid::from_u128(0x571e_3000_0000_4000_8000_0000_0000_0000 | tail)
+    }
+
+    /// This bound's refusal count, read the way this crate's counter tests read
+    /// theirs: the metrics text's one line per (limit, action) pair. The route is
+    /// not a metrics label, so what the count proves is that the funnel's own
+    /// `refuse` ran twice; the readout's text below carries the route, the kind
+    /// and the two numbers the limits row names.
+    fn wear_post_refusals() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::REGION_ATTACHMENT_WEAR_POSTS
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// [`MAX_WEAR_POSTS`]'s bound, at both of the region's wear packets and read
+    /// off the counter and off the registry's readout.
+    ///
+    /// The counter is preset to the cap rather than filled by 64 posts, as
+    /// `the_god_mark_bound_refuses_past_the_cap_and_reports_it` presets its own:
+    /// what the bound owes is what happens on the 65th, and a test that reached
+    /// 64 through the frame's door would be racing the frame thread for the
+    /// answer instead of reading the cap. Both packets are called because they
+    /// are two call sites over one counter, and a cap applied at one of them is
+    /// a cap on one packet and not on the other.
+    ///
+    /// The frame holds no presence for the agent, so a post this cap admits would
+    /// answer its plan with nothing and post no rez; none is admitted, and the
+    /// region's outbound calls are not reached either way.
+    #[tokio::test]
+    async fn a_wear_post_past_the_cap_is_refused_at_both_packets_and_reports_it() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let posts = Arc::new(AtomicUsize::new(MAX_WEAR_POSTS));
+        let before = wear_post_refusals();
+
+        let single = rez_single_attachment_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00a1),
+            Uuid::from_u128(0x11),
+            0,
+        );
+        let batch = rez_multiple_attachments_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00a2),
+            vec![(Uuid::from_u128(0x21), 0), (Uuid::from_u128(0x22), 1)],
+        );
+        for (packet, answer) in [("395", single), ("396", batch)] {
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "a refused {packet} still answers applied, as 9385 and 9399 invoke and drop"
+            );
+        }
+        assert_eq!(
+            posts.load(Ordering::Acquire),
+            MAX_WEAR_POSTS,
+            "neither refusal spent a slot, and neither gave back one it had not taken"
+        );
+        assert_eq!(
+            wear_post_refusals(),
+            before + 2,
+            "each packet reported its own refusal, and no other bound's"
+        );
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(&format!(
+                "limit {} hard refuse configured={MAX_WEAR_POSTS} observed={} route=attachment wear posts",
+                ferroan_diag::REGION_ATTACHMENT_WEAR_POSTS,
+                MAX_WEAR_POSTS + 1
+            )),
+            "the readout names the bound, the count in flight and the route: {report}"
+        );
+    }
+
+    /// A post holds its slot across the frame's round trip and gives it back when
+    /// its task ends, which is what makes the cap a bound on the posts in flight
+    /// and not a budget the region spends once and never recovers.
+    ///
+    /// The first assertion needs no yield: `tokio::spawn` schedules and the test
+    /// body owns the thread until it awaits, so the task has not run and the slot
+    /// is the post's alone — the shape
+    /// `a_second_walk_for_one_avatar_is_refused_while_the_first_runs` relies on.
+    /// The second waits on the frame thread with a deadline and not with a count
+    /// of turns, because when the answer arrives is the frame's and not the
+    /// runtime's.
+    #[tokio::test]
+    async fn a_wear_post_holds_its_slot_until_the_frame_answers() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+
+        let answer = rez_single_attachment_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00b1),
+            Uuid::from_u128(0x31),
+            0,
+        );
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert_eq!(
+            posts.load(Ordering::Acquire),
+            1,
+            "the post holds its slot while the frame's plan is outstanding"
+        );
+
+        let released = tokio::time::timeout(Duration::from_secs(10), async {
+            while posts.load(Ordering::Acquire) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            released.is_ok(),
+            "the frame answered the post's plan request within ten seconds"
+        );
+
+        // The slot is back, so the next post is admitted and holds one again.
+        let again =
+            rez_single_attachment_post(frame, &posts, agent(0x00b2), Uuid::from_u128(0x32), 0);
+        assert!(matches!(again, SceneAnswer::Ready(Ok(SceneReply::Applied))));
+        assert_eq!(
+            posts.load(Ordering::Acquire),
+            1,
+            "a region that stops flooding is admitted again"
+        );
+    }
+
+    /// A batch holds one slot whatever its pair count is, as it starts one task
+    /// and the frame's door loops the pairs itself (802–816). The count the pairs
+    /// carry is not the count the cap spends, and a cap that charged one slot per
+    /// pair would refuse a region wearing three items at once.
+    #[tokio::test]
+    async fn a_wear_batch_holds_one_slot_however_many_pairs_it_carries() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+
+        let answer = rez_multiple_attachments_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00c1),
+            vec![
+                (Uuid::from_u128(0x41), 0),
+                (Uuid::from_u128(0x42), 1),
+                (Uuid::from_u128(0x43), 2),
+            ],
+        );
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert_eq!(posts.load(Ordering::Acquire), 1, "three pairs, one slot");
+
+        let released = tokio::time::timeout(Duration::from_secs(10), async {
+            while posts.load(Ordering::Acquire) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            released.is_ok(),
+            "the frame answered the batch's plan request within ten seconds"
+        );
+    }
 }
