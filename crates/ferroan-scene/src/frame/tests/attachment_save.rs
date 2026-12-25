@@ -1237,38 +1237,39 @@ fn the_exit_outcomes_match_the_exit_oracle() {
             })
             .collect();
 
-        let mut out: Vec<(&str, Vec<String>)> = Vec::new();
-        out.push((
-            "after is-attachment",
-            vec![scene.objects.is_attachment(ROOT_LOCAL).to_string()],
-        ));
-        out.push((
-            "after group-gone",
-            vec![scene.objects.view(ROOT_LOCAL).is_none().to_string()],
-        ));
-        out.push((
-            "after attachment-count",
-            vec![scene.attachments_count(agent).to_string()],
-        ));
-        out.push(("after appearance", vec![records.len().to_string()]));
-        out.push(("after appearance-entry", appearance_rows));
-        out.push(("wearer kills", vec![wearer_immediate.len().to_string()]));
-        out.push(("wearer kill-entry", numbered(&role(&wearer_immediate))));
-        out.push((
-            "wearer entity-updates",
-            vec![wearer_delayed.len().to_string()],
-        ));
-        out.push(("wearer entity-update-entry", delayed_rows(&wearer_delayed)));
-        out.push(("other kills", vec![other_immediate.len().to_string()]));
-        out.push(("other kill-entry", numbered(&role(&other_immediate))));
-        out.push((
-            "other entity-updates",
-            vec![other_delayed.len().to_string()],
-        ));
-        out.push(("other entity-update-entry", delayed_rows(&other_delayed)));
-        out.push(("get-item", vec![posted.to_string()]));
-        out.push(("asset-store", vec![posted.to_string()]));
-        out.push(("update-item", vec![posted.to_string()]));
+        let out: Vec<(&str, Vec<String>)> = vec![
+            (
+                "after is-attachment",
+                vec![scene.objects.is_attachment(ROOT_LOCAL).to_string()],
+            ),
+            (
+                "after group-gone",
+                vec![scene.objects.view(ROOT_LOCAL).is_none().to_string()],
+            ),
+            (
+                "after attachment-count",
+                vec![scene.attachments_count(agent).to_string()],
+            ),
+            ("after appearance", vec![records.len().to_string()]),
+            ("after appearance-entry", appearance_rows),
+            ("wearer kills", vec![wearer_immediate.len().to_string()]),
+            ("wearer kill-entry", numbered(&role(&wearer_immediate))),
+            (
+                "wearer entity-updates",
+                vec![wearer_delayed.len().to_string()],
+            ),
+            ("wearer entity-update-entry", delayed_rows(&wearer_delayed)),
+            ("other kills", vec![other_immediate.len().to_string()]),
+            ("other kill-entry", numbered(&role(&other_immediate))),
+            (
+                "other entity-updates",
+                vec![other_delayed.len().to_string()],
+            ),
+            ("other entity-update-entry", delayed_rows(&other_delayed)),
+            ("get-item", vec![posted.to_string()]),
+            ("asset-store", vec![posted.to_string()]),
+            ("update-item", vec![posted.to_string()]),
+        ];
 
         // The two hop cases' second list, held to the pin's rows plus the
         // frame's own `known_by` loop, which sends the leaver's id to every
