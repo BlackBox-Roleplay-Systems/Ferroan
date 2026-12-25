@@ -507,7 +507,8 @@ fn the_attach_point_reaches_the_mask_the_way_the_pins_does() {
 /// It takes `bound_guard` as well. The refusal it causes reports
 /// `region.attachment-point`, and the case in `attach.rs` that reads that id's
 /// delta would otherwise count it as a second hit; `attach.rs` documents the
-/// guard and this is the point bound's second driver.
+/// guard and names this case beside the replay's `granted` section, the other
+/// place Q478 drives the id.
 #[test]
 fn the_attach_point_above_the_bound_is_refused_after_the_mask() {
     let _guard = bound_guard();

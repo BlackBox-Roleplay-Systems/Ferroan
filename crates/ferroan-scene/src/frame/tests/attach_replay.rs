@@ -76,6 +76,7 @@
 //! which waits for the `attach` event's own completion rather than for the start
 //! alone.
 
+use super::attach::bound_guard;
 use super::*;
 use ferroan_scripting::{RanEvent, RegionNote};
 
@@ -819,8 +820,20 @@ fn the_fresh_section_matches_the_phlox_recording() {
 /// detach in the middle runs while nothing is worn, so 4015 answers it here as
 /// everywhere; `fresh` is the section that pins the order, its own detach running
 /// without the permission 4018 would have to shout over.
+///
+/// This is also the only section of the six that drives `region.attachment-point`.
+/// `fresh` stops at the permission gate and `other-granter` at 3923's owner leg,
+/// both before the door, and the HUD and temp batteries attach at 31 and 1. This
+/// section's own `llAttachToAvatar(BAD)` is one past `LastValid`, which the tie
+/// test asserts against the recording, so 671–675 refuses it silently — the
+/// recording answers `a1 0` with no shout beside it, where `fresh`'s same call
+/// shouts the missing permission — and that refusal reports through the same
+/// process-wide counter `attach.rs` measures as a delta. The guard is what keeps
+/// the two from interleaving; `attach.rs` documents the guard and names this
+/// section beside `attach_gates`'.
 #[test]
 fn the_granted_section_matches_the_phlox_recording() {
+    let _guard = bound_guard();
     let recording = attach_recording();
     run_attach_section(&recording, "granted");
 }
