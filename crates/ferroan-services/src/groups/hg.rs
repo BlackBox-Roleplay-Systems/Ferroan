@@ -1968,9 +1968,9 @@ fn id_field(field: &Field) -> Result<Uuid, HgError> {
 /// already reads the same call with (`http.rs` 1139, whose own doc names the
 /// six `bool.Parse` sites). The two `Parse` calls do not share an edge rule:
 /// `bool.Parse` trims NUL and every whitespace character from both ends in any
-/// interleaving, so `"\0True"` and `"True \0"` answer `true` and U+00A0
-/// padding answers nothing, where `str::trim` plus `to_lowercase` did the
-/// reverse on both.
+/// interleaving, so `"\0True"`, `"True \0"`, U+00A0, U+0085 and U+3000 padding
+/// all answer, while `str::trim` plus `to_lowercase` refused every NUL-padded
+/// spelling; the byte below is the one that refuses U+00A0.
 fn csharp_bool(value: &str) -> Result<bool, HgError> {
     crate::dotnet::parse_bool(value).ok_or(HgError::Parse)
 }
