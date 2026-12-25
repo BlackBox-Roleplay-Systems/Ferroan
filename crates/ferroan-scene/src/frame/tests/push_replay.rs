@@ -946,10 +946,10 @@ fn push_rig(case: &PushCase) -> PushRig {
     if case.host.attachment {
         seat_attachment(&mut scene, case.host.worn, case.host.uuid, &roots);
     }
-    if let Some(entity) = case.target.prim() {
-        if entity.attachment {
-            seat_attachment(&mut scene, entity.worn, entity.uuid, &roots);
-        }
+    if let Some(entity) = case.target.prim()
+        && entity.attachment
+    {
+        seat_attachment(&mut scene, entity.worn, entity.uuid, &roots);
     }
 
     // The land, the region's own setting and the estate.
@@ -961,10 +961,10 @@ fn push_rig(case: &PushCase) -> PushRig {
     scene.region_info.estate.managers = case.estate_managers.clone();
 
     // The god flag, which lives on the viewer's link and not on the presence.
-    if let PushPushee::Avatar(entity) = &case.target {
-        if entity.god {
-            let (_feed, _circuit_open) = open_viewer_god(&mut scene, entity.uuid, true);
-        }
+    if let PushPushee::Avatar(entity) = &case.target
+        && entity.god
+    {
+        let (_feed, _circuit_open) = open_viewer_god(&mut scene, entity.uuid, true);
     }
 
     PushRig {
@@ -1230,6 +1230,103 @@ fn every_recorded_push_lands_on_the_force_the_pin_recorded() {
         }
         drop(rig);
     }
+}
+
+/// The set's own Z90, `PushHostRotQuat` at `tools/script-oracle/Sets/Push.cs`
+/// 231: (0, 0, √2/2, √2/2), which turns (1, 0, 0) to (0, 1, 0) and is not its
+/// own inverse. Written as the standard constant because the lint on literal
+/// precision reads the two as the same number: `std::f32::consts::FRAC_1_SQRT_2`
+/// measures bit-identical to the set's `0.7071067811865476f` literal, both
+/// 0x3F3504F3, and `restored_parts_make_the_bodies_apply_physics_would` in
+/// `stored_scene.rs` writes the same quarter-Z rotation the same way. The
+/// recording carries those bits for the host's own Z90 turn — `f304353f` on the
+/// `ax-av-local` host line of `fixtures/script-oracle/push.txt` — so the
+/// substitution changes nothing the set recorded.
+const PUSH_TURN_Z90: [f32; 4] = [
+    0.0,
+    0.0,
+    std::f32::consts::FRAC_1_SQRT_2,
+    std::f32::consts::FRAC_1_SQRT_2,
+];
+
+/// The `local` turn is by the target's rotation and not by its inverse, which
+/// the recording cannot witness on its own. All four of its `local 1` cases turn
+/// by (0, 1, 0, 0), a rotation that is its own inverse — the `ax-av-local` target
+/// line of `fixtures/script-oracle/push.txt` reads `0000803f`, 0x3F800000, a Y of
+/// 1.0 — so OpenMetaverse's doubling form of `Vector3 * Quaternion`
+/// (`Vector3.cs` 1557-1583) and every other form agree on the bits: the fact
+/// `fixtures/script-oracle/entries/push.md` records for the axes section, and the
+/// reason a conjugate in `scene_push.rs` would pass all thirty-two cases and both
+/// motion tests below. This case turns a Z90 instead, and the two forms separate
+/// there.
+///
+/// The expectation is the pin's own operator applied by hand: `appliedImpulse
+/// *= pusheeAv.GetWorldRotation()` at 6686 for the avatar and `impulse *=
+/// GetWorldRotation()` at 2235 for the part, each rotating the vector by the
+/// target's world rotation, so (3, 0, 0) under a Z90 becomes (0, 3, 0) where
+/// the inverse would make it (0, -3, 0). The attenuation is 1 at this case's
+/// distance, which is why `ax-av-region` delivers the impulse's own 3.0 and
+/// `ax-av-local` delivers the turned -3.0 as the entry records, so the
+/// delivered force here is the turned impulse and nothing else.
+#[test]
+fn the_local_turn_is_by_the_targets_rotation_and_not_by_its_inverse() {
+    let mut case = push_case("ax-av-local");
+    match &mut case.target {
+        PushPushee::Avatar(entity) => entity.rotation = PUSH_TURN_Z90,
+        other => panic!("the case this test turns is not an avatar target: {other:?}"),
+    }
+    let mut rig = push_rig(&case);
+    let host_root = *rig
+        .roots
+        .get(&case.host.uuid)
+        .unwrap_or_else(|| panic!("{}: no group for the host", case.key));
+    let impulse = [3.0, 0.0, 0.0];
+    let answer = rig.scene.scene_call(
+        &push_call(&case, host_root, impulse),
+        None,
+        Some(&rig.physics),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "{}: the handler answered something but the pin's void",
+        case.key
+    );
+
+    let forwarded = rig.scene.push_forwarded.clone();
+    assert_eq!(
+        forwarded.len(),
+        1,
+        "{}: one push and the frame forwarded {}",
+        case.key,
+        forwarded.len()
+    );
+    // The witness is the direction, not the last bit. The turn is the
+    // polynomial form of the rotation over √2/2 rather than a matrix, so the
+    // turned component lands one ULP under 3.0 and the comparison the rest of
+    // this file makes by bits would fail on a handler that is right. The
+    // inverse puts the same mass in -Y, which is what the band below
+    // separates, and the two axes a Z90 leaves alone stay on zero.
+    //
+    // The band is ±1e-6, about four ULP at 3.0: wide enough for the rounding
+    // above and a millionth of the posted impulse, narrow enough that the
+    // inverse's -3.0 fails it and so would any force that lost a sign or an
+    // axis.
+    let force = forwarded[0].force;
+    assert!(
+        force[1] > 3.0 - 1.0e-6 && force[1] < 3.0 + 1.0e-6,
+        "{}: a Z90 target turned the (3, 0, 0) it was posted to {force:?}, so \
+         the handler did not apply the rotation the pin reads at 6686 — its Y \
+         is not +3, and the inverse would answer -3",
+        case.key
+    );
+    assert!(
+        force[0].abs() < 1.0e-6 && force[2].abs() < 1.0e-6,
+        "{}: the turned force {force:?} carries mass on an axis a Z90 about Y \
+         does not move",
+        case.key
+    );
+    drop(rig);
 }
 
 /// A push the frame delivered moves the avatar it was delivered to, under the

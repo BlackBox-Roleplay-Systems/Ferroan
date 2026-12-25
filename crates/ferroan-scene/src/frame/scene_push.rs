@@ -289,10 +289,10 @@ impl Scene {
             // `PushForce` (6298-6301) is null-conditional twice over — no
             // wearer and no actor each take the push in silence, as the
             // pin's `?.` do.
-            if let Some(wearer) = self.wearer_of(facts.root_local_id) {
-                if let Some(handle) = self.presences.get(&wearer).and_then(|a| a.character) {
-                    self.send_push(physics, PushTarget::Avatar(handle), applied);
-                }
+            if let Some(wearer) = self.wearer_of(facts.root_local_id)
+                && let Some(handle) = self.presences.get(&wearer).and_then(|a| a.character)
+            {
+                self.send_push(physics, PushTarget::Avatar(handle), applied);
             }
         } else {
             // 3635-3639: the root's actor, as the impulse form — the seam's
