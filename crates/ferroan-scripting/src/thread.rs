@@ -6233,8 +6233,8 @@ impl ScriptThread {
     /// goes. The frame's restart arm takes this form so the frame loop keeps
     /// answering its own requests — including the scene calls a parked
     /// drive of another session waits on — while the restore waits its turn
-    /// behind the drives in flight (Q432c's reason for the fresh start,
-    /// Q802's application to the restore).
+    /// behind the drives in flight (Q432c's reason for the fresh start, Q802's).
+    #[allow(clippy::too_many_arguments)]
     pub fn restore_script_async(
         &self,
         item: Uuid,
