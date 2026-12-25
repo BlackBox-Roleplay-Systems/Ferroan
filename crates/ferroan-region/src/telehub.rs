@@ -372,7 +372,7 @@ mod tests {
         );
         let after = refusals(&ferroan_diag::metrics(), ferroan_diag::REGION_INFO_WRITES);
         assert!(
-            after >= before + 1,
+            after > before,
             "the refusal reports region.info-writes: {before} before and {after} after"
         );
 
