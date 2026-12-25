@@ -104,22 +104,22 @@ use ferroan_protocol::msgs::{
     AbortXfer, AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest,
     AgentPause, AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle,
     AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
-    ConfirmXferPacket, DeRezObject, DisableSimulator, EconomyDataRequest, EstateCovenantRequest,
-    EstateOwnerMessage, ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData,
-    LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDelink,
-    ObjectDescription, ObjectDeselect, ObjectDrop, ObjectDuplicate, ObjectExtraParams,
-    ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer, RezObject,
-    ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
-    packet_ack, start_ping_check,
+    ConfirmXferPacket, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
+    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
+    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
+    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
+    ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
+    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
+    ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
+    logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -635,6 +635,16 @@ pub enum SceneCall {
     /// session, which the packet's `AgentData` carries at the two offsets the
     /// template marks.
     ParcelObjectOwners { local_id: i32 },
+    /// `FreezeUser` (Q658a): the packet's `Data.Flags` and `Data.TargetID`.
+    /// `LLClientView.HandleFreezeUser` (8922-8932) reads no id of its own — it
+    /// invokes the handler with `c.m_agentId` and those two fields — so the
+    /// general id check is the whole of the session gate, and the pin's own table
+    /// marks the handler `doasync` (8745). One post, no answer.
+    ParcelFreeze { flags: u32, target: Uuid },
+    /// `EjectUser` (Q658a): the same two fields, read by
+    /// `LLClientView.HandleEjectUser` (8934-8944) and registered `doasync`
+    /// (8746). One post, no answer.
+    ParcelEject { flags: u32, target: Uuid },
     /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
     /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
     /// circuit's own agent, which the frame reads as the wearer. One post, no
@@ -653,6 +663,23 @@ pub enum SceneCall {
     /// 1537–1546) invokes the module and sends nothing itself, and the module's
     /// own replies are the frame's.
     ObjectDrop(u32),
+    /// `ObjectDetach` (113, Q571h): the local id the viewer detached from its
+    /// own attachment list, and the circuit's own agent, which the frame reads
+    /// as the wearer. One post per block, as `HandleObjectDetach`
+    /// (`LLClientView.cs` 9424–9435) loops, and no answer: the pin's
+    /// `Client_OnObjectDetach` (`AttachmentsModule.cs` 1505–1516) invokes the
+    /// module and sends nothing itself.
+    ObjectDetach(u32),
+    /// `DetachAttachmentIntoInv` (397, Q571h): the item id the viewer asked to
+    /// detach an attachment into — a UUID, not a local id, which is the one
+    /// field on this circuit the frame matches against the group's
+    /// `FromItemID` — and the circuit's own agent. One post, no answer: the
+    /// pin's `Client_OnDetachAttachmentIntoInv`
+    /// (`AttachmentsModule.cs` 1518–1534) invokes the module and sends nothing
+    /// itself. Unlike every other packet on this circuit the packet carries no
+    /// `AgentData` block, so the template's id check does not cover it and the
+    /// handler compares the agent itself (9408–9410); the arm does the same.
+    DetachAttachmentIntoInv(Uuid),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
     MultipleObjectUpdate(Vec<ObjectEdit>),
     /// Texture, shape, extra parameters, click action or material. One post, no answer.
@@ -3484,6 +3511,34 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == FreezeUser::ID {
+            // HandleFreezeUser (LLClientView.cs 8922-8932) reads no id of its
+            // own: it invokes the handler with `c.m_agentId`, `Data.Flags` and
+            // `Data.TargetID`. NeedValidateIDs already dropped a packet whose
+            // agent or session mismatched the circuit. The pin returns early
+            // when no module subscribed to the event (8924-8925); the frame is
+            // the handler here, so there is no such leg.
+            if let Ok(request) = packet.decode::<FreezeUser>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelFreeze {
+                        flags: request.data.flags,
+                        target: request.data.target_id,
+                    },
+                );
+            }
+        } else if packet.id == EjectUser::ID {
+            // HandleEjectUser (8934-8944) is the same three reads, and the same
+            // null-delegate leg (8936-8937) with no counterpart here.
+            if let Ok(request) = packet.decode::<EjectUser>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelEject {
+                        flags: request.data.flags,
+                        target: request.data.target_id,
+                    },
+                );
+            }
         } else if packet.id == ParcelPropertiesRequest::ID {
             if let Ok(request) = packet.decode::<ParcelPropertiesRequest>() {
                 self.forward_parcel_request(expect, &request).await?;
@@ -3854,6 +3909,26 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ObjectDetach::ID {
+            // `HandleObjectDetach` (LLClientView.cs 9424–9435) invokes
+            // `OnObjectDetach` once per block with the client itself, the same
+            // loop as `HandleObjectDrop` below, and its `is null` guard
+            // (9426–9427) is the module's subscription: the attachments module
+            // subscribes at `OnNewClient` only while it is registered
+            // (`AttachmentsModule.cs` 87, 995–1002), so a disabled module
+            // decodes nothing. Ferroan's circuit decodes and posts either way
+            // and the frame body's own enabled gate refuses, which is the same
+            // observable answer. NeedValidateIDs already checked the packet's
+            // agent and session: 113 is `NotTrusted` and carries both
+            // (`message_template.msg` 2411–2420).
+            if let Ok(request) = packet.decode::<ObjectDetach>() {
+                for block in &request.object_data {
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::ObjectDetach(block.object_local_id),
+                    );
+                }
+            }
         } else if packet.id == ObjectDrop::ID {
             // `HandleObjectDrop` (LLClientView.cs 9437–9448) invokes
             // `OnObjectDrop` once per block with the client itself, and its
@@ -3872,6 +3947,30 @@ impl State {
                         SceneCall::ObjectDrop(block.object_local_id),
                     );
                 }
+            }
+            // `DetachAttachmentIntoInv` (397, Q571h) is placed here rather than
+            // in id order because it belongs to the same three subscriptions:
+            // `SubscribeToClientEvents` (`AttachmentsModule.cs` 995–1003) takes
+            // `OnObjectDetach` at 1000, `OnDetachAttachmentIntoInv` at 1001 and
+            // `OnObjectDrop` at 1002, and the arm reads the same way.
+        } else if packet.id == DetachAttachmentIntoInv::ID {
+            // `HandleDetachAttachmentIntoInv` (LLClientView.cs 9402–9412) is the
+            // one handler on this circuit that checks the agent itself, and it
+            // must: 397 carries no `AgentData` block (`message_template.msg`
+            // 8589–8595), only `ObjectData`, so the template's id check finds no
+            // offsets for it and `valid_packet_ids` lets it through unchecked.
+            // A mismatched agent posts nothing, as 9409 returns. Its `is
+            // null` guard (9404–9405) is the module's subscription and Ferroan's
+            // frame body refuses on its own enabled gate, as the two arms above
+            // record. The item id is a UUID and the frame matches it against the
+            // worn group's `FromItemID` (`AttachmentsModule.cs` 1525–1531).
+            if let Ok(request) = packet.decode::<DetachAttachmentIntoInv>()
+                && request.object_data.agent_id == expect.agent_id
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::DetachAttachmentIntoInv(request.object_data.item_id),
+                );
             }
         } else if packet.id == MultipleObjectUpdate::ID {
             // HandleMultipleObjUpdate does not check AgentData. NeedValidateIDs already did.
@@ -5993,6 +6092,22 @@ impl Drop for CircuitInner {
                 task.abort();
             }
         }
+        // Q819: the installed map's workers end with the circuit, the way the
+        // pin's map thread ends with the scene — `WorldMapModule.RemoveRegion`
+        // (`WorldMapModule.cs` 187-197) calls `RemoveHandlers` (250-252), which
+        // calls `StopThreads` (362-367), and `MapBlocksProcess` returns when
+        // `m_threadsRunning` is clear (993-1004). Dropping the map does not end
+        // them: both workers hold the shared state the stop sender lives in, so
+        // without this every restart leaves them and their grid clients running
+        // for the life of the process.
+        if let Some(world) = self
+            .world_map
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+        {
+            world.stop();
+        }
     }
 }
 
@@ -8003,9 +8118,13 @@ mod tests {
                 | SceneCall::ParcelGodForceOwner { .. }
                 | SceneCall::ParcelGodMark { .. }
                 | SceneCall::ParcelObjectOwners { .. }
+                | SceneCall::ParcelFreeze { .. }
+                | SceneCall::ParcelEject { .. }
                 | SceneCall::ObjectAttach { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::ObjectDrop(_)
+                | SceneCall::ObjectDetach(_)
+                | SceneCall::DetachAttachmentIntoInv(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
                 | SceneCall::PrimFlags(_)

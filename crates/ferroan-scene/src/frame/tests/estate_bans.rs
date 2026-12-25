@@ -639,6 +639,7 @@ fn the_estate_ban_delta_answers_the_feed_and_sends_the_root_home() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                groups: None,
                 alert: None,
                 access: None,
                 managers: None,
@@ -883,6 +884,7 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    rides. The alert precedes both lists.
     reset(&[]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: Some(PERMISSIONS.to_owned()),
         access: None,
         managers: None,
@@ -918,6 +920,7 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    code-8 entry is the only list the feed carries.
     reset(&[]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: None,
         access: None,
         managers: Some(crate::estate::EstateManagersReply {
@@ -956,6 +959,7 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    separate sequences cannot interleave.
     reset(&[STRANGER]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: None,
         access: None,
         managers: Some(crate::estate::EstateManagersReply {
@@ -1001,6 +1005,7 @@ fn the_ban_delta_sends_the_four_groups_in_the_pin_order() {
     //    tie above reads it back.
     reset(&[STRANGER]);
     let (order, ids) = run(crate::estate::EstateDeltaSend {
+        groups: None,
         alert: Some(PERMISSIONS.to_owned()),
         access: None,
         managers: None,

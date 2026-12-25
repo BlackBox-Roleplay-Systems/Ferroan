@@ -1185,6 +1185,45 @@ fn a_seat_the_land_channel_refuses_alerts_and_seats_nothing() {
     assert!(scene.presences[&agent].seat.is_none());
 }
 
+/// The ban line is the configured height, not the pin's default as a constant
+/// (Q704): `CanBeOnThisLand`'s 823 reads the channel's `BanLineSafeHeight`,
+/// the scene's channel is the `LandManagementModule` itself
+/// (`LandManagementModule.cs` 160), and the module's field is the one 146's
+/// ini read wrote — so a region's configured height decides the seat, the way
+/// the enforcement ceiling reads the same field. This is the refusal's own
+/// scene with the line at 20 m: the seat at 25 m clears it and the
+/// composition runs, where the default 100 — and any constant standing in
+/// for it — would refuse the same seat. The oracle records neither answer:
+/// `TestLandChannel` hardcodes `BanLineSafeHeight` to `100f`
+/// (`TestLandChannel.cs` 44), as the land-channel bullet in
+/// [docs/found/Q199a.md](../../../../../docs/found/Q199a.md) records, so this
+/// case is hand-built against the pin's line like its refusal sibling, and
+/// the configured value arrives on the scene's `ban_lines` the way the
+/// region's install does.
+#[test]
+fn a_seat_above_the_configured_ban_line_is_not_refused() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+    scene.parcels = Some(Arc::new(banned_cover()));
+    scene.ban_lines.safe_height = 20.0;
+    // The seat is at 25 m, above the configured line of 20, so the ban list
+    // never decides and the answer composes.
+    scene.physics_sit_response(agent, seated_answer(seat));
+    assert!(
+        scene.presences[&agent].seat.is_some(),
+        "above the configured line the seat composes"
+    );
+    let packets = feed.take_avatar_packets(usize::MAX);
+    assert_eq!(
+        packets.len(),
+        2,
+        "the response and the seated block, and no restricted alert"
+    );
+    let AvatarPacket::SitResponse(response) = &packets[0] else {
+        panic!("expected the sit response, got {:?}", packets[0]);
+    };
+    assert_eq!(response.sit_object.id, Uuid::from_u128(SEAT));
+}
+
 /// One parcel covering the region, owned by an agent nobody is, with `AGENT`
 /// banned on it: the map `CanBeOnThisLand`'s ban clause refuses.
 fn banned_cover() -> ParcelMap {

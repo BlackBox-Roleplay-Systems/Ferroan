@@ -5,6 +5,7 @@
 // plugin writes and the Rust provider reads and checks, then the reverse.
 
 using System.Globalization;
+using System.Text;
 using OpenMetaverse;
 using OpenSim.Data;
 using OpenSim.Data.MySQL;
@@ -64,6 +65,37 @@ static class MysqlCross
 
         static string Names(List<RegionData> regions) =>
             string.Join(",", regions.Select(r => r.RegionName));
+
+        // The bulk phase (Q823) answers instead of checking: it prints what the
+        // plugin read and the Rust side compares it against its own read of the
+        // same rows, so a list of 5,000 ids arrives on one line. FNV-1a 64 over
+        // each id's lower-case hyphenated text and the newline that follows it,
+        // the mixing `regions/mysql_tests.rs` recomputes.
+        static string Digest(List<RegionData> regions)
+        {
+            ulong hash = 0xcbf29ce484222325UL;
+            foreach (RegionData region in regions)
+            {
+                foreach (byte b in Encoding.UTF8.GetBytes(
+                             region.RegionID.ToString().ToLowerInvariant() + "\n"))
+                {
+                    hash ^= b;
+                    hash *= 0x100000001b3UL;
+                }
+            }
+            return hash.ToString("x16");
+        }
+
+        static void Report(string kind, List<RegionData> regions)
+        {
+            string first = regions.Count == 0 ? "-" : regions[0].RegionID.ToString().ToLowerInvariant();
+            string last = regions.Count == 0
+                ? "-"
+                : regions[regions.Count - 1].RegionID.ToString().ToLowerInvariant();
+            Console.WriteLine(
+                $"grid bulk: {kind} count={regions.Count} first={first} last={last} "
+                + $"digest={Digest(regions)}");
+        }
 
         switch (phase)
         {
@@ -288,6 +320,27 @@ static class MysqlCross
                 Check(store.Get(Id(11), UUID.Zero) == null, "the row C# deleted is gone");
                 Check(store.Get(Id(10), UUID.Zero) != null, "the other Rust row remains");
                 Check(!store.Delete(Id(11)), "deleting it again answers false");
+                break;
+
+            // Q823: the list reads at a size the old `regions.results` ceiling
+            // could not answer. The Rust side seeds the realm in batches and
+            // runs this phase against it, then reads the same rows through its
+            // own provider and compares the count and the order of every list
+            // against the lines below. Nothing here asserts: the comparison is
+            // the test's, so a mismatch names both readouts.
+            //
+            // `table` is the read `show regions` and `show grid size` make
+            // (GridService.cs 949 and 956), and `range` the box `get_region_range`
+            // posts, so both console commands and the map read are covered.
+            case "bulk":
+                Report("online", store.GetOnlineRegions(UUID.Zero));
+                Report("default", store.GetDefaultRegions(UUID.Zero));
+                Report("fallback", store.GetFallbackRegions(UUID.Zero));
+                Report("hyperlinks", store.GetHyperlinks(UUID.Zero));
+                Report("default-hypergrid", store.GetDefaultHypergridRegions(UUID.Zero));
+                Report("name", store.Get("bulk%", UUID.Zero));
+                Report("range", store.Get(4000, 4000, 4600, 4600, UUID.Zero));
+                Report("table", store.Get(0, 0, int.MaxValue, int.MaxValue, UUID.Zero));
                 break;
 
             default:

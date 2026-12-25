@@ -281,6 +281,16 @@ pub type Administrator = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 /// god-mode toggle is not ported.
 pub type GodMode = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 
+/// `GodController.UserLevel` (`GodController.cs` 66 and 258-262), supplied by
+/// the region: the account level the presence was built with, which login
+/// copies from the account and stores as 0 when the account is missing
+/// (`ScenePresence.cs` 1208-1218). It is neither rule above — 2562 reads this
+/// number on its own, with no config fold, so a grid god on the shipped
+/// `[Permissions]` section is not frozen and an estate owner whose account
+/// level is 0 is. The default answers `None`, which the gate folds to the 0 a
+/// missing account stores.
+pub type UserLevel = Arc<dyn Fn(Uuid) -> Option<i32> + Send + Sync>;
+
 /// The three estate flags a parcel edit reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EstateFlags {
@@ -312,6 +322,9 @@ struct EstateBan {
     /// `ScenePresence.IsGod`, the god mark's gate (2398), and not the rule
     /// above: see [`GodMode`].
     god_mode: GodMode,
+    /// `GodController.UserLevel`, the freeze's gate (2562), and not either
+    /// rule above: see [`UserLevel`].
+    user_level: UserLevel,
 }
 
 impl EstateBan {
@@ -324,6 +337,7 @@ impl EstateBan {
             deny_anonymous: false,
             administrator: Arc::new(|_| false),
             god_mode: Arc::new(|_| false),
+            user_level: Arc::new(|_| None),
         }
     }
 }
@@ -649,6 +663,24 @@ impl ParcelMap {
             Arc::clone(&ban.god_mode)
         };
         god_mode(agent)
+    }
+
+    /// `GodController.UserLevel`. The region passes the account level it
+    /// fetched for the agent; the default answers `None`.
+    pub fn set_user_level(&self, user_level: UserLevel) {
+        self.ban
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .user_level = user_level;
+    }
+
+    /// The installed account-level rule. The lock is released before the call.
+    pub fn user_level(&self, agent: Uuid) -> Option<i32> {
+        let user_level = {
+            let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+            Arc::clone(&ban.user_level)
+        };
+        user_level(agent)
     }
 
     #[cfg(test)]

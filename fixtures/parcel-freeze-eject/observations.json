@@ -1,0 +1,1782 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "regionSize": 256,
+  "users": {
+    "scope": "00000000-0000-4000-8000-00000005c0be",
+    "estateOwner": "00000000-0000-4000-8000-0000000000e1",
+    "manager": "00000000-0000-4000-8000-0000000000e2",
+    "parcelOwner": "00000000-0000-4000-8000-0000000000a1",
+    "stranger": "00000000-0000-4000-8000-0000000000b1",
+    "godCaller": "00000000-0000-4000-8000-0000000000c1",
+    "target": "00000000-0000-4000-8000-0000000000d1",
+    "westParcel": "00000000-0000-4000-8000-0000000000f1",
+    "eastParcel": "00000000-0000-4000-8000-0000000000f2"
+  },
+  "numbers": {
+    "landEjectAndFreeze": {
+      "name": "LandEjectAndFreeze",
+      "value": 4294967296
+    },
+    "allowSetHome": {
+      "name": "AllowSetHome",
+      "value": 268435456
+    },
+    "ban": {
+      "name": "Ban",
+      "value": 2
+    },
+    "useBanList": {
+      "name": "UseBanList",
+      "value": 1024
+    },
+    "freezeDelayMs": 30000
+  },
+  "standing": [
+    64,
+    128,
+    20
+  ],
+  "lastAllowed": [
+    64,
+    128,
+    20
+  ],
+  "console": {
+    "commands": [
+      "Users bypass permissions",
+      "Users force permissions",
+      "Debug debug permissions",
+      "Land land clear",
+      "Land land show"
+    ]
+  },
+  "cases": [
+    {
+      "input": {
+        "id": "freeze-a-resident-for-thirty-seconds",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-a-resident-for-thirty-seconds",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          }
+        ],
+        "timersAfter": 1,
+        "allowMovementAfter": false,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-an-administrator-caller-is-admitted",
+        "eject": false,
+        "caller": "god",
+        "callerLevel": 200,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-an-administrator-caller-is-admitted",
+        "eject": false,
+        "caller": "god",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": true,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 200,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          }
+        ],
+        "timersAfter": 1,
+        "allowMovementAfter": false,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-a-god-target-is-refused",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 200,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-a-god-target-is-refused",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": true,
+        "targetLevel": 200,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-an-estate-owner-target-is-frozen",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "estate-owner",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": true,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": true
+        }
+      },
+      "observed": {
+        "id": "freeze-an-estate-owner-target-is-frozen",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": true,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          }
+        ],
+        "timersAfter": 1,
+        "allowMovementAfter": false,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-a-caller-without-the-power-is-refused",
+        "eject": false,
+        "caller": "stranger",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-a-caller-without-the-power-is-refused",
+        "eject": false,
+        "caller": "stranger",
+        "flags": 0,
+        "canEdit": false,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-an-unknown-target-is-silent",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": true,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-an-unknown-target-is-silent",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": null,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": null,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-without-a-caller-presence-is-silent",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": true,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-without-a-caller-presence-is-silent",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "unfreeze-with-no-timer-running",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 1,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "unfreeze-with-no-timer-running",
+        "eject": false,
+        "caller": "owner",
+        "flags": 1,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has unfrozen you."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Unfrozen."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-then-unfreeze-ends-the-timer",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 1,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": true,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-then-unfreeze-ends-the-timer",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          },
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has unfrozen you."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Unfrozen."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-twice-throws-on-the-second-add",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": true,
+        "expectThrow": true,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-twice-throws-on-the-second-add",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          },
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          }
+        ],
+        "timersAfter": 1,
+        "allowMovementAfter": false,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": "ArgumentException: An item with the same key has already been added. Key: 00000000-0000-4000-8000-0000000000d1",
+        "expectThrow": true
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-the-timer-end-releases-the-avatar",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": true,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-the-timer-end-releases-the-avatar",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          },
+          {
+            "client": "target",
+            "kind": "agent-alert",
+            "text": "The freeze has worn off; you may go about your business.",
+            "modal": "false"
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "freeze-the-pin-s-own-timer-fires-at-thirty-seconds",
+        "eject": false,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": true,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "freeze-the-pin-s-own-timer-fires-at-thirty-seconds",
+        "eject": false,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "C Quimby has frozen you for 30 seconds.  You cannot move or interact with the world."
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Frozen."
+          },
+          {
+            "client": "target",
+            "kind": "agent-alert",
+            "text": "The freeze has worn off; you may go about your business.",
+            "modal": "false"
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": true,
+        "timerFired": true,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-moves-the-target-to-the-other-parcel",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-moves-the-target-to-the-other-parcel",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "You have been ejected by C Quimby"
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Ejected."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          128.5,
+          128.5,
+          21.95
+        ],
+        "moved": true,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-with-every-parcel-banned-goes-to-the-region-edge",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": true,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-with-every-parcel-banned-goes-to-the-region-edge",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "You have been ejected by C Quimby"
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Ejected."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          0.5,
+          128,
+          21.95
+        ],
+        "moved": true,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [
+          {
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "flags": 2,
+            "expires": 0
+          }
+        ],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-with-one-parcel-goes-to-the-region-edge",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": false,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-with-one-parcel-goes-to-the-region-edge",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "You have been ejected by C Quimby"
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Ejected."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          0.5,
+          128,
+          21.95
+        ],
+        "moved": true,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-with-the-target-below-the-ground-lands-on-the-ground-height",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 0.1,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-with-the-target-below-the-ground-lands-on-the-ground-height",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          0.1
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "You have been ejected by C Quimby"
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Ejected."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          128.5,
+          128.5,
+          21.95
+        ],
+        "moved": true,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-keeps-the-height-the-avatar-was-already-above-the-ground",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 30,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-keeps-the-height-the-avatar-was-already-above-the-ground",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          30
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "You have been ejected by C Quimby"
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Ejected."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          128.5,
+          128.5,
+          30
+        ],
+        "moved": true,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-an-administrator-target-is-refused",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 200,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-an-administrator-target-is-refused",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": true,
+        "targetLevel": 200,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-a-caller-without-the-power-is-refused",
+        "eject": true,
+        "caller": "stranger",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-a-caller-without-the-power-is-refused",
+        "eject": true,
+        "caller": "stranger",
+        "flags": 0,
+        "canEdit": false,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-an-administrator-caller-is-admitted",
+        "eject": true,
+        "caller": "god",
+        "callerLevel": 200,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-an-administrator-caller-is-admitted",
+        "eject": true,
+        "caller": "god",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": true,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 200,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "You have been ejected by C Quimby"
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Ejected."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          128.5,
+          128.5,
+          21.95
+        ],
+        "moved": true,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-an-unknown-target-is-silent",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": true,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-an-unknown-target-is-silent",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": null,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": null,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-without-a-caller-presence-is-silent",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 0,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": true,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-without-a-caller-presence-is-silent",
+        "eject": true,
+        "caller": "owner",
+        "flags": 0,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          64,
+          128,
+          20
+        ],
+        "moved": false,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [],
+        "thrown": null,
+        "expectThrow": false
+      }
+    },
+    {
+      "input": {
+        "id": "eject-with-the-lowest-bit-set-bans-the-target",
+        "eject": true,
+        "caller": "owner",
+        "callerLevel": 0,
+        "targetLevel": 0,
+        "targetActor": "target",
+        "flags": 1,
+        "secondFlags": 0,
+        "noTarget": false,
+        "noCallerPresence": false,
+        "banned": false,
+        "east": true,
+        "velX": 0,
+        "velY": 0,
+        "velZ": 0,
+        "height": 20,
+        "endTimer": false,
+        "waitForTimer": false,
+        "twice": false,
+        "expectThrow": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false
+        }
+      },
+      "observed": {
+        "id": "eject-with-the-lowest-bit-set-bans-the-target",
+        "eject": true,
+        "caller": "owner",
+        "flags": 1,
+        "canEdit": true,
+        "isAdministratorCaller": false,
+        "isAdministratorTarget": false,
+        "targetLevel": 0,
+        "callerLevel": 0,
+        "timersBefore": 0,
+        "allowMovementBefore": true,
+        "positionBefore": [
+          64,
+          128,
+          20
+        ],
+        "sends": [
+          {
+            "client": "target",
+            "kind": "alert",
+            "text": "You have been ejected by C Quimby"
+          },
+          {
+            "client": "caller",
+            "kind": "alert",
+            "text": "Avatar Ejected."
+          }
+        ],
+        "timersAfter": 0,
+        "allowMovementAfter": true,
+        "positionAfter": [
+          128.5,
+          128.5,
+          21.95
+        ],
+        "moved": true,
+        "frozenAtTwenty": null,
+        "timerFired": false,
+        "access": [
+          {
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "flags": 2,
+            "expires": 0
+          }
+        ],
+        "thrown": null,
+        "expectThrow": false
+      }
+    }
+  ]
+}
