@@ -34690,6 +34690,7 @@ mod tests {
     mod controls_state;
 
     mod creation_replay;
+    mod crossing_attachments;
     mod damage_health_replay;
     mod detach;
     mod detected_identity_replay;
