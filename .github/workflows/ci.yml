@@ -35,8 +35,8 @@ jobs:
   # here, so a documentation-only pull request starts no Windows or macOS runner (a job skipped by its condition
   # reports success to its required check). macOS is a secondary platform: it runs nightly and on a manual run, not
   # on pull requests or pushes to main, where a newer push would cancel it. A
-  # draft pull request starts no job at all: the scope, Windows and Linux jobs
-  # carry the draft guard, macOS is schedule- and manual-only anyway, and
+  # draft pull request starts no job at all: the scope, Windows and the three Linux
+  # jobs carry the draft guard, macOS is schedule- and manual-only anyway, and
   # marking the draft ready re-runs the full set through ready_for_review.
   scope:
     name: checks scope
@@ -242,7 +242,6 @@ jobs:
         run: rustup show
       - name: Check the CI job results
         env:
-          EVENT_NAME: ${{ github.event_name }}
           SCOPE: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           WORKSPACE: ${{ needs.checks-linux.result }}
