@@ -1191,11 +1191,17 @@ mod tests {
             assert!(!service.enabled());
             assert_eq!(service.endpoint(), None);
         });
-        let logged =
-            String::from_utf8(lines.lock().unwrap_or_else(|poison| poison.into_inner()).clone())
-                .unwrap();
+        let logged = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .unwrap();
         assert_eq!(
-            logged.matches("no server URI named in map image service config").count(),
+            logged
+                .matches("no server URI named in map image service config")
+                .count(),
             1,
             "the pin writes one line for this gate, and the start goes on past it: {logged}"
         );
