@@ -1554,10 +1554,15 @@ mod tests {
             &mut worn,
         );
         assert!(plan.groups.is_empty(), "nothing is rezzed");
+        // The pin's own literal, not `PLANT_ALERT`: the constant is what the code
+        // under test writes, so comparing against it witnesses only that the
+        // constant equals itself. 1007 is the `SendAgentAlertMessage` call inside
+        // the 1004–1005 `PCode.Grass || PCode.NewTree || PCode.Tree` test, whose
+        // comment at 1006 is `// dont wear vegetables`.
         assert_eq!(
             plan.agent_alert.as_deref(),
-            Some(PLANT_ALERT),
-            "1005's refusal, which SendAgentAlertMessage carries"
+            Some("You cannot wear system plants. They could grow roots inside your avatar"),
+            "1007's refusal, which SendAgentAlertMessage carries"
         );
         assert!(plan.alert.is_none(), "the per-object refusal never runs");
         assert!(!plan.bulk_update, "no put-back runs");
@@ -1578,8 +1583,12 @@ mod tests {
     /// The asset is a prim with a nonzero state byte on purpose: 1090's clear
     /// zeroes it on the plain path and an attachment leaves it, and 1084's
     /// selection is the plan's `selected`. The check count is the refusal's
-    /// second skip - one at 1020 and one per group on the plain path, one for an
-    /// attachment, whose asset the reader took as the one object it is.
+    /// second skip, and it is an exact count on both sides rather than a
+    /// comparison of one run against another: 689's count check and 714's
+    /// per-group walk each open with `attachment.is_none()`, and `&&`
+    /// short-circuits, so an attachment plan records no check at all while the
+    /// plain plan records one at 689 and one per group at 714 - two here, for the
+    /// asset the reader took as the one object it is.
     #[test]
     fn an_attachment_skips_the_refusal_the_selection_the_clear_and_the_position() {
         use crate::xml::{blank_part, to_original_xml};
@@ -1639,8 +1648,9 @@ mod tests {
         );
         assert_eq!(plan.groups.len(), 1, "the group rezzed");
         assert!(
-            worn.checks.len() < packet_checks(&item, &asset),
-            "1020's refusal is the attachment's second skip"
+            worn.checks.is_empty(),
+            "1020's refusal is the attachment's second skip, and it is a skip of \
+             both checks: 689 and 714 each open with `attachment.is_none()`"
         );
         for rezzed in &plan.groups {
             assert!(!rezzed.selected, "1084's selection is the plain rez's");
@@ -1654,6 +1664,11 @@ mod tests {
         let mut packet = scene();
         let plain = plan_rez(&attachment_rez(&item, &asset, None), &mut packet);
         assert_eq!(plain.groups.len(), 1);
+        assert_eq!(
+            packet.checks.len(),
+            2,
+            "one at 689 for the whole rez and one at 714 for the one group"
+        );
         assert!(
             plain.groups.iter().all(|rezzed| rezzed.selected),
             "the packet asked for the selection"
@@ -1671,11 +1686,24 @@ mod tests {
     }
 
     /// Q571e: the flag reaches the reader, so a coalesced document rezzed as an
-    /// attachment is never split (`Scene.Inventory.cs` 3158). What
-    /// `FromOriginalXmlFormat` then makes of a coalesced root - it throws, the
-    /// pin logs and rezzes nothing, or it reads one group - is the single-object
-    /// reader's own answer here, which is what every original document has
-    /// always gone through; the split into members is the plain rez's.
+    /// attachment is never split (`Scene.Inventory.cs` 3158), and the shape it
+    /// produces is a concrete one: zero groups. `objects_to_rez_with`'s
+    /// single-object branch hands the root to `read_original`, which refuses a
+    /// root that is not a `SceneObjectGroup`
+    /// (`crates/ferroan-scene/src/xml_read.rs` 160–162), and a coalesced
+    /// document's root is `CoalescedObject`. The plan therefore rezzes nothing,
+    /// and alerts nothing either, because the per-group walk at 1183–1195 has no
+    /// group to walk.
+    ///
+    /// What the pin makes of the same shape is not established here. Its
+    /// `FromOriginalXmlFormat(XmlReader)` opens with `reader.ReadToFollowing("RootPart")`
+    /// (`SceneObjectSerializer.cs` 116), which scans forward from the
+    /// `CoalescedObject` the reader is parked on at `Scene.Inventory.cs` 3155, so
+    /// the reading is that it takes the first member as a one-part group and
+    /// drops the second. That is a reading of `XmlTextReader`'s semantics and not
+    /// a witness, and only an oracle round settles it; the divergence, if it is
+    /// one, is recorded in `docs/found/Q571e.md` rather than asserted. The split
+    /// into members is the plain rez's and that much is 3158's own.
     #[test]
     fn an_attachment_does_not_split_a_coalesced_document() {
         use crate::xml::{blank_part, to_coalesced_xml};
@@ -1698,29 +1726,11 @@ mod tests {
         assert_eq!(split.groups.len(), 2, "both members were read");
         let whole = objects_to_rez_with(xml.as_bytes(), true);
         assert!(whole.single, "3158's flag reached the reader");
-        assert_ne!(
-            whole.groups.len(),
-            split.groups.len(),
-            "an attachment does not take the coalesced branch"
+        assert!(
+            whole.groups.is_empty(),
+            "read_original refuses a root that is not a SceneObjectGroup, so the \
+             coalesced document yields no group at all and the plan rezzes nothing"
         );
-    }
-
-    /// How many `CanRezObject` checks the plain path runs, one at 1020 and one
-    /// per group, which is the count an attachment skips exactly one of.
-    fn packet_checks(item: &RezItem, asset: &RezAsset) -> usize {
-        let mut scene = FixtureScene {
-            rez: RezRay {
-                start: [128.0, 128.0, 40.0],
-                end: [128.0, 128.0, 25.0],
-                intersection: false,
-                target: false,
-                water: 0.0,
-            },
-            deny_at_or_above_x: None,
-            checks: Vec::new(),
-        };
-        plan_rez(&attachment_rez(item, asset, None), &mut scene);
-        scene.checks.len()
     }
 
     /// Q571e's item, the asset and the flag, with the packet's own fields.
