@@ -228,11 +228,13 @@
 //!
 //! # What this module does not do
 //!
-//! It carries no caller. The remote-admin restart method is P5.75c (Q692) and
-//! `osRegionRestart` is P4.G15.2 (Q518); both call [`request`], and the delays,
-//! the notices and the script function are theirs. Until one of them lands,
-//! [`request`] has no production caller and [`RegionEnd::Restart`] is reached
-//! only from a test.
+//! It does not decide when a restart happens and it carries no body of its own:
+//! the two rows that ask are P5.75c (Q692) and P4.G15.2 (Q518), and the delays,
+//! the notices and the script function are theirs. Q692's has landed — the
+//! binary spawns one lifecycle worker, an admin restart schedules into it, and
+//! the worker's deadline arm calls [`request`] here — so
+//! [`RegionEnd::Restart`] is reached from a production path and not only from a
+//! test. Q518's has not, and this door has one caller and not two.
 
 use std::future::Future;
 use std::sync::{Mutex, OnceLock};
