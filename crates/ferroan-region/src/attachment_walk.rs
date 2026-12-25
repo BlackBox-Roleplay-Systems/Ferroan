@@ -160,6 +160,19 @@ impl AttachmentWalks {
                 queued.iter().filter(|handle| !handle.is_finished()).count()
             })
     }
+
+    /// Keys the book holds, walks' finished ones included. Test-only, and for
+    /// the reason [`Self::held`] is: `held` reads the handles under one key, so
+    /// a key whose vec is empty answers the same zero as an absent one, and a
+    /// departure that dropped the handles without the key would leave one entry
+    /// per avatar the region ever took.
+    #[cfg(test)]
+    pub fn keys(&self) -> usize {
+        self.running
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+    }
 }
 
 /// The inventory client one arrival walk fetches with (Q571e1), built the way
@@ -424,13 +437,36 @@ mod tests {
 
     /// A walk for an avatar the book has never held reports nothing and ends
     /// nothing: `end` is the departure's, and a departure for an agent no walk
-    /// was started for must not panic or hold.
+    /// was started for must not panic or hold. The second half is the one the
+    /// book is for. `end` takes the key and not only the handle under it, which
+    /// [`Self::held`] cannot show, because an empty vec and an absent key answer
+    /// the same zero — and a key left behind grows one entry per avatar the
+    /// region ever took, which is the map this bound exists to keep bounded.
     #[tokio::test]
-    async fn ending_an_avatar_no_walk_was_started_for_holds_nothing() {
+    async fn ending_an_avatar_takes_its_key_off_the_book() {
         let walks = AttachmentWalks::default();
-        assert_eq!(walks.held(agent(0x00c1)), 0);
-        walks.end(agent(0x00c1)).await;
-        assert_eq!(walks.held(agent(0x00c1)), 0);
+        let avatar = agent(0x00c1);
+
+        walks.end(avatar).await;
+        assert_eq!(walks.held(avatar), 0);
+        assert_eq!(
+            walks.keys(),
+            0,
+            "an ending for a key the book holds nothing for"
+        );
+
+        let (frame, inventory) = rig();
+        assert!(walks.start(Arc::clone(&frame), inventory, avatar));
+        assert_eq!(walks.held(avatar), 1, "the start appended the walk");
+        assert_eq!(walks.keys(), 1);
+
+        walks.end(avatar).await;
+        assert_eq!(
+            walks.keys(),
+            0,
+            "the departure took the key, and not only the handle under it"
+        );
+        assert_eq!(walks.held(avatar), 0);
     }
 
     /// The client one walk fetches with is built the way the rez worker builds
