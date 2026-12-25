@@ -65481,4 +65481,766 @@ mod tests {
             Ok(())
         });
     }
+    // Q205 (P3.85): the four crash recordings. The pin's crash-wall, crash-box,
+    // crash-headon and crash-drop at the stock `VehicleBehaviour = InWorldz`
+    // mode the row names, each carrying the collision reduction the row's bound
+    // is made on and both bodies' state per heartbeat
+    // (`fixtures/jolt-record/crash-*.txt`, written by
+    // `tools/jolt-config-oracle/CrashOracle.cs` against the pin's own
+    // `Harness.Run`). What the pin computes from the gap between the two bodies
+    // is not in the recording: `Harness.Run` disposes the scene before it
+    // returns (`Harness.cs` 1976), so no gap can be read after the run. The
+    // five figures a recording can answer are re-derived from its heartbeats
+    // below, and the rest are compared as the pin's own words.
+
+    /// The bound this test puts on a recording it reads. It is a test-side bound
+    /// on a committed fixture: no production code opens `fixtures/jolt-record`,
+    /// so it owes no `docs/LIMITS.md` row and no diagnostics limit id.
+    const CRASH_TEXT_MAX: u64 = 1 << 20;
+
+    /// The bound on the heartbeats one recording may carry. The longest of the
+    /// four is 165, at 11 Hz over a 15 s scenario; this is headroom over that
+    /// and not a limit any run reaches.
+    const CRASH_SAMPLES_MAX: usize = 4096;
+
+    /// One heartbeat of a crash recording: its time, both bodies' centres, and
+    /// the two speeds the pin's own `Sample.Speed` and `Sample.OtherSpeed`
+    /// carried (`Harness.cs` 214-221). The speeds are the pin's and are not
+    /// recomputed here: `Vector3.Length`'s operation order is the pin's, and a
+    /// Ferroan length of the same three words need not land on the same bits.
+    struct CrashSample {
+        index: usize,
+        time: f64,
+        position: [f32; 3],
+        speed: f32,
+        other: [f32; 3],
+        other_speed: f32,
+    }
+
+    /// One crash recording: the mode the run took, the run's own words, the
+    /// pin's summary and collision figures, and every heartbeat it ran.
+    struct CrashRun {
+        name: &'static str,
+        scenario: String,
+        format: i32,
+        channel: String,
+        baseline: String,
+        behaviour: String,
+        presets: String,
+        vehicle_type: i32,
+        material_pins: bool,
+        rate_hz: i32,
+        physics_rate_hz: i32,
+        collision_steps: i32,
+        heartbeat: f32,
+        duration: f32,
+        hold: f32,
+        release_at: i32,
+        warm_up: bool,
+        stop_at_rest: bool,
+        slope: f32,
+        crash_speed: f32,
+        crash_offset: f32,
+        crash_angle: f32,
+        terrain_level: f32,
+        terrain_sha256: String,
+        has_other: bool,
+        other_physical: bool,
+        other_vehicle_type: i32,
+        other_driven: bool,
+        motor_held: bool,
+        sample_count: usize,
+        frames: usize,
+        top_speed: f32,
+        active_at_end: i32,
+        steps: u64,
+        non_finite: u64,
+        impact_t: f64,
+        arrival_speed: f32,
+        leaving_speed: f32,
+        penetration: f32,
+        tunneled: i32,
+        crash_rise: f32,
+        push_range_early: f32,
+        push_range_late: f32,
+        push_penetration: f32,
+        leaving_delay: f64,
+        contact_gap: f32,
+        peak_height: f32,
+        max_tilt: f32,
+        left_region_t: f64,
+        samples: Vec<CrashSample>,
+    }
+
+    /// The collision figures re-derived from the recording, with the size of the
+    /// window each speed came out of. A maximum over no sample at all is zero,
+    /// and zero is also what a body that stopped leaves, so the counts are what
+    /// tells an answered window from an empty one.
+    struct CrashWindows {
+        arrival: f32,
+        arrival_count: usize,
+        leaving: f32,
+        leaving_count: usize,
+        rise: f32,
+        push_range_early: f32,
+        push_range_late: f32,
+    }
+
+    /// The four crash channels, in the order the row names them.
+    const CRASH_CHANNELS: [&str; 4] = ["crash-wall", "crash-box", "crash-headon", "crash-drop"];
+
+    fn read_crash(name: &str) -> String {
+        let path = fixture(&format!("jolt-record/{name}.txt"));
+        let bytes = std::fs::metadata(&path)
+            .map(|meta| meta.len())
+            .unwrap_or_else(|error| panic!("{name}: {}: {error}", path.display()));
+        assert!(
+            bytes <= CRASH_TEXT_MAX,
+            "{name}: the recording is {bytes} bytes, over the {CRASH_TEXT_MAX} this test reads"
+        );
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{name}: {}: {error}", path.display()))
+    }
+
+    /// The `key=value` figures of one of the recording's three figure lines,
+    /// each of which carries many on one line. The line's own name is matched
+    /// whole, as `fixture_word` matches a key, so `collision` does not also take
+    /// the `collision_steps` word line above it.
+    fn crash_figure<'a>(text: &'a str, line: &str, key: &str) -> &'a str {
+        let body = text
+            .lines()
+            .filter_map(|candidate| candidate.split_once(' '))
+            .find(|(name, _)| *name == line)
+            .map(|(_, rest)| rest)
+            .unwrap_or_else(|| panic!("the crash recording has no {line} line"));
+        let prefix = format!("{key}=");
+        body.split_whitespace()
+            .find_map(|word| word.strip_prefix(prefix.as_str()))
+            .unwrap_or_else(|| panic!("the crash recording's {line} line has no {key}"))
+    }
+
+    fn parse_crash(name: &'static str, text: &str) -> CrashRun {
+        let word = |key: &str| fixture_word(text, key);
+        let figure = |line: &str, key: &str| crash_figure(text, line, key);
+        let number = |key: &str| -> f32 { hex_f32(word(key)) };
+        let integer = |key: &str| -> i32 {
+            word(key)
+                .parse()
+                .unwrap_or_else(|_| panic!("{name}: {key} is not an integer"))
+        };
+        let count = |key: &str| -> u64 {
+            word(key)
+                .parse()
+                .unwrap_or_else(|_| panic!("{name}: {key} is not a count"))
+        };
+        let flag = |key: &str| -> bool {
+            match word(key) {
+                "1" => true,
+                "0" => false,
+                other => panic!("{name}: {key} is {other}, not 1 or 0"),
+            }
+        };
+        let truth = |key: &str| -> bool {
+            match word(key) {
+                "true" => true,
+                "false" => false,
+                other => panic!("{name}: {key} is {other}, not true or false"),
+            }
+        };
+        CrashRun {
+            name,
+            scenario: word("scenario").to_owned(),
+            format: integer("format"),
+            channel: word("channel").to_owned(),
+            baseline: word("baseline").to_owned(),
+            behaviour: word("behaviour").to_owned(),
+            presets: word("presets").to_owned(),
+            vehicle_type: integer("vehicle_type"),
+            material_pins: truth("material_pins"),
+            rate_hz: integer("rate_hz"),
+            physics_rate_hz: integer("physics_rate_hz"),
+            collision_steps: integer("collision_steps"),
+            heartbeat: number("heartbeat"),
+            duration: number("duration"),
+            hold: number("hold"),
+            release_at: integer("release_at"),
+            warm_up: flag("warm_up"),
+            stop_at_rest: flag("stop_at_rest"),
+            slope: number("slope"),
+            crash_speed: number("crash_speed"),
+            crash_offset: number("crash_offset"),
+            crash_angle: number("crash_angle"),
+            terrain_level: number("terrain_level"),
+            terrain_sha256: word("terrain_sha256").to_owned(),
+            has_other: flag("has_other"),
+            other_physical: flag("other_physical"),
+            other_vehicle_type: integer("other_vehicle_type"),
+            other_driven: flag("other_driven"),
+            motor_held: flag("motor_held"),
+            sample_count: count("sample_count") as usize,
+            frames: count("frames") as usize,
+            top_speed: hex_f32(figure("summary", "top_speed")),
+            active_at_end: figure("summary", "active_at_end")
+                .parse()
+                .expect("the awake count"),
+            steps: figure("summary", "steps").parse().expect("the step count"),
+            non_finite: figure("summary", "non_finite")
+                .parse()
+                .expect("the non-finite count"),
+            impact_t: hex_f64(figure("collision", "impact_t")),
+            arrival_speed: hex_f32(figure("collision", "arrival_speed")),
+            leaving_speed: hex_f32(figure("collision", "leaving_speed")),
+            penetration: hex_f32(figure("collision", "penetration")),
+            tunneled: figure("collision", "tunneled")
+                .parse()
+                .expect("the tunneled flag"),
+            crash_rise: hex_f32(figure("collision", "crash_rise")),
+            push_range_early: hex_f32(figure("collision", "push_range_early")),
+            push_range_late: hex_f32(figure("collision", "push_range_late")),
+            push_penetration: hex_f32(figure("collision", "push_penetration")),
+            leaving_delay: hex_f64(word("leaving_delay")),
+            contact_gap: number("contact_gap"),
+            peak_height: hex_f32(figure("run", "peak_height")),
+            max_tilt: hex_f32(figure("run", "max_tilt")),
+            left_region_t: hex_f64(figure("run", "left_region_t")),
+            samples: parse_crash_samples(name, text),
+        }
+    }
+
+    fn parse_crash_samples(name: &str, text: &str) -> Vec<CrashSample> {
+        let mut out = Vec::new();
+        for line in text.lines() {
+            if !line.starts_with("i=") {
+                continue;
+            }
+            assert!(
+                out.len() < CRASH_SAMPLES_MAX,
+                "{name}: the recording carries over {CRASH_SAMPLES_MAX} heartbeats"
+            );
+            let mut index = None;
+            let mut time = None;
+            let mut speed = None;
+            let mut other_speed = None;
+            let mut position = [None; 3];
+            let mut other = [None; 3];
+            for token in line.split_whitespace() {
+                let Some((key, value)) = token.split_once('=') else {
+                    continue;
+                };
+                match key {
+                    "i" => index = value.parse::<usize>().ok(),
+                    "t" => time = u64::from_str_radix(value, 16).ok().map(f64::from_bits),
+                    "speed" => speed = u32::from_str_radix(value, 16).ok().map(f32::from_bits),
+                    "ospeed" => {
+                        other_speed = u32::from_str_radix(value, 16).ok().map(f32::from_bits)
+                    }
+                    // The last letter of an `x`, `y` or `z` field names its
+                    // axis, as in the drop recordings' own samples.
+                    _ => {
+                        let axis = match key.as_bytes().last() {
+                            Some(b'x') => Some(0),
+                            Some(b'y') => Some(1),
+                            Some(b'z') => Some(2),
+                            _ => None,
+                        };
+                        let Some(axis) = axis else { continue };
+                        let Some(bits) = u32::from_str_radix(value, 16).ok() else {
+                            continue;
+                        };
+                        match key {
+                            "px" | "py" | "pz" => position[axis] = Some(f32::from_bits(bits)),
+                            "ox" | "oy" | "oz" => other[axis] = Some(f32::from_bits(bits)),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            out.push(CrashSample {
+                index: index.expect("the sample's own heartbeat index"),
+                time: time.expect("the sample's time"),
+                position: position.map(|slot| slot.expect("the sample's centre")),
+                speed: speed.expect("the sample's speed"),
+                other: other.map(|slot| slot.expect("the sample's other centre")),
+                other_speed: other_speed.expect("the sample's other speed"),
+            });
+        }
+        for (position, sample) in out.iter().enumerate() {
+            assert_eq!(
+                sample.index, position,
+                "{name}: the heartbeats are numbered in order"
+            );
+        }
+        out
+    }
+
+    /// Two recorded figures equal: the same bits, or both not a number. The
+    /// pin's canonical NaN is the negative quiet NaN the recording carries
+    /// (`FFC00000` for a float and `FFF8000000000000` for a double, both of
+    /// which these four carry) and Rust's is the positive one, so a bare bit
+    /// compare would call the pin's own field default wrong. The same compare
+    /// `attract_fig_eq` is, under this channel's name.
+    fn crash_fig_eq(got: f32, want: f32) -> bool {
+        (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits()
+    }
+
+    /// .NET's `MathF.Max` (`Harness.cs` 2196, 2210, 2214, 2220-2221): not a
+    /// number when either operand is, else the larger. Rust's `f32::max` keeps
+    /// the finite operand, so the two differ exactly where the pin would carry
+    /// a NaN, and the recording's own `non_finite` count is what says none is.
+    fn crash_max(left: f32, right: f32) -> f32 {
+        if left.is_nan() || right.is_nan() {
+            f32::NAN
+        } else if left > right {
+            left
+        } else {
+            right
+        }
+    }
+
+    /// .NET's `MathF.Min`, for the same reason and the same two call sites.
+    fn crash_min(left: f32, right: f32) -> f32 {
+        if left.is_nan() || right.is_nan() {
+            f32::NAN
+        } else if left < right {
+            left
+        } else {
+            right
+        }
+    }
+
+    /// The pin's collision reduction re-derived from the recording alone
+    /// (`Harness.cs` 2191-2196 and 2202-2226): the fastest either body moved up
+    /// to the impact, the fastest from a tenth of a second after it to a second
+    /// after it, how far either rose in that second, and the two push ranges of
+    /// the centre's x from 2 to 6 s and from 6 to 10 s.
+    ///
+    /// The pin finds the impact sample by the gap between the two bodies, which
+    /// the recording does not carry; here it is the sample whose recorded time
+    /// is the pin's own `impact_t`, compared by bits, because the pin's
+    /// `ImpactT` is `30 * (1/11)` and not `30 / 11` and the two differ by an
+    /// ulp.
+    fn crash_windows(run: &CrashRun) -> CrashWindows {
+        let impact = run
+            .samples
+            .iter()
+            .position(|sample| sample.time.to_bits() == run.impact_t.to_bits())
+            .unwrap_or_else(|| panic!("{}: no recorded heartbeat is at the impact", run.name));
+        let t0 = run.impact_t;
+        // A sample is read after its step, so the impact sample's own velocities
+        // are already the collision's result and the arrival window stops before
+        // it (`Harness.cs` 2193).
+        let mut arrival = 0.0f32;
+        for sample in &run.samples[..impact] {
+            arrival = crash_max(arrival, crash_max(sample.speed, sample.other_speed));
+        }
+        // From a tenth of a second after the impact: until then the impact is
+        // still going on (`Harness.cs` 2207-2208).
+        let low = run.leaving_delay - 1e-9;
+        let high = 1.0 + 1e-9;
+        let mut leaving = 0.0f32;
+        let mut leaving_count = 0usize;
+        let mut rise = 0.0f32;
+        let z0 = run.samples[impact].position[2];
+        let other_z0 = run.samples[impact].other[2];
+        // The pin's own finite extremes and not the infinities: its `>=` test is
+        // what decides whether a window was entered at all
+        // (`Harness.cs` 2201, 2225-2226).
+        let mut early_min = f32::MAX;
+        let mut early_max = f32::MIN;
+        let mut late_min = f32::MAX;
+        let mut late_max = f32::MIN;
+        for sample in &run.samples[impact..] {
+            let after = sample.time - t0;
+            if after >= low && after <= high {
+                leaving = crash_max(leaving, crash_max(sample.speed, sample.other_speed));
+                leaving_count += 1;
+            }
+            if after <= high {
+                let here = crash_max(
+                    sample.position[2] - z0,
+                    if run.has_other {
+                        sample.other[2] - other_z0
+                    } else {
+                        0.0
+                    },
+                );
+                rise = crash_max(rise, here);
+            }
+            if (2.0 - 1e-9..=10.0 + 1e-9).contains(&after) {
+                if after < 6.0 {
+                    early_min = crash_min(early_min, sample.position[0]);
+                    early_max = crash_max(early_max, sample.position[0]);
+                } else {
+                    late_min = crash_min(late_min, sample.position[0]);
+                    late_max = crash_max(late_max, sample.position[0]);
+                }
+            }
+        }
+        CrashWindows {
+            arrival,
+            arrival_count: impact,
+            leaving,
+            leaving_count,
+            rise,
+            push_range_early: if early_max >= early_min {
+                early_max - early_min
+            } else {
+                f32::NAN
+            },
+            push_range_late: if late_max >= late_min {
+                late_max - late_min
+            } else {
+                f32::NAN
+            },
+        }
+    }
+
+    fn crash_runs() -> Vec<CrashRun> {
+        CRASH_CHANNELS
+            .into_iter()
+            .map(|name| {
+                let text = read_crash(name);
+                parse_crash(name, &text)
+            })
+            .collect()
+    }
+
+    /// Q205 (P3.85)'s close on the recording: the pin's four crash scenarios at
+    /// the stock mode the row names, the four invariants the row's own cited
+    /// test asserts on them (`VehicleRestAndCrashTests.cs` 86-89 - finite
+    /// throughout, an impact found, nothing through what it hit, nothing sunk
+    /// deeper than the half metre that test allows) reproduced here, and the
+    /// five collision figures a recording can answer re-derived from its
+    /// heartbeats and required to come out on the same bits.
+    ///
+    /// The recording's fidelity to the pin is the record oracle's witness and
+    /// not this test's: `cargo xtask jolt record-verify` re-runs the pin's
+    /// harness and refuses a tree that is not byte-identical. What this test
+    /// adds is that the windows the port would have to reproduce are the ones
+    /// the pin ran, so a wrong window is red here and not merely out of
+    /// tolerance.
+    #[test]
+    fn the_crash_recordings_carry_the_pins_collision_figures() {
+        let runs = crash_runs();
+        assert_eq!(runs.len(), CRASH_CHANNELS.len(), "the four channels");
+        let mut terrain: Option<String> = None;
+        for run in &runs {
+            // The mode the row names, and the run the pin's own baselines made.
+            assert_eq!(run.format, 1, "{}: the format", run.name);
+            assert_eq!(run.channel, "harness", "{}: the channel", run.name);
+            assert_eq!(run.scenario, run.name, "{}: its own name", run.name);
+            assert_eq!(
+                run.baseline, "det-886e0886-linux-x64",
+                "{}: the deterministic build's baseline",
+                run.name
+            );
+            assert_eq!(
+                run.behaviour, "InWorldz",
+                "{}: the shipped behaviour the row names",
+                run.name
+            );
+            assert_eq!(
+                run.presets, "Legacy",
+                "{}: the presets InWorldz makes effective",
+                run.name
+            );
+            assert_eq!(run.vehicle_type, 2, "{}: a car", run.name);
+            assert!(
+                !run.material_pins,
+                "{}: the run is unpinned, as the baselines are",
+                run.name
+            );
+            assert_eq!(run.rate_hz, 11, "{}: the heartbeat rate", run.name);
+            assert_eq!(
+                run.physics_rate_hz, 0,
+                "{}: one step per heartbeat",
+                run.name
+            );
+            assert_eq!(run.collision_steps, 6, "{}: the collision steps", run.name);
+            assert!(
+                (f64::from(run.heartbeat) - 1.0 / f64::from(run.rate_hz)).abs() < 1e-7,
+                "{}: the heartbeat is one period of the rate",
+                run.name
+            );
+            assert!(run.warm_up, "{}: the harness warms the scene up", run.name);
+            assert!(
+                !run.stop_at_rest,
+                "{}: the run runs to its duration and not to a rest",
+                run.name
+            );
+            // The un-swept scenario, and not a point of the crash sweep.
+            assert_eq!(run.crash_speed, 1.0, "{}: the arrival share", run.name);
+            assert_eq!(run.crash_offset, 0.0, "{}: the offset", run.name);
+            assert_eq!(run.crash_angle, 0.0, "{}: the angle", run.name);
+            assert_eq!(run.slope, 0.0, "{}: level ground", run.name);
+            assert_eq!(run.terrain_level, 25.0, "{}: the ground's level", run.name);
+            assert!(
+                (run.contact_gap - 0.02).abs() < 1e-8,
+                "{}: the contact gap the impact opens on",
+                run.name
+            );
+            assert!(
+                (run.leaving_delay - 0.1).abs() < 1e-12,
+                "{}: the delay the leaving window opens after",
+                run.name
+            );
+
+            // The counts, and the run's own finiteness.
+            assert_eq!(
+                run.samples.len(),
+                run.sample_count,
+                "{}: the samples are the count",
+                run.name
+            );
+            assert_eq!(
+                run.sample_count, run.frames,
+                "{}: the frames are the samples",
+                run.name
+            );
+            assert_eq!(
+                run.steps, run.sample_count as u64,
+                "{}: the steps are the samples",
+                run.name
+            );
+            assert_eq!(run.non_finite, 0, "{}: finite throughout", run.name);
+            assert!(
+                run.impact_t.is_finite(),
+                "{}: an impact was found, at {} s",
+                run.name,
+                run.impact_t
+            );
+            assert_eq!(run.tunneled, 0, "{}: nothing passed through", run.name);
+            assert!(
+                run.penetration >= 0.0 && run.penetration <= 0.5,
+                "{}: the surfaces overlapped by {} m, of the 0.5 the pin allows",
+                run.name,
+                run.penetration
+            );
+            // The push penetration is the deepest overlap from 2 to 10 s after
+            // the impact, read off the same gap the penetration is. Every one of
+            // the four runs reaches 2 s after its impact, so the figure is a
+            // measurement and not the field's NaN default; its value needs the
+            // gap and so is the record oracle's to witness.
+            assert!(
+                run.push_penetration.is_finite(),
+                "{}: the push window from 2 s after the impact was entered, and its \
+                 figure is {} m",
+                run.name,
+                run.push_penetration
+            );
+            assert!(
+                run.left_region_t.is_nan(),
+                "{}: neither body left the region",
+                run.name
+            );
+            assert!(
+                run.peak_height.is_finite() && run.max_tilt.is_finite(),
+                "{}: the run's own figures are finite",
+                run.name
+            );
+            let want = terrain.get_or_insert_with(|| run.terrain_sha256.clone());
+            assert_eq!(
+                &run.terrain_sha256, want,
+                "{}: the four crashes run on one field",
+                run.name
+            );
+
+            // The five figures, re-derived from the recorded heartbeats.
+            let windows = crash_windows(run);
+            assert!(
+                windows.arrival_count >= 1,
+                "{}: the arrival window held no sample",
+                run.name
+            );
+            assert!(
+                windows.leaving_count >= 1,
+                "{}: the leaving window held no sample, so its zero would mean nothing",
+                run.name
+            );
+            assert!(
+                crash_fig_eq(windows.arrival, run.arrival_speed),
+                "{}: the arrival window re-derives to {} m/s, the recording carries {}",
+                run.name,
+                windows.arrival,
+                run.arrival_speed
+            );
+            assert!(
+                crash_fig_eq(windows.leaving, run.leaving_speed),
+                "{}: the leaving window re-derives to {} m/s, the recording carries {}",
+                run.name,
+                windows.leaving,
+                run.leaving_speed
+            );
+            assert!(
+                crash_fig_eq(windows.rise, run.crash_rise),
+                "{}: the rise re-derives to {} m, the recording carries {} m",
+                run.name,
+                windows.rise,
+                run.crash_rise
+            );
+            assert!(
+                crash_fig_eq(windows.push_range_early, run.push_range_early),
+                "{}: the early push range re-derives to {} m, the recording carries {} m",
+                run.name,
+                windows.push_range_early,
+                run.push_range_early
+            );
+            assert!(
+                crash_fig_eq(windows.push_range_late, run.push_range_late),
+                "{}: the late push range re-derives to {} m, the recording carries {} m",
+                run.name,
+                windows.push_range_late,
+                run.push_range_late
+            );
+        }
+    }
+
+    /// The row's bound, measured on the stock recording: outgoing speed at most
+    /// 1.05 times incoming. It holds for crash-wall, crash-box and crash-drop,
+    /// and crash-box is what shows the 5 percent doing real work - its leaving
+    /// speed is 1.028 times its arrival, so a bound of 1.0 would be red.
+    ///
+    /// It does not hold for crash-headon. It leaves at 22.357 m/s against an
+    /// arrival of 19.246, 1.1616 times. The pin's own committed baselines carry
+    /// the same figures at the same mode
+    /// (`Tests/JoltPhysicsHarness/ci/baselines/det-886e0886-linux-x64/
+    /// crash-all.csv` and `crash-headon-11.csv`), the two stock-build baselines
+    /// beside them are further over at 1.241 and 1.230, and at 45 Hz the same
+    /// file puts crash-wall over instead, 21.502 against 19.317 - so this is
+    /// not the recorder's doing and not one scenario's.
+    ///
+    /// The bound is the pin's own assertion (`VehicleRestAndCrashTests.cs` 90),
+    /// and the run that test makes ends in `.SecondLife()` (22): it is made at
+    /// the secondary mode, not at the stock one this row names for the
+    /// recording. There the head-on leaves at 8.795 m/s against an arrival of
+    /// 13.813, 0.637 times, on the same native build. The pin's own tests know
+    /// the head-on bounces - the class that compares 11 and 45 Hz pins the
+    /// material keys for that scenario alone, "in which a car does not bounce"
+    /// (139-142) - and its swept-variant test does not use this bound but the
+    /// larger of the arrival and what the held key drives the car to on its own,
+    /// its comment naming the case: "a car that glances off and still has its
+    /// key down speeds up again" (96-99, 122-124).
+    ///
+    /// The test states the violation as a fact of the recording rather than
+    /// dropping the scenario: a bound the channel cannot meet is a finding about
+    /// the row, and the row's evidence is where it belongs.
+    #[test]
+    fn the_crash_bound_holds_for_three_of_the_four_scenarios() {
+        let margin = 1.0f32 + 0.05f32;
+        for run in crash_runs() {
+            let bound = run.arrival_speed * margin;
+            if run.name == "crash-headon" {
+                assert!(
+                    run.leaving_speed > bound,
+                    "{}: the head-on now leaves at {} m/s against a bound of {} m/s; the \
+                     recording changed and the finding in docs/found/Q205.md is stale",
+                    run.name,
+                    run.leaving_speed,
+                    bound
+                );
+                assert!(
+                    crash_fig_eq(run.leaving_speed, run.top_speed),
+                    "{}: the head-on leaves at the car's own fastest point in the whole \
+                     run ({} against {} m/s), so no body outran that in the leaving \
+                     window; TopSpeed is the car's own and LeavingSpeed is both bodies'",
+                    run.name,
+                    run.leaving_speed,
+                    run.top_speed
+                );
+                continue;
+            }
+            assert!(
+                run.leaving_speed <= bound,
+                "{}: leaves at {} m/s against an arrival of {} m/s, over the 1.05 the \
+                 row allows ({} m/s)",
+                run.name,
+                run.leaving_speed,
+                run.arrival_speed,
+                bound
+            );
+        }
+    }
+
+    /// The four channels are four runs and not one run under four names: each
+    /// differs in what it hit, in when it hit it and in what came out. A
+    /// recorder that wrote one scenario into all four files would pass every
+    /// figure compare above and fail here.
+    #[test]
+    fn the_four_crash_channels_are_four_different_runs() {
+        let runs = crash_runs();
+        // Four different leaving speeds, and three different arrivals: the wall,
+        // the box and the head-on all start the same car the same distance out
+        // on the same key.
+        let mut leavings: Vec<f32> = runs.iter().map(|run| run.leaving_speed).collect();
+        leavings.sort_by(f32::total_cmp);
+        for pair in leavings.windows(2) {
+            assert!(
+                pair[0].to_bits() != pair[1].to_bits(),
+                "two channels leave at the same speed: {:?}",
+                leavings
+            );
+        }
+        let by_name = |name: &str| {
+            runs.iter()
+                .find(|run| run.name == name)
+                .unwrap_or_else(|| panic!("no {name} channel"))
+        };
+        // What each scenario builds, off the pin's own four setups
+        // (`Harness.cs` 1524-1595).
+        let wall = by_name("crash-wall");
+        assert!(
+            wall.has_other && !wall.other_physical && !wall.other_driven,
+            "crash-wall hits a fixed wall: present, not a solver body, not driven"
+        );
+        assert_eq!(
+            wall.other_vehicle_type, 0,
+            "crash-wall's wall is no vehicle"
+        );
+        assert_eq!(
+            wall.duration, 15.0,
+            "crash-wall runs 15 s, held against the wall"
+        );
+        assert!(wall.motor_held, "crash-wall holds its key");
+        assert_eq!(wall.hold, 1000.0, "crash-wall's key never lifts");
+        assert_eq!(
+            wall.active_at_end, 1,
+            "crash-wall ends with the car against the wall"
+        );
+        let box_run = by_name("crash-box");
+        assert!(
+            box_run.has_other && box_run.other_physical && !box_run.other_driven,
+            "crash-box hits a physical box at rest"
+        );
+        assert_eq!(
+            box_run.other_vehicle_type, 0,
+            "crash-box's box is no vehicle"
+        );
+        assert_eq!(box_run.duration, 8.0, "crash-box runs 8 s");
+        assert_eq!(
+            box_run.active_at_end, 2,
+            "crash-box ends with both bodies awake"
+        );
+        let headon = by_name("crash-headon");
+        assert!(
+            headon.has_other && headon.other_physical,
+            "crash-headon meets a second car"
+        );
+        assert_eq!(
+            headon.other_vehicle_type, 2,
+            "crash-headon's other body is a car"
+        );
+        assert!(headon.other_driven, "crash-headon drives both cars");
+        assert_eq!(headon.duration, 8.0, "crash-headon runs 8 s");
+        let drop = by_name("crash-drop");
+        assert!(!drop.has_other, "crash-drop hits nothing but the ground");
+        assert_eq!(drop.other_vehicle_type, -1, "crash-drop has no other body");
+        assert!(!drop.motor_held, "crash-drop has no motor");
+        assert_eq!(drop.hold, 0.0, "crash-drop holds nothing");
+        assert_eq!(drop.release_at, 2, "crash-drop is let fall at 2 s");
+        assert_eq!(drop.duration, 7.0, "crash-drop runs 7 s");
+        assert_eq!(
+            drop.active_at_end, 0,
+            "crash-drop ends with the car asleep on the ground"
+        );
+    }
 }
