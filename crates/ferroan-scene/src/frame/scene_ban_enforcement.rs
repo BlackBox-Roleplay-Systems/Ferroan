@@ -229,15 +229,26 @@ const BAN_LINE_SAFE_HEIGHT: f32 = 100.0;
 /// 4 m, five samples an axis.
 const NEAR_SAMPLE_REACH: i32 = 8;
 
-/// The `[LandManagement]` keys this row reads, at the pin's field
-/// initialisers: `m_allowedForcefulBans = true` (92) and
-/// `m_showBansLines = true` (93), with `m_BanLineSafeHeight` at its 100.0
-/// initialiser (111). The ini read (143-148), the `BanLineSafeHeight`
-/// setter's (20, 5000] snap (111-120) and the `DisableParcelBans`-forces-
-/// lines-off fold (147-148) are Q704's (P5.12d); this row carries the fields
-/// and the defaults they start at.
+/// The `[LandManagement]` ban keys `LandManagementModule.Initialise`
+/// (143-148) resolves, at the pin's field initialisers:
+/// `m_allowedForcefulBans = true` (92) and `m_showBansLines = true` (93),
+/// with `m_BanLineSafeHeight` at its 100.0 initialiser (111). The ini read
+/// and its two rules — the 147-148 `DisableParcelBans`-forces-lines-off fold
+/// and the safe height's kept-as-read write at 146 — live on the config side,
+/// which resolves the three and installs them through the frame's
+/// `set_ban_lines` door (Q704, P5.12d); this row carries the fields and the
+/// defaults they start at.
+///
+/// The property's (20, 5000] snap (111-120) is dead at the pin and stays
+/// unported, as the teleport-home leg's does (the header's note above): the
+/// setter is private with no call site anywhere in `Source/`, and the ini
+/// read at 146 writes the field directly, so a configured value outside the
+/// range is kept as read. The `LandChannel` copy's wider `>= 20` test
+/// (`LandChannel.cs` 87) is dead with it — the class is never constructed
+/// anywhere in `Source/` — and [docs/found/Q704.md](../../../../docs/found/Q704.md)
+/// records the pair.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct BanLines {
+pub struct BanLines {
     /// `ShowParcelBansLines` (93): the significant-movement leg sends the
     /// nearest line only while this is on.
     pub show_lines: bool,
