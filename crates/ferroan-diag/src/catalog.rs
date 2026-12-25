@@ -1683,6 +1683,41 @@ pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
+/// Bytes one remote-admin heightmap URL fetch may hold
+/// (`remote-admin.url-fetch-bytes`, Q734). The pin's
+/// `WebUtil.OpenHttpStream` (`WebUtil.cs` 402-420 at Pin10) hands the loader a
+/// `BufferedStream` over the response and bounds nothing: the
+/// `MaxResponseContentBufferSize` of 262,144,000 (`WebUtil.cs` 344-345) is
+/// `HttpClient`'s buffered-read figure and the streaming read never charges
+/// against it, so the terrain loaders decode whatever length the server
+/// sends. Ferroan charges the fetched bytes against this bound — the pin's own
+/// declared figure — reading one chunk past it before refusing, the shape
+/// `remote_asset.rs`'s `read_limited` sets. Charged on the refusal, under the
+/// route `remote-admin`.
+pub const REMOTE_ADMIN_URL_FETCH_BYTES: &str = "remote-admin.url-fetch-bytes";
+
+/// Seconds one remote-admin heightmap URL fetch may take
+/// (`remote-admin.url-fetch-timeout`, Q734). The pin's `Timeout` of 100,000
+/// ms (`WebUtil.cs` 344, passed at 404) bounds the request up to the response
+/// headers — `ResponseHeadersRead` at 409 — and the body read the terrain
+/// loader makes afterwards is unbounded in time as it is in size, so a
+/// slow-drip server holds the request forever at the pin. Ferroan puts the
+/// same 100 seconds over the whole fetch and read. Charged on the refusal,
+/// under the route `remote-admin`.
+pub const REMOTE_ADMIN_URL_FETCH_TIMEOUT: &str = "remote-admin.url-fetch-timeout";
+
+/// Bytes one remote-admin scene XML document may hold
+/// (`remote-admin.scene-xml-bytes`, Q734). `admin_load_xml` reads the whole
+/// file — or, for the `http:` names v1 accepts and any absolute name v2's
+/// `XmlTextReader` accepts, fetches it — and `XmlDocument.Load` parses the
+/// lot with no cap (`SceneXmlLoader.cs` 44-80 and 235-285 at Pin10). Ferroan
+/// charges the document text against this bound before parsing a node. The
+/// value is the repository's other whole-scene XML charge — `oar.object-xml-bytes`
+/// over one load's kept member text and `oar.object-bytes` on one member —
+/// and sits above the 50,000,000-byte `object.xml-bytes` one node parses
+/// under. Charged on the refusal, under the route `remote-admin`.
+pub const REMOTE_ADMIN_SCENE_XML_BYTES: &str = "remote-admin.scene-xml-bytes";
+
 /// Registered Xfer files one region may hold (`XferModule.NewFiles`,
 /// `XferModule.cs` 42). The pin's dictionary grows with whatever producers
 /// register and has no cap.

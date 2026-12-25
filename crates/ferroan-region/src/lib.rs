@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod account_drive;
+pub mod admin_fetch;
 pub mod alias;
 pub mod appearance_save;
 pub mod avatar;
