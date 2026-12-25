@@ -69,6 +69,13 @@
 pub(crate) mod assets;
 pub(crate) mod console;
 mod control;
+// Q219b: the reader half of the object load, which runs off the frame thread
+// and feeds the frame's bounded queue. `pub` and not `pub(crate)` because the
+// caller that spawns it lives in another crate — `ferroan_scene::oar::drive::run`,
+// reached through the `pub mod oar` at `lib.rs` 152 — and Q384's console command
+// is that caller. No production caller spawns it yet and this branch's tests are
+// the only spawners; `docs/found/Q219b.md` records what follows from that.
+pub mod drive;
 mod objects;
 mod save;
 // `pub(crate)` since Q685: the IAR save gathers with this module's
@@ -87,6 +94,10 @@ pub use assets::{
     load_oar_assets,
 };
 pub use console::{LoadOarOptions, LoadOarParse, LoadOarRegion, parse_load_oar};
+// The reader's own types and its one bound. `run` and `load_one` stay reachable
+// through `oar::drive` and are not re-exported here: `run` is too generic a name
+// for the crate root, and the region names it by its module.
+pub use drive::{OAR_OBJECT_QUEUE_DEPTH, OarObjectMessage, OarObjectTail, OarObjectsJob};
 pub use objects::{
     MAX_OAR_OBJECT_XML_BYTES, MAX_OAR_OBJECTS, OarObject, ObjectEvent, ObjectLoad, ObjectOptions,
     SceneObjects, load_oar_objects, reset_group_ids,

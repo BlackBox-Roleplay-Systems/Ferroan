@@ -29,7 +29,9 @@ use super::*;
 
 use ferroan_diag::{Kind, refuse};
 
-use crate::environment_door::{SETTINGS_SAVE_JOBS, SettingsSaveJob, SharedEnvironment};
+use crate::environment_door::{
+    SETTINGS_SAVE_JOBS, SettingsSave, SettingsSaveJob, SharedEnvironment,
+};
 
 impl TerrainFrame {
     /// Install the region's environment module (Q803). The region calls this
@@ -77,7 +79,7 @@ impl TerrainFrame {
     /// does not wait for it.
     ///
     /// `use_estate_sun` is the value the caller supplies and not a read of the
-    /// scene's model, for the reason [`SettingsSaveJob::use_estate_sun`] gives:
+    /// scene's model, for the reason [`SettingsSave::Sun`] gives:
     /// the pin assigns the model in `osSetRegionSunSettings`
     /// (`LSLSystemAPI.cs` 13546) and `Save()` at 13549 persists whatever the
     /// model holds, so the assignment and the save belong to the same caller,
@@ -140,19 +142,24 @@ impl Scene {
         module.get_region_day_length()
     }
 
-    /// The admit behind [`TerrainFrame::save_region_settings`] (Q803), on the
-    /// frame thread. A full or closed queue refuses the save and reports
-    /// `region.settings-saves` before the answer goes back, so a script loop
-    /// cannot grow the queue and a refused save leaves a readout.
+    /// The admit behind [`TerrainFrame::save_region_settings`] (Q803) and
+    /// behind an OAR load's telehub fix-up (Q219b), on the frame thread. A full
+    /// or closed queue refuses the save and reports `region.settings-saves`
+    /// before the answer goes back, so a script loop cannot grow the queue and a
+    /// refused save leaves a readout.
+    ///
+    /// `done` is `None` on the OAR path: the load's driver admits the write and
+    /// moves on, so a refusal there reaches the operator through the
+    /// `region.settings-saves` readout and the line below and not through a
+    /// caller. That is the pin's own shape for this save — `Save()` is an event
+    /// invoke at `ArchiveReadRequest.cs` 775 with no answer channel — and the
+    /// divergence it leaves is recorded in [docs/found/Q219b.md](../../../../docs/found/Q219b.md).
     pub(super) fn admit_settings_save(
         &mut self,
-        use_estate_sun: bool,
+        what: SettingsSave,
         done: Option<oneshot::Sender<Result<(), String>>>,
     ) {
-        let job = SettingsSaveJob {
-            use_estate_sun,
-            done,
-        };
+        let job = SettingsSaveJob { what, done };
         match self.settings_save_tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
@@ -181,7 +188,7 @@ impl Scene {
                 // reaches. The region half of this same row warns on `tracing`
                 // throughout, 253 lines against none on `log`.
                 tracing::warn!(
-                    "ferroan-scene: no settings-save worker; the region's sun settings were not saved"
+                    "ferroan-scene: no settings-save worker; the region's settings were not saved"
                 );
                 let _ = job
                     .done

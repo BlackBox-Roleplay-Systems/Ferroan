@@ -31,8 +31,8 @@ use ferroan_region::remote_admin::{
 use ferroan_scene::parcels::{ParcelBand, ParcelMap, test_parcel_bands};
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
-    AvatarLook, AvatarPacket, DeleteRights, Presence, ServerTeleport, ServerTeleportSender,
-    TerrainFrame, ViewerLink,
+    AnimationTransfer, AvatarLook, AvatarPacket, DeleteRights, HopReturn, Presence, ReturnData,
+    ServerTeleport, ServerTeleportSender, TerrainFrame, ViewerLink,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -1609,7 +1609,9 @@ const FOREIGN_REGION_CASE: &str = "the region name is another region's";
 /// null at 5548. That is measurable in the file: the case labelled "the
 /// position is given and the look is not" asks for 10.5/20.25/30.125, and the
 /// next case that carries a line still carries the seat's 128/128/25.960001,
-/// because the presence never moved. A landing is a `ferroan-bot` scenario in
+/// because the presence never moved and the seat is held against the frame's
+/// clock ([`hold_recorded_seat`], which is also why the roots are the only
+/// presences that can fail here). A landing is a `ferroan-bot` scenario in
 /// the live harness, the third shape P5.76d's row names, and
 /// docs/found/Q693a.md records the gap.
 #[tokio::test]
@@ -1792,16 +1794,47 @@ async fn agent_host(region: &Value) -> AgentsHost {
                 .await
                 .unwrap_or_else(|error| panic!("{label}: the seat answers {error}"));
         } else {
-            frame
-                .arrive(
-                    agent,
-                    pose(recorded_vector(presence, "position", label)),
-                    recorded_vector(presence, "look_at", label),
-                )
+            let position = recorded_vector(presence, "position", label);
+            let look_at = recorded_vector(presence, "look_at", label);
+            let stored = frame
+                .arrive(agent, pose(position), look_at)
                 .unwrap_or_else(|error| panic!("{label}: the arrive {error}"))
                 .wait()
                 .await
                 .unwrap_or_else(|error| panic!("{label}: the arrive answers {error}"));
+            // The arrival path stored the recording's position, and this is the
+            // one reading of it that cannot race. `hold_recorded_seat` below
+            // hands the frame the same vector, so from there on the row's
+            // position is this rig's input travelled through two doors and
+            // [`assert_seated`] would stay green if `arrive` stored something
+            // else. The answer is `avatar.pose` sent from inside the handler
+            // (`crates/ferroan-scene/src/frame.rs` 9411-9428), so no tick lands
+            // between the store and the read, which a `presence_rows` call here
+            // could not promise — that is the gap Q820 closes. Neither the look
+            // nor the velocity is read here, and no reading of this answer could
+            // witness the look. The recording carries `[0, 0, 0]` for all three
+            // presences, which `look_rotation` (frame.rs 11535-11548) answers
+            // with the identity `pose` already wrote, so `arrive`'s `turn_to`
+            // overwrites it with itself. The row's own look cannot move on a
+            // door's look handling either: it is `terse::look_at` of
+            // `camera_at_axis` (frame.rs 16256, motion.rs 594-596), a field
+            // `turn_to` (932-935) does not write and only `handle_camera` (1220)
+            // sets, from a decoded `AgentUpdate` (2001). The answer's velocity is
+            // the zero `arrive_at_rest` writes over the zero the seat already
+            // carries.
+            assert_eq!(
+                stored.position, position,
+                "{label}: the arrive stored a position other than the recording's"
+            );
+            hold_recorded_seat(
+                &frame,
+                agent,
+                label,
+                position,
+                look_at,
+                recorded_vector(presence, "velocity", label),
+            )
+            .await;
             roots.push(agent);
         }
     }
@@ -1817,6 +1850,91 @@ async fn agent_host(region: &Value) -> AgentsHost {
         frame,
         teleports,
     }
+}
+
+/// The recorded seat, held against the frame's clock.
+///
+/// [`TerrainFrame::arrive`] gives a root a physics actor, and its own note says
+/// the tick may run after it returns (`crates/ferroan-scene/src/frame.rs`
+/// 11433-11441). The frame ticks every `FRAME_TIME`, 90.9 ms, and
+/// `step_avatars` (34541) runs `step_physics` on every avatar that has one;
+/// the non-flying branch of `walk::integrate` sets Z to the ground plus
+/// `AVATAR_SIZE_Z` (`crates/ferroan-scene/src/walk.rs` 82-97). This rig opens
+/// its regions with no heightmap, so that ground is 0.0 (`walk.rs` 61-67), and
+/// one tick moves a root's Z from the recorded 25.960001 to 2.1 — the CI
+/// failure on #1031, left 2.1 against the recording's 25.96, wherever it lands:
+/// before [`assert_seated`] reads the row, or before the teleport body reads it
+/// and hands the door 2.1.
+///
+/// The recording cannot have moved either, and that is the whole of the
+/// disagreement. The oracle seats through `SceneHelpers.AddScenePresence` in a
+/// `TestScene` that `SceneHelpers.SetupScene` never starts — no `MainTask`, so
+/// no `BasicScene.Simulate`, so `AbsolutePosition` (`ScenePresence.cs` 784)
+/// answers the stored login position for ever. The pin measured a frozen scene
+/// and this rig runs a ticking one. `docs/found/Q820.md` carries the
+/// measurement, the loop that reproduces it, and the two alternatives this
+/// rule out.
+///
+/// The state that reproduces a frozen scene is the one the production holds a
+/// pose in when no tick may move it: `hold_for_arrival` (11443-11453), "root
+/// and at rest, as `arrive_at_rest`, but the actor waits for the arrival
+/// packet's sample … A tick in between would move the avatar".
+/// [`TerrainFrame::complete_hop`] (7784-7795) is the door to it, and its
+/// contract is the one this needs — "the position stays the one this answer
+/// carries". It runs on the avatar the region already holds (9578-9596), so the
+/// parcel `arrive` stamped survives; `arrive` comes first for that reason
+/// alone, and this seat's actor is released only by a later arrival packet.
+///
+/// Every compared value is still the recording's: the position, the look and
+/// the velocity are its own three vectors, and the rest of the `ReturnData` is
+/// what the pin's `CopyFrom` would have taken from a returning `UpdateAgent`
+/// this recording does not carry. No member of the sixteen reads a draw
+/// distance, and `apply_return`'s setter floors 0 at 32 (`ScenePresence.cs`
+/// 721); a zero body rotation is not usable, so `turn_to` writes the recorded
+/// look and not the quaternion — and that recorded look is `[0, 0, 0]` for all
+/// three presences, the identity `look_rotation` answers for a vector with no
+/// horizontal length, so the hold's turn moves nothing on this fixture. The hold
+/// does rewrite the position `arrive` stored, so the caller reads the recording's
+/// position back out of the arrival's own answer first and asserts it there — see
+/// the comment at that call, which is the one place a tick cannot land between the
+/// store and the read. The child is not held here: `seat_view_child` seats it
+/// with its actor already waiting, which is why `Second Child`'s Z of 2 survived
+/// every tick and why only a root — the one presence `arrive` gives a fresh
+/// actor — can fail here.
+async fn hold_recorded_seat(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    label: &str,
+    position: [f32; 3],
+    look_at: [f32; 3],
+    velocity: [f32; 3],
+) {
+    frame
+        .complete_hop(
+            agent,
+            HopReturn {
+                position,
+                look_at,
+                data: ReturnData {
+                    velocity,
+                    far: 0.0,
+                    body_rotation: [0.0, 0.0, 0.0, 0.0],
+                    head_rotation: [0.0, 0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    always_run: false,
+                    animations: AnimationTransfer {
+                        animations: Vec::new(),
+                        default_animation: None,
+                        animation_state: None,
+                        motion_state: 0,
+                    },
+                },
+            },
+        )
+        .unwrap_or_else(|error| panic!("{label}: the hold {error}"))
+        .wait()
+        .await
+        .unwrap_or_else(|error| panic!("{label}: the hold answers {error}"));
 }
 
 /// The frame's rows against the recording's block, field for field: the region

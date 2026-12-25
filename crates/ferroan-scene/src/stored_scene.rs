@@ -5157,6 +5157,31 @@ impl StoredScene {
         ids
     }
 
+    /// Every root the runtime layer holds, sorted: a part whose `parent_id` is
+    /// none, and not the members of its linkset.
+    ///
+    /// The runtime layer and nothing else. A group the region admitted from
+    /// storage has no runtime part — [`Self::admit`] leaves `runtime.parts`
+    /// empty and then fills from the stored layer only the linkset overlay — so
+    /// a walk over this is *not* a walk over the scene's objects, however
+    /// `SceneGraph.Entities` answers one entity per group. The caller that needs
+    /// every live root reads [`Self::live_roots`] (Q219b).
+    ///
+    /// Since the clear moved onto [`Self::live_roots`] no production caller
+    /// reads this one; the replay tests are its callers.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn runtime_roots(&self) -> Vec<u32> {
+        let mut ids: Vec<_> = self
+            .runtime()
+            .parts
+            .iter()
+            .filter(|(_, prim)| prim.part.parent_id == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// `IsViewerCachable` for the group that contains `local_id`.
     /// P2.5b1 is the production reader. Rez, selection and edits stamp the clock.
     pub(crate) fn viewer_cachable(&self, local_id: u32, now: i64) -> bool {
@@ -8779,11 +8804,23 @@ impl StoredScene {
         true
     }
 
-    /// Every live root, for the frame's first physics sync. An admitted group
-    /// merged into a runtime linkset or delinked leaves at its root; a runtime
-    /// linkset member is not a root, and its linkset syncs once at the root
-    /// (Q71).
-    pub(crate) fn physics_roots(&self) -> Vec<u32> {
+    /// Every live root the region holds, sorted by local id: the stored spans
+    /// that are not hidden and not already in the runtime layer, plus the
+    /// runtime layer's roots. An admitted group merged into a runtime linkset or
+    /// delinked leaves at its root; a runtime linkset member is not a root, and
+    /// its linkset syncs once at the root (Q71).
+    ///
+    /// This is the walk `Scene.DeleteAllSceneObjects` runs over
+    /// `Entities.GetEntities()` (`Scene.cs` 2890 at Pin10): the pin holds one
+    /// entity per group whether the group arrived from the store —
+    /// `LoadPrimsFromStorage` (`Scene.cs` 2466-2487) hands every row it read to
+    /// `AddRestoredSceneObject(group, true, true)` at 2477, which reaches
+    /// `Entities.Add` at `SceneGraph.cs` 501 — or was added at runtime, so its
+    /// clear reaches an admitted group and not only a live one.
+    /// [`Self::runtime_roots`] answers the runtime layer alone, and a caller
+    /// that wants the scene's objects rather than its runtime parts must not
+    /// read those (Q219b).
+    pub(crate) fn live_roots(&self) -> Vec<u32> {
         let runtime = self.runtime();
         let mut roots: Vec<u32> = self
             .spans
@@ -8800,7 +8837,17 @@ impl StoredScene {
                 .copied()
                 .filter(|id| runtime.link_of.get(id).is_none_or(|root| *root == *id)),
         );
+        roots.sort_unstable();
         roots
+    }
+
+    /// Every live root, for the frame's first physics sync. The enumeration is
+    /// [`Self::live_roots`], which answers the same set the clear's walk over
+    /// `Entities` does; this is that set under the name the sync reads it by, so
+    /// the two doors cannot drift apart into one seeing a root the other does
+    /// not (Q71, Q219b).
+    pub(crate) fn physics_roots(&self) -> Vec<u32> {
+        self.live_roots()
     }
 
     /// Roots edited, rezzed or removed since the last call.
