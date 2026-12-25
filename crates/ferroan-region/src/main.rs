@@ -12314,6 +12314,22 @@ mod tests {
             rows: String,
             calls: Arc<Mutex<Vec<String>>>,
         ) -> Self {
+            Self::with_inventory_service_gated(scene, rows, calls, None).await
+        }
+
+        /// [`Harness::with_inventory_service`] with the inventory stub's answer
+        /// held behind `inventory_gate`, a zero-permit semaphore as the grid
+        /// service's `report_gate` holds one of its own: the stub records the
+        /// body it was sent and then parks, so a walk this harness starts is
+        /// held at the fetch and the test decides when the answer lands. `None`
+        /// answers at once and is every caller but the departure's, which needs
+        /// the walk still in flight when the avatar leaves.
+        async fn with_inventory_service_gated(
+            scene: Option<Arc<TerrainFrame>>,
+            rows: String,
+            calls: Arc<Mutex<Vec<String>>>,
+            inventory_gate: Option<Arc<tokio::sync::Semaphore>>,
+        ) -> Self {
             let avatar = axum::Router::new()
                 .route("/avatar", axum::routing::post(move || async move { rows }));
             let avatar_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -12325,11 +12341,18 @@ mod tests {
                 "/xinventory",
                 axum::routing::post(move |body: String| {
                     let recorded = Arc::clone(&recorded);
+                    let gate = inventory_gate.clone();
                     async move {
                         recorded
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner())
                             .push(body.clone());
+                        // The record is pushed before the gate, so a test that
+                        // has seen the body has also seen the walk reach the
+                        // fetch and park here.
+                        if let Some(gate) = gate {
+                            gate.acquire_owned().await.unwrap().forget();
+                        }
                         let principal = Self::form_value(&body, "PRINCIPAL");
                         let asked = Self::form_value(&body, "ITEMS");
                         let mut reply = String::from("<?xml version=\"1.0\"?><ServerResponse>");
@@ -13584,6 +13607,124 @@ mod tests {
             );
             assert_eq!(text("COUNT"), "4", "the request counts what it asked for");
         }
+        harness.finish().await.unwrap();
+    }
+
+    /// The departure's end of a walk still in flight (Q571e1): an avatar whose
+    /// arrival walk is parked at the inventory fetch logs out, and once the
+    /// fetch is released nothing the walk would have posted reaches the frame —
+    /// neither a rez for either of the two items the inventory answers for this
+    /// avatar, nor an appearance lift for either it answers with nothing or for
+    /// another owner.
+    ///
+    /// This drives the production wiring and not the book's own method. The
+    /// three tests beside `AttachmentWalks` call `end` directly; this one leaves
+    /// the avatar's walk running, logs the avatar out through the circuit, and
+    /// only then answers the fetch, so a region whose departure never called
+    /// `attachment_walks.end` posts both rezzes and logs both lifts here and is
+    /// red. The premise is witnessed and not assumed: the stub records the body
+    /// before it parks, so the walk is at the fetch when the logout is sent, and
+    /// the presence's going is the departure's own completion — `end` runs
+    /// before it, so a walk still held would be held by nothing.
+    ///
+    /// Expectation source: the C# at Pin10 has no departure to interleave with —
+    /// `AttachmentsModule.RezAttachments` 495–542 runs to completion on the
+    /// scene's thread inside the movement that raised it — so the order this test
+    /// witnesses is Ferroan's own, drawn where D39 puts the thread boundary.
+    #[tokio::test]
+    async fn a_logout_ends_a_walk_the_inventory_has_not_answered() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        // This thread's default, set before the region starts: the walk is a task
+        // of its own and the current-thread runtime polls it here, so the lifts
+        // below are the region's own lines and not an inference from their
+        // absence.
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let rows = format!(
+            concat!(
+                "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+                "<_ap_4>{held},{missing},{second}</_ap_4>",
+                "<_ap_6>{foreign}</_ap_6>",
+                "</result></ServerResponse>"
+            ),
+            held = Harness::WALK_HELD,
+            missing = Harness::WALK_MISSING,
+            second = Harness::WALK_SECOND,
+            foreign = Harness::WALK_FOREIGN,
+        );
+        let mut harness = Harness::with_inventory_service_gated(
+            Some(Arc::clone(&frame)),
+            rows,
+            Arc::clone(&calls),
+            Some(Arc::clone(&gate)),
+        )
+        .await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        // The worker's queue, taken before the walk can post to it. The harness
+        // runs no rez worker, so a posted request stays here unread.
+        let mut inbox = frame
+            .inventory_rez_inbox()
+            .expect("the harness takes the rez queue once");
+
+        // The walk is at the fetch and parked there: the stub holds the body and
+        // the answer, so no row of 499's loop has run for any of the four.
+        let asked = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let recorded = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+                let first = recorded.first().cloned();
+                drop(recorded);
+                if let Some(body) = first {
+                    break body;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the arrival walk reached the inventory fetch within 20 s");
+        assert!(
+            asked.contains(Harness::WALK_FOREIGN),
+            "the fetch the walk parked at carries all four rows: {asked}"
+        );
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = first.session_id;
+        send(&socket, &logout, 3).await;
+        wait_packet(&socket, LogoutReply::ID).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_none).await;
+
+        // Now the answer lands. A walk the departure did not end would post both
+        // rezzes and log both lifts from here, and the five seconds below are
+        // long against a region task that has the answer in hand.
+        gate.add_permits(1);
+        let posted = tokio::time::timeout(Duration::from_secs(5), inbox.recv()).await;
+        assert!(
+            posted.is_err(),
+            "a walk that outlived its avatar posted a rez to a frame that no \
+             longer holds the agent; what the walk logged:\n{}\nand what the \
+             inventory stub received:\n{:?}",
+            captured_about(&lines, &["attachment", "ATTACHMENTS"]),
+            calls.lock().unwrap_or_else(|poison| poison.into_inner()),
+        );
+        let lifts = captured_about(&lines, &["[ATTACHMENTS MODULE]"]);
+        assert!(
+            !lifts.contains(&agent.to_string()),
+            "nor an appearance lift for an avatar the frame no longer holds: {lifts}"
+        );
         harness.finish().await.unwrap();
     }
 
