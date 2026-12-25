@@ -1658,15 +1658,18 @@ impl Physics {
     /// `SetCharacterCarry` (3989-3997): the velocity an avatar arrived with,
     /// which `StepCharacter` fades to its controls' intent (4213-4214 on the
     /// ground, 4153-4159 in flight). `JoltCharacter.SetMomentum`
-    /// (`JoltCharacter.cs` 378-389) is the pin's one caller. A non-finite
+    /// (`JoltCharacter.cs` 378-382) is the pin's one caller. A non-finite
     /// velocity is counted and refused, as the pin's non-finite guard counts
     /// it; the stored carry stays.
     ///
-    /// Ferroan has no caller yet, and Q153c (P3.15c) left it that way when it
-    /// wired the character to the production frame: the pin's caller is the
-    /// actor's `SetMomentum`, which Ferroan has not ported, and Ferroan's own
-    /// arrival zeroes the pose's velocity (`arrive_at_rest`) before its owner
-    /// creates the character, so an arrival carries no momentum to set.
+    /// Q511b (P4.G14.1b) gave this its first caller: the frame's local-teleport
+    /// arm, which writes the call's clamped velocity to a placed character's
+    /// carry as the pin's `PhysicsActor?.SetMomentum` (1995) does. Q153c (P3.15c)
+    /// left it without one when it wired the character to the production frame,
+    /// because the pin's caller is the actor's `SetMomentum`, which Ferroan had
+    /// not ported, and Ferroan's own arrival zeroes the pose's velocity
+    /// (`arrive_at_rest`) before its owner creates the character, so an arrival
+    /// carries no momentum to set.
     pub fn set_scene_character_carry(
         &self,
         handle: u32,
@@ -1856,7 +1859,14 @@ impl Physics {
     /// what `SetCharacterCarry` (3989-3997) stored through this rather than
     /// deriving 3995 inside the test, the way [`Self::scene_character_desired`]
     /// does for Q574's guard recording.
-    #[cfg(test)]
+    ///
+    /// Q511b (P4.G14.1b) gave [`Self::set_scene_character_carry`] its first
+    /// caller, the frame's local-teleport arm, and that arm's witness is in
+    /// `crates/ferroan-scene` - so this read-out is gated on the crate's
+    /// `test-support` feature as well as on `cfg(test)`, and `ferroan-scene`
+    /// enables it through its dev-dependency. An ordinary library consumer
+    /// still cannot reach it.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn scene_character_carry(&self, handle: u32) -> Result<Option<[f32; 3]>, NativeError> {
         self.with_scene(move |scene| Ok(scene.read_character_carry(handle)))
     }

@@ -7,6 +7,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only character read-out (Q511b). Off by default, as
+# `ferroan-scripting`'s `conformance` and `golden-fixtures` are: the carry
+# read-back `crates/ferroan-scene`'s local-teleport test reads a placed
+# character's momentum through, and an ordinary library consumer must not reach
+# it. This crate's own tests and `ferroan-scene`'s dev-dependency enable it;
+# the plain build exports no read-back.
+test-support = []
+
 # Single precision: `double-precision` stays off. `prebuilt` is required so
 # `JOLTC_PREBUILT=require` in `.cargo/config.toml` can use the SHA-checked
 # archive. That value is the repository default. `JOLTC_PREBUILT=off` builds
