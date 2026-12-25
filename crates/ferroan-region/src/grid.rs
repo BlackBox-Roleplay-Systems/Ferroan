@@ -28,6 +28,9 @@
 //     (GetRegionRange 425-474, GetRegionByUUID 219-249)
 //   Source/OpenSim.Services.Interfaces/IGridService.cs
 //     (GridRegion.ToKeyValuePairs 411-439, the dictionary constructor 326-409)
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateConnector.cs
+//     (SendToEstate 144-189, the region-row read behind
+//     [`region_server_by_uuid`], Q725)
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
 //   Read with Source/OpenSim.Server.Handlers/Grid/GridServerPostHandler.cs
 //     (GetRegionRange 414-461, which answers the range)
@@ -716,6 +719,42 @@ pub struct LocatedRegion {
     pub endpoint: SocketAddr,
 }
 
+/// One grid row's server addressing, as `EstateConnector.SendToEstate`
+/// reads it (Q725): the `host:port` pair the dedup set holds and the
+/// `ServerURI` the estate POST goes to. [`RegionServer::dedup_url`] and
+/// [`RegionServer::server_uri`] are the two strings the pin concatenates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionServer {
+    /// `ExternalHostName` (IGridService.cs 360-368): the `serverIP` cell as
+    /// written, or `127.0.0.1` when the cell is absent. An empty cell stays
+    /// empty — the constructor tests presence, not emptiness.
+    pub external_host: String,
+    /// `HttpPort` (377-381): the `serverHttpPort` cell through
+    /// `UInt32.TryParse`. Absent, malformed or negative is the zero the
+    /// field starts at.
+    pub http_port: u32,
+    /// `ServerURI` through the getter (150-161) and the setter (162-178):
+    /// the cell as written when it ends in `/`, the cell plus `/` otherwise,
+    /// and the built `http://{host}` form when the cell is absent. An empty
+    /// cell is `"/"`, not the built form — the setter has already appended
+    /// its `/` by the time the getter tests the field. `SendToEstate` posts
+    /// `ServerURI + "estate"` (EstateConnector.cs 203-205), so a `"/"` row
+    /// is a relative URL the request refuses and `Call`'s catch answers
+    /// false (216-219); the pin's observable answer either way is the
+    /// discarded one at 185.
+    pub server_uri: String,
+}
+
+impl RegionServer {
+    /// The `ExternalHostName + ":" + HttpPort` pair `SendToEstate` holds in
+    /// its `done` set (EstateConnector.cs 182-186), as the pin's plain
+    /// string concatenation makes it: no brackets around an IPv6 cell, and
+    /// the zero port included.
+    pub fn dedup_url(&self) -> String {
+        format!("{}:{}", self.external_host, self.http_port)
+    }
+}
+
 #[derive(Clone)]
 pub struct GridClient {
     endpoint: String,
@@ -815,6 +854,37 @@ impl GridClient {
             return Ok(None);
         };
         Ok(Some((((x as u32) as u64) << 32) | ((y as u32) as u64)))
+    }
+
+    /// `GetRegionByUUID` (GridServicesConnector.cs 219-249) read for the
+    /// server addressing `EstateConnector.SendToEstate` posts by (Q725):
+    /// the `host:port` the dedup set holds and the `ServerURI` the estate
+    /// POST goes to. The form is the handle read's — SCOPEID, REGIONID and
+    /// `METHOD=get_region_by_uuid` — and so is the null: a missing result
+    /// map, an empty reply or a cell the `GridRegion` constructor cannot
+    /// read is `None` (the connector's catch, 232-248), which `SendToEstate`
+    /// skips without posting (EstateConnector.cs 179-180). The scope is the
+    /// base scene's `RegionInfo.ScopeID` (170-171), which the caller passes;
+    /// unlike the home read, the pin passes the real scope here, not
+    /// `UUID.Zero`.
+    pub async fn region_server_by_uuid(
+        &self,
+        scope: Uuid,
+        region_id: Uuid,
+    ) -> Result<Option<RegionServer>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("REGIONID", region_id.to_string()),
+            ("METHOD", "get_region_by_uuid".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(region)) = reply.get("result") else {
+            return Ok(None);
+        };
+        Ok(parse_region_server(region))
     }
 
     /// `GetRegionByName` (GridServicesConnector.cs 293-327): the region the
@@ -1382,7 +1452,7 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
 /// (`uuid`, `locX`, `locY`, `sizeX`, `sizeY`, `access`, `flags`,
 /// `owner_uuid`) refuse a cell the constructor cannot read, and `regionName`
 /// takes the range row's own string test. `regionSecret` is kept, so its
-/// `(string)` cast (385-386) is too: a value the reply's parser did not
+/// `(string)` cast (393-394) is too: a value the reply's parser did not
 /// yield as a string fails the lookup the way the cast's throw does. The
 /// lenient reads stay unvalidated, as in [`parse_range_row`]: the ports
 /// `TryParse` never throw, and `Token` and `viewerLocalAddress` are text the
@@ -1443,7 +1513,7 @@ fn parse_neighbour(map: &FieldMap) -> Option<NeighbourRegion> {
         }
         _ => return None,
     }
-    // The `(string)` cast (385-386): absent is the empty initial, and a
+    // The `(string)` cast (393-394): absent is the empty initial, and a
     // value the parser did not yield as a string fails the lookup.
     let secret = match map.get("regionSecret") {
         None => String::new(),
@@ -1457,6 +1527,130 @@ fn parse_neighbour(map: &FieldMap) -> Option<NeighbourRegion> {
         maturity,
         secret,
     })
+}
+
+/// The same `GridRegion` kvp constructor (IGridService.cs 326-409), read for
+/// the three cells `EstateConnector.SendToEstate` addresses a post by (Q725):
+/// `serverIP` (360-368), `serverHttpPort` (377-381) and `serverURI`
+/// (384-385, through the setter at 162-178 and the getter at 150-161).
+///
+/// The whole constructor's acceptance runs, because the pin's
+/// `GetRegionByUUID` wraps it in the `try` whose catch answers null
+/// (GridServicesConnector.cs 232-248) and `SendToEstate` skips a null row
+/// (EstateConnector.cs 179-180): the eight hard-read keys refuse a cell the
+/// constructor cannot read exactly as [`parse_range_row`] and
+/// [`parse_neighbour`] refuse it, and the three string cells this parser
+/// keeps refuse a value the reply's parser did not yield as a string, the
+/// way the `(string)` cast throws there. The two texture cells are
+/// `UUID.TryParse` reads the constructor makes and the row does not keep;
+/// like [`image`]'s acceptance, they never refuse a cell the reply's parser
+/// yields, so this parser does not read them.
+///
+/// The addressing rules are the pin's own, not [`parse_located`]'s: an empty
+/// `serverURI` cell goes through the setter's `value + '/'` to `"/"` (the
+/// empty string does not end in `/`), while `parse_located` maps it to the
+/// empty string — a row the estate connector would post to as a relative
+/// URL, which the request then refuses and `Call`'s catch answers false
+/// (EstateConnector.cs 216-219), the observable answer either way. An
+/// absent `serverIP` cell is `127.0.0.1` (363) and an empty one stays empty;
+/// `serverHttpPort` is `UInt32.TryParse` (377-381), so a malformed cell is
+/// the zero the getter's `HttpPort == 0` branch builds with.
+fn parse_region_server(map: &FieldMap) -> Option<RegionServer> {
+    match map.get("uuid") {
+        // `new UUID((string)kvp["uuid"])` (327-329): the constructor's own
+        // acceptance, as in the range row and the neighbour.
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    // `Convert.ToInt32` (330-345): the metres and the sizes, read and
+    // refused like the neighbour's; the row keeps neither.
+    taken_i32(map, "locX", 0)?;
+    taken_i32(map, "locY", 0)?;
+    taken_i32(map, "sizeX", REGION_SIZE)?;
+    taken_i32(map, "sizeY", REGION_SIZE)?;
+    // The `(string)` cast (347-348) and `Convert.ToByte` (350-354): refused
+    // as the neighbour's, kept nowhere.
+    match map.get("regionName") {
+        None | Some(Field::Str(_)) => {}
+        _ => return None,
+    }
+    match map.get("access") {
+        None => {}
+        Some(Field::Str(text)) => {
+            u8::try_from(trim_pin_whitespace(text).parse::<i64>().ok()?).ok()?;
+        }
+        _ => return None,
+    }
+    // `Convert.ToInt32` (356-358), behind the constructor's null test: a
+    // malformed word refuses the row like the range row's.
+    match map.get("flags") {
+        None => {}
+        Some(Field::Str(text)) => {
+            trim_pin_whitespace(text).parse::<i32>().ok()?;
+        }
+        _ => return None,
+    }
+    // `new UUID(kvp["owner_uuid"].ToString())` (396-397): the throw the
+    // `uuid` key makes on the same malformed id, refused the same way.
+    match map.get("owner_uuid") {
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    // The `(string)` cast (393-394): absent is the empty initial, and a
+    // value the parser did not yield as a string fails the row.
+    match map.get("regionSecret") {
+        None | Some(Field::Str(_)) => {}
+        _ => return None,
+    }
+    let external_host = match map.get("serverIP") {
+        None => "127.0.0.1".to_owned(),
+        Some(Field::Str(text)) => text.clone(),
+        _ => return None,
+    };
+    // `(string)` then `UInt32.TryParse` (377-381): a malformed cell is the
+    // zero `TryParse` leaves in `out port`, and an absent key the zero the
+    // field starts at. A cell that is not text fails the cast the way the
+    // other string cells' do. As in [`endpoint_port`], the text is not
+    // trimmed — the grid writes plain digits.
+    let http_port = match map.get("serverHttpPort") {
+        None => 0,
+        Some(Field::Str(text)) => text.parse::<u32>().unwrap_or(0),
+        Some(Field::Int(number)) => u32::try_from(*number).ok()?,
+        _ => return None,
+    };
+    // The setter (162-178) then the getter (150-161): an absent cell leaves
+    // `m_serverURI` null and the getter builds the host form; a present cell
+    // takes the trailing-`/` rule, and the empty cell becomes `"/"` rather
+    // than the built form, because the getter tests the field the setter has
+    // already written.
+    let server_uri = match map.get("serverURI") {
+        None | Some(Field::Null) => built_server_uri(&external_host, http_port),
+        Some(Field::Str(text)) if text.is_empty() => "/".to_owned(),
+        Some(Field::Str(text)) if text.ends_with('/') => text.clone(),
+        Some(Field::Str(text)) => format!("{text}/"),
+        _ => return None,
+    };
+    Some(RegionServer {
+        external_host,
+        http_port,
+        server_uri,
+    })
+}
+
+/// The getter's built form (IGridService.cs 156-160): `http://` + host,
+/// with `:port/` when the port is not zero and `/` when it is.
+fn built_server_uri(external_host: &str, http_port: u32) -> String {
+    if http_port == 0 {
+        format!("http://{external_host}/")
+    } else {
+        format!("http://{external_host}:{http_port}/")
+    }
 }
 
 /// One map image key. A missing or malformed id is the zero uuid: the pin
@@ -2053,6 +2247,165 @@ mod tests {
             parse_neighbour(&map_with(&[("locX", str_field("-256"))], &[])).map(|r| r.loc_x),
             Some(-256)
         );
+    }
+
+    /// The estate connector's row read (Q725): the three addressing cells the
+    /// `GridRegion` setter and getter produce, and the whole constructor's
+    /// acceptance around them. Every cell here is a string, the way the
+    /// reply's parser yields it.
+    #[test]
+    fn parse_region_server_reads_the_addressing_cells() {
+        let str_field = |text: &str| Field::Str(text.to_owned());
+        let base = [
+            ("uuid", "dddddddd-dddd-4000-8000-000000000001"),
+            ("locX", "32768"),
+            ("locY", "8192"),
+            ("sizeX", "256"),
+            ("sizeY", "256"),
+            ("regionName", "Ferroan"),
+            ("flags", "7"),
+            ("access", "13"),
+            ("regionSecret", "register-secret"),
+            ("owner_uuid", "00000000-0000-4000-8000-0000000000ff"),
+        ];
+        let map_with = |overrides: &[(&str, Field)], drops: &[&str]| {
+            let mut map = FieldMap::new();
+            for (key, value) in base {
+                if !drops.contains(&key) {
+                    map.insert((*key).to_owned(), str_field(value));
+                }
+            }
+            for (key, value) in overrides {
+                map.insert((*key).to_owned(), value.clone());
+            }
+            map
+        };
+        // The built form: an absent serverURI cell leaves `m_serverURI` null
+        // and the getter builds `http://{host}:{port}/` (150-161).
+        let built = parse_region_server(&map_with(
+            &[
+                ("serverIP", str_field("grid.example")),
+                ("serverHttpPort", str_field("8080")),
+            ],
+            &[],
+        ));
+        assert_eq!(
+            built,
+            Some(RegionServer {
+                external_host: "grid.example".to_owned(),
+                http_port: 8080,
+                server_uri: "http://grid.example:8080/".to_owned(),
+            })
+        );
+        // The getter's `HttpPort == 0` branch: no port in the built form.
+        assert_eq!(
+            parse_region_server(&map_with(&[("serverIP", str_field("grid.example"))], &[]))
+                .map(|row| row.server_uri),
+            Some("http://grid.example/".to_owned())
+        );
+        // The setter's rules on a present cell: trailing `/` as written,
+        // otherwise `value + '/'` — and the empty cell becomes `"/"`, the
+        // rule [`parse_located`]'s empty-string rule does not take
+        // (162-178). The empty cell does not fall back to the built form:
+        // the getter tests the field the setter has already written.
+        for (cell, expected) in [
+            ("http://a.example/estate/", "http://a.example/estate/"),
+            ("http://a.example/estate", "http://a.example/estate/"),
+            ("", "/"),
+        ] {
+            let map = map_with(
+                &[
+                    ("serverURI", str_field(cell)),
+                    ("serverHttpPort", str_field("8080")),
+                ],
+                &[],
+            );
+            assert_eq!(
+                parse_region_server(&map).map(|row| row.server_uri),
+                Some(expected.to_owned()),
+                "the serverURI cell {cell:?} did not take the setter's rule"
+            );
+        }
+        // serverIP: absent is 127.0.0.1 (368), empty stays empty (360-366).
+        assert_eq!(
+            parse_region_server(&map_with(&[], &["serverIP"])).map(|row| row.external_host),
+            Some("127.0.0.1".to_owned())
+        );
+        assert_eq!(
+            parse_region_server(&map_with(&[("serverIP", str_field(""))], &[]))
+                .map(|row| row.external_host),
+            Some(String::new())
+        );
+        // serverHttpPort: `UInt32.TryParse` (377-381), so a malformed cell
+        // is the zero the field starts at, and so is an absent one.
+        for cell in ["north", "-1", "4294967296"] {
+            let map = map_with(&[("serverHttpPort", str_field(cell))], &[]);
+            assert_eq!(
+                parse_region_server(&map).map(|row| row.http_port),
+                Some(0),
+                "the serverHttpPort cell {cell:?} did not parse to zero"
+            );
+        }
+        // A port above 65535 is still the uint TryParse reads: the getter
+        // builds with it and the request fails, as the pin's does.
+        assert_eq!(
+            parse_region_server(&map_with(&[("serverHttpPort", str_field("65536"))], &[]))
+                .map(|row| row.http_port),
+            Some(65536)
+        );
+        // The bare row: every addressing cell absent, the built form
+        // answering from the initials.
+        let bare = parse_region_server(&map_with(&[], &[])).expect("a readable row");
+        assert_eq!(bare.external_host, "127.0.0.1");
+        assert_eq!(bare.http_port, 0);
+        assert_eq!(bare.server_uri, "http://127.0.0.1/");
+        // The dedup pair is the plain concatenation SendToEstate holds
+        // (182-186): no brackets around an IPv6 cell, the zero port included.
+        let row = parse_region_server(&map_with(
+            &[
+                ("serverIP", str_field("::1")),
+                ("serverHttpPort", str_field("8080")),
+            ],
+            &[],
+        ))
+        .expect("a readable row");
+        assert_eq!(row.dedup_url(), "::1:8080");
+        assert_eq!(bare.dedup_url(), "127.0.0.1:0");
+        // The hard cells: each refuses the whole lookup, the way the
+        // constructor's throw answers the connector's null (232-248).
+        for key in [
+            "uuid",
+            "locX",
+            "locY",
+            "sizeX",
+            "sizeY",
+            "flags",
+            "owner_uuid",
+        ] {
+            let mut map = map_with(&[], &[]);
+            map.insert(key.to_owned(), str_field("north"));
+            assert_eq!(parse_region_server(&map), None, "a malformed {key} parsed");
+        }
+        // The string cells the row keeps, and the secret it does not: a
+        // non-string fails the `(string)` cast.
+        for key in ["regionName", "regionSecret", "serverIP", "serverURI"] {
+            let mut map = map_with(&[], &[]);
+            map.insert(key.to_owned(), Field::List(vec!["a".to_owned()]));
+            assert_eq!(parse_region_server(&map), None, "a non-string {key} parsed");
+        }
+        let mut map = map_with(&[], &[]);
+        map.insert("serverHttpPort".to_owned(), Field::Bool(true));
+        assert_eq!(
+            parse_region_server(&map),
+            None,
+            "a non-string serverHttpPort parsed"
+        );
+        // access is Convert.ToByte (350-354): outside 0..=255 the throw
+        // refuses the row, as in the neighbour's read.
+        for access in ["300", "-1", "256"] {
+            let map = map_with(&[("access", str_field(access))], &[]);
+            assert_eq!(parse_region_server(&map), None, "access {access} parsed");
+        }
     }
 
     /// The lane grid drives the client to completion on the worker thread and
