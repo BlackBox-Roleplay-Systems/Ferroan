@@ -330,6 +330,7 @@ impl TerrainFrame {
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
         let (environment_store_tx, environment_store_rx) =
             crate::environment_door::environment_store_channel();
+        let (estate_write_tx, estate_write_rx) = crate::estate_write::estate_write_channel();
         let oar_wires = oar_objects::oar_objects_wires();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
@@ -379,6 +380,7 @@ impl TerrainFrame {
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            estate_base: None,
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
@@ -438,6 +440,10 @@ impl TerrainFrame {
             http_shard,
             http_in_flight_throttle,
             instant_message: None,
+            off_region_send: None,
+            // Q666's hand-off seat: the frame's own request channel, so a door
+            // can post the pin's callback answer back onto this loop.
+            frame_tx: tx.clone(),
             dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
@@ -462,6 +468,7 @@ impl TerrainFrame {
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
+            estate_write_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -610,6 +617,7 @@ impl TerrainFrame {
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
             environment_store_rx: Mutex::new(Some(environment_store_rx)),
+            estate_write_rx: Mutex::new(Some(estate_write_rx)),
             oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
             oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
             oar_state: oar_wires.state,

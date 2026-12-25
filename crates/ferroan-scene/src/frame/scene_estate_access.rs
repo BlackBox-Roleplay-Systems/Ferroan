@@ -128,6 +128,7 @@ impl Scene {
     ) -> EstateBranchSends {
         let mut alerts = Vec::new();
         let mut queued = false;
+        let mut changed = false;
         let estate = &mut self.region_info.estate;
         if delta.add {
             if estate.allowed.len() >= ESTATE_ACCESS_LIMIT {
@@ -160,7 +161,9 @@ impl Scene {
                 // and no alert.
                 estate.bans.retain(|ban| ban.banned != delta.target);
                 // 988 and 990–991: the changed settings and the queued reply.
-                // The store swap waits on P2.0e4.w4; the reopen is P5.16e.
+                // Q723 stores the row 988 marks changed, off the frame thread,
+                // through the region's estate writer.
+                changed = true;
                 queued = delta.need_reply;
             }
         }
@@ -173,8 +176,13 @@ impl Scene {
             }
             // 1009 and 1011–1012: the changed settings and the queued reply,
             // found or not.
+            changed = true;
             queued = delta.need_reply;
         }
-        EstateBranchSends { alerts, queued }
+        EstateBranchSends {
+            alerts,
+            queued,
+            changed,
+        }
     }
 }

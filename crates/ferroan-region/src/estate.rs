@@ -749,7 +749,9 @@ impl EstateHandler {
 
     /// `Scene.ReloadEstateData` (`Scene.cs` 6319–6332 at Pin10
     /// `7dbaf74dd6`), the `update_estate` action: the store's row read, then
-    /// the estate half of the live model replaced in place (6327).
+    /// the estate half of the live model replaced in place (6327), with the row
+    /// itself carried along as the base every later estate write overlays onto
+    /// (Q723).
     ///
     /// The `ClearAllParcelEnvironments` leg (6328–6330) has no Ferroan
     /// counterpart yet — the parcel environment cells are read live, with no
@@ -762,15 +764,20 @@ impl EstateHandler {
         else {
             return;
         };
-        let estate = match open_stored_estate_on(connection, kind, self.region_id).await {
-            Ok(Some(row)) => EstateInfo::from_stored(&row),
+        // The model and the write base are one read and both travel: a base
+        // left behind by a reload would store the pre-reload experience lists
+        // and sun columns onto the next write, and a base installed without
+        // the model would answer the pin's 6327 with the old flags.
+        let (estate, base) = match open_stored_estate_on(connection, kind, self.region_id).await {
+            Ok(Some(row)) => (EstateInfo::from_stored(&row), Some(row)),
             // No row for this region. The pin's data layer answers a fresh
             // `EstateSettings` on every store — SQLite's `DoLoad` constructs
             // one and fills it from the reader when the row reads
             // (SQLiteEstateData.cs), PostgreSQL and MySQL likewise — so the
             // assignment at 6327 stores the defaults, and the region's live
-            // estate keeps those.
-            Ok(None) => EstateInfo::default(),
+            // estate keeps those. There is no row to write either, so the base
+            // is `None` and no estate write is admitted.
+            Ok(None) => (EstateInfo::default(), None),
             // A read the store refused. The pin's SQLite leg logs and answers
             // the fresh settings too (`DoLoad` catches the `SQLiteException`
             // and returns the constructed object); the PostgreSQL and MySQL
@@ -782,11 +789,11 @@ impl EstateHandler {
                     "ferroan-region: the estate reload read failed: {error}; the live estate \
                      keeps the fresh EstateSettings defaults"
                 );
-                EstateInfo::default()
+                (EstateInfo::default(), None)
             }
         };
         if let Some(frame) = &self.frame {
-            match frame.swap_estate(estate) {
+            match frame.swap_estate(estate, base) {
                 Ok(pending) => {
                     if let Err(error) = pending.wait().await {
                         tracing::warn!(

@@ -28,9 +28,9 @@ static class Program
     {
         if (args.Length != 4
             || args[2] != "--revision"
-            || (args[0] != "generate" && args[0] != "verify" && args[0] != "status-generate" && args[0] != "status-verify" && args[0] != "auth-generate" && args[0] != "auth-verify" && args[0] != "estate-generate" && args[0] != "estate-verify"))
+            || (args[0] != "generate" && args[0] != "verify" && args[0] != "status-generate" && args[0] != "status-verify" && args[0] != "auth-generate" && args[0] != "auth-verify" && args[0] != "estate-generate" && args[0] != "estate-verify" && args[0] != "map-generate" && args[0] != "map-verify"))
         {
-            Console.Error.WriteLine("usage: HttpOracle generate|verify|status-generate|status-verify|auth-generate|auth-verify|estate-generate|estate-verify <directory> --revision <40 hex>");
+            Console.Error.WriteLine("usage: HttpOracle generate|verify|status-generate|status-verify|auth-generate|auth-verify|estate-generate|estate-verify|map-generate|map-verify <directory> --revision <40 hex>");
             return 2;
         }
         string directory = Path.GetFullPath(args[1]);
@@ -54,6 +54,18 @@ static class Program
                 // whose flag byte is the pin's `ViaLocation`; that value is
                 // measured here beside the handler's answers (Q663).
                 TeleportFlagValues.Run(directory, revision, args[0] == "estate-generate");
+                return 0;
+            }
+            if (args[0].StartsWith("map-", StringComparison.Ordinal))
+            {
+                // The region's map upload (Q675, P5.59): what the pin's real
+                // MapImageServicesConnector posts to <uri>/map and what it makes
+                // of the answer.
+                MapCases.Run(directory, revision, args[0] == "map-generate");
+                // And the row's acceptance fetch: the pin's own map image
+                // service taking a tile Ferroan's production worker drew and
+                // posting it, and handing it back.
+                MapServiceCases.Run(directory, revision, args[0] == "map-generate");
                 return 0;
             }
             if (args[0].StartsWith("status-", StringComparison.Ordinal))

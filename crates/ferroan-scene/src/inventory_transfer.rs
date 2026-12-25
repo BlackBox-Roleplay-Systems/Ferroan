@@ -30,7 +30,8 @@
 //     (GiveInventoryItem 1188-1191 and 1206-1444, AddInventoryItem 614-672,
 //      GiveInventoryFolder 1446-1590 with the deny set 1446-1455)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (SendInstantMessage 1167-1256, SendBulkUpdateInventoryItem 2855-2859)
+//     (SendInstantMessage 1167-1256, SendBulkUpdateInventoryItem 2855-2859,
+//      SendAlertMessage 3186-3223)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
 //     (SendBulkUpdateInventoryItem 466-516)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -63,9 +64,14 @@
 //! named items through [`copy_item`], walks the copy for the recipient's
 //! bulk-update packets and posts the answer through [`GiveOutcome`]. A
 //! recipient outside the region needs the region instant-message sender
-//! (P4.30, P5.35); this row logs and sends nothing, as the pin does when it
-//! has no transfer module.
+//! (P4.30, P5.35). Q666 closes that branch: the copy is already stored, so
+//! [`off_region_message`] hands it to
+//! [`crate::instant_message::OffRegionSendDoor`] and the giver is alerted
+//! [`OFF_REGION_SAVED`] only when the module's callback answers false. With no
+//! door installed the frame sends nothing and alerts nothing, which is the
+//! pin's `m_TransferModule != null` guard at 263.
 
+use crate::instant_message::OutboundMessage;
 use ferroan_diag::{
     Action, Hit, IM_VIEWER_MESSAGE_BYTES, IM_VIEWER_NAME_BYTES, INVENTORY_GIVE_ELEMENT_TEXT, Kind,
     hit,
@@ -116,6 +122,20 @@ pub const REFUSE_NO_FOLDER: &str = "Can't find a folder to add the item to.";
 /// zero folder id) and at 204 (the scene answering null: a missing folder, a
 /// system folder type, or no root for the recipient).
 pub const REFUSE_NO_FOLDER_GIVE: &str = "Can't find folder to give. Nothing given.";
+
+/// The giver's alert when the off-region send fails (Q666):
+/// `InventoryTransferModule.cs` 268 at Pin10, inside the callback the module's
+/// own off-region branch installs at 265-269. It reaches the giver through
+/// `client.SendAlertMessage`, which is `LLClientView.cs` 3186-3223 and builds an
+/// `AlertMessage` packet with an empty `AlertInfo` on the task throttle — so it
+/// carries no `/`, unlike the `AgentAlertMessage` the refusals above use
+/// (3232-3240). The frame sends it as [`AvatarPacket::Alert`] for that reason
+/// (`crates/ferroan-scene/src/avatars.rs`), and not as `AgentAlert`.
+///
+/// The text is the pin's literal, alert and all: it says the inventory has been
+/// saved, which holds because the copy was stored at 230 and 200 before the
+/// branch and is not undone by a failed send.
+pub const OFF_REGION_SAVED: &str = "User not online. Inventory has been saved";
 
 /// One bucket chunk: the asset type byte and the 16 id bytes (163, 190-195
 /// and 250-252). The rewritten bucket is one chunk, [`BUCKET_REWRITTEN`].
@@ -946,6 +966,60 @@ pub fn instant_message(
         },
         estate_block: Default::default(),
         omitted_trailing_blocks: 0,
+    }
+}
+
+/// The message the off-region branch hands the region's transfer module
+/// (Q666, `InventoryTransferModule.cs` 260-271).
+///
+/// The pin hands over the `GridInstantMessage` the viewer sent, with the
+/// session id rewritten to the copy's (243 for the item, 209 for the folder),
+/// the bucket rewritten to the asset type byte and the copy's id (250-252) and
+/// `offline` set to 0 in both branches (256 and 262).
+/// [`crate::instant_message::OutboundMessage`] is that same type field for
+/// field, so the region's `MessageTransfer` reads the hand-off unchanged and
+/// the row adds no second sender.
+///
+/// The text fields are the offer's own and are **not** cut here, which is the
+/// one place this builder differs from [`instant_message`]: that one encodes the
+/// viewer's packet and cuts the name and the message to their destinations
+/// (963-964), while the wire's `GridInstantMessage` carries what the viewer
+/// sent and the region's own `check_outbound` bounds it, reporting a cap through
+/// its own limit id rather than cutting silently. A give whose text crossed
+/// either cap therefore answers [`crate::instant_message::DoorError::Bound`],
+/// the `Err` arm, which runs no callback at all, and the giver is not alerted,
+/// because the pin's module bounds nothing and so has no callback to answer.
+pub fn off_region_message(
+    job: &GiveJob,
+    copy_id: Uuid,
+    region_id: Uuid,
+    parent_estate_id: u32,
+) -> OutboundMessage {
+    let offer = &job.offer;
+    let mut bucket = vec![0u8; BUCKET_REWRITTEN];
+    // 251: `(byte)assetType`, the byte the packet carried back.
+    bucket[0] = job.asset_type;
+    // 252: `copyID.ToBytes(im.binaryBucket, 1)`.
+    bucket[1..].copy_from_slice(copy_id.as_bytes());
+    OutboundMessage {
+        from_agent_id: offer.sender,
+        from_agent_name: offer.from_name.clone(),
+        to_agent_id: offer.recipient,
+        dialog: DIALOG_INVENTORY_OFFERED,
+        from_group: offer.from_group,
+        message: offer.message.clone(),
+        // 243 and 209: the copy's own id, and not the session the packet came in
+        // with. The module assigns it before the branch, so it is never the
+        // packet's.
+        im_session_id: copy_id,
+        // 256 and 262: both branches write 0, so a message the viewer marked
+        // offline still reaches the transfer module as online.
+        offline: 0,
+        position: offer.position,
+        binary_bucket: bucket,
+        parent_estate_id,
+        region_id,
+        timestamp: job.timestamp,
     }
 }
 
@@ -2147,6 +2221,11 @@ mod replay {
         child_denied_type: bool,
         top_item_no_transfer: bool,
         no_recipient_root: bool,
+        /// Q666: what the rig's transfer-module fake answers the off-region
+        /// branch's callback with. Only the two absent-recipient cases that set
+        /// it can record the giver's alert, so the replay reads it back rather
+        /// than inferring it from the alert's absence.
+        transfer_fails: bool,
     }
 
     #[derive(Deserialize)]
@@ -2961,6 +3040,19 @@ mod replay {
             "the recording carries {} cases",
             fixture.cases.len()
         );
+        // Q666: the loop below compares whatever the fixture carries, so a case
+        // that went missing would drop its comparison and leave this test green.
+        // The floor of thirty cannot see that for the two cases this row added,
+        // and the giver's alert is the row's whole observable, so both are named
+        // here rather than left to a count. The rest of the set is Q625's,
+        // Q626's and Q665's and is not this row's to pin.
+        for required in ["recipient-absent-send-fails", "folder-absent-send-fails"] {
+            assert!(
+                fixture.cases.iter().any(|case| case.input.name == required),
+                "the recording carries no {required} case, so its off-region \
+                 send failure records nothing this test compares"
+            );
+        }
         for case in &fixture.cases {
             let name = case.input.name.as_str();
             let input = &case.input;
@@ -3012,10 +3104,11 @@ mod replay {
                     // The pin stores before any hand-off, so a recording that
                     // shows one of these without an `addItem` ahead of it is not
                     // something the ordering guard can bless; `is_none_or` would
-                    // have. Ten of the 36 cases carry no `addItem` at all: eight
-                    // are refusals recording an agent alert, with or without the
-                    // reads beside it, and the two whose bucket is shorter than
-                    // 17 bytes or empty record nothing at all, 163-164 returning
+                    // have. Twenty of the 54 cases carry no `addItem` at all:
+                    // eighteen are refusals recording an agent alert, with or
+                    // without the reads beside it, and the two whose bucket is
+                    // shorter than 17 bytes or empty (`bucket-short`,
+                    // `bucket-empty`) record nothing at all, 163-164 returning
                     // before the first read. Every one is a refusal, so requiring
                     // the store binds without excluding a case the pin can
                     // produce.
@@ -3027,9 +3120,54 @@ mod replay {
                     }
                 }
             }
-            assert!(
-                expected.alerts.is_empty(),
-                "{name}: the modal alert is the off-region failure, not here"
+            // Q666: the alert an off-region send failure records is an
+            // `AlertMessage` (268, through `LLClientView.SendAlertMessage`
+            // 3186-3223) and not the modal `AgentAlertMessage` the refusals use
+            // (3232-3240), and 260-271 raises no modal alert at all. The two
+            // lists are therefore disjoint in a single recording: a case that
+            // carries the giver's alert carries no refusal beside it, and a
+            // refusal records nothing in `alerts` — the assertion below reads
+            // the case's own flag rather than inferring it from the absence.
+            if !expected.alerts.is_empty() {
+                assert!(
+                    expected.agent_alerts.is_empty(),
+                    "{name}: the off-region send is not the modal alert"
+                );
+            }
+            for alert in expected.alerts.as_slice() {
+                assert_eq!(
+                    alert, OFF_REGION_SAVED,
+                    "{name}: the off-region alert is the pin's literal"
+                );
+            }
+            // Q666: the alert is the whole observable difference between a failed
+            // off-region send and a delivered one, so the replay reads the case's
+            // own flag back and compares both lists and the call beside them.
+            // Inferred from the alert's absence this would pass on a recording
+            // that dropped `transferSend` altogether.
+            let saved: Vec<String> = if input.transfer_fails {
+                vec![OFF_REGION_SAVED.to_owned()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(expected.alerts, saved, "{name}: the giver's alert");
+            assert_eq!(
+                expected
+                    .calls
+                    .iter()
+                    .filter(|call| *call == "alert")
+                    .count(),
+                saved.len(),
+                "{name}: the alert is one `SendAlertMessage` call"
+            );
+            assert_eq!(
+                expected
+                    .calls
+                    .iter()
+                    .filter(|call| *call == "transferSend")
+                    .count(),
+                usize::from(!input.present),
+                "{name}: the hand-off is the absent recipient's alone"
             );
 
             // 166: the recipient is the packet's `ToAgentID`, which the oracle
@@ -4497,5 +4635,62 @@ mod replay {
                 .replace(ID_HEX, &upper_hex(copy.id.as_bytes())),
             "{name}: the bucket's bytes"
         );
+        // Q666: the off-region branch hands the region's transfer module an
+        // `OutboundMessage`, and [`off_region_message`] is the builder the frame
+        // calls. Comparing it against the recording witnesses the hand-off
+        // itself and not only the viewer packet built beside it: 243 and 209 put
+        // the copy's id in the session, 250-252 rewrite the bucket, 256 and 262
+        // write `offline` 0, and the estate and region ids are the pin's scene's
+        // own — `GridInstantMessage.cs` 97-99 fills both from the scene the rig
+        // handed the constructor, the rig records both back (`Program.cs`
+        // 1262-1263), and so each is compared against `recorded` and not against
+        // the literal the call below hands the builder. The two branches send the
+        // same fields, so a builder that dropped one would still pass the
+        // comparisons above and fail here.
+        if !input.present {
+            let handoff = off_region_message(&job, copy.id, pinned("000000000060"), 4242);
+            assert_eq!(handoff.from_agent_id, sender(), "{name}: from");
+            assert_eq!(
+                handoff.from_agent_name, recorded.from_agent_name,
+                "{name}: name"
+            );
+            assert_eq!(handoff.to_agent_id, recipient, "{name}: to");
+            assert_eq!(
+                handoff.dialog, DIALOG_INVENTORY_OFFERED,
+                "{name}: the dialog"
+            );
+            assert_eq!(handoff.from_group, recorded.from_group, "{name}: group");
+            assert_eq!(handoff.message, recorded.message, "{name}: message");
+            assert_eq!(
+                handoff.im_session_id, copy.id,
+                "{name}: 243 and 209 — the session names the copy"
+            );
+            assert_eq!(handoff.offline, 0, "{name}: 256 and 262");
+            assert_eq!(handoff.position, job.offer.position, "{name}: position");
+            assert_eq!(
+                handoff.parent_estate_id, recorded.parent_estate_id,
+                "{name}: the estate id"
+            );
+            assert_eq!(
+                handoff.region_id.to_string(),
+                recorded.region_id,
+                "{name}: the region id the pin's scene carried"
+            );
+            assert_eq!(
+                handoff.binary_bucket.len(),
+                BUCKET_REWRITTEN,
+                "{name}: the bucket length"
+            );
+            assert_eq!(handoff.binary_bucket[0], asset_type, "{name}: 251");
+            assert_eq!(
+                Uuid::from_bytes(
+                    handoff.binary_bucket[1..]
+                        .try_into()
+                        .expect("sixteen bytes at offset one")
+                ),
+                copy.id,
+                "{name}: 252 — the bucket names the copy"
+            );
+        }
     }
 }
