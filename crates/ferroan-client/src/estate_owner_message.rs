@@ -512,10 +512,11 @@ pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool
 /// `TerrainModule.cs` 1553) — so this carries nothing beyond the match.
 ///
 /// The case's other two parameters are other rows': `download filename`
-/// (11247-11250, Q737) and `upload filename` (11252-11255, Q738), each of
-/// which reads a second block and fires its own event. Until those land —
-/// and for any other first parameter, whose `default` (11257-11258) breaks
-/// out — the case answers nothing and `false` here posts nothing.
+/// (11247-11250, Q737), which [`request_terrain`] reads, and `upload filename`
+/// (11252-11255, Q738), which has not landed. Each reads a second block and
+/// fires its own event, and for either — and for any other first parameter,
+/// whose `default` (11257-11258) breaks out — the case answers nothing here
+/// and `false` posts nothing.
 ///
 /// The gate is not here, as every gated case's is: the region runs it before
 /// the bake, and the handler's own owner gate (`TerrainModule.cs` 1551)
@@ -534,6 +535,46 @@ pub fn bake_terrain(message: &msgs::EstateOwnerMessage) -> bool {
         return false;
     };
     bytes_to_string(&first.parameter) == "bake"
+}
+
+/// `LLClientView.cs` 11247-11250, the `terrain` case's `download filename`
+/// arm (Q737, P5.18e): the viewer's terrain tool asked to download this
+/// region's terrain under a name of its own choosing. The case shares the
+/// method name and the packet's gate with [`bake_terrain`] —
+/// `CanIssueEstateCommand(c.m_agentId, false)` at 11236, which the region
+/// runs where the staff state lives, ahead of either arm — and reads the
+/// case's first block (11240) as it switches. Where `bake` fires
+/// `OnBakeTerrain` with the client alone, this arm fires `OnRequestTerrain`
+/// with the client and the viewer's own file name: the second parameter
+/// block, read through `Utils.BytesToString` and only when the list is
+/// longer than one (11248). `EstateManagementModule` subscribes that event
+/// at 2352 and runs `HandleTerrainRequest` (1858-1891), which saves the
+/// region's terrain to an in-memory `terrain.raw`, registers it with the
+/// Xfer manager and sends the viewer an `InitiateDownload`; that work is
+/// the region's, not this recognizer's.
+///
+/// The answer is the file name the viewer asked for, so the region can echo
+/// it back as the download's viewer-side name. `None` is every message this
+/// case does not fire on: another method, a first block that is not
+/// `download filename` (`bake`, Q738's `upload filename`, or the
+/// `default`'s anything else), a list too short to carry the second block
+/// (11238's length check or 11248's), all of which post nothing and answer
+/// nothing, exactly as the pin fires no event. A name that differs by case,
+/// by a second trailing NUL or by any other byte is another parameter: the
+/// pin's `switch` falls to its `default` (11257-11258).
+pub fn request_terrain(message: &msgs::EstateOwnerMessage) -> Option<String> {
+    if bytes_to_string(&message.method_data.method) != "terrain" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    let first = params.first()?;
+    if bytes_to_string(&first.parameter) != "download filename" {
+        return None;
+    }
+    // 11248 reads the second block only when `ParamList.Length > 1`; a lone
+    // `download filename` falls to the case's end (11262) and fires nothing.
+    let second = params.get(1)?;
+    Some(bytes_to_string(&second.parameter))
 }
 
 /// `LLClientView.cs` 11024–11029, the `getinfo` case: the viewer opened the
@@ -1358,9 +1399,9 @@ mod tests {
         TerrainHeightsMessage, TerrainTextureMessage, bake_terrain, bytes_to_string,
         commit_estate_terrain_texture, convert_param_string_to_bool, decimal_en_us,
         estate_access_delta, estate_blue_box, estate_covenant_change, estate_info_invoice,
-        int16_from_text, omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, set_region_debug,
-        set_region_info, set_region_terrain, simulator_blue_box, single_en_us, split_fields,
-        terrain_heights, terrain_textures, to_int16_plain, to_u32_plain,
+        int16_from_text, omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, request_terrain,
+        set_region_debug, set_region_info, set_region_terrain, simulator_blue_box, single_en_us,
+        split_fields, terrain_heights, terrain_textures, to_int16_plain, to_u32_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -2048,6 +2089,113 @@ mod tests {
         assert!(bake_terrain(&message(b"terrain\0", &[b"bake"])));
         assert!(!bake_terrain(&message(b"setregionterrain", &[b"bake"])));
         assert!(!bake_terrain(&message(b"", &[b"bake"])));
+    }
+
+    /// Q737's recognizer: the `download filename` arm of the `terrain` case
+    /// (LLClientView.cs 11247-11250). The expectations are the pin's — the
+    /// event fires with `Utils.BytesToString(ParamList[1])` only when
+    /// `ParamList.Length > 1`, and the switch compares the first block
+    /// exactly — so each row is the message the pin's own `switch` would or
+    /// would not raise `OnRequestTerrain` on.
+    #[test]
+    fn request_terrain_matches_the_download_filename_parameter() {
+        // The download: the case's two parameters this row ports, the viewer's
+        // own file name in the second block.
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain",
+                &[b"download filename", b"terrain.raw"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        // The first block's one trailing NUL drops (Utils.BytesToString); the
+        // second block's own drops too, and only the second is the name.
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain",
+                &[b"download filename\0", b"my map.raw\0"]
+            ))
+            .as_deref(),
+            Some("my map.raw")
+        );
+        // Blocks after the second ride along unseen: only ParamList[1] is read.
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain",
+                &[b"download filename", b"terrain.raw", b"anything"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        // 11248 reads the second block only when the list is longer than one:
+        // a lone `download filename` falls to the case's end and fires nothing.
+        assert_eq!(
+            request_terrain(&message(b"terrain", &[b"download filename"])),
+            None
+        );
+        // No parameter block: 11238's length check fails first.
+        assert_eq!(request_terrain(&message(b"terrain", &[])), None);
+        // The case's other two parameters are not this arm: `bake` is Q739's
+        // and `upload filename` Q738's, each with its own recognizer.
+        assert_eq!(request_terrain(&message(b"terrain", &[b"bake"])), None);
+        assert_eq!(
+            request_terrain(&message(b"terrain", &[b"upload filename", b"terrain.raw"])),
+            None
+        );
+        // The switch compares the decoded first block exactly: case, padding,
+        // a prefix or suffix and an empty block are the `default`'s nothing.
+        for other in [
+            "Download filename",
+            "DOWNLOAD FILENAME",
+            "download  filename",
+            " download filename",
+            "download filename ",
+            "download",
+            "download filenameX",
+            "",
+        ] {
+            assert_eq!(
+                request_terrain(&message(b"terrain", &[other.as_bytes(), b"terrain.raw"])),
+                None,
+                "{other:?} is another parameter"
+            );
+        }
+        // Only the `terrain` method reaches the switch: another method with a
+        // `download filename`-shaped first block is not this case.
+        assert_eq!(
+            request_terrain(&message(
+                b"Terrain",
+                &[b"download filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain\0",
+                &[b"download filename", b"terrain.raw"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain\0\0",
+                &[b"download filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            request_terrain(&message(
+                b"setregionterrain",
+                &[b"download filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            request_terrain(&message(b"", &[b"download filename", b"terrain.raw"])),
+            None
+        );
     }
 
     /// The fixture's name rows, measured row by row against
