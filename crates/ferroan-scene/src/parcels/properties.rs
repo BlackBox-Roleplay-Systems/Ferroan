@@ -1454,7 +1454,9 @@ mod tests {
         // declaration, and not a zero that would answer the same question by
         // accident.
         assert_eq!(
-            ParcelRegion::default().element(PrimCounts::default()).agent_environment_version,
+            ParcelRegion::default()
+                .element(PrimCounts::default())
+                .agent_environment_version,
             -1,
             "ScenePresence.cs 89"
         );
@@ -1502,10 +1504,7 @@ mod tests {
                 .element(PrimCounts::default());
             send.agent_environment_version = agent_version;
             let xml = String::from_utf8(map.parcel_properties(local_id, &send).unwrap()).unwrap();
-            assert!(
-                xml.contains(want),
-                "{name}: wanted {want} in {xml}"
-            );
+            assert!(xml.contains(want), "{name}: wanted {want} in {xml}");
         }
     }
 

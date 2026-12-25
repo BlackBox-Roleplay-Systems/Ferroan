@@ -261,7 +261,10 @@ fn sent_bits(step: &Value) -> Vec<u32> {
 }
 
 fn unhex(record: &str) -> Vec<u8> {
-    assert!(record.len() % 2 == 0, "the recorded bytes {record} are not hex pairs");
+    assert!(
+        record.len() % 2 == 0,
+        "the recorded bytes {record} are not hex pairs"
+    );
     record
         .as_bytes()
         .chunks(2)
@@ -320,7 +323,11 @@ fn the_recording_is_the_pinned_module_at_the_size_it_claims() {
         "OpenSim.Region.CoreModules.World.LightShare.EnvironmentModule",
         "the fixture is not the environment module's"
     );
-    assert_eq!(text(&fixture, "region_id", "the fixture"), REGION_ID, "the region");
+    assert_eq!(
+        text(&fixture, "region_id", "the fixture"),
+        REGION_ID,
+        "the region"
+    );
     assert_eq!(
         number(&fixture, "gate_seconds", "the fixture"),
         GATE_SECONDS,
@@ -338,7 +345,10 @@ fn the_recording_is_the_pinned_module_at_the_size_it_claims() {
         .iter()
         .map(|candidate| text(candidate, "name", "a rig"))
         .collect();
-    assert_eq!(names, RIG_NAMES, "the rig names, in the order the oracle set them up");
+    assert_eq!(
+        names, RIG_NAMES,
+        "the rig names, in the order the oracle set them up"
+    );
 
     let steps: Vec<&Value> = rigs
         .iter()
@@ -370,19 +380,29 @@ fn the_recording_is_the_pinned_module_at_the_size_it_claims() {
         .collect();
     phases.sort_unstable();
     phases.dedup();
-    assert_eq!(phases.len(), DISTINCT_PHASES, "the distinct phases the walk reached");
+    assert_eq!(
+        phases.len(),
+        DISTINCT_PHASES,
+        "the distinct phases the walk reached"
+    );
 
     for candidate in &steps {
         let where_ = format!("step {}", text(candidate, "name", "a step"));
         assert!(candidate["thrown"].is_null(), "{where_} threw");
-        assert!(flag(candidate, "enabled", &where_), "{where_} ran with the module disabled");
+        assert!(
+            flag(candidate, "enabled", &where_),
+            "{where_} ran with the module disabled"
+        );
         assert!(
             array(candidate, "logs", &where_).is_empty(),
             "{where_} logged something the replay has to account for"
         );
         for row in array(candidate, "viewers", &where_) {
             let viewer = format!("{where_}, viewer {}", text(row, "viewer", &where_));
-            assert!(flag(row, "frozen", &viewer), "{viewer}: the day length was not frozen");
+            assert!(
+                flag(row, "frozen", &viewer),
+                "{viewer}: the day length was not frozen"
+            );
             assert_eq!(
                 number(row, "day_fraction_before", &viewer),
                 number(row, "day_fraction_after", &viewer),
@@ -424,13 +444,21 @@ fn the_two_and_a_half_second_gate_opens_only_past_its_own_literal() {
 
     // The boundary itself, read off the two steps that sit either side of it.
     let below = step(&fixture, "branches", "gate-below");
-    assert_eq!(number(below, "framets_delta", "gate-below"), 2.4, "just under");
+    assert_eq!(
+        number(below, "framets_delta", "gate-below"),
+        2.4,
+        "just under"
+    );
     assert!(
         sent_bits(below).is_empty(),
         "gate-below: 2.4 s is under 934's literal, so 935 returns and 937 never writes"
     );
     let above = step(&fixture, "branches", "gate-above");
-    assert_eq!(number(above, "framets_delta", "gate-above"), 2.6, "just over");
+    assert_eq!(
+        number(above, "framets_delta", "gate-above"),
+        2.6,
+        "just over"
+    );
     assert_eq!(
         sent_bits(above).len(),
         7,
@@ -438,7 +466,10 @@ fn the_two_and_a_half_second_gate_opens_only_past_its_own_literal() {
     );
     // A delta the rig never wrote leaves the clock where the last step put it.
     let again = step(&fixture, "branches", "gate-again");
-    assert!(again["framets_delta"].is_null(), "gate-again wrote no delta");
+    assert!(
+        again["framets_delta"].is_null(),
+        "gate-again wrote no delta"
+    );
     assert!(sent_bits(again).is_empty(), "gate-again: nothing elapsed");
     // And 937's write is what the next frame reads: the two opening steps leave
     // `m_framets` at the frame they ran in, which is why `gate-again` is closed.
@@ -448,7 +479,11 @@ fn the_two_and_a_half_second_gate_opens_only_past_its_own_literal() {
         "a closed gate leaves the clock where 935 found it"
     );
     assert_ne!(
-        number(step(&fixture, "branches", "gate-open"), "framets_after", "gate-open"),
+        number(
+            step(&fixture, "branches", "gate-open"),
+            "framets_after",
+            "gate-open"
+        ),
         number(below, "framets_before", "gate-below"),
         "an open gate writes 937's `now`"
     );
@@ -463,12 +498,24 @@ fn the_walk_reaches_only_the_presence_that_is_root_live_and_not_an_npc() {
     let rig = rig(&fixture, "skips");
     let where_ = "skips/gate-open";
     let step = step(&fixture, "skips", "gate-open");
-    assert_eq!(integer(step, "clients", where_), 5, "943 reads the client count");
-    assert_eq!(integer(rig, "presences", "the skips rig"), 5, "the rig admitted five");
+    assert_eq!(
+        integer(step, "clients", where_),
+        5,
+        "943 reads the client count"
+    );
+    assert_eq!(
+        integer(rig, "presences", "the skips rig"),
+        5,
+        "the rig admitted five"
+    );
 
     let legs = legs(&fixture, "skips", "gate-open");
     let walked: Vec<&Leg> = legs.iter().filter(|leg| leg.walked).collect();
-    assert_eq!(walked.len(), 1, "four of the five are skipped, so one leg survives 948");
+    assert_eq!(
+        walked.len(),
+        1,
+        "four of the five are skipped, so one leg survives 948"
+    );
     assert_eq!(walked[0].name, "root", "the survivor is the plain presence");
     assert_eq!(
         walked[0].source, "default",
@@ -604,22 +651,39 @@ fn the_packet_carries_the_six_fields_and_the_three_legacy_constants() {
             let step_name = text(candidate, "name", rig_name);
             let where_ = format!("{rig_name}/{step_name}");
             for packet in array(candidate, "sent", &where_) {
-                assert_eq!(text(packet, "type", &where_), MESSAGE_TYPE, "{where_}: the class");
-                assert_eq!(integer(packet, "category", &where_), CATEGORY_TASK, "{where_}: 3364");
                 assert_eq!(
-                    packet["length"].as_u64().unwrap_or_else(|| panic!("{where_}: length")),
+                    text(packet, "type", &where_),
+                    MESSAGE_TYPE,
+                    "{where_}: the class"
+                );
+                assert_eq!(
+                    integer(packet, "category", &where_),
+                    CATEGORY_TASK,
+                    "{where_}: 3364"
+                );
+                assert_eq!(
+                    packet["length"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{where_}: length")),
                     PACKET_LENGTH as u64,
                     "{where_}: ToBytes' length"
                 );
-                assert!(!flag(packet, "reliable", &where_), "{where_}: 3362 is false");
+                assert!(
+                    !flag(packet, "reliable", &where_),
+                    "{where_}: 3362 is false"
+                );
                 assert!(flag(packet, "zerocoded", &where_), "{where_}: 3363 is true");
                 assert_eq!(
-                    packet["sec_per_day"].as_u64().unwrap_or_else(|| panic!("{where_}")),
+                    packet["sec_per_day"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{where_}")),
                     SEC_PER_DAY as u64,
                     "{where_}: the recorded day constant"
                 );
                 assert_eq!(
-                    packet["sec_per_year"].as_u64().unwrap_or_else(|| panic!("{where_}")),
+                    packet["sec_per_year"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{where_}")),
                     SEC_PER_YEAR as u64,
                     "{where_}: the recorded year constant"
                 );
@@ -697,7 +761,8 @@ fn the_bytes_the_pin_recorded_are_the_bytes_ferroan_builds() {
             assert_eq!(acks, 0, "{where_}: no acks were appended");
             assert_eq!(built.len(), recorded.len(), "{where_}: the datagram length");
             assert_eq!(
-                built[6..], recorded[6..],
+                built[6..],
+                recorded[6..],
                 "{where_}: the message number and the six TimeInfo fields"
             );
             assert_eq!(
@@ -748,13 +813,21 @@ fn all_four_remap_branches_and_the_advanced_form_are_witnessed() {
         (0.1, "day_frac <= 0.25 (970-971)", 1_084_283_260),
         // 970's `<=` at its own boundary: 0.25 takes the first branch and not the
         // `>= 0.333333` one, so the four branches are not a partition of `[0, 1]`.
-        (0.25, "day_frac <= 0.25 at the boundary (970)", 1_085_271_520),
+        (
+            0.25,
+            "day_frac <= 0.25 at the boundary (970)",
+            1_085_271_520,
+        ),
         (0.9, "day_frac > 0.75 (972-973)", 1_082_965_580),
         (0.5, "day_frac >= 0.333333 (974-975)", 1_070_141_403),
         (0.7, "day_frac >= 0.333333 (974-975)", 1_079_847_689),
         // 0.3 is over 0.25 and under 0.333333, so it reaches the fourth branch and
         // not the third: the two multiplies differ by 2.0 before the π.
-        (0.3, "the rest, 3f * dayFrac + 1.0f (976-977)", 1_086_259_780),
+        (
+            0.3,
+            "the rest, 3f * dayFrac + 1.0f (976-977)",
+            1_086_259_780,
+        ),
     ];
     let sent: BTreeSet<u32> = array(&fixture, "rigs", "the fixture")
         .into_iter()
@@ -767,7 +840,10 @@ fn all_four_remap_branches_and_the_advanced_form_are_witnessed() {
             *bits,
             "{branch} at {fraction}: the phase 980 multiplies by π"
         );
-        assert!(sent.contains(bits), "{branch} at {fraction} is not on the wire");
+        assert!(
+            sent.contains(bits),
+            "{branch} at {fraction} is not on the wire"
+        );
     }
 
     // The advanced form: 966's single multiply by TWO_PI, with no remap and no
@@ -777,7 +853,11 @@ fn all_four_remap_branches_and_the_advanced_form_are_witnessed() {
     // 966 is `dayFrac * Utils.TWO_PI` and nothing else, so the phase is that
     // product exactly: `0.5 * TWO_PI` only changes the exponent of
     // `0x40c90fdb`, and lands on π's own bits.
-    assert_eq!(advanced, 0.5 * TWO_PI, "966's multiply, at the fraction 0.5");
+    assert_eq!(
+        advanced,
+        0.5 * TWO_PI,
+        "966's multiply, at the fraction 0.5"
+    );
     assert_eq!(advanced, PI, "0.5 × TWO_PI is π exactly");
     assert_eq!(
         legacy_sun_phase(0.5),
@@ -801,7 +881,10 @@ fn all_four_remap_branches_and_the_advanced_form_are_witnessed() {
         VIEWER_ADV_ENV as u64,
         "the handshake bit 964 tests"
     );
-    assert!(flag(rig, "viewer_cache", "the branches rig"), "13750 keeps the stored flags");
+    assert!(
+        flag(rig, "viewer_cache", "the branches rig"),
+        "13750 keeps the stored flags"
+    );
     let gate_open = sent_bits(step(&fixture, "branches", "gate-open"));
     assert_eq!(
         gate_open
@@ -822,7 +905,10 @@ fn all_four_remap_branches_and_the_advanced_form_are_witnessed() {
 fn the_viewer_cache_off_rig_masks_the_advanced_word_to_the_legacy_form() {
     let fixture = fixture();
     let rig = rig(&fixture, "no-viewer-cache");
-    assert!(!flag(rig, "viewer_cache", "the rig"), "the server-wide setting is off");
+    assert!(
+        !flag(rig, "viewer_cache", "the rig"),
+        "the server-wide setting is off"
+    );
     let masked = spec_of(rig, "advanced-masked");
     assert_eq!(
         masked["handshake"].as_u64().expect("handshake"),
@@ -831,8 +917,15 @@ fn the_viewer_cache_off_rig_masks_the_advanced_word_to_the_legacy_form() {
     );
 
     let word = viewer_caps_word(VIEWER_ADV_ENV, false, &ViewerCapsState::none());
-    assert_eq!(word, 2, "13750-13753's disable-probes arm: bit 1 dropped, bit 2 kept");
-    assert_eq!(word & VIEWER_ADV_ENV, 0, "964's test is false, so 970 answers");
+    assert_eq!(
+        word, 2,
+        "13750-13753's disable-probes arm: bit 1 dropped, bit 2 kept"
+    );
+    assert_eq!(
+        word & VIEWER_ADV_ENV,
+        0,
+        "964's test is false, so 970 answers"
+    );
     assert_eq!(
         viewer_caps_word(VIEWER_ADV_ENV, true, &ViewerCapsState::none()) & VIEWER_ADV_ENV,
         VIEWER_ADV_ENV,
@@ -847,7 +940,10 @@ fn the_viewer_cache_off_rig_masks_the_advanced_word_to_the_legacy_form() {
         .find(|leg| leg.name == "advanced-masked")
         .unwrap_or_else(|| panic!("{where_}: the masked viewer is not a leg"));
     assert!(!leg.advanced, "the leg's word has no 0x8000");
-    assert_eq!(leg.fraction, 0.5, "the fraction both forms would be computed from");
+    assert_eq!(
+        leg.fraction, 0.5,
+        "the fraction both forms would be computed from"
+    );
     assert_eq!(
         legacy_sun_phase(leg.fraction).to_bits(),
         1_070_141_403,
@@ -858,7 +954,10 @@ fn the_viewer_cache_off_rig_masks_the_advanced_word_to_the_legacy_form() {
         1_070_141_403,
         "the advanced phase it did not send"
     );
-    assert!(sent.contains(&1_070_141_403), "the recorded packet is the legacy form's");
+    assert!(
+        sent.contains(&1_070_141_403),
+        "the recorded packet is the legacy form's"
+    );
     assert!(
         !sent.contains(&advanced_sun_phase(0.5).to_bits()),
         "no viewer on this rig took 966, so the advanced phase is not on the wire"
@@ -877,13 +976,19 @@ fn the_three_lookup_sources_each_answer_their_own_environment() {
     // the bare ground between them, so the answer is per position and not per
     // region.
     let land = rig(&fixture, "lookup-land");
-    assert!(flag(land, "land_objects", "lookup-land"), "the rig places land objects");
+    assert!(
+        flag(land, "land_objects", "lookup-land"),
+        "the rig places land objects"
+    );
     assert!(
         !flag(land, "region_environment", "lookup-land"),
         "the region has no environment of its own here"
     );
     let land_legs = legs(&fixture, "lookup-land", "gate-open");
-    let answers: Vec<(&str, f32)> = land_legs.iter().map(|leg| (leg.source, leg.fraction)).collect();
+    let answers: Vec<(&str, f32)> = land_legs
+        .iter()
+        .map(|leg| (leg.source, leg.fraction))
+        .collect();
     assert_eq!(
         answers,
         vec![("land", 0.42), ("default", 0.68), ("presence", 0.4)],
@@ -893,10 +998,7 @@ fn the_three_lookup_sources_each_answer_their_own_environment() {
     // statement `BTreeSet<f32>` could not make: `f32` is not `Ord`, and the
     // equality the lookup has to produce is bitwise anyway (970-982 is single
     // precision throughout).
-    let distinct: BTreeSet<u32> = land_legs
-        .iter()
-        .map(|leg| leg.fraction.to_bits())
-        .collect();
+    let distinct: BTreeSet<u32> = land_legs.iter().map(|leg| leg.fraction.to_bits()).collect();
     assert_eq!(
         distinct.len(),
         3,
@@ -919,7 +1021,10 @@ fn the_three_lookup_sources_each_answer_their_own_environment() {
     // The region's own: this rig turns the preset off and gives the region an
     // environment, so 987-994 and the preset both miss and 1006-1010 answers.
     let region = rig(&fixture, "lookup-region");
-    assert!(flag(region, "region_environment", "lookup-region"), "the rig gives one");
+    assert!(
+        flag(region, "region_environment", "lookup-region"),
+        "the rig gives one"
+    );
     assert!(
         !flag(region, "default_preset", "lookup-region"),
         "and turns the preset off, so the region's own is the only answer"
@@ -941,12 +1046,18 @@ fn the_three_lookup_sources_each_answer_their_own_environment() {
     // `skips` and `reset` rigs are built on.
     for rig_name in ["skips", "reset"] {
         let rig = rig(&fixture, rig_name);
-        assert!(!flag(rig, "land_objects", rig_name), "{rig_name}: 987-994 misses");
+        assert!(
+            !flag(rig, "land_objects", rig_name),
+            "{rig_name}: 987-994 misses"
+        );
         assert!(
             !flag(rig, "region_environment", rig_name),
             "{rig_name}: 1006-1010 misses"
         );
-        assert!(flag(rig, "default_preset", rig_name), "{rig_name}: the preset is left");
+        assert!(
+            flag(rig, "default_preset", rig_name),
+            "{rig_name}: the preset is left"
+        );
     }
     assert!(
         legs(&fixture, "skips", "gate-open")
@@ -976,10 +1087,7 @@ fn the_presence_s_own_environment_is_a_measured_gap_not_a_silent_one() {
             let step_name = text(candidate, "name", rig_name);
             let where_ = format!("{rig_name}/{step_name}");
             let legs = legs(&fixture, rig_name, &step_name);
-            let own: Vec<&Leg> = legs
-                .iter()
-                .filter(|leg| leg.source == "presence")
-                .collect();
+            let own: Vec<&Leg> = legs.iter().filter(|leg| leg.source == "presence").collect();
             if own.is_empty() {
                 continue;
             }
@@ -1030,7 +1138,10 @@ fn the_presence_s_own_environment_is_a_measured_gap_not_a_silent_one() {
 fn the_parcel_entry_handler_queues_the_refresh_only_where_the_pin_queues_it() {
     let fixture = fixture();
     let rig = rig(&fixture, "entry");
-    assert!(!flag(rig, "estate_override", "entry"), "the rig starts with 921 false");
+    assert!(
+        !flag(rig, "estate_override", "entry"),
+        "the rig starts with 921 false"
+    );
 
     let off = step(&fixture, "entry", "estate-off");
     let on = step(&fixture, "entry", "estate-on");
@@ -1056,12 +1167,18 @@ fn the_parcel_entry_handler_queues_the_refresh_only_where_the_pin_queues_it() {
         "the entry rig never walked, so it recorded no bytes"
     );
 
-    assert!(!flag(off, "estate_override", "estate-off"), "921 reads false");
+    assert!(
+        !flag(off, "estate_override", "estate-off"),
+        "921 reads false"
+    );
     assert!(
         array(off, "refresh", "estate-off").is_empty(),
         "estate-off: 922 returns before 924, so no viewer is told anything"
     );
-    assert!(flag(on, "estate_override", "estate-on"), "the step writes 921 true");
+    assert!(
+        flag(on, "estate_override", "estate-on"),
+        "the step writes 921 true"
+    );
 
     let legs = legs(&fixture, "entry", "estate-on");
     let standing: Vec<&str> = legs
@@ -1069,13 +1186,25 @@ fn the_parcel_entry_handler_queues_the_refresh_only_where_the_pin_queues_it() {
         .filter(|leg| leg.walked && leg.source != "presence" && !leg.advanced)
         .map(|leg| leg.name)
         .collect();
-    assert_eq!(standing, vec!["legacy"], "the one viewer 918, 921 and 926 all leave");
+    assert_eq!(
+        standing,
+        vec!["legacy"],
+        "the one viewer 918, 921 and 926 all leave"
+    );
 
     let refresh = array(on, "refresh", "estate-on");
     assert_eq!(refresh.len(), 1, "928 queues one event");
     let row = refresh[0];
-    assert_eq!(integer(row, "interpolate", "the refresh row"), 1, "928's first argument");
-    assert_eq!(text(row, "viewer", "the refresh row"), standing[0], "the event's viewer");
+    assert_eq!(
+        integer(row, "interpolate", "the refresh row"),
+        1,
+        "928's first argument"
+    );
+    assert_eq!(
+        text(row, "viewer", "the refresh row"),
+        standing[0],
+        "the event's viewer"
+    );
     assert_eq!(
         text(row, "agent", "the refresh row"),
         text(spec_of(rig, standing[0]), "agent", "the rig"),
@@ -1090,7 +1219,11 @@ fn the_parcel_entry_handler_queues_the_refresh_only_where_the_pin_queues_it() {
         .collect();
     assert_eq!(
         excluded,
-        vec![("advanced", true, true), ("npc", false, false), ("own", true, false)],
+        vec![
+            ("advanced", true, true),
+            ("npc", false, false),
+            ("own", true, false)
+        ],
         "926 takes the advanced viewer, 918's NPC half the NPC and 918's own \
          environment half the viewer carrying one"
     );
@@ -1116,8 +1249,8 @@ fn a_region_load_resets_the_gate_and_fires_the_delivery_on_the_spot() {
         loaded["framets_delta"].is_null(),
         "reset-on-load wrote no delta, so the gate's input is whatever 205 left"
     );
-    let window =
-        number(loaded, "framets_after", "reset-on-load") - number(loaded, "framets_before", "reset-on-load");
+    let window = number(loaded, "framets_after", "reset-on-load")
+        - number(loaded, "framets_before", "reset-on-load");
     assert!(
         window < GATE_SECONDS,
         "reset-on-load: the whole step took {window} s, under 934's literal, so 934 alone \
@@ -1130,7 +1263,10 @@ fn a_region_load_resets_the_gate_and_fires_the_delivery_on_the_spot() {
     );
 
     let after = step(&fixture, "reset", "after-reset");
-    assert!(after["framets_delta"].is_null(), "after-reset wrote no delta");
+    assert!(
+        after["framets_delta"].is_null(),
+        "after-reset wrote no delta"
+    );
     assert!(
         sent_bits(after).is_empty(),
         "after-reset: 937 wrote `now` during the load, so the next frame is under the gate"
@@ -1154,6 +1290,12 @@ fn a_region_load_resets_the_gate_and_fires_the_delivery_on_the_spot() {
     // arithmetic fires on the spot on any host. A clock that started at the
     // process would turn both resets into "fire 2.5 s from now".
     let now = gate_clock();
-    assert!(now > 1_000_000_000.0, "gate_clock read {now}, which is not an epoch reading");
-    assert!(now - 0.0 >= GATE_SECONDS, "a reset's `now - 0` is past 934's literal");
+    assert!(
+        now > 1_000_000_000.0,
+        "gate_clock read {now}, which is not an epoch reading"
+    );
+    assert!(
+        now - 0.0 >= GATE_SECONDS,
+        "a reset's `now - 0` is past 934's literal"
+    );
 }
