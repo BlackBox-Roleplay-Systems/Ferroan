@@ -881,8 +881,10 @@ async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) ->
 }
 
 /// The stored row `AddItem` posts (616): every field the connector writes,
-/// with the copy's cleared group and sale values and the nil experience id the
-/// client's own `add_item` fixes (`InventoryClient::add_item`).
+/// with the copy's cleared group and sale values. The experience id is the nil
+/// uuid because [`GiveCopy`] carries none — the give path snapshots no link —
+/// which is what the pin's own `InventoryItemBase` initializer leaves when the
+/// copy has none (`docs/found/Q28f.md` 58).
 fn to_inv_item(copy: &GiveCopy) -> InvItem {
     InvItem {
         id: copy.id,
@@ -906,6 +908,7 @@ fn to_inv_item(copy: &GiveCopy) -> InvItem {
         sale_price: copy.sale_price,
         sale_type: i32::from(copy.sale_type),
         creation_date: copy.creation_date,
+        experience_id: Uuid::nil(),
     }
 }
 
