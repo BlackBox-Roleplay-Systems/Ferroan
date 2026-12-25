@@ -43,7 +43,7 @@ using SceneSeed = Program.SceneSeed;
 /// the reset-land method body fixture for Q696, recorded from the pinned C#
 /// and not from any Ferroan code.
 ///
-/// Seven recordings, all from the pin's checkout: the compiled assemblies from
+/// Eight recordings, all from the pin's checkout: the compiled assemblies from
 /// the root the <c>FerroanRef</c> property names, the source readings from the
 /// root the environment names, which <c>Main</c> verifies is a clean checkout
 /// at the revision the fixtures record before any reading is lifted:
@@ -56,6 +56,14 @@ using SceneSeed = Program.SceneSeed;
 /// methods reads one. Each case gets an uninitialised instance, the two private
 /// fields the checks read, and the pinned reply serialized exactly as
 /// <c>BaseHttpServer.HandleXmlRpcRequests</c> serializes it (1272-1283).
+///
+/// <c>auth-service.json</c> (Q694b) is the region's own client rather than the
+/// plugin's: it runs the compiled <c>AuthenticationServicesConnector</c> at the
+/// pin, so the section and key a region reads, the form it posts to the private
+/// service and the answer each reply shape gives all come from the connector
+/// and not from a reading of it. The wire cases stand the pinned
+/// <c>BaseHttpServer</c> on a loopback port with a recorder at
+/// <c>/auth/plain</c>, as <c>http.json</c> does for the listener side.
 ///
 /// <c>http.json</c> starts the pinned <c>BaseHttpServer</c> on a loopback port,
 /// registers a handler through <c>AddXmlRPCHandler</c> and posts real requests
@@ -184,6 +192,10 @@ static class Program
         var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
             ["agents.json"] = Json(AgentCases(revision)),
+            // Beside `auth.json` and ahead of it in ordinal key order: this is
+            // the region's client of the authentication service, that is the
+            // plugin's own password check, and the two must not be read as one.
+            ["auth-service.json"] = Json(AuthServiceCases(revision)),
             ["auth.json"] = Json(AuthCases(revision)),
             ["http.json"] = Json(HttpCases(revision)),
             ["methods.json"] = Json(MethodCases(root, revision)),
@@ -5376,6 +5388,432 @@ static class Program
             .SetValue(plugin, new FixtureApplication(manager));
         return plugin;
     }
+    // ------------------------------------------------------ auth-service cases
+
+    /// <summary>The ini section the region's authentication client reads.</summary>
+    public const string AuthServiceSection = "AuthenticationService";
+
+    /// <summary>The one key in that section the client reads.</summary>
+    public const string AuthServiceKey = "AuthenticationServerURI";
+
+    /// <summary>
+    /// The principal, the lifetime and the password the posted-form cases carry.
+    /// All three are fixture literals, the kind <c>auth.json</c> already carries
+    /// for the plugin's own check. The Rust replay of P5.76a2 posts them out of
+    /// this file rather than out of its own copy, so a field the client renames,
+    /// reorders or drops reddens the recording instead of agreeing with itself.
+    /// </summary>
+    public const string AuthServicePrincipal = "00000694-0000-4000-8000-0000000000b1";
+
+    /// <summary>The lifetime the posted-form cases send, in seconds.</summary>
+    public const int AuthServiceLifetime = 30;
+
+    /// <summary>
+    /// The password the posted-form cases send. It is a fixture literal and
+    /// nothing else: the replay asserts that no log line the pin wrote during
+    /// these cases carries it, and <c>WebUtil.DebugLevel</c> is left at its
+    /// default 0 here, so the outgoing-form dump at <c>WebUtil.cs</c> 1269-1270
+    /// — which would put this string in a log line at level 5 — does not run.
+    /// </summary>
+    public const string AuthServicePassword = "s3cret-pass-not-in-any-log";
+
+    static readonly CapturingLoggerFactory s_authServiceLogs = new();
+
+    /// <summary>
+    /// The region's own authentication client (P5.76a2, Q694b): the section and
+    /// key a region reads, the form its client posts to the private
+    /// authentication service, and the answer each reply shape gives.
+    ///
+    /// Every case runs the compiled <c>AuthenticationServicesConnector</c> at
+    /// the pin, never a reading of it. The config cases build one from an
+    /// <c>IniConfigSource</c> and read <c>m_ServerURI</c> back by reflection,
+    /// because the two constructors disagree about a trailing slash and the
+    /// region's path is the one that does not trim. The wire cases stand the
+    /// pinned <c>BaseHttpServer</c> on a loopback port with a recorder at
+    /// <c>/auth/plain</c>, so the path, the content type and the body bytes are
+    /// what the connector put on the wire; the recorder answers each case with
+    /// the reply the case names, and the answer beside it is the connector's.
+    ///
+    /// No port number reaches the file. The recorder's port is a run input, and
+    /// a fixture that carried it would fail <c>verify</c> on the next run.
+    /// </summary>
+    static JsonNode AuthServiceCases(string revision)
+    {
+        LoggerProvider.LoggerFactory = s_authServiceLogs;
+        var root = new JsonObject
+        {
+            ["revision"] = revision,
+            ["section"] = AuthServiceSection,
+            ["key"] = AuthServiceKey,
+            ["principal"] = AuthServicePrincipal,
+            ["lifetime"] = AuthServiceLifetime,
+            ["password"] = AuthServicePassword,
+            ["config"] = AuthServiceConfig(),
+            ["config_from_file"] = AuthServiceConfigFromFile(),
+            ["string_constructor"] = AuthServiceStringConstructor(),
+        };
+        root["wire"] = AuthServiceWire();
+        return root;
+    }
+
+    /// <summary>One ini the config cases read: a section, or none, and the
+    /// cells to put in it.</summary>
+    sealed class AuthServiceIni
+    {
+        public string Label;
+        public string Section;
+        public (string Key, string Value)[] Cells = [];
+    }
+
+    /// <summary>
+    /// The section and key the pin reads, and the three ways it refuses. The
+    /// refusal is the pin's own: <c>Initialise</c> 61-81 logs one line and
+    /// throws <c>Exception("Authentication connector init error")</c>, so a
+    /// region whose ini has no <c>[AuthenticationService]</c> section does not
+    /// start with a client — which is why the Ferroan client is built only when
+    /// the shipped ini names a URI, and why a stock ini that omits the section
+    /// is not a refusal of startup.
+    /// </summary>
+    static JsonNode AuthServiceConfig()
+    {
+        var cases = new JsonArray();
+        foreach (var seed in AuthServiceInis())
+        {
+            s_authServiceLogs.Lines.Clear();
+            var built = true;
+            string serverUri = null;
+            string error = null;
+            try
+            {
+                var source = new IniConfigSource();
+                if (seed.Section is not null)
+                {
+                    var section = source.AddConfig(seed.Section);
+                    foreach (var (key, value) in seed.Cells)
+                        section.Set(key, value);
+                }
+                serverUri = ConnectorUri(
+                    new OpenSim.Services.Connectors.AuthenticationServicesConnector(source));
+            }
+            catch (Exception exception)
+            {
+                built = false;
+                error = exception.GetType().FullName + ": " + exception.Message;
+            }
+
+            var cells = new JsonArray();
+            foreach (var (key, value) in seed.Cells)
+                cells.Add(new JsonArray { key, value });
+
+            cases.Add(new JsonObject
+            {
+                ["label"] = seed.Label,
+                ["section"] = seed.Section,
+                ["cells"] = cells,
+                ["built"] = built,
+                ["server_uri"] = serverUri,
+                ["error"] = error,
+                ["logs"] = AuthLogs(),
+            });
+        }
+        return cases;
+    }
+
+    /// <summary>
+    /// The same cell read the way a grid owner's file is read: written to a real
+    /// ini and loaded through <c>new IniConfigSource(path)</c>, the route
+    /// <c>ConfigurationLoader.cs</c> 307 takes, rather than through <c>Set</c>.
+    /// <c>AuthServiceConfig</c>'s whitespace seed bypasses the parser, so it
+    /// cannot tell whether a value in a file keeps its surrounding spaces; this
+    /// can, and it is the answer Ferroan's <c>optional_uri</c> trim has to agree
+    /// with; the trailing-slash value rides the same route, because that is the
+    /// one place the pin's own URI constructor would have trimmed and
+    /// <c>Initialise</c> does not. The file is written under <c>TMPDIR</c> and
+    /// deleted either way.
+    /// </summary>
+    static JsonNode AuthServiceConfigFromFile()
+    {
+        var cases = new JsonArray();
+        var values = new (string Label, string Value)[]
+        {
+            ("no surrounding whitespace", "http://127.0.0.1:9000"),
+            ("surrounding whitespace", "  http://127.0.0.1:9000  "),
+            ("a trailing slash", "http://127.0.0.1:9000/"),
+        };
+        for (var index = 0; index < values.Length; index++)
+        {
+            var (label, value) = values[index];
+            s_authServiceLogs.Lines.Clear();
+            var text = $"[{AuthServiceSection}]\n    {AuthServiceKey} = {value}\n";
+            var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"ferroan-q694b-auth-{index}.ini");
+            System.IO.File.WriteAllText(path, text);
+            var built = true;
+            string serverUri = null;
+            string error = null;
+            try
+            {
+                serverUri = ConnectorUri(
+                    new OpenSim.Services.Connectors.AuthenticationServicesConnector(new IniConfigSource(path)));
+            }
+            catch (Exception exception)
+            {
+                built = false;
+                error = exception.GetType().FullName + ": " + exception.Message;
+            }
+            finally
+            {
+                System.IO.File.Delete(path);
+            }
+
+            cases.Add(new JsonObject
+            {
+                ["label"] = label,
+                ["file"] = text,
+                ["built"] = built,
+                ["server_uri"] = serverUri,
+                ["error"] = error,
+                ["logs"] = AuthLogs(),
+            });
+        }
+        return cases;
+    }
+
+    static IEnumerable<AuthServiceIni> AuthServiceInis()
+    {
+        yield return new AuthServiceIni
+        {
+            Label = "the section and the key a region reads",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "http://127.0.0.1:9000")],
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "a trailing slash is kept, because Initialise assigns the cell verbatim",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "http://127.0.0.1:9000/")],
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the cell set through Nini's Set, which bypasses the ini parser, keeps its surrounding spaces; the route a grid owner uses is config_from_file",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "  http://127.0.0.1:9000  ")],
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the section is missing",
+            Section = null,
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the key is missing from the section",
+            Section = AuthServiceSection,
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the key is empty",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "")],
+        };
+    }
+
+    /// <summary>
+    /// The other constructor, recorded so the file says which one a region
+    /// takes: <c>AuthenticationServicesConnector(string)</c> 50-53 trims the
+    /// trailing slash and <c>Initialise</c> 78 assigns the cell verbatim, so
+    /// the two routes to the same field disagree and the region's route is the
+    /// one that keeps whatever the ini says.
+    /// </summary>
+    static JsonNode AuthServiceStringConstructor()
+    {
+        var connector = new OpenSim.Services.Connectors.AuthenticationServicesConnector(
+            "http://127.0.0.1:9000/");
+        return new JsonObject
+        {
+            ["uri"] = "http://127.0.0.1:9000/",
+            ["server_uri"] = ConnectorUri(connector),
+        };
+    }
+
+    /// <summary>The private <c>m_ServerURI</c> a connector ended up with.</summary>
+    static string ConnectorUri(object connector)
+    {
+        var field = connector.GetType()
+            .GetField("m_ServerURI", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("the connector has no m_ServerURI field");
+        return (string)field.GetValue(connector);
+    }
+
+    /// <summary>
+    /// The form the connector posts and the answer each reply shape gives, from
+    /// the compiled connector against the pinned server below.
+    /// </summary>
+    static JsonNode AuthServiceWire()
+    {
+        int port = FreePort();
+        var recorder = new AuthRecorder();
+        var server = new BaseHttpServer((uint)port) { ListenIPAddress = IPAddress.Loopback };
+        server.AddStreamHandler(recorder);
+        server.Start(false, false);
+        try
+        {
+            var source = new IniConfigSource();
+            source.AddConfig(AuthServiceSection).Set(AuthServiceKey, $"http://127.0.0.1:{port}");
+            var connector = new OpenSim.Services.Connectors.AuthenticationServicesConnector(source);
+            var principal = new UUID(AuthServicePrincipal);
+
+            // SetPassword first, while the recorder is empty. The pin's answer
+            // at 155-159 is a bare `false` with the comment "nope, we don't do
+            // this", and it opens no socket, so a post counted here would be one
+            // the client made for some other reason.
+            s_authServiceLogs.Lines.Clear();
+            var set = connector.SetPassword(principal, AuthServicePassword);
+            var setPassword = new JsonObject
+            {
+                ["answer"] = set,
+                ["posts"] = recorder.Count(),
+                ["logs"] = AuthLogs(),
+            };
+            if (set)
+                throw new InvalidOperationException("the pin's SetPassword answered true");
+            if (recorder.Count() != 0)
+                throw new InvalidOperationException(
+                    "SetPassword posted " + recorder.Count() + " forms, expected none");
+
+            var answers = new JsonArray();
+            string path = null;
+            string contentType = null;
+            string body = null;
+            foreach (var (label, xml) in AuthServiceReplies())
+            {
+                recorder.NextReply = Encoding.UTF8.GetBytes(xml);
+                int before = recorder.Count();
+                s_authServiceLogs.Lines.Clear();
+                string answer = null;
+                string thrown = null;
+                try
+                {
+                    answer = connector.Authenticate(
+                        principal, AuthServicePassword, AuthServiceLifetime);
+                }
+                catch (Exception exception)
+                {
+                    thrown = exception.GetType().FullName;
+                }
+                int posted = recorder.Count() - before;
+                if (posted != 1)
+                    throw new InvalidOperationException(
+                        label + ": the connector posted " + posted + " forms, expected one");
+                var (postedPath, postedType, postedBody) = recorder.Last();
+                if (path is null)
+                {
+                    path = postedPath;
+                    contentType = postedType;
+                    body = postedBody;
+                }
+                else if (postedPath != path || postedType != contentType || postedBody != body)
+                    throw new InvalidOperationException(
+                        label + ": the posted form differs from the first case's");
+
+                answers.Add(new JsonObject
+                {
+                    ["label"] = label,
+                    ["reply"] = xml,
+                    ["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(xml)),
+                    ["posts"] = posted,
+                    ["answer"] = answer,
+                    ["throws"] = thrown,
+                    ["logs"] = AuthLogs(),
+                });
+            }
+
+            return new JsonObject
+            {
+                ["path"] = path,
+                ["content_type"] = contentType,
+                ["body"] = body,
+                ["set_password"] = setPassword,
+                ["answers"] = answers,
+            };
+        }
+        finally
+        {
+            server.Stop(true);
+        }
+    }
+
+    /// <summary>
+    /// The replies the recorder answers with. The first three are the shapes the
+    /// pinned server's own handler writes
+    /// (<c>AuthenticationServerPostHandler.cs</c> 193-213 for a success); the
+    /// last two are what a service that is not the service answers, and both
+    /// reach the same place: <c>ServerUtils.ParseXmlResponse</c> 509-526
+    /// returns an empty dictionary for either, and the connector's
+    /// <c>replyData["Result"]</c> at 106 then throws rather than answering.
+    /// </summary>
+    static IEnumerable<(string Label, string Xml)> AuthServiceReplies()
+    {
+        const string success =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Success</Result>\n" +
+            "  <Token>00000694-0000-4000-8000-0000000000c2</Token>\n</ServerResponse>\n";
+        const string refusal =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n</ServerResponse>\n";
+        const string noToken =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Success</Result>\n</ServerResponse>\n";
+        yield return ("a success with a token", success);
+        yield return ("a refusal", refusal);
+        yield return ("a success with no token cell", noToken);
+        yield return ("a reply with no ServerResponse element", "<html><body>not a service</body></html>");
+        yield return ("a reply that is not well-formed XML", "<ServerResponse><Result>Success</Result>");
+    }
+
+    /// <summary>Every line the capturing factory took, with its level.</summary>
+    static JsonArray AuthLogs()
+    {
+        var logs = new JsonArray();
+        foreach (var (level, text) in s_authServiceLogs.Lines)
+            logs.Add(new JsonObject { ["level"] = level, ["text"] = text });
+        return logs;
+    }
+
+    /// <summary>
+    /// The recorder the wire cases stand behind: it takes the POST at
+    /// <c>/auth/plain</c>, keeps the path, the content type and the body it was
+    /// given, and answers with the reply the case named.
+    /// </summary>
+    sealed class AuthRecorder : BaseStreamHandler
+    {
+        public readonly List<(string Path, string ContentType, string Body)> Posts = new();
+
+        /// <summary>The bytes the next request is answered with.</summary>
+        public byte[] NextReply = [];
+
+        public AuthRecorder()
+            : base("POST", "/auth/plain")
+        {
+        }
+
+        protected override byte[] ProcessRequest(string path, Stream requestData,
+                IOSHttpRequest httpRequest, IOSHttpResponse httpResponse)
+        {
+            string body = new StreamReader(requestData, Encoding.UTF8).ReadToEnd();
+            lock (Posts)
+                Posts.Add((path, httpRequest.ContentType, body));
+            return NextReply;
+        }
+
+        public int Count()
+        {
+            lock (Posts)
+                return Posts.Count;
+        }
+
+        public (string Path, string ContentType, string Body) Last()
+        {
+            lock (Posts)
+                return Posts[^1];
+        }
+    }
+
 }
 
 /// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>
