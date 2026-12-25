@@ -23,14 +23,19 @@
 //! packet's content is already compared against the recording's bytes by
 //! [`the_bytes_the_pin_recorded_are_the_bytes_ferroan_builds`], and running it
 //! through a door as well would only add a second copy of the same expectation.
-//! They are here because before them no test called any of the three, so deleting
-//! the tick's `scene.update_env_time();` or the comparison in `advance_framets`
-//! left the whole suite green. What none of the fifteen runs is the tick's own
-//! call site at `frame/run.rs` 754 and `TerrainFrame::set_viewer_delivery`, both
-//! of which need a frame loop or a frame thread, 950's `IsDeleted` and
-//! `IsInTransit`, for which this frame holds no state, and 918's two halves.
+//! They are here because before them no test named any of the three: a census
+//! of every tracked `.rs` file at the commit preceding these finds no test
+//! touching `ViewerDelivery`, `set_viewer_delivery`, `update_env_time` or
+//! `advance_framets`, and this file's own `framets` reads were the recording's
+//! fields and one assertion on the literal. Tests that drive `tick` do reach
+//! the tick's call site, but with no delivery installed the call returns
+//! before the guard, so deleting it or the comparison in `advance_framets`
+//! changed no assertion - a census witness rather than a run. What none of the
+//! fifteen runs is the tick's own call site at `frame/run.rs` 754 and
+//! `TerrainFrame::set_viewer_delivery`, both of which need a frame loop or a
+//! frame thread, 950's `IsDeleted` and `IsInTransit`, for which this frame
+//! holds no state, and 918's two halves.
 //!
-//! **What the recording cannot repeat.**
 //! **What the recording cannot repeat.** `walk.json` carries two readings off a
 //! clock — `framets_before` and `framets_after`, which come off the monotonic
 //! clock `Util.GetTimeStamp()` reads (`Util.cs` 3678-3681), and `day_offset`,
