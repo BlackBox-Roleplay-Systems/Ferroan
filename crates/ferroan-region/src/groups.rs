@@ -4246,14 +4246,20 @@ mod tests {
 
     /// One recorded agent of the Pin10 membership recording: what the pinned
     /// C# answers locally for the seeded store, and what the pinned remote
-    /// connector posts and reads back over the wire.
+    /// connector posts and reads back over the wire — the single membership
+    /// Q745 records, and the row list Q758 adds beside it, each of the two arms
+    /// with its own request, reply and parsed answer.
     struct RecordedAgent {
         agent: Uuid,
         label: String,
         local: Option<ActiveMembership>,
+        local_rows: Vec<MembershipRecord>,
         request: String,
         response: String,
         parsed: Option<ActiveMembership>,
+        rows_request: String,
+        rows_response: String,
+        rows: Vec<MembershipRecord>,
     }
 
     impl RecordedAgent {
@@ -4270,20 +4276,141 @@ mod tests {
                     })
                 }
             };
+            let rows = |list: &serde_json::Value| {
+                list.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(recorded_row)
+                    .collect::<Vec<_>>()
+            };
             Self {
                 agent: value["agent"].as_str().unwrap().parse().unwrap(),
                 label: value["label"].as_str().unwrap().to_owned(),
                 local: membership(&value["local"]),
+                local_rows: rows(&value["local_rows"]),
                 request: value["remote"]["request"].as_str().unwrap().to_owned(),
                 response: value["remote"]["response"].as_str().unwrap().to_owned(),
                 parsed: membership(&value["remote"]["parsed"]),
+                rows_request: value["remote_rows"]["request"].as_str().unwrap().to_owned(),
+                rows_response: value["remote_rows"]["response"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                rows: rows(&value["remote_rows"]["rows"]),
             }
+        }
+    }
+
+    /// One recorded row: all eighteen fields [`MembershipRecord`] carries
+    /// (`crates/ferroan-services/src/groups/service.rs` 139-158), the census
+    /// `GroupMembershipKey` states (`xtask/src/owner_lookups.rs` 587-606). The
+    /// three numbers are read from the decimal text the pin's own writer puts on
+    /// the wire (`GroupsDataUtils.GroupMembershipData` 207, 212, 216) and not
+    /// from JSON numbers, because `group_powers` reaches `u64::MAX` in the
+    /// owner's row and a JSON number is not exact for it; the four texts are
+    /// already through the pin's `Sanitize` (`GroupsExtendedData.cs` 103-106),
+    /// so a null and an empty text are one recorded value; the seven flags are
+    /// JSON booleans.
+    fn recorded_row(value: &serde_json::Value) -> MembershipRecord {
+        let text = |key: &str| value[key].as_str().unwrap().to_owned();
+        MembershipRecord {
+            accept_notices: value["accept_notices"].as_bool().unwrap(),
+            access_token: text("access_token"),
+            active: value["active"].as_bool().unwrap(),
+            active_role: text("active_role").parse().unwrap(),
+            allow_publish: value["allow_publish"].as_bool().unwrap(),
+            charter: text("charter"),
+            contribution: text("contribution").parse().unwrap(),
+            founder_id: text("founder_id").parse().unwrap(),
+            group_id: text("group_id").parse().unwrap(),
+            group_name: text("group_name"),
+            group_picture: text("group_picture").parse().unwrap(),
+            group_powers: text("group_powers").parse().unwrap(),
+            group_title: text("group_title"),
+            list_in_profile: value["list_in_profile"].as_bool().unwrap(),
+            mature_publish: value["mature_publish"].as_bool().unwrap(),
+            membership_fee: text("membership_fee").parse().unwrap(),
+            open_enrollment: value["open_enrollment"].as_bool().unwrap(),
+            show_in_list: value["show_in_list"].as_bool().unwrap(),
+        }
+    }
+
+    /// The canonical order the oracle sorts the recorded rows into (`Canonical`
+    /// and `CompareRows` in `tools/groups-oracle/MembershipCases.cs`): the
+    /// eighteen fields in `GroupMembershipKey`'s order, each with its own
+    /// type's natural order. That key derives `Ord` over a struct, and Rust
+    /// implements `Ord` for tuples only to twelve fields, so this module states
+    /// the same order as a comparator; the two agree because a lowercase
+    /// hyphenated id compares as text in the order it compares by bytes, and a
+    /// `str` compares by UTF-8 bytes, which is code point order.
+    fn compare_rows(left: &MembershipRecord, right: &MembershipRecord) -> std::cmp::Ordering {
+        left.group_id
+            .cmp(&right.group_id)
+            .then_with(|| left.group_name.cmp(&right.group_name))
+            .then_with(|| left.group_powers.cmp(&right.group_powers))
+            .then_with(|| left.group_title.cmp(&right.group_title))
+            .then_with(|| left.accept_notices.cmp(&right.accept_notices))
+            .then_with(|| left.access_token.cmp(&right.access_token))
+            .then_with(|| left.active.cmp(&right.active))
+            .then_with(|| left.active_role.cmp(&right.active_role))
+            .then_with(|| left.allow_publish.cmp(&right.allow_publish))
+            .then_with(|| left.charter.cmp(&right.charter))
+            .then_with(|| left.contribution.cmp(&right.contribution))
+            .then_with(|| left.founder_id.cmp(&right.founder_id))
+            .then_with(|| left.group_picture.cmp(&right.group_picture))
+            .then_with(|| left.list_in_profile.cmp(&right.list_in_profile))
+            .then_with(|| left.mature_publish.cmp(&right.mature_publish))
+            .then_with(|| left.membership_fee.cmp(&right.membership_fee))
+            .then_with(|| left.open_enrollment.cmp(&right.open_enrollment))
+            .then_with(|| left.show_in_list.cmp(&right.show_in_list))
+    }
+
+    /// A copy of `rows` in the canonical order, which is what a comparison
+    /// against the recording reads. Neither arm promises an order — the pin's
+    /// four statements carry no `ORDER BY` (`GroupsService.cs` 824-834), and
+    /// `fixtures/groups/README.md` records the same of `RetrieveRoles`, whose
+    /// order "flipped in about one run in ten", the `alike_lists` doc in
+    /// `xtask/src/owner_lookups.rs` comparing the two role lists after a sort
+    /// for that reason — so both sides are sorted before they are compared list
+    /// for list. `the_recorded_rows_are_already_in_the_canonical_order`
+    /// witnesses the recorded side.
+    fn canonical_rows(mut rows: Vec<MembershipRecord>) -> Vec<MembershipRecord> {
+        rows.sort_by(compare_rows);
+        rows
+    }
+
+    /// The recorded row lists are already in the canonical order the oracle
+    /// sorts them into, under the comparator this module sorts its own side
+    /// with. That is what lets the two arms compare list for list rather than as
+    /// a set: the oracle writes the rows in this order, so a Ferroan answer
+    /// sorted the same way reads the committed file exactly.
+    #[test]
+    fn the_recorded_rows_are_already_in_the_canonical_order() {
+        for recorded in membership_recording() {
+            assert_eq!(
+                canonical_rows(recorded.local_rows.clone()),
+                recorded.local_rows,
+                "agent {} ({}) local_rows",
+                recorded.agent,
+                recorded.label
+            );
+            assert_eq!(
+                canonical_rows(recorded.rows.clone()),
+                recorded.rows,
+                "agent {} ({}) remote_rows",
+                recorded.agent,
+                recorded.label
+            );
         }
     }
 
     /// The recording `cargo xtask groups membership-generate` takes at the
     /// pin: the three seed agents' active-membership answers, Local and
-    /// Remote, with the request and reply bytes of the wire read.
+    /// Remote, with the request and reply bytes of the wire read, and beside
+    /// each the row list one `ActivateGroup` (368) sends the viewer as 389 —
+    /// Q758's `GetAgentGroupMemberships` locally and `GetMemberships` over the
+    /// `ALL=true` wire — every one of the eighteen fields, in the canonical
+    /// order [`compare_rows`] states.
     fn membership_recording() -> Vec<RecordedAgent> {
         let recording: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/group-memberships/active-membership.json"
@@ -4347,6 +4474,27 @@ mod tests {
             assert_eq!(
                 client.active_membership(recorded.agent).await.unwrap(),
                 recorded.local,
+                "agent {} ({})",
+                recorded.agent,
+                recorded.label
+            );
+        }
+        // Q758: the row list beside it. The local arm is the local connector's
+        // pass-through (`GroupsServiceLocalConnectorModule.cs` 298-301) to
+        // `GroupsService.GetAgentGroupMemberships` (817-843), which reads this
+        // same seeded store, so every recorded agent answers the rows the pin
+        // answered for it — the owner's included, whose single membership above
+        // is a null because no principal row names East as its active group
+        // while its membership row still grants the owners role's powers.
+        for recorded in &recording {
+            assert_eq!(
+                canonical_rows(
+                    client
+                        .agent_group_memberships(recorded.agent, recorded.agent)
+                        .await
+                        .unwrap()
+                ),
+                recorded.local_rows,
                 "agent {} ({})",
                 recorded.agent,
                 recorded.label
@@ -4426,14 +4574,24 @@ mod tests {
             &format!("http://{}/", socket.local_addr().unwrap()),
         );
         // The server answers each recorded request with its recorded reply,
-        // and captures what the reader actually posted.
+        // and captures what the reader actually posted. Q758's row list posts a
+        // form of its own — `AgentID`, `ALL=true`, `RequestingAgentID` and
+        // `METHOD` last (`GroupsServiceRemoteConnector.cs` 250-253) — and reads
+        // its own reply back, so the stub answers that pair beside the single
+        // membership's.
         let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let posts_to_handler = std::sync::Arc::clone(&posts);
-        let replies: Vec<(String, String)> = recording
+        let mut replies: Vec<(String, String)> = recording
             .iter()
             .map(|recorded| (recorded.request.clone(), recorded.response.clone()))
             .collect();
+        replies.extend(recording.iter().map(|recorded| {
+            (
+                recorded.rows_request.clone(),
+                recorded.rows_response.clone(),
+            )
+        }));
         let app = Router::new().route(
             "/groups",
             post(move |body: String| {
@@ -4465,13 +4623,39 @@ mod tests {
                 recorded.label
             );
         }
+        // Q758: the row list the remote module reaches through
+        // `GroupsServiceRemoteConnectorModule.cs` 247-253, every one of the
+        // eighteen fields, canonicalised the way the oracle sorts what it
+        // records. The owner's rows are the point: its single membership above
+        // is a null, and the list still carries East's owners row.
+        for recorded in &recording {
+            assert_eq!(
+                canonical_rows(
+                    client
+                        .agent_group_memberships(recorded.agent, recorded.agent)
+                        .await
+                        .unwrap()
+                ),
+                recorded.rows,
+                "agent {} ({})",
+                recorded.agent,
+                recorded.label
+            );
+        }
         // The bytes the reader posted are the bytes the pinned connector
         // posted: the same agent as both AgentID and RequestingAgentID,
-        // METHOD last, one request per agent in the recording's order.
-        let posted: Vec<String> = recording
+        // METHOD last, one request per agent in the recording's order — and
+        // then, for the row list, the same three agents' `ALL=true` form in the
+        // same order.
+        let mut posted: Vec<String> = recording
             .iter()
             .map(|recorded| recorded.request.clone())
             .collect();
+        posted.extend(
+            recording
+                .iter()
+                .map(|recorded| recorded.rows_request.clone()),
+        );
         assert_eq!(*posts.lock().unwrap(), posted);
         task.abort();
     }
