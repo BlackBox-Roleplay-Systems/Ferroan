@@ -376,7 +376,8 @@ fn remove_entry(list: &mut Vec<Uuid>, target: Uuid) {
 mod tests {
     use super::*;
     use ferroan_scene::{
-        EstateDeltaSend, TerrainFrame, default_stored, parcels::test_parcel_cover,
+        EstateDeltaSend, TerrainFrame, create_new_estate, default_stored,
+        parcels::test_parcel_cover,
     };
 
     fn agent(n: u128) -> Uuid {
@@ -718,6 +719,126 @@ mod tests {
         assert_eq!(list, vec![agent(10), agent(9)]);
         remove_entry(&mut list, agent(99));
         assert_eq!(list, vec![agent(10), agent(9)]);
+    }
+
+    /// A list at the access cap, carrying ids no case's actor or target uses,
+    /// so a silent skip cannot read as `AddEstateUser`'s own duplicate skip
+    /// (324-331) and pass for the cap's.
+    fn capped_list(count: usize) -> Vec<Uuid> {
+        (1..=count)
+            .map(|n| Uuid::from_u128(0xc0c0_0000_0000_4000_8000_0000_0000_0000 + n as u128))
+            .collect()
+    }
+
+    /// One estate's stored access list, read back out of the store after the
+    /// walk has run.
+    async fn users_of(pool: &Pool, id: u32) -> Vec<Uuid> {
+        load_estate_by_id(pool, id)
+            .await
+            .expect("the load")
+            .unwrap_or_else(|| panic!("estate {id} has no row"))
+            .users
+    }
+
+    /// The walk over a real store, which no pure test reaches: the owner's set
+    /// and not every estate in the store (938-939), this estate's own row left
+    /// to the frame's commit (942-943), and the access cap's silent skip
+    /// (978-979). The administrator bit is set so the eligibility filter
+    /// (951-952) cannot answer for the owner walk's scope — without it the
+    /// stranger's estate is refused by both and the store proves nothing about
+    /// which one refused it.
+    ///
+    /// An eligible estate the arms touched nothing in is written back
+    /// byte-identical, so storing only the touched ones bounds the writes the
+    /// flush makes rather than any row's content; the full estate below is
+    /// where the cap and that rule meet, and it is asserted on its list.
+    #[tokio::test]
+    async fn the_walk_changes_the_owner_s_touched_estates_and_nothing_else() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-fanout-walk");
+        let path = dir.path().join("EstateStore.db");
+        // The migrated fixture's copy, the way this crate's create-wiring test
+        // and the estate service's own tests take it.
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/EstateStore.db"),
+            &path,
+        )
+        .expect("the fixture store");
+        let pool = ferroan_db::Pool::open(
+            ferroan_db::Backend::Sqlite,
+            &format!("Data Source={};Version=3;", path.display()),
+            &["EstateStore"],
+        )
+        .await
+        .expect("the estate store");
+
+        let (owner, stranger, target) = (agent(1), agent(2), agent(3));
+        // The store's own creation path makes each settings row, the way the
+        // pin's `DoCreate` does, and SQLite's `write_estate` only updates — so
+        // the seed carries none of the fixture's twenty NOT NULL columns by
+        // hand, and a schema change reddens the store and not this test.
+        let mut made = Vec::new();
+        for _ in 0..4 {
+            made.push(
+                create_new_estate(&pool)
+                    .await
+                    .expect("a created estate")
+                    .estate_id,
+            );
+        }
+        let (own, touched, full, theirs) = (made[0], made[1], made[2], made[3]);
+        for (id, estate_owner, users) in [
+            (own, owner, Vec::new()),
+            (touched, owner, Vec::new()),
+            (full, owner, capped_list(ESTATE_ACCESS_LIMIT)),
+            (theirs, stranger, Vec::new()),
+        ] {
+            let mut stored = default_stored(id);
+            stored.owner = estate_owner;
+            stored.users = users;
+            write_estate(&pool, &stored)
+                .await
+                .expect("the seeded estate");
+        }
+
+        let mut verdict = verdict(
+            [true, false, false, false, false, false],
+            Some(EstateFanOut {
+                is_admin: true,
+                ..facts(owner, target)
+            }),
+        );
+        verdict.estate_id = own;
+        verdict.owner = owner;
+        fan_out_delta(&verdict, &pool).await;
+
+        // 942-943 and 938-939: neither the frame's own estate nor a stranger's
+        // takes the add.
+        for id in [own, theirs] {
+            assert!(
+                !users_of(&pool, id).await.contains(&target),
+                "estate {id} is not the walk's to change"
+            );
+        }
+        // 978-979: the full list skips silently, so the estate keeps its own.
+        let capped = users_of(&pool, full).await;
+        assert_eq!(
+            capped.len(),
+            ESTATE_ACCESS_LIMIT,
+            "the cap's estate keeps the list it was seeded with"
+        );
+        assert!(
+            !capped.contains(&target),
+            "the cap skips silently and the add does not ride past it"
+        );
+        // The touched estate takes the add, as the arm's loop does (972-984).
+        assert!(
+            users_of(&pool, touched).await.contains(&target),
+            "the owner's other estate takes the add"
+        );
+
+        pool.close().await;
+        dir.assert_removed();
     }
 
     /// How many times a limit id has refused in this process, read from
