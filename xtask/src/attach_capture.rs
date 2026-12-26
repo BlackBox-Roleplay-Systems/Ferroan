@@ -395,7 +395,8 @@ impl Walk {
                 decode_original::<RezMultipleAttachmentsFromInv>(packet, &record.bytes)?;
             message.agent_data.agent_id = self.alias(message.agent_data.agent_id);
             message.agent_data.session_id = self.tokens.uuid(message.agent_data.session_id);
-            message.header_data.compound_msg_id = self.tokens.uuid(message.header_data.compound_msg_id);
+            message.header_data.compound_msg_id =
+                self.tokens.uuid(message.header_data.compound_msg_id);
             for block in &mut message.object_data {
                 block.item_id = self.tokens.uuid(block.item_id);
                 block.owner_id = self.alias(block.owner_id);
@@ -445,7 +446,9 @@ impl Walk {
             // capture, and it reads a strict superset of what this arm reads, so
             // a block reaching here with that p_code is in the set already and a
             // second test of the p_code could drop nothing the first did not.
-            update.object_data.retain(|block| !self.tokens.is_avatar(block.id));
+            update
+                .object_data
+                .retain(|block| !self.tokens.is_avatar(block.id));
             if update.object_data.is_empty() {
                 return Ok(None);
             }
@@ -599,8 +602,7 @@ fn find(blob: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     if blob.len() < needle.len() || from > blob.len() - needle.len() {
         return None;
     }
-    (from..=blob.len() - needle.len())
-        .find(|&at| &blob[at..at + needle.len()] == needle)
+    (from..=blob.len() - needle.len()).find(|&at| &blob[at..at + needle.len()] == needle)
 }
 
 fn select(udp: &[Record]) -> Result<(Value, String), String> {
@@ -842,7 +844,11 @@ mod tests {
         }
 
         fn add(&mut self, kind: Kind, message: &impl Msg, resent: bool) {
-            let acks = if self.acks { vec![self.sequence] } else { Vec::new() };
+            let acks = if self.acks {
+                vec![self.sequence]
+            } else {
+                Vec::new()
+            };
             let mut bytes = Vec::new();
             build_packet(message, self.sequence, true, resent, &acks, &mut bytes);
             self.records.push(Record {
@@ -1089,26 +1095,29 @@ mod tests {
         });
         tape.recv(&clear_camera(ids.second_object));
         tape.recv(&removed(ids, ids.second_item));
-        tape.recv(&update(ids, vec![prim(ids, ids.second_local, ids.second_object, 0x00)]));
+        tape.recv(&update(
+            ids,
+            vec![prim(ids, ids.second_local, ids.second_object, 0x00)],
+        ));
 
         // 112: wear one from the ground, at the point this comparison publishes.
         // A run that died before this step sends five, not six, and `select`
         // refuses it rather than comparing half a scenario.
         if !knobs.short {
-        tape.send(&ObjectAttach {
-            agent_data: object_attach::AgentData {
-                agent_id: ids.owner,
-                session_id: ids.session,
-                attachment_point: knobs.point,
-            },
-            object_data: vec![object_attach::ObjectData {
-                object_local_id: ids.local,
-                rotation: Default::default(),
-            }],
-            omitted_trailing_blocks: 0,
-        });
-        tape.recv(&granted(ids, ids.item, b"box one", knobs));
-        tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x60)]));
+            tape.send(&ObjectAttach {
+                agent_data: object_attach::AgentData {
+                    agent_id: ids.owner,
+                    session_id: ids.session,
+                    attachment_point: knobs.point,
+                },
+                object_data: vec![object_attach::ObjectData {
+                    object_local_id: ids.local,
+                    rotation: Default::default(),
+                }],
+                omitted_trailing_blocks: 0,
+            });
+            tape.recv(&granted(ids, ids.item, b"box one", knobs));
+            tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x60)]));
         }
 
         if knobs.resent {
@@ -1228,10 +1237,13 @@ mod tests {
     #[test]
     fn a_changed_attachment_point_is_a_difference() {
         let worn = pretty(Knobs::default(), 1);
-        let moved = pretty(Knobs {
-            point: 6,
-            ..Knobs::default()
-        }, 1);
+        let moved = pretty(
+            Knobs {
+                point: 6,
+                ..Knobs::default()
+            },
+            1,
+        );
         assert_ne!(worn, moved);
         let where_ = first_difference(&worn, &moved);
         assert!(
@@ -1314,7 +1326,10 @@ mod tests {
             error.contains("the run sent 5 of the module's six packets"),
             "{error}"
         );
-        assert!(error.contains("not the [395, 113, 396, 397, 114, 112]"), "{error}");
+        assert!(
+            error.contains("not the [395, 113, 396, 397, 114, 112]"),
+            "{error}"
+        );
     }
 
     /// A retransmission is the same datagram twice on the wire, not a second
@@ -1414,7 +1429,9 @@ mod tests {
     fn an_alert_and_a_terse_update_are_published_with_their_ids_tokenised() {
         fn extra(tape: &mut Tape, ids: &Ids) {
             tape.recv(&AgentAlertMessage {
-                agent_data: agent_alert_message::AgentData { agent_id: ids.owner },
+                agent_data: agent_alert_message::AgentData {
+                    agent_id: ids.owner,
+                },
                 alert_data: agent_alert_message::AlertData {
                     modal: false,
                     message: format!("{} refused", ids.item).into_bytes(),
@@ -1436,8 +1453,12 @@ mod tests {
                 omitted_trailing_blocks: 0,
             });
         }
-        let first = select(&with_extra(1, extra)).expect("a synthetic run reads").0;
-        let second = select(&with_extra(2, extra)).expect("a synthetic run reads").0;
+        let first = select(&with_extra(1, extra))
+            .expect("a synthetic run reads")
+            .0;
+        let second = select(&with_extra(2, extra))
+            .expect("a synthetic run reads")
+            .0;
         assert_eq!(
             serde_json::to_string_pretty(&first).expect("prints"),
             serde_json::to_string_pretty(&second).expect("prints"),
@@ -1468,10 +1489,7 @@ mod tests {
             !terse.contains(&hex(ids.local.to_le_bytes().as_slice())),
             "{terse}"
         );
-        assert!(
-            !terse.contains(&hex(ids.item.as_bytes())),
-            "{terse}"
-        );
+        assert!(!terse.contains(&hex(ids.item.as_bytes())), "{terse}");
     }
 
     /// The Ferroan side of `extract` compares against the committed fixture and,
@@ -1491,14 +1509,14 @@ mod tests {
             },
             1,
         );
-        fs::write(dir.join("capture-udp.cap"), write_capture(&records).expect("frames"))
-            .expect("the capture is on disk");
+        fs::write(
+            dir.join("capture-udp.cap"),
+            write_capture(&records).expect("frames"),
+        )
+        .expect("the capture is on disk");
         let error = extract(&dir, true).expect_err("the fixture is the C# one, not this run's");
         fs::remove_dir_all(&dir).expect("the scratch directory goes");
-        assert!(
-            error.contains("the first difference is at line"),
-            "{error}"
-        );
+        assert!(error.contains("the first difference is at line"), "{error}");
         assert!(error.contains("attach-ferroan.json"), "{error}");
     }
 
@@ -1507,9 +1525,8 @@ mod tests {
     /// so a hand edit that breaks one is caught without a live run.
     #[test]
     fn the_committed_fixture_holds_the_shape_the_comparator_writes() {
-        let stored: Value =
-            serde_json::from_str(include_str!("../../fixtures/attach/attach.json"))
-                .expect("the fixture is JSON");
+        let stored: Value = serde_json::from_str(include_str!("../../fixtures/attach/attach.json"))
+            .expect("the fixture is JSON");
         let sent = stored["sent"].as_array().expect("sent is a list");
         assert_eq!(sent.len(), SENT.len());
         let types: Vec<u32> = sent
@@ -1529,7 +1546,11 @@ mod tests {
         for entry in &entries {
             assert!(entry.get("type").is_some(), "{entry}");
             let flags = entry["flags"].as_u64().expect("flags") as u8;
-            assert_eq!(flags & !PUBLISHED, 0, "{entry} carries a header bit it drops");
+            assert_eq!(
+                flags & !PUBLISHED,
+                0,
+                "{entry} carries a header bit it drops"
+            );
             let len = entry["len"].as_u64().expect("len") as usize;
             match (entry.get("body"), entry.get("sha256")) {
                 (Some(body), None) => {
@@ -1585,7 +1606,9 @@ mod tests {
         for id in 1..=cap + 1 {
             tokens.local(id);
         }
-        let error = tokens.room().expect_err("past the bound the read is refused");
+        let error = tokens
+            .room()
+            .expect_err("past the bound the read is refused");
         assert!(error.contains(ferroan_diag::LIVE_ATTACH_TOKENS), "{error}");
         assert!(
             error.contains(&(MAX_TOKENS + 1).to_string()),
