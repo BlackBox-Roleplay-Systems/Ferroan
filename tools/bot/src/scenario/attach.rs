@@ -43,7 +43,10 @@
 //!
 //! On a failure in the middle the run puts what it made away before it reports
 //! it: every attachment it knows about is detached to the inventory, every prim
-//! it rezzed is taken off the ground, and the account logs out.
+//! it rezzed is taken off the ground, and the account logs out. What it made is
+//! noted as each step completes and the list belongs to the caller, not to the
+//! walk, so a step that fails part way still puts away what the steps before it
+//! created.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -57,9 +60,9 @@ use crate::session::{Agent, Session};
 use crate::world::{self, SeenObject};
 use ferroan_protocol::Msg;
 use ferroan_protocol::msgs::{
-    DetachAttachmentIntoInv, ObjectAttach, ObjectDetach, ObjectDrop,
-    RezMultipleAttachmentsFromInv, RezSingleAttachmentFromInv, object_attach, object_detach,
-    object_drop, rez_multiple_attachments_from_inv,
+    DetachAttachmentIntoInv, ObjectAttach, ObjectDetach, ObjectDrop, RezMultipleAttachmentsFromInv,
+    RezSingleAttachmentFromInv, object_attach, object_detach, object_drop,
+    rez_multiple_attachments_from_inv,
 };
 
 /// `AttachmentPoint.Chest`, the pin's enum value 1.
@@ -136,7 +139,11 @@ fn objects_folder(login: &LoginResponse) -> Result<Uuid, String> {
 }
 
 /// The items in one folder, as `(name, item id)`, sorted.
-async fn items(http: &reqwest::Client, session: &Session, folder: Uuid) -> Result<Vec<(String, Uuid)>, String> {
+async fn items(
+    http: &reqwest::Client,
+    session: &Session,
+    folder: Uuid,
+) -> Result<Vec<(String, Uuid)>, String> {
     let reply = fetch_folder(http, session, folder, session.agent().agent_id).await?;
     let mut out = Vec::new();
     for entry in reply.get("folders").as_array() {
@@ -254,11 +261,9 @@ fn detach(agent: Agent, local_id: u32) -> ObjectDetach {
     let mut message = ObjectDetach::default();
     message.agent_data.agent_id = agent.agent_id;
     message.agent_data.session_id = agent.session_id;
-    message
-        .object_data
-        .push(object_detach::ObjectData {
-            object_local_id: local_id,
-        });
+    message.object_data.push(object_detach::ObjectData {
+        object_local_id: local_id,
+    });
     message
 }
 
@@ -266,11 +271,9 @@ fn to_ground(agent: Agent, local_id: u32) -> ObjectDrop {
     let mut message = ObjectDrop::default();
     message.agent_data.agent_id = agent.agent_id;
     message.agent_data.session_id = agent.session_id;
-    message
-        .object_data
-        .push(object_drop::ObjectData {
-            object_local_id: local_id,
-        });
+    message.object_data.push(object_drop::ObjectData {
+        object_local_id: local_id,
+    });
     message
 }
 
@@ -292,12 +295,14 @@ fn rez_items(agent: Agent, items: &[(Uuid, u8)]) -> RezMultipleAttachmentsFromIn
     let count = items.len().min(4);
     message.header_data.total_objects = count as u8;
     for (item, point) in items.iter().take(count) {
-        message.object_data.push(rez_multiple_attachments_from_inv::ObjectData {
-            item_id: *item,
-            owner_id: agent.agent_id,
-            attachment_pt: *point,
-            ..Default::default()
-        });
+        message
+            .object_data
+            .push(rez_multiple_attachments_from_inv::ObjectData {
+                item_id: *item,
+                owner_id: agent.agent_id,
+                attachment_pt: *point,
+                ..Default::default()
+            });
     }
     message
 }
@@ -357,15 +362,21 @@ async fn put_away(session: &mut Session, made: &Made) -> Result<(), String> {
 }
 
 /// The first walk: two boxes, two copies, and the six packets.
+///
+/// `made` is the caller's, not this function's: every prim it rezzes and every
+/// attachment it wears is noted as it happens, so a step that fails part way
+/// leaves the caller holding what the walk already put in the region. Returning
+/// the `Made` alongside an `Err` would not do that — the `?` at the call site
+/// discards it before the caller's own `put_away` ever sees it.
 async fn wear_and_drive(
     http: &reqwest::Client,
     session: &mut Session,
     login: &LoginResponse,
-) -> Result<Made, String> {
+    made: &mut Made,
+) -> Result<(), String> {
     let folder = objects_folder(login)?;
     let mut known = Known::new();
     settle(session, &mut known).await?;
-    let mut made = Made::default();
     // The agent does not change inside one walk, and hoisting it keeps the
     // borrow of `session` that `send` takes free of the message builders.
     let agent = session.agent();
@@ -419,8 +430,7 @@ async fn wear_and_drive(
     let gone = pair[1].local_id;
 
     // 6. 397: take the second one back into the inventory by its item id.
-    send(session, &detach_to_inventory(agent, second_item))
-        .await?;
+    send(session, &detach_to_inventory(agent, second_item)).await?;
     settle(session, &mut known).await?;
     made.unwear(gone);
 
@@ -432,8 +442,7 @@ async fn wear_and_drive(
 
     // 8. 112: wear the dropped object again, now that it is on the ground and
     // no longer an attachment. This is the one the second arrival rezzes.
-    send(session, &attach(agent, RIGHT_HAND, kept))
-        .await?;
+    send(session, &attach(agent, RIGHT_HAND, kept)).await?;
     settle(session, &mut known).await?;
     made.wear(kept);
 
@@ -452,7 +461,7 @@ async fn wear_and_drive(
         drive(session).await?;
         scan(session, &mut known);
     }
-    Ok(made)
+    Ok(())
 }
 
 /// The second walk: the arrival rezzes what the first walk left worn, and the
@@ -473,7 +482,7 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
     let (mut session, login) = enter(http, harness, &harness.owner, "last").await?;
     let mut made = Made::default();
     let outcome = async {
-        made = wear_and_drive(http, &mut session, &login).await?;
+        wear_and_drive(http, &mut session, &login, &mut made).await?;
         leave(harness, &mut session, &harness.owner).await?;
         let (second, _) = enter(http, harness, &harness.owner, "last").await?;
         session = second;
@@ -546,7 +555,9 @@ mod tests {
         assert_eq!(message.object_data.len(), 2);
         assert_eq!(message.object_data[1].attachment_pt, LEFT_HAND);
         // Five asked for, four on the wire: the template's block limit.
-        let five: Vec<(Uuid, u8)> = (0..5).map(|n| (Uuid::from_u128(3 + n as u128), CHEST)).collect();
+        let five: Vec<(Uuid, u8)> = (0..5)
+            .map(|n| (Uuid::from_u128(3 + n as u128), CHEST))
+            .collect();
         let message = rez_items(agent, &five);
         assert_eq!(message.object_data.len(), 4);
         assert_eq!(message.header_data.total_objects, 4);
