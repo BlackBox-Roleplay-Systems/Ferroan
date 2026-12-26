@@ -757,3 +757,100 @@ fn push_face_material_map(out: &mut Vec<ListValue>) {
     out.push(ListValue::Vector([0.0, 0.0, 0.0]));
     out.push(ListValue::Float(0.0));
 }
+
+// The three guards the recording cannot see, each witnessed against the rule
+// function rather than against a prim. The recording is the row's evidence and it
+// meets the row's contract — every rule on `ALL_SIDES` and on one face — but a
+// guard is observable in it only where some case reads back the face the guard
+// would have written, and three of these have no such case. Each one is a fact
+// about the fixture rather than about the code, and each is recorded in the
+// round's report so the next round does not inherit the gap silently.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bump keeps to its five bits (7963) so that it cannot write the
+    /// fullbright or shiny bits, which is what the pin's own comment above it
+    /// (7960-7961) says the mask is for. The recording cannot witness it: the
+    /// read path masks the material byte again (`TextureFaceView.bump` is
+    /// `material & BUMP_MASK`), so an unmasked 63 reads back the same 31, and the
+    /// one bit an unmasked 63 can reach past the five is the fullbright bit —
+    /// which `fullbright_nonzero` has already set on every face before
+    /// `bumpshiny_bump_mask` runs, so the write has nothing left to show. Traced
+    /// on a fresh entry, masked gives material 95 and `95 & 0x20` is zero while
+    /// unmasked gives 127 and `127 & 0x20` is not. The fullbright flag is the
+    /// witness; the bump value is not.
+    #[test]
+    fn a_bump_past_the_five_bits_writes_no_fullbright() {
+        let mut entry = TextureEntry::new(Uuid::nil());
+        assert!(
+            set_bump_shiny_rule(&mut entry, 6, ALL_SIDES, 1, 63),
+            "the rule ran on a six-sided prim"
+        );
+        let view = entry.default_view();
+        assert_eq!(
+            view.map(|view| view.shiny),
+            Some(1u8 << 6),
+            "shiny 1 is stored shifted into the byte's top two bits"
+        );
+        assert_eq!(
+            view.map(|view| view.bump),
+            Some(31),
+            "bump 63 keeps to the pin's five bits"
+        );
+        assert_eq!(
+            view.map(|view| view.fullbright),
+            Some(false),
+            "the mask exists so the bump cannot set the fullbright bit (7960-7961)"
+        );
+    }
+
+    /// `data[idx] is not int` — the pattern the exact rules use for their face
+    /// and their mode (8168, 8183, 8205, 8231, 8245, 8509, 9120, 9395). No
+    /// recording case feeds one of those rules an element that is not an integer:
+    /// the stops section's `stop_color_face_not_int` puts a vector where a face
+    /// goes, but PRIM_COLOR's face is read by the shared walk and not here, and
+    /// the other stops cases that reach these readers pass a face the count
+    /// refuses rather than one the type refuses. The reader is therefore witnessed
+    /// against its own contract, and against the lenient reader beside it.
+    #[test]
+    fn a_face_that_is_not_an_integer_is_no_face() {
+        assert_eq!(read_exact_int(&[ListValue::Int(4)], 0), Some(4));
+        assert_eq!(read_exact_int(&[ListValue::Float(4.0)], 0), None);
+        assert_eq!(read_exact_int(&[ListValue::Text(b"4".to_vec())], 0), None);
+        assert_eq!(read_exact_int(&[ListValue::Key(b"4".to_vec())], 0), None);
+        assert_eq!(read_exact_int(&[ListValue::Null], 0), None);
+        assert_eq!(read_exact_int(&[ListValue::Vector([0.0; 3])], 0), None);
+        assert_eq!(read_exact_int(&[], 0), None, "a missing element is no face");
+        // The contrast the two readers exist for (7919 against 8231): `Convert.
+        // ToInt32` carries a float and parses a number in text, so the lenient
+        // rules take both and the exact ones take neither.
+        assert_eq!(read_lenient_int(&[ListValue::Float(4.0)], 0), Some(4));
+        assert_eq!(
+            read_lenient_int(&[ListValue::Text(b"4".to_vec())], 0),
+            Some(4)
+        );
+    }
+
+    /// `SetFaceColorAlpha` tests `face >= 0 && face < nsides` (3982) before it
+    /// calls `CreateFace`, so a face past the prim's count writes nothing and
+    /// creates nothing. No recording case can see that guard: the colour cases
+    /// name only `ALL_SIDES`, 0 and 4 on a six-sided prim, and the stops
+    /// section's `stop_face_past_every_rule` writes the colour on face 6 but reads
+    /// it back through `PfPair`, which reads faces 0 and 4 — neither of which a
+    /// face-6 write can touch, created or not.
+    #[test]
+    fn a_colour_write_past_the_face_count_creates_no_face() {
+        let mut entry = TextureEntry::new(Uuid::nil());
+        set_colour_alpha(&mut entry, 6, 6, [1.0, 0.0, 0.0], 1.0);
+        assert!(
+            !entry.has_face(6),
+            "face 6 is past a six-sided prim's count, so no face is created"
+        );
+        set_colour_alpha(&mut entry, 6, 5, [1.0, 0.0, 0.0], 1.0);
+        assert!(
+            entry.has_face(5),
+            "face 5 is inside the count and is created, so the guard is a bound and not a refusal"
+        );
+    }
+}
