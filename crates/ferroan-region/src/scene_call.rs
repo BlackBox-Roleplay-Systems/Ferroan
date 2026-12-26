@@ -815,3 +815,38 @@ pub(super) fn grab_surface_of(
         binormal: surface.binormal,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    /// The converter keeps the six fields apart, each carrying its own value.
+    /// Neither of the two suites that reach this path can: the pin library's
+    /// grab datagrams fill every vector with `1 2 3`, so a swap of `UVCoord`
+    /// and `STCoord` here is invisible to them, and the scene's replay builds
+    /// `GrabSurface` directly and never crosses this function. The pin takes
+    /// the two by name (`LLClientView.cs` 9890–9915) and `DetectParams`'
+    /// write-only `SurfaceTouchArgs` setter stores `STCoord` as `touchST` and
+    /// `UVCoord` as `touchUV` (`Helpers.cs` 169–188, at 181–182).
+    #[test]
+    fn the_grab_surface_converter_keeps_the_six_fields_apart() {
+        let from = ferroan_client::ObjectSurface {
+            uv_coord: [1.0, 2.0, 3.0],
+            st_coord: [4.0, 5.0, 6.0],
+            face_index: 7,
+            position: [8.0, 9.0, 10.0],
+            normal: [11.0, 12.0, 13.0],
+            binormal: [14.0, 15.0, 16.0],
+        };
+        assert_eq!(
+            super::grab_surface_of(Some(from)),
+            Some(ferroan_scene::GrabSurface {
+                uv_coord: [1.0, 2.0, 3.0],
+                st_coord: [4.0, 5.0, 6.0],
+                face_index: 7,
+                position: [8.0, 9.0, 10.0],
+                normal: [11.0, 12.0, 13.0],
+                binormal: [14.0, 15.0, 16.0],
+            })
+        );
+        assert_eq!(super::grab_surface_of(None), None);
+    }
+}
