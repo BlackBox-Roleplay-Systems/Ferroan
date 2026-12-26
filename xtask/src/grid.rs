@@ -2534,7 +2534,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             let path = root.join("capture-udp.cap");
             let digest = avatars_capture::login_appearance_line(&path, owner)?;
             if let Some(stored) = stored_appearance.as_deref() {
-                let circuits = if rust_avatar { 2 } else { 1 };
+                // Q833: the count is the run's login count and not the
+                // avatar flag, so both arms of the second-login gate above
+                // ask the proof for what they just performed.
+                let circuits = login_circuits(*row, ferroan);
                 let bodies =
                     avatars_capture::prove_owner_appearance(&path, owner, stored, circuits)?;
                 let recorded = bodies
@@ -2850,6 +2853,21 @@ fn scrape_one(name: &str, port: u16, marker: &str) -> Result<String, String> {
     }
     println!("metrics scrape: {name} pass");
     Ok(format!("metrics scrape: {name} pass"))
+}
+
+/// How many login circuits a run performs, and so how many the estate
+/// owner's appearance proof expects to find in the capture. The home region
+/// logs in once; a second login follows whenever the row carries the login
+/// probe and the arm can take a second one — the Ferroan arm always, and the
+/// C# arm on a `Compare::Login` row, which is the only row that carries the
+/// probe. Q833 widened the C# arm's second login, and the proof's count read
+/// the `--rust avatar` flag and not the run, so a plain C# login run refused
+/// the two circuits it had just been told to produce.
+#[cfg(target_os = "linux")]
+fn login_circuits(row: ferroan_bot::register::Scenario, ferroan: bool) -> usize {
+    let second =
+        row.login_probe && (ferroan || row.compare == ferroan_bot::register::Compare::Login);
+    1 + usize::from(second)
 }
 
 #[cfg(target_os = "linux")]
@@ -6800,5 +6818,40 @@ mod tests {
         assert!(contains_secret(b"create user secret", "secret"));
         assert!(!contains_secret(b"create user", ""));
         assert!(!contains_secret(b"create user", "secret"));
+    }
+
+    /// Q833: the appearance proof's circuit count is the run's login count.
+    /// The row that carries the login probe is the `login` row, which is a
+    /// `Compare::Login` row, so it logs in twice on either arm; a row without
+    /// the probe logs in once on either arm. A count read from `--rust avatar`
+    /// reddens here on the second pair.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_login_circuit_count_follows_the_runs_logins_and_not_the_avatar_flag() {
+        let row = |name: &str| {
+            *ferroan_bot::register::SCENARIOS
+                .iter()
+                .find(|scenario| scenario.name == name)
+                .expect("the scenario list carries the row")
+        };
+        let login = row("login");
+        assert!(login.login_probe, "the login row carries the probe");
+        assert_eq!(
+            login.compare,
+            ferroan_bot::register::Compare::Login,
+            "the login row is the login comparison"
+        );
+        assert_eq!(login_circuits(login, true), 2);
+        assert_eq!(login_circuits(login, false), 2);
+
+        let walk = row("walk");
+        assert!(!walk.login_probe);
+        assert_ne!(
+            walk.compare,
+            ferroan_bot::register::Compare::Login,
+            "the walk row is not the login comparison"
+        );
+        assert_eq!(login_circuits(walk, true), 1);
+        assert_eq!(login_circuits(walk, false), 1);
     }
 }
