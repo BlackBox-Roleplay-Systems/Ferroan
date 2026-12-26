@@ -79,9 +79,7 @@ pub(super) fn save_at_stop(clock: &FrameScriptClock) {
     match thread.save_scripts_within(SAVE_BOUND, Some(write)) {
         BoundedSave::Saved(entries) => {
             let count = entries.len();
-            log::info!(
-                "ferroan-scene: region stop: saved {count} script state(s) for the restart"
-            );
+            log::info!("ferroan-scene: region stop: saved {count} script state(s) for the restart");
         }
         BoundedSave::GivenUp => {
             log::warn!(
@@ -454,8 +452,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let entry =
-            entry.expect("the command's writer landed the entry once its drive returned");
+        let entry = entry.expect("the command's writer landed the entry once its drive returned");
         assert_eq!(entry.asset, asset, "the entry names the item's asset");
         assert!(!entry.state.is_empty(), "the payload is not empty");
         assert_eq!(store.len(), 0, "the one held session is the whole store");
