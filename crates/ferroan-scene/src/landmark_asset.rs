@@ -213,11 +213,12 @@ pub fn decode_asset_landmark(data: &[u8]) -> LandmarkDecode {
         match key {
             "Landmark" => {
                 // `StartsWith("version", StringComparison.Ordinal)`, then
-                // `Substring(7).Trim()` — the seven is the keyword's own length,
-                // so a value of exactly `version` reads the empty remainder and
-                // leaves the number at zero.
-                if value.starts_with("version") {
-                    version = ferroan_services::parse_i32(value[7..].trim()).unwrap_or(0);
+                // `Substring(7).Trim()`. The keyword is seven ASCII bytes, so
+                // stripping it yields exactly the slice the pin's `Substring(7)`
+                // reads, and a value of exactly `version` leaves the empty
+                // remainder and the number at zero.
+                if let Some(remainder) = value.strip_prefix("version") {
+                    version = ferroan_services::parse_i32(remainder.trim()).unwrap_or(0);
                 }
             }
             "region_id" => {
