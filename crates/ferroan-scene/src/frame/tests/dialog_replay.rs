@@ -2084,8 +2084,7 @@ fn a_dialog_reply_reaches_a_scripts_listen_handler() {
         panic!("the reply script did not start: {outcome:?}");
     };
     assert!(
-        says
-            .iter()
+        says.iter()
             .any(|say| say.channel == 0 && String::from_utf8_lossy(&say.message) == "armed"),
         "the script never armed its three listens: {says:?}"
     );
@@ -2096,14 +2095,19 @@ fn a_dialog_reply_reaches_a_scripts_listen_handler() {
         .dialog_reply(agent, REPLY_CHANNEL, "Yes".to_owned())
         .expect("the frame is running");
     wait_frames(&frame, 1);
-    let report = thread.set_region_clock(Some(REPLY_T0)).expect("the pump runs");
+    let report = thread
+        .set_region_clock(Some(REPLY_T0))
+        .expect("the pump runs");
     assert!(
         !report.capped,
         "the drain hit a cap after {} passes and {} drives",
         report.passes, report.drives
     );
     assert!(
-        thread.session_state(item).expect("the state reads").is_some(),
+        thread
+            .session_state(item)
+            .expect("the state reads")
+            .is_some(),
         "the session is not held at {REPLY_T0}"
     );
 
