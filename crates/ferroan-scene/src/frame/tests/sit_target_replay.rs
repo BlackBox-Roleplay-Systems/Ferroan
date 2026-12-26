@@ -40,6 +40,12 @@ const ST_OWNER: u128 = 0x479_0201;
 const ST_STRANGER: u128 = 0x479_0202;
 /// A uuid the store does not carry, which is the pin's null host.
 const ST_GONE: u128 = 0x479_0301;
+/// The land powers' fixed ids: the group a group-owned parcel is marked to,
+/// the estate's owner and one of its managers, and the god.
+const ST_GROUP: u128 = 0x479_0401;
+const ST_ESTATE_OWNER: u128 = 0x479_0402;
+const ST_ESTATE_MANAGER: u128 = 0x479_0403;
+const ST_GOD: u128 = 0x479_0404;
 /// `UUID.Zero.ToString()`, the key every refusal answers for.
 const ST_ZERO_KEY: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -81,6 +87,22 @@ fn owner_uuid() -> Uuid {
 
 fn stranger_uuid() -> Uuid {
     Uuid::from_u128(ST_STRANGER)
+}
+
+fn group_uuid() -> Uuid {
+    Uuid::from_u128(ST_GROUP)
+}
+
+fn estate_owner_uuid() -> Uuid {
+    Uuid::from_u128(ST_ESTATE_OWNER)
+}
+
+fn estate_manager_uuid() -> Uuid {
+    Uuid::from_u128(ST_ESTATE_MANAGER)
+}
+
+fn god_uuid() -> Uuid {
+    Uuid::from_u128(ST_GOD)
 }
 
 /// The seat the sitters sit on and the parcel it sits on, the position every
@@ -237,9 +259,9 @@ fn st_seat_agent(scene: &mut Scene, agent: Uuid, seat: Uuid) {
     );
 }
 
-/// A frame holding a seat owned by `seat_owner` and, unless `foreign` is false,
-/// a second linkset owned by `host_owner` — the two owners `llUnSit`'s parcel
-/// branch compares against the land.
+/// A frame holding a seat owned by `seat_owner` and a second linkset owned by
+/// `host_owner` — the two owners `llUnSit`'s parcel branch compares against
+/// the land.
 fn st_unsit_frame(seat_owner: Uuid, host_owner: Uuid) -> Scene {
     let seat = st_group(vec![st_seat(root_uuid(), 1, ST_SEAT_AT, seat_owner)]);
     let host = st_group(vec![st_part(
@@ -249,6 +271,23 @@ fn st_unsit_frame(seat_owner: Uuid, host_owner: Uuid) -> Scene {
         host_owner,
     )]);
     st_frame(vec![seat, host])
+}
+
+/// The group power's land: one parcel covering the region, the stranger's by
+/// owner and marked to the group when `group_owned` holds — the two figures
+/// `HasParcelPowers` (11154-11156) reads. The estate stands nil, as the
+/// builder leaves it, so the estate power cannot answer for the group's.
+fn st_group_land(group_owned: bool) -> crate::parcels::ParcelMap {
+    crate::parcels::test_parcel_rects(&[crate::parcels::ParcelRect {
+        min_x: 0,
+        min_y: 0,
+        max_x: 256,
+        max_y: 256,
+        owner: stranger_uuid(),
+        group: group_uuid(),
+        group_owned,
+        name: "The group's land".into(),
+    }])
 }
 
 /// `llSitTarget` (4038-4042) over `PrimSetSitTarget` (4058-4068): the call
@@ -752,6 +791,170 @@ fn ll_un_sit_leaves_the_sitter_alone_when_the_host_owner_holds_nothing() {
     assert!(
         scene.sit_claims.contains_key(&root_uuid()),
         "the seat keeps its claim"
+    );
+}
+
+/// The group power: `HasParcelPowers` (11154-11156) answers true when the
+/// parcel is group-owned and its `GroupID` is the user's, so a host the group
+/// owns stands the sitter on land a stranger owns and holds no part of.
+#[test]
+fn ll_un_sit_stands_the_sitter_on_a_group_owned_parcel() {
+    let mut scene = st_unsit_frame(stranger_uuid(), group_uuid());
+    scene.parcels = Some(Arc::new(st_group_land(true)));
+    st_arrive(&mut scene, sitter_uuid(), ST_SEAT_AT);
+    st_seat_agent(&mut scene, sitter_uuid(), root_uuid());
+    assert_eq!(
+        scene.objects.describe(2).expect("the host part").owner_id,
+        group_uuid(),
+        "the host linkset is the group's own, and the parcel is the stranger's"
+    );
+
+    let answer = st_send(
+        &mut scene,
+        &st_call(
+            SCENE_UN_SIT,
+            foreign_uuid(),
+            &[&sitter_uuid().to_string()],
+            &[],
+            &[],
+            &[],
+        ),
+    );
+    assert_eq!(
+        answer,
+        st_void(),
+        "llUnSit answers the void whether it stood or not"
+    );
+    assert!(
+        !scene.presences[&sitter_uuid()].body.is_sitting(),
+        "the host's owner is the group-owned parcel's group, so the stand runs"
+    );
+    assert!(
+        !scene.sit_claims.contains_key(&root_uuid()),
+        "the stand released the seat's claim"
+    );
+}
+
+/// The same group on land that carries no group-owned mark: the mark gates
+/// the group comparison at 11154, so a group match alone is no power and the
+/// sitter stays seated — the half of the branch the case above cannot see.
+#[test]
+fn ll_un_sit_refuses_a_group_match_on_land_not_group_owned() {
+    let mut scene = st_unsit_frame(stranger_uuid(), group_uuid());
+    scene.parcels = Some(Arc::new(st_group_land(false)));
+    st_arrive(&mut scene, sitter_uuid(), ST_SEAT_AT);
+    st_seat_agent(&mut scene, sitter_uuid(), root_uuid());
+
+    let answer = st_send(
+        &mut scene,
+        &st_call(
+            SCENE_UN_SIT,
+            foreign_uuid(),
+            &[&sitter_uuid().to_string()],
+            &[],
+            &[],
+            &[],
+        ),
+    );
+    assert_eq!(
+        answer,
+        st_void(),
+        "a refusal is the pin's silence, so the answer is the void"
+    );
+    let avatar = scene.presences.get(&sitter_uuid()).expect("the sitter");
+    assert!(
+        avatar.body.is_sitting(),
+        "the parcel names the group but carries no group-owned mark, so nobody \
+         stands"
+    );
+    assert!(
+        scene.sit_claims.contains_key(&root_uuid()),
+        "the seat keeps its claim"
+    );
+}
+
+/// The estate power: `HasParcelPowers` (11162) reads
+/// `EstateSettings.IsEstateManagerOrOwner` (`EstateSettings.cs` 376-379) —
+/// the estate's owner or one of its managers — so either, as the host's owner,
+/// stands the sitter on land whose parcel belongs to neither of them.
+#[test]
+fn ll_un_sit_stands_the_sitter_on_the_estate_owner_or_a_manager() {
+    for holder in [estate_owner_uuid(), estate_manager_uuid()] {
+        let mut scene = st_unsit_frame(stranger_uuid(), holder);
+        let map = crate::parcels::test_parcel_cover(stranger_uuid(), 0);
+        map.set_estate(
+            Some(estate_owner_uuid()),
+            vec![estate_manager_uuid()],
+            false,
+        );
+        scene.parcels = Some(Arc::new(map));
+        st_arrive(&mut scene, sitter_uuid(), ST_SEAT_AT);
+        st_seat_agent(&mut scene, sitter_uuid(), root_uuid());
+
+        let answer = st_send(
+            &mut scene,
+            &st_call(
+                SCENE_UN_SIT,
+                foreign_uuid(),
+                &[&sitter_uuid().to_string()],
+                &[],
+                &[],
+                &[],
+            ),
+        );
+        assert_eq!(
+            answer,
+            st_void(),
+            "llUnSit answers the void whether it stood or not"
+        );
+        assert!(
+            !scene.presences[&sitter_uuid()].body.is_sitting(),
+            "{holder} holds the estate's power, so the stand runs"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&root_uuid()),
+            "the stand released the seat's claim"
+        );
+    }
+}
+
+/// The god power: `HasParcelPowers` returns `World.Permissions.IsGod(user)`
+/// at 11163, the rule the region installs and [`crate::parcels::ParcelMap::set_god_mode`]
+/// carries; the god, as the host's owner, stands the sitter on land that is
+/// the stranger's parcel and no estate's.
+#[test]
+fn ll_un_sit_stands_the_sitter_on_a_god() {
+    let mut scene = st_unsit_frame(stranger_uuid(), god_uuid());
+    let map = crate::parcels::test_parcel_cover(stranger_uuid(), 0);
+    let god: crate::parcels::GodMode = Arc::new(|agent| agent == god_uuid());
+    map.set_god_mode(god);
+    scene.parcels = Some(Arc::new(map));
+    st_arrive(&mut scene, sitter_uuid(), ST_SEAT_AT);
+    st_seat_agent(&mut scene, sitter_uuid(), root_uuid());
+
+    let answer = st_send(
+        &mut scene,
+        &st_call(
+            SCENE_UN_SIT,
+            foreign_uuid(),
+            &[&sitter_uuid().to_string()],
+            &[],
+            &[],
+            &[],
+        ),
+    );
+    assert_eq!(
+        answer,
+        st_void(),
+        "llUnSit answers the void whether it stood or not"
+    );
+    assert!(
+        !scene.presences[&sitter_uuid()].body.is_sitting(),
+        "the host's owner is the god the region's rule marks, so the stand runs"
+    );
+    assert!(
+        !scene.sit_claims.contains_key(&root_uuid()),
+        "the stand released the seat's claim"
     );
 }
 

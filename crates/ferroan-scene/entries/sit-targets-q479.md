@@ -94,8 +94,11 @@ two writers' edit read back out of the store, `llLinkSitTarget`'s selection at a
 child link, at a number past the last prim and at `LINK_SET`, the two readers'
 claim over a live presence and over one whose agent has left, `llUnSit`'s stand
 on the seat's own group for a viewer and for an NPC seated through the NPC
-module's own door, and on the host owner's parcel powers against a stranger's,
-the calls that name no sitter, and `llSitOnLink`'s -1 and -3. What
+module's own door, and on the host owner's parcel powers against a stranger's —
+each power of `has_parcel_powers` in its own case, the land's owner, a
+group-owned parcel's group with the mark on and off, the estate's owner or one
+of its managers, and a god — the calls that name no sitter, and `llSitOnLink`'s
+-1 and -3. What
 those assert is what the handlers answer, for figures read off the pin; they are
 not a capture of it. The third layer runs the markers themselves:
 `crates/ferroan-scripting/tests/sit_target_bindings.rs` rez's one LSL script
