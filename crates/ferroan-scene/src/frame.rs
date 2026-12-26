@@ -686,6 +686,15 @@ mod scene_telehub;
 // leaves the scene, `StoredScene::remove_group`, and the second place, a
 // script item leaving a prim's contents, record the ends in `stored_scene`.
 mod script_ends;
+// Q451 (P4.G6.5)'s own module, not a Q795 move: both forms of the derez pair
+// and the transfer pair — `llDerezObject`'s two and `llTransferOwnership`'s
+// two, ids 45100-45103 — live in their own `impl Scene`, with the
+// three-argument transfer's lane body and factory, and this file carries the
+// declaration, the `Request::TransferOwnership` variant and its answer arm,
+// the three dispatch arms and the `mod tests` line. The lane factory's slot
+// on the script thread is Q474's damage factory's mirror; the deletes and the
+// copy legs ride the doors this file already owns.
+mod scene_derez_transfer_ownership;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3342,6 +3351,21 @@ pub(crate) enum Request {
         health: f32,
         caller: ThreadId,
         reply: Sender<Option<DamageWait>>,
+    },
+    /// `llTransferOwnership`'s three-argument body (Q451): the lane worker's
+    /// parked call, with the host the script runs on, the agent's text
+    /// unparsed and the flags and the options' derived integer as the wire
+    /// carries them. `item` is the script's own inventory item, which the
+    /// handler posts the pin's take-refusal shout to — the lane's outcome
+    /// carries no shout slot, so the refusal's chat line is the frame's to
+    /// post. The reply is the pin's answer code.
+    TransferOwnership {
+        host: Uuid,
+        agent: Vec<u8>,
+        flags: i32,
+        options_nonempty: bool,
+        item: Uuid,
+        reply: Sender<i32>,
     },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
@@ -11387,6 +11411,22 @@ fn answer(
         } => {
             let wait = scene.ll_set_health(host, target, health, caller);
             let _ = reply.send(wait);
+        }
+        // Q451's three-argument transfer call (P4.G6.5): the lane worker's
+        // parked call asks the frame thread for the pin's chain, and the
+        // frame answers the code the handler ran. The handler is the row's
+        // own module `scene_derez_transfer_ownership`, and the row's one
+        // request — the scene-call bridge carries the three inline forms.
+        Request::TransferOwnership {
+            host,
+            agent,
+            flags,
+            options_nonempty,
+            item,
+            reply,
+        } => {
+            let answer = scene.ll_transfer_ownership(host, agent, flags, options_nonempty, item);
+            let _ = reply.send(answer);
         }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
@@ -22744,6 +22784,18 @@ impl Scene {
             // autoreturn sweep use.
             SCENE_RETURN_OBJECTS_BY_OWNER => self.scene_return_objects_by_owner(call),
             SCENE_RETURN_OBJECTS_BY_ID => self.scene_return_objects_by_id(call),
+            // Q451's derez and transfer-ownership calls (P4.G6.5): the two
+            // `llDerezObject` forms and the one-argument
+            // `llTransferOwnership`. The pin's bodies are `LSLSystemAPI.cs`
+            // 6576-6587, 21622-21647 and 21668-21706 at Pin10 7dbaf74dd6;
+            // the handlers, the three-argument form's lane body and factory
+            // are the row's own module `scene_derez_transfer_ownership`, and
+            // no body of one lives here. The three-argument form is no scene
+            // call: the trampoline parks it on the service lane and
+            // `Request::TransferOwnership` above reaches the same module.
+            SCENE_DEREF_OBJECT => self.scene_derez_object(call),
+            SCENE_DEREF_OBJECT_FLAGS => self.scene_derez_object_flags(call),
+            SCENE_TRANSFER_OWNERSHIP_DEST => self.scene_transfer_ownership_dest(call),
             // Q536's eight link inventory calls (P4.G19.2): the seven getters
             // and the removal, each over the one part its link number selects
             // and that part's stored task inventory. The bodies are
@@ -36839,6 +36891,7 @@ mod tests {
     mod crossing_attachments;
     mod damage_health_replay;
     mod deed_object;
+    mod derez_transfer_ownership_replay;
     mod detach;
     mod detected_identity_replay;
     mod detected_pose_replay;

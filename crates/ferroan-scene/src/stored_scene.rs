@@ -7160,6 +7160,83 @@ impl StoredScene {
         Some(())
     }
 
+    /// `llDerezObject(id, 1)`'s make-temp leg (Q451): the pin's
+    /// `LSLSystemAPI.cs` 21636-21640 at Pin10 `7dbaf74dd6` —
+    /// `sog.RootPart.AddFlag(PrimFlags.TemporaryOnRez)`, then the group's
+    /// `HasGroupChanged = true` and `ScheduleGroupForFullUpdate()`, then
+    /// `return 1` — over the stored scene.
+    ///
+    /// The shape is [`Self::set_allowed_drop`]'s — hidden check, the group's
+    /// views, `with_edits` clones, the addressed part mutated, revised
+    /// blocks, the runtime write, the stamp — with the root as the addressed
+    /// part, since the pin's `AddFlag` reaches `RootPart` and not `m_host`,
+    /// and with the bit in the stored word: [`TEMPORARY_ON_REZ`] is the bit
+    /// [`Self::root_is_temporary`] reads and the detach and attach paths
+    /// clear. Every part is revised with one step even where its content
+    /// does not move, because the schedule the pin calls is the group's:
+    /// `ScheduleGroupForFullUpdate` runs `ScheduleFullUpdate` on the root
+    /// and on every child (`SceneObjectGroup.cs` 4047-4063), and each steps
+    /// that part's `PseudoCRC` once (`SceneObjectPart.cs` 3404). The
+    /// `HasGroupChanged` flag has no field here; the stamp is what carries
+    /// it. `false` is the gone, hidden or partless root — a state the pin
+    /// cannot reach, its gates having resolved the group already and
+    /// `AddFlag` unable to fail — and the frame answers its `return 1`
+    /// with 0 for it.
+    pub(crate) fn set_temporary_on_rez(&self, root: u32) -> bool {
+        if root == 0 || self.hidden(root) {
+            return false;
+        }
+        let Some(ids) = self.group_local_ids(root) else {
+            return false;
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let Some(&root_local) = ids.first() else {
+            return false;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let Some(root_part) = parts.first_mut() else {
+            return false;
+        };
+        root_part.flags |= TEMPORARY_ON_REZ;
+        let Some((root_only, children)) = parts.split_first() else {
+            return false;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_only, children);
+        let attachment = self.attachment(root_local);
+        for (view, part) in views.iter().zip(parts.iter()) {
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root_local, 1, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root_local, window);
+        true
+    }
+
     /// One linkset's `ObjectOwner` commit (Q757): the pin's `Scene.ObjectOwner`
     /// (`Scene.Inventory.cs` 3581–3653) resolves a listed id to its group, runs
     /// one of the two branches over that group and then schedules a full update
@@ -8251,6 +8328,114 @@ impl StoredScene {
         // `HasGroupChanged = true` (4006).
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
+        true
+    }
+
+    /// `llTransferOwnership(string destination)`'s write (Q451): the pin's
+    /// `LSLSystemAPI.cs` 21691-21699 at Pin10 `7dbaf74dd6` — per part, the
+    /// root first, `part.OwnerID = destId`, `part.LastOwnerID =
+    /// group.OwnerID`, `part.Inventory.ChangeInventoryOwner(destId)`, then
+    /// the group's `HasGroupChanged = true` and
+    /// `ScheduleGroupForFullUpdate()`, then `return 1` — over the stored
+    /// scene.
+    ///
+    /// The shape is [`Self::set_allowed_drop`]'s — hidden check, the group's
+    /// views, `with_edits` clones, the writes applied, every part revised
+    /// with one step (the schedule the pin calls is the group's and each
+    /// part's `PseudoCRC` steps once, `SceneObjectPart.cs` 3404), the
+    /// runtime write, the stamp — with the pin's bare loop written directly
+    /// and not through [`OwnerPlan::apply`]: the one-argument body reads no
+    /// group legs, resets no sale, propagates no permissions and fires no
+    /// `Changed.OWNER`, which has no Ferroan counterpart (Q757). The item
+    /// writes are `ChangeInventoryOwner`'s (`SceneObjectPartInventory.cs`
+    /// 234-261) — the last-owner stamp when the owner differs, the owner,
+    /// the grant zeroing (`PermsMask = 0`, `PermsGranter = UUID.Zero`) and
+    /// the part's inventory serial, the serial only where the inventory is
+    /// not empty, the way the pin's empty-inventory return (240-244) steps
+    /// nothing — but not [`Self::give_to_temp_wearer`]'s propagate fold's
+    /// `ApplyNextOwnerPermissions`, which the one-argument body never calls.
+    /// `OwnerChanged` has no field to write (Q757).
+    ///
+    /// The parts' `last_owner_id` writes are the pin's quirk, ported
+    /// literally: the loop writes `part.OwnerID` (21693) before it reads
+    /// the group's live `OwnerID` getter (21694, `SceneObjectGroup.cs`
+    /// 2062-2067, the root part's own field), and the root is the first
+    /// part, so by the time any `LastOwnerID` is read — the root's own
+    /// included — the getter already answers the destination, and every
+    /// part's last owner lands there rather than on its true previous
+    /// owner (`docs/tranquillity-bugs/tb453-the-one-argument-transfer-writes-the-owner-before-reading-the-last-owner.md`).
+    /// The items keep the true previous owners: `ChangeInventoryOwner`
+    /// reads before it writes. `false` is the gone, hidden or partless
+    /// root, which the pin's `group == null` guard (21685) answers with 0.
+    pub(crate) fn transfer_ownership_direct(&self, root: u32, dest: Uuid) -> bool {
+        if root == 0 || self.hidden(root) {
+            return false;
+        }
+        let Some(ids) = self.group_local_ids(root) else {
+            return false;
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let Some(&root_local) = ids.first() else {
+            return false;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        // The pin's loop over `group.Parts`, the root first (2900): the
+        // part's owner moves, its last owner takes the group's live owner —
+        // which the write just made the destination, the quirk above — and
+        // the part's inventory moves item by item, last owner kept true.
+        for part in &mut parts {
+            part.owner_id = dest;
+            part.last_owner_id = dest;
+            for item in &mut part.items {
+                if dest != item.owner_id {
+                    item.last_owner_id = item.owner_id;
+                }
+                item.owner_id = dest;
+                item.perms_mask = 0;
+                item.perms_granter = Uuid::nil();
+            }
+            if !part.items.is_empty() {
+                part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
+            }
+        }
+        let Some((root_only, children)) = parts.split_first() else {
+            return false;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_only, children);
+        let attachment = self.attachment(root_local);
+        for (view, part) in views.iter().zip(parts.iter()) {
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root_local, 1, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        // The owner columns are persisted, so the stamp is what carries a
+        // deed across a restart, as [`Self::object_owner`]'s is.
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root_local, window);
         true
     }
 

@@ -412,6 +412,23 @@ pub(super) fn run(
                     "ferroan-scene: the damage lane bodies did not reach the script thread: {error}"
                 );
             }
+            // Q451's three-argument transfer call (P4.G6.5): the frame's
+            // factory builds `llTransferOwnership`'s lane body per session
+            // over the same request channel, because it carries the host and
+            // the item the script runs on and the frame thread owns the scene
+            // state (D39). The pin's shim defers the three-argument form to
+            // the service lane (`SyscallShim.cs` 7547-7552); the one-argument
+            // form is no lane call and the scene-call bridge above answers
+            // it. Installed before the first request, as the above are. A
+            // thread that never gets one registers no body, and a script
+            // calling it faults with the lane's own message.
+            if let Err(error) = thread.set_transfer_lane_factory(
+                super::scene_derez_transfer_ownership::transfer_lane_factory(facts_tx.clone()),
+            ) {
+                log::error!(
+                    "ferroan-scene: the transfer-ownership lane body did not reach the script thread: {error}"
+                );
+            }
             // The `llRequestSimulatorData` service body (Q460): the first
             // production lane body, installed before the first request as
             // the gate and the bridge are. The body runs on a lane worker
