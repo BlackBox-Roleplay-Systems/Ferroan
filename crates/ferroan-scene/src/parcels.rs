@@ -1362,6 +1362,66 @@ pub fn test_parcel_rects(rects: &[ParcelRect]) -> ParcelMap {
     map
 }
 
+/// One `land` row a region held before a load met it, as a fixture records it:
+/// the `GlobalID`, `LocalID`, `Name`, `OwnerID` and `Bitmap` bytes
+/// `LoadParcels` reads for `LandChannel.AllParcels()`
+/// (`ArchiveReadRequest.cs` 905).
+#[cfg(test)]
+pub struct StoredRow {
+    /// `LandData.GlobalID`.
+    pub id: Uuid,
+    /// `LandData.LocalID`, the slot the land list holds the row in.
+    pub local_id: i32,
+    /// `LandData.Name`.
+    pub name: String,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// The `Bitmap` column bytes the row arrived with.
+    pub bitmap: Vec<u8>,
+}
+
+/// The fixture's rows as the `OarParcel`s `LoadParcels` takes for
+/// `LandChannel.AllParcels()` (905), in the order the land list holds them —
+/// the order `Clear` fires the removals in (891-895) and the order
+/// `AddLandObject` gave the local ids (746-828).
+#[cfg(test)]
+pub fn stored_parcels(rows: &[StoredRow]) -> Vec<OarParcel> {
+    rows.iter()
+        .map(|row| {
+            let mut data = Parcel::estate_land(row.owner, 0);
+            data.id = row.id;
+            data.local_id = row.local_id;
+            data.name = row.name.clone();
+            OarParcel {
+                data,
+                bitmap: row.bitmap.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The map those rows leave a region holding: the estate and then each row
+/// through [`ParcelMap::insert`], and nothing else. No `fill_unclaimed` runs,
+/// so a row that overlaps one already inserted is refused exactly as C#'s
+/// `AddLandObject` (769-793) refuses it and the seed's holes are the seed's;
+/// an empty `rows` gives the bare estate a load with no parcels to merge meets.
+/// A region started this way and then loaded is the region the pin's own leg
+/// records beside it (Q221).
+#[cfg(test)]
+pub fn seeded_region(size: [u32; 2], estate: Uuid, rows: &[StoredRow]) -> ParcelMap {
+    // INFALLIBLE: the sizes a fixture names are inside check_edge.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty(size).expect("region size");
+    map.set_estate(Some(estate), Vec::new(), false);
+    for parcel in stored_parcels(rows) {
+        map.insert(StoredParcel {
+            data: parcel.data,
+            bitmap: parcel.bitmap,
+        });
+    }
+    map
+}
+
 #[cfg(test)]
 impl ParcelMap {
     /// One parcel covering a 256 m region. `flags` replaces the estate defaults.

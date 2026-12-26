@@ -275,21 +275,26 @@ fn assert_parcel(label: &str, got: &Value, want: &Value) {
     panic!("{label} differs from Pin8:\n{}", lines.join("\n"));
 }
 
-fn existing_parcels(fixture: &Fixture) -> Vec<OarParcel> {
+/// The fixture's old parcels as rows, the shape [`crate::parcels::seeded_region`]
+/// and [`crate::parcels::stored_parcels`] read: the same builder the frame's own
+/// install replay seeds a region with, so the two halves compare against the
+/// pin over one region and not two that happen to agree.
+fn stored_rows(fixture: &Fixture) -> Vec<crate::parcels::StoredRow> {
     fixture
         .existing
         .iter()
-        .map(|row| {
-            let mut data = Parcel::estate_land(row.owner_id, 0);
-            data.id = row.global_id;
-            data.local_id = row.local_id;
-            data.name = row.name.clone();
-            OarParcel {
-                data,
-                bitmap: base64(&row.bitmap).unwrap(),
-            }
+        .map(|row| crate::parcels::StoredRow {
+            id: row.global_id,
+            local_id: row.local_id,
+            name: row.name.clone(),
+            owner: row.owner_id,
+            bitmap: base64(&row.bitmap).unwrap(),
         })
         .collect()
+}
+
+fn existing_parcels(fixture: &Fixture) -> Vec<OarParcel> {
+    crate::parcels::stored_parcels(&stored_rows(fixture))
 }
 
 fn options_for(input: &Input, estate_owner: Uuid) -> ParcelOptions {
@@ -435,31 +440,22 @@ fn without(value: &Value, keys: &[&str]) -> Value {
 }
 
 /// The map a region seeded with the case's old parcels holds before any load.
-/// [`ParcelMap::insert`] refuses an overlap the way `AddLandObject` does
-/// (769-793), so a row that overlaps one already seeded is not in the map and
-/// `Clear` does not remove it: that is the seed the pin's own leg records, and
-/// what a region started from these same rows would have held.
+/// [`crate::parcels::seeded_region`] refuses an overlap the way `AddLandObject`
+/// does (769-793), so a row that overlaps one already seeded is not in the map
+/// and `Clear` does not remove it: that is the seed the pin's own leg records,
+/// and what a region started from these same rows would have held.
 fn starting_map(fixture: &Fixture, input: &Input) -> ParcelMap {
-    // INFALLIBLE: every region size the fixture names is inside check_edge.
-    let mut map = ParcelMap::empty([input.region_size; 2]).expect("region size");
-    map.set_estate(
-        Some(if input.zero_estate_owner {
-            Uuid::nil()
-        } else {
-            fixture.estate_owner
-        }),
-        Vec::new(),
-        false,
-    );
-    if input.existing.is_some() {
-        for parcel in existing_parcels(fixture) {
-            map.insert(super::super::StoredParcel {
-                data: parcel.data,
-                bitmap: parcel.bitmap,
-            });
-        }
-    }
-    map
+    let estate = if input.zero_estate_owner {
+        Uuid::nil()
+    } else {
+        fixture.estate_owner
+    };
+    let rows = input.existing.is_some().then(|| stored_rows(fixture));
+    crate::parcels::seeded_region(
+        [input.region_size; 2],
+        estate,
+        rows.as_deref().unwrap_or_default(),
+    )
 }
 
 /// `m_landIDList` the way the oracle reads it: row by row from the south west,
