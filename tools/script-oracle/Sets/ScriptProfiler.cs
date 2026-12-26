@@ -13,8 +13,12 @@
 // the Luau collector's counter. What both sides do answer is recorded — that
 // the peak is zero before a script asks for profiling, that it rises with a
 // call that grows memory, that turning profiling off freezes it without
-// resetting it, and that a flag which is neither 0 nor 1 is read by its low
-// bit alone. script-profiler.lsl is the script.
+// resetting it, that a flag which is neither 0 nor 1 is read by its low bit
+// alone, and that nothing folds between the two handlers of one start: the
+// script stores a large global in state_entry, does not read the peak, and
+// reads it in changed — the second handler of the same start — after dropping
+// it, and the peak answers the dropped usage. script-profiler.lsl is the
+// script.
 
 namespace Ferroan.ScriptOracle;
 
@@ -24,7 +28,20 @@ internal static partial class Program
     {
         public override string Name => "script-profiler";
 
-        public override string Record(string revision, bool yengine) => RunScriptProfiler(revision, yengine);
+        public override string Record(string revision, bool yengine)
+        {
+            // The pin's compiler's verdict first, as the sort and agent-info sets
+            // take it. A script it refuses never reaches an interpreter and the
+            // loader drops the load to the engine's log, which the run cannot see,
+            // so the run's own failure would say only that nothing was said.
+            var compiled = PhloxCompiler.Compile(ScriptProfilerScript);
+            if (compiled.HasErrors())
+            {
+                throw new InvalidOperationException(
+                    "script-profiler.lsl does not compile: " + compiled.Report);
+            }
+            return RunScriptProfiler(revision, yengine);
+        }
 
         public override IEnumerable<(string Name, string Text)> Inputs =>
             new[] { ("script-profiler.lsl", ScriptProfilerScript) };
@@ -36,9 +53,9 @@ internal static partial class Program
     private static readonly UUID ScriptProfilerAsset = new("00000000-0000-0000-0000-00000000509b");
     private static readonly UUID ScriptProfilerItem = new("00000000-0000-0000-0000-00000000509c");
 
-    // The seven verdict lines the script says, in the order it says them. The
+    // The nine verdict lines the script says, in the order it says them. The
     // run refuses to record anything else.
-    private const int ScriptProfilerVerdicts = 7;
+    private const int ScriptProfilerVerdicts = 9;
 
     // The script (Q509b). DEEP is the stimulus: a call that grows memory, read
     // from inside its own deepest frame, which is the only place the pin's
@@ -88,6 +105,28 @@ internal static partial class Program
             return r;
         }
 
+        // The bulk the boundary witness stores: a string of some 40000 bytes,
+        // far above a call frame, so the two placements cannot be told apart
+        // by a frame's 56 bytes either way. The counter is declared beside the
+        // other locals and not in the walk's initializer: the pin's grammar
+        // takes an expression there and not a declaration: Q348's compile probe
+        // recorded the refusal and Q505 the fact Q476's set carries.
+        string BULK(integer n)
+        {
+            string s = "";
+            integer i = 0;
+            for (i = 0; i < n; i += 1)
+            {
+                s += "0123456789";
+            }
+            return s;
+        }
+
+        // The boundary witness's two globals. KEEP is stored in state_entry and
+        // dropped in changed; BASE is the peak with nothing stored.
+        string KEEP;
+        integer BASE;
+
         default
         {
             state_entry()
@@ -128,6 +167,37 @@ internal static partial class Program
                 llScriptProfiler(2);
                 integer p6 = DEEP(80);
                 llSay(0, "sp_flag2 " + CMP(p6, p5));
+
+                // The event-boundary pair, first half. Profiling back on from
+                // off resets the peak to the usage at this call, and the read
+                // takes that usage as the peak, so BASE is the peak with
+                // nothing stored. A large global is then stored and not read.
+                llScriptProfiler(1);
+                BASE = llGetSPMaxMemory();
+                llSay(0, "sp_reset " + VERD(BASE));
+                KEEP = BULK(4000);
+            }
+
+            // The second handler of the same start, and the witness's second
+            // half. The load posts state_entry and then the arrival changed,
+            // both pending before the first pass (PhloxExecutionScheduler.cs
+            // 536-583 at Pin10, the start sequence's own order), so this
+            // handler starts in the same drive as the one above. Measured at
+            // the pin, it folds nothing before running: the peak at this read
+            // is the peak with nothing stored, and the usage the read's own
+            // fold sees is already the dropped one. The pin's one sampling
+            // site is StartEvent (3138-3144, the call commented `// Event
+            // boundary` at 3143), reached only when the event queue is popped
+            // for a script whose run state is Waiting (1847-1858); an event
+            // popped otherwise is queued (1866) and delivered by
+            // TransitionToWait's drain (1545), which calls DoEvent and samples
+            // nothing. This handler reaches the drain, so the two handlers of
+            // one start carry no sample between them on either side.
+            changed(integer change)
+            {
+                KEEP = "";
+                integer after = llGetSPMaxMemory();
+                llSay(0, "sp_drop " + CMP(after, BASE));
             }
         }
         """;

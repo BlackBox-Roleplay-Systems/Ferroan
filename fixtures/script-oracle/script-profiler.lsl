@@ -32,6 +32,28 @@ integer DEEP(integer n)
     return r;
 }
 
+// The bulk the boundary witness stores: a string of some 40000 bytes,
+// far above a call frame, so the two placements cannot be told apart
+// by a frame's 56 bytes either way. The counter is declared beside the
+// other locals and not in the walk's initializer: the pin's grammar
+// takes an expression there and not a declaration: Q348's compile probe
+// recorded the refusal and Q505 the fact Q476's set carries.
+string BULK(integer n)
+{
+    string s = "";
+    integer i = 0;
+    for (i = 0; i < n; i += 1)
+    {
+        s += "0123456789";
+    }
+    return s;
+}
+
+// The boundary witness's two globals. KEEP is stored in state_entry and
+// dropped in changed; BASE is the peak with nothing stored.
+string KEEP;
+integer BASE;
+
 default
 {
     state_entry()
@@ -72,5 +94,36 @@ default
         llScriptProfiler(2);
         integer p6 = DEEP(80);
         llSay(0, "sp_flag2 " + CMP(p6, p5));
+
+        // The event-boundary pair, first half. Profiling back on from
+        // off resets the peak to the usage at this call, and the read
+        // takes that usage as the peak, so BASE is the peak with
+        // nothing stored. A large global is then stored and not read.
+        llScriptProfiler(1);
+        BASE = llGetSPMaxMemory();
+        llSay(0, "sp_reset " + VERD(BASE));
+        KEEP = BULK(4000);
+    }
+
+    // The second handler of the same start, and the witness's second
+    // half. The load posts state_entry and then the arrival changed,
+    // both pending before the first pass (PhloxExecutionScheduler.cs
+    // 536-583 at Pin10, the start sequence's own order), so this
+    // handler starts in the same drive as the one above. Measured at
+    // the pin, it folds nothing before running: the peak at this read
+    // is the peak with nothing stored, and the usage the read's own
+    // fold sees is already the dropped one. The pin's one sampling
+    // site is StartEvent (3138-3144, the call commented `// Event
+    // boundary` at 3143), reached only when the event queue is popped
+    // for a script whose run state is Waiting (1847-1858); an event
+    // popped otherwise is queued (1866) and delivered by
+    // TransitionToWait's drain (1545), which calls DoEvent and samples
+    // nothing. This handler reaches the drain, so the two handlers of
+    // one start carry no sample between them on either side.
+    changed(integer change)
+    {
+        KEEP = "";
+        integer after = llGetSPMaxMemory();
+        llSay(0, "sp_drop " + CMP(after, BASE));
     }
 }

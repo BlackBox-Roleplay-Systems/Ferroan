@@ -10,7 +10,7 @@
 //! blocks for the answer while this frame thread answers its own request
 //! loop).
 //!
-//! One part, one script, seven verdicts. The script works the two calls the
+//! One part, one script, nine verdicts. The script works the two calls the
 //! row ports — `llScriptProfiler` and `llGetSPMaxMemory` (`LSLSystemAPI.cs`
 //! 3151-3162 and 16974-16980 at Pin10 `7dbaf74dd6`) — over the two fields of
 //! the pin's `RuntimeState` they keep (`RuntimeState.cs` 139-151, tags 24 and
@@ -22,30 +22,40 @@
 //! `ScriptProfiler.cs` records the reasoning and
 //! [docs/found/Q509b.md](../../../../../docs/found/Q509b.md) the divergences.
 //!
-//! What the seven carry, in the order the script says them: that the peak is
+//! What the nine carry, in the order the script says them: that the peak is
 //! zero before a script asks for profiling; that it is positive once it has
 //! asked, and that it rises when a call that grows memory is read from inside
 //! its own deepest frame; that turning profiling off does not reset it, a
 //! shallow read still answering the high-water mark; that it stays frozen
 //! while profiling is off, the reading taken after the usage had already risen
 //! past it; that a flag which is neither 0 nor 1 is read by its low bit alone,
-//! 3 turning profiling on and the peak rising again from the reset; and that
-//! 2, whose low bit is clear, turns it off and freezes it once more.
+//! 3 turning profiling on and the peak rising again from the reset; that 2,
+//! whose low bit is clear, turns it off and freezes it once more; that turning
+//! profiling back on from off leaves a positive peak with nothing stored; and
+//! that nothing folds between the two handlers of one start, the second
+//! answering the peak with nothing stored after dropping the global the first
+//! stored.
 //!
 //! Which line a wrong implementation fails was measured by mutating each and
-//! re-running, not assumed. Three of the seven carry it: a peak folded
+//! re-running, not assumed. Four of the nine carry it: a peak folded
 //! unconditionally fails `sp_before`, the first line that moves; a fold that
-//! turns on with profiling and never turns off again fails `sp_frozen`; and a
-//! flag compared against 1 rather than masked fails `sp_flag3`. Three the
-//! recording does not carry, because this engine's used memory neither grows
-//! between the two depths `sp_flag2` compares nor falls when a call unwinds —
-//! both measured, the second at a figure equal to the peak the deep call had
-//! already taken — so a flag read as any non-zero value answers `sp_flag2` as
-//! the bit test does, and a reset at the shallow read after a deep one writes
-//! the peak the fold had already taken, which leaves `sp_noreset` standing
-//! under both. The crate's own test at the entry the shim calls supplies the
-//! usages by hand and carries those three: the any-non-zero at flag 2, the
-//! dropped reset at flag 1 and the reset that fires on every call at flag 0.
+//! turns on with profiling and never turns off again fails `sp_frozen`; a
+//! flag compared against 1 rather than masked fails `sp_flag3`; and a
+//! boundary sample at every handler start rather than only at a posted
+//! event's fails `sp_drop`, the last line that moves — the pin reaches its
+//! one sampling handler start from the event queue's pop and delivers a
+//! load's burst from drains that sample nothing
+//! (`PhloxExecutionScheduler.cs` 1847-1858 against 1545 and 2204 at Pin10).
+//! Three the recording does not carry, because this engine's used memory
+//! neither grows between the two depths `sp_flag2` compares nor falls when a
+//! call unwinds — both measured, the second at a figure equal to the peak the
+//! deep call had already taken — so a flag read as any non-zero value answers
+//! `sp_flag2` as the bit test does, and a reset at the shallow read after a
+//! deep one writes the peak the fold had already taken, which leaves
+//! `sp_noreset` standing under both. The crate's own test at the entry the
+//! shim calls supplies the usages by hand and carries those three: the
+//! any-non-zero at flag 2, the dropped reset at flag 1 and the reset that
+//! fires on every call at flag 0.
 //!
 //! The stimulus is `DEEP`, a recursion whose innermost frame takes the
 //! reading, and it returns that reading and nothing else, so every comparison
@@ -59,16 +69,17 @@
 //! asset and item ids are the ones the oracle rez's with, so the replay holds
 //! the same session key the pin's recording was taken under.
 //!
-//! Two things the pin does and this replay cannot show are recorded, not
-//! papered over. The sample at the event boundary before a handler runs is
-//! unobservable from LSL on either side, because the peak's one LSL-visible
-//! reader always folds, so a boundary sample and a read-side fold answer
-//! alike; the crate's tests carry the sample's folding and not its placement.
-//! The reset when profiling turns on from off has no witness here either, for
-//! the reason above: this engine's used memory does not fall within a run, so
-//! the usage at that moment equals the peak the fold had already taken and the
-//! reset writes it over itself. The crate's test at the entry the shim calls
-//! supplies the usages by hand and carries it.
+//! Two things the pin does that this replay cannot show are recorded, not
+//! papered over. The boundary sample's fold on a delivered event has no
+//! witness here: every handler this recording starts belongs to a load, and
+//! the pin delivers a load's burst from drains that sample nothing, so what
+//! `sp_drop` witnesses is a fold that does not happen. The reset when
+//! profiling turns on from off has no witness either, for the reason above:
+//! this engine's used memory does not fall within a run, so the usage at that
+//! moment equals the peak the fold had already taken and the reset writes it
+//! over itself, and `sp_reset` answers a positive figure with or without it.
+//! The crate's test at the entry the shim calls supplies the usages by hand
+//! and carries it.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -80,10 +91,10 @@ const PROFILER_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// itself is the region start's own wait; the note rides the same channel.
 const PROFILER_WAIT: Duration = Duration::from_secs(30);
 
-/// The seven verdicts, in the order the oracle's script says them
+/// The nine verdicts, in the order the oracle's script says them
 /// (`ScriptProfiler.cs` `ScriptProfilerScript`). Each names the question the
 /// line answers, so a mismatch says which one moved.
-const PROFILER_CASES: [&str; 7] = [
+const PROFILER_CASES: [&str; 9] = [
     "sp_before",
     "sp_on",
     "sp_rise",
@@ -91,9 +102,11 @@ const PROFILER_CASES: [&str; 7] = [
     "sp_frozen",
     "sp_flag3",
     "sp_flag2",
+    "sp_reset",
+    "sp_drop",
 ];
 
-/// The recording: the seven said bytes in order and the two keys the oracle
+/// The recording: the nine said bytes in order and the two keys the oracle
 /// rez's with. The queue the run left is checked in the parser and not held,
 /// because the region start's answer carries no queue of its own to compare
 /// it against.
@@ -105,7 +118,7 @@ struct ProfilerRecording {
 
 /// The recording and its digest, every tie checked: the digest over the
 /// recording, the pin, the engine, the script hash against the file the
-/// recording names, the seven said lines on channel 0 in the design's order,
+/// recording names, the nine said lines on channel 0 in the design's order,
 /// and the empty queue the run left.
 fn profiler_recording() -> ProfilerRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/script-profiler.txt");
@@ -377,9 +390,11 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
 /// call, and reads the peak back at every step the pin's two bodies describe.
 /// Mutated and re-run, a peak folded unconditionally fails `sp_before` — the
 /// first line that moves — a fold that turns on with profiling and never turns
-/// off again fails `sp_frozen`, and a flag compared against 1 rather than
-/// masked fails `sp_flag3`. The three this recording does not carry, and the
-/// crate's test at the entry the shim calls does, are in this file's header.
+/// off again fails `sp_frozen`, a flag compared against 1 rather than masked
+/// fails `sp_flag3`, and a boundary sample at every handler start rather than
+/// only at a posted event's fails `sp_drop`. The three this recording does not
+/// carry, and the crate's test at the entry the shim calls does, are in this
+/// file's header.
 #[test]
 fn the_profiler_recording_matches_the_pin() {
     let recording = profiler_recording();
