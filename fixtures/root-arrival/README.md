@@ -91,10 +91,12 @@ module is a third case and is recorded below.
   handed. What differs is the reader: `terrain_login` takes no appearance and
   `movement_z` takes no height, so it answers `0.8` however the login is shaped.
   The gate holds that pair as one named difference and not as a tolerance, on
-  that leg's Z alone and on both sides at once: the fixture must still carry
-  `25.96000099182129` and the run must still answer `25.809999465942383`, so a
-  fixture regenerated from a C# run whose height moved reddens on the pin's own
-  side first, and any other number on either side reddens. X and Y stay exact,
+  that leg's Z alone and on both sides at once, and neither side is a number
+  typed into `xtask/src/grid_probe.rs`: the pin's is read out of this file's
+  `online_basic` block and cross-checked against the entry, and Ferroan's out of
+  `ferroan-first-basic.json` below. A fixture regenerated from a C# run whose
+  height moved reddens on the pin's own side first, and any other number on
+  either side reddens. X and Y stay exact,
   every Jolt leg stays exact, no tolerance is added, and the pair belongs to
   Q196, which deletes the stand-in. A Ferroan run now passes both non-Jolt legs.
   Its second stores `[128.0, 128.0, 27.100000381469727]`, equal to C#'s, because
@@ -122,6 +124,15 @@ module is a third case and is recorded below.
   shipped selection, which the comparison collapses onto the BasicPhysics pair.
 - `services.griduser-setposition` — the form the region posted, whose `Position`
   carries the first centre as `26.06`, its f32 spelling.
+- `ferroan-first-basic.json` — the one file in this directory whose `source` is
+  not `csharp`, and the other half of the pair named above. It is a Ferroan
+  run's own first-login online observation, `[128.0, 128.0, 25.809999465942383]`
+  on that leg's Z, carrying the `source` and `revision` keys the probe wrote into
+  it. The run selected BasicPhysics against a Ferroan region at Pin10; a second
+  Ferroan run of the same scenario that selected no module holds a
+  byte-identical copy, which is what a Ferroan region's absent `physics` key
+  means. Its own gate leg went red on that one axis before the pair was held,
+  which is the divergence the entry names and not a fault in the capture.
 
 Stored LookAt remains zero; the viewer arrival's fallback direction is distinct.
 The fixture extractor verifies the pinned C# channel marker and, for each leg,
@@ -131,10 +142,41 @@ HTTP pairings.
 Rust checks the same online state and compares the captured C# region, handle,
 look and all three coordinates of the stored row against the block its own leg
 and its own regime select, exactly and with no tolerance; the one pair named
-above is the whole of the exception, held on both sides and not waived. A regime
-the fixture holds no pair for is refused by name rather than waived. The HTTP form
-comparison in `xtask/src/grid_capture.rs` still retains every field and the
-exact field ordering while waiving Z, which is pending P2.0e and is a different
-row; the fixture form tests use the captured position to prove exact C#
-serialization. No passwords, live session identities or raw captures are
-committed. Firestorm remains pending.
+above is the whole of the exception, held on both sides and not waived, and both
+of its numbers are read out of the two committed files in this directory and
+not out of a literal in the gate. A regime the fixture holds no pair for is
+refused by name rather than waived. The HTTP form comparison in
+`xtask/src/grid_capture.rs` still retains every field and the exact field
+ordering while waiving Z, which is pending P2.0e and is a different row; the
+fixture form tests use the captured position to prove exact C# serialization. No
+passwords, live session identities or raw captures are committed. Firestorm
+remains pending.
+
+## How the Ferroan capture is made
+
+There is no extractor command for it because there is nothing to extract: the
+harness writes the observation and the committed file is that observation.
+
+```sh
+cargo xtask live build
+cargo xtask live --port-base <a free base> run login grid --region ferroan \
+    --physics basicphysics
+cp <the run's grid directory>/root-arrival-online-first.json \
+    fixtures/root-arrival/ferroan-first-basic.json
+```
+
+The copy reads the run's `-first` snapshot and not its
+`root-arrival-online.json`: a login run logs in twice and the live file holds
+only the last leg to write it, so the second leg's `27.1` would be filed under
+the first leg's name. The Ferroan arm copies both legs out
+(`login_capture::snapshot_online_leg`), which is what makes the first leg's row
+survive the run at all. Append the trailing newline the other files in this
+directory carry; the run's own file has none.
+
+The reader checks the copy and not its file name: `compare_arrival` refuses one
+whose `source` is not `ferroan`, one whose named axis is missing or not numeric,
+and one read for a leg holding no named difference. The revision inside it is
+**not** checked against the current pin, because the capture is Ferroan's answer
+and not the pin's and a pin move does not change what the stand-in answers; what
+keeps it from going stale is the comparison, since a run that answers any other
+number reddens against the file.
