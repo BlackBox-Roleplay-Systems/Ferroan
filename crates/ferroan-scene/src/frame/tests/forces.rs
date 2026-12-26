@@ -1099,3 +1099,123 @@ fn a_part_the_store_no_longer_holds_answers_the_null_host() {
         "a part the region never held reaches no actor"
     );
 }
+
+/// The five writes' missing arguments: each answers the frame's failure with its own
+/// message, and the store and the record stay empty — a call without its arguments ran
+/// nothing. These are the shapes the generated bridge's own count check cannot produce,
+/// so only a case can reach the eight `Failed` arms. Three of the five handlers test
+/// their arguments before they resolve a part, and the two impulses resolve the part and
+/// the physics flag first (`scene_forces.rs` 433-441 and 517-524), so every case runs on
+/// a physical root: that is the frame the other cases use and the only one that reaches
+/// the impulses' arms at all.
+#[test]
+fn the_five_writes_answer_a_failure_for_missing_arguments() {
+    let frame = solo(FORCE_PHYSICS);
+
+    // `llSetForce` and `llSetTorque` read one `args=vi` pair through the same
+    // `force_args`, so either half missing is one arm and one message each.
+    let mut no_vector = force_call(SCENE_SET_FORCE, vector_and_flag([3.0, 4.0, 5.0], false));
+    no_vector.args.vectors.clear();
+    assert_eq!(
+        force_answer(&frame, no_vector),
+        SceneAnswer::Failed("llSetForce arrived without its pair".into()),
+        "llSetForce without its vector"
+    );
+    let mut no_flag = force_call(SCENE_SET_FORCE, vector_and_flag([3.0, 4.0, 5.0], false));
+    no_flag.args.ints.clear();
+    assert_eq!(
+        force_answer(&frame, no_flag),
+        SceneAnswer::Failed("llSetForce arrived without its pair".into()),
+        "llSetForce without its local flag"
+    );
+
+    let mut no_torque_vector =
+        force_call(SCENE_SET_TORQUE, vector_and_flag([1.0, 2.0, 3.0], false));
+    no_torque_vector.args.vectors.clear();
+    assert_eq!(
+        force_answer(&frame, no_torque_vector),
+        SceneAnswer::Failed("llSetTorque arrived without its pair".into()),
+        "llSetTorque without its vector"
+    );
+    let mut no_torque_flag = force_call(SCENE_SET_TORQUE, vector_and_flag([1.0, 2.0, 3.0], false));
+    no_torque_flag.args.ints.clear();
+    assert_eq!(
+        force_answer(&frame, no_torque_flag),
+        SceneAnswer::Failed("llSetTorque arrived without its pair".into()),
+        "llSetTorque without its local flag"
+    );
+
+    // `llSetForceAndTorque` is the pin's two calls in order over one `args=vvi`, and
+    // its two tests are separate: the pair of vectors, then the one flag both read.
+    let mut no_vectors = force_call(
+        SCENE_SET_FORCE_AND_TORQUE,
+        both_vectors([3.0, 4.0, 5.0], [1.0, 2.0, 3.0], false),
+    );
+    no_vectors.args.vectors.clear();
+    assert_eq!(
+        force_answer(&frame, no_vectors),
+        SceneAnswer::Failed("llSetForceAndTorque arrived without its two vectors".into()),
+        "llSetForceAndTorque without its vectors"
+    );
+    let mut no_pair_flag = force_call(
+        SCENE_SET_FORCE_AND_TORQUE,
+        both_vectors([3.0, 4.0, 5.0], [1.0, 2.0, 3.0], false),
+    );
+    no_pair_flag.args.ints.clear();
+    assert_eq!(
+        force_answer(&frame, no_pair_flag),
+        SceneAnswer::Failed("llSetForceAndTorque arrived without its local flag".into()),
+        "llSetForceAndTorque without its local flag"
+    );
+
+    // The two impulses are the pair that resolves first, so these four are the cases
+    // that reach them: `llApplyImpulse`'s at 2325's own shape and `llApplyRotational
+    // Impulse`'s at 2341's, the angular one's message naming the torque.
+    let mut no_impulse = force_call(
+        SCENE_APPLY_IMPULSE,
+        vector_and_flag([30.0, 40.0, 0.0], false),
+    );
+    no_impulse.args.vectors.clear();
+    assert_eq!(
+        force_answer(&frame, no_impulse),
+        SceneAnswer::Failed("llApplyImpulse arrived without its force".into()),
+        "llApplyImpulse without its force"
+    );
+    let mut no_impulse_flag = force_call(
+        SCENE_APPLY_IMPULSE,
+        vector_and_flag([30.0, 40.0, 0.0], false),
+    );
+    no_impulse_flag.args.ints.clear();
+    assert_eq!(
+        force_answer(&frame, no_impulse_flag),
+        SceneAnswer::Failed("llApplyImpulse arrived without its local flag".into()),
+        "llApplyImpulse without its local flag"
+    );
+
+    let mut no_angular = force_call(
+        SCENE_APPLY_ROTATIONAL_IMPULSE,
+        vector_and_flag([1.0, 2.0, 3.0], false),
+    );
+    no_angular.args.vectors.clear();
+    assert_eq!(
+        force_answer(&frame, no_angular),
+        SceneAnswer::Failed("llApplyRotationalImpulse arrived without its torque".into()),
+        "llApplyRotationalImpulse without its torque"
+    );
+    let mut no_angular_flag = force_call(
+        SCENE_APPLY_ROTATIONAL_IMPULSE,
+        vector_and_flag([1.0, 2.0, 3.0], false),
+    );
+    no_angular_flag.args.ints.clear();
+    assert_eq!(
+        force_answer(&frame, no_angular_flag),
+        SceneAnswer::Failed("llApplyRotationalImpulse arrived without its local flag".into()),
+        "llApplyRotationalImpulse without its local flag"
+    );
+
+    assert_both_reads_zero(&frame);
+    assert!(
+        frame.objects.script_force_forwards().is_empty(),
+        "a call without its arguments reaches no actor"
+    );
+}

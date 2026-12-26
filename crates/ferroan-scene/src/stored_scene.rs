@@ -15077,6 +15077,91 @@ mod link_runtime_tests {
         );
     }
 
+    /// The Q464 pair retires at every site that drops a root's runtime state and
+    /// can hold an entry, which is four of the five: `commit_link` (5232),
+    /// `commit_solo` (5299) and two of the three paths through `remove_group` — the
+    /// stored root's (9427) and the committed linkset's (9349). Each drive below
+    /// writes the pair first and asserts it is held, so the absence after it
+    /// witnesses the retirement and not an entry that was never written, and deleting
+    /// any one of those four `script_forces.remove` lines turns one assertion red.
+    ///
+    /// The fifth site cannot be witnessed this way and is not claimed to be.
+    /// `remove_group`'s neither-map branch (9380) answers an id the region never
+    /// held, and [`StoredScene::write_script_forces`] refuses exactly that id —
+    /// `root_local` has no entry for it, so it returns `false` at 6362 — which means
+    /// no pair can exist under it for a removal to retire. The line stands for
+    /// symmetry with the four above it and its own absence is unobservable.
+    ///
+    /// The observation is the map and not [`StoredScene::root_script_force`]:
+    /// `remove_group` marks the ids it drops hidden (9320-9323), and the read answers
+    /// zero for a hidden id whatever the map holds, so a read-back after a removal
+    /// would pass with the retirement deleted.
+    #[test]
+    fn a_commit_or_a_removal_retires_the_script_force_pair() {
+        // commit_link: the pair leaves with the parts the link absorbs.
+        let (scene, first_id, second_id) = two_solos();
+        assert!(scene.set_root_script_force(second_id, [1.0, 2.0, 3.0]));
+        assert!(scene.set_root_script_torque(second_id, [4.0, 5.0, 6.0]));
+        assert!(
+            scene.runtime().script_forces.contains_key(&second_id),
+            "the pair is held before the link"
+        );
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, second_id)],
+            (Uuid::nil(), None)
+        ));
+        assert!(
+            scene.runtime().script_forces.is_empty(),
+            "commit_link left a pair behind"
+        );
+
+        // commit_solo: the delink path keeps the part's LinksetData (5300-5304, Q440)
+        // and retires the pair, so the two stores part company here on purpose.
+        let (scene, first_id, _second_id) = two_solos();
+        assert!(scene.set_root_script_force(first_id, [7.0, 8.0, 9.0]));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "the pair is held before the solo commit"
+        );
+        assert!(scene.commit_solo(member(&scene, first_id), (Uuid::nil(), None)));
+        assert!(
+            scene.runtime().script_forces.is_empty(),
+            "commit_solo left a pair behind"
+        );
+
+        // remove_group's stored path: an admitted root with no runtime part leaves.
+        let (scene, first_id, _second_id) = two_solos();
+        assert!(scene.set_root_script_force(first_id, [1.0, 2.0, 3.0]));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "the pair is held before the removal"
+        );
+        assert!(scene.remove_group(first_id));
+        assert!(
+            scene.runtime().script_forces.is_empty(),
+            "the stored root's removal left a pair behind"
+        );
+
+        // remove_group's runtime path: a committed linkset leaves at its root, through
+        // the member loop. The pair is written after the link so that this removal, and
+        // not commit_link, is what retires it.
+        let (scene, first_id, _second_id) = two_solos();
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, _second_id)],
+            (Uuid::nil(), None)
+        ));
+        assert!(scene.set_root_script_force(first_id, [2.0, 3.0, 4.0]));
+        assert!(
+            scene.runtime().script_forces.contains_key(&first_id),
+            "the pair is held after the link, under the root the link made"
+        );
+        assert!(scene.remove_group(first_id));
+        assert!(
+            scene.runtime().script_forces.is_empty(),
+            "the committed linkset's removal left a pair behind"
+        );
+    }
+
     /// The pin's null host figures on the three shapes
     /// [`StoredScene::linkset_root`] answers [`None`] for: no owner at all, an
     /// owner the frame holds no part for, and a root the hidden set marks
