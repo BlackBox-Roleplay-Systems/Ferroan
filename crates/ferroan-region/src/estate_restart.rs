@@ -211,7 +211,7 @@ impl Ladder {
         // which builds no ladder: the pin walks `while (seconds > 0)` (144), so a
         // negative leaves `times` empty and `m_Alerts[0]` at 166 throws. Ferroan
         // stands down instead of throwing (docs/found/Q726.md).
-        if seconds > MAX_COUNTDOWN_SECONDS || seconds < 0 {
+        if !(0..=MAX_COUNTDOWN_SECONDS).contains(&seconds) {
             return Outcome {
                 notify: None,
                 step: Step::Idle,
