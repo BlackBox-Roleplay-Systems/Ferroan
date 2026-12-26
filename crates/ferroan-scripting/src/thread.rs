@@ -455,11 +455,13 @@ pub enum RegionNote {
     Fault(String),
     /// The script was killed by an unhandled error, as the pin's
     /// `TerminateWithError` kills it (`PhloxExecutionScheduler.cs`
-    /// 3452-3476): the session closed with this note and the item is no
-    /// longer held, the pin's shout has already gone over as a
+    /// 3452-3476): the pin's shout has already gone over as a
     /// [`RegionNote::Says`] on [`DEBUG_CHANNEL`], and `message` is the
     /// engine's error message the pin carries in the shout, its
-    /// `e.Message` (Q336).
+    /// `e.Message` (Q336). The session stays held with the reason recorded,
+    /// as the pin's interpreter stays in `m_AllScripts`, so
+    /// [`ScriptThread::region_lifecycle`] answers `terminated` and
+    /// [`ScriptThread::region_reset`] starts the script again (Q799).
     Killed {
         /// The engine's error message, the pin's `e.Message`.
         message: String,
@@ -4328,8 +4330,14 @@ fn post_region_event(
             return Ok(());
         };
         // The pin drops a paused parcel's stimuli (`!Enabled`,
-        // 1801-1805): the post is refused, not queued.
-        if held.paused {
+        // 1801-1805): the post is refused, not queued. `Enabled` is the
+        // owner's flag conjoined with the parcel rule (`RuntimeState.cs`
+        // 351), so a script the owner stopped and one the engine ended are
+        // refused by the same guard (Q799): `TerminateWithError` turns the
+        // flag off (3455-3460) and `ApplyEnableDisable`'s stop arm turns it
+        // off (2062-2075), and neither script takes a stimulus until a start
+        // or a reset puts it back.
+        if held.paused || !held.general_enable {
             return Ok(());
         }
         // The pin's handler lookup runs before every branch
@@ -16048,6 +16056,83 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(thread.region_state(item(19)).unwrap().is_none());
         assert_quiet(&notes);
         thread.stop().unwrap();
+    }
+
+    /// `GetScriptRunning`'s own order (924-940), held where the command loop's
+    /// serialisation cannot reach it: a start or stop asked for and not yet
+    /// applied answers first, over the flag's own value, which is the pin's
+    /// "A start or stop asked for and not yet applied answers first".
+    ///
+    /// The window is closed from outside a drive — the loop takes one command
+    /// per pass and [`process_enable_disable`] applies a request before it drops
+    /// the entry — so a read taken through [`ScriptThread::region_lifecycle`]
+    /// always sees the applied flag and no test that drives a thread can see
+    /// anything else. The pin's harness reaches the window by stopping its
+    /// scheduler and pumping `DoWork` by hand
+    /// (`Tests/InWorldz.Phlox.Tests/SchedulerHarness`), which is the same place
+    /// this test reaches it. Each of the four arms below fails on an
+    /// implementation that reads the flag alone, that reads the pending entry
+    /// alone, or that reads neither.
+    #[test]
+    fn a_pending_enable_answers_before_the_flags_own_value() {
+        let account = ScriptAccount::new();
+        let clock = RegionClock {
+            sim_fps: account.region_fps(),
+            time_dilation: account.region_time_dilation(),
+        };
+        let held = |general_enable: bool, pending: Option<(bool, u64)>| {
+            let (session, state, _drive) = executor::region_open(
+                b"default { state_entry() { llSay(0, \"up\"); } }",
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+                true,
+                clock,
+                None,
+                None,
+            )
+            .unwrap();
+            RegionHeld {
+                session,
+                held_id: 1,
+                paused: false,
+                general_enable,
+                terminated: None,
+                pending_enable: pending,
+                enable_seq: 0,
+                asset: asset(1),
+                owner: None,
+                local: None,
+                sink: Box::new(|_note| {}),
+                state,
+                facts: None,
+                posted: PostedQueue::new(),
+                timer: TimerState::default(),
+                delay: DelayState::new(),
+                touch: TouchState::default(),
+                posted_log: PostedLog::default(),
+                pending_post: None,
+                pending_damage: None,
+                throttle: ResetThrottle::default(),
+            }
+        };
+
+        // The flag on and a stop asked for: the read answers the request.
+        assert!(
+            !held(true, Some((false, 7))).running(),
+            "a stop asked for and not applied did not answer first"
+        );
+        // The flag off and a start asked for: the read answers the request.
+        assert!(
+            held(false, Some((true, 8))).running(),
+            "a start asked for and not applied did not answer first"
+        );
+        // No request outstanding: the read is the flag, both ways.
+        assert!(held(true, None).running(), "a running flag read as stopped");
+        assert!(
+            !held(false, None).running(),
+            "a stopped flag read as running"
+        );
     }
 
     /// A sleep's deadline is taken when the drive that slept returns, not
