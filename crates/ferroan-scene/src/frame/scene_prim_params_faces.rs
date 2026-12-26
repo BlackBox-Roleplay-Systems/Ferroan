@@ -61,8 +61,8 @@
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs (SetPrimRule 7871 with the Q503
 //     material and override cases at 8162 PRIM_ALPHA_MODE, 8178 PRIM_NORMAL,
 //     8198 PRIM_SPECULAR, 8242 IW_PRIM_ALPHA and PrimSetRenderMaterial 19897;
-//     GetPrimParams 9034-9148 with the material selection at 9112-9135,
-//     IW_PRIM_ALPHA at 9137-9144 and the five override cases at 9386-9402;
+//     GetPrimParams 9034-9406 with the material selection at 9112-9135,
+//     IW_PRIM_ALPHA at 9137-9144 and the five override cases at 9388-9398;
 //     PrimSetGltf 19910-19968, PrimGetGltf 19974-19984, PrimGetGltfFace
 //     19986-20027, GltfOut 20029, GltfSlot 20031-20037, GltfUnset 20050,
 //     GltfTexture 20052-20067, GltfVector 20069-20076, GltfFloat 20086-20093,
@@ -264,8 +264,8 @@ impl Scene {
     // The pin's cases are `SetPrimRule` 7871's at 8162 (PRIM_ALPHA_MODE), 8178
     // (PRIM_NORMAL), 8198 (PRIM_SPECULAR), 8242 (IW_PRIM_ALPHA) and
     // `PrimSetRenderMaterial` 19897, `PrimSetGltf` 19910 for the four
-    // `PRIM_GLTF_*` rules, and `GetPrimParams` 9034-9148's at 9112-9135, 9137-9144
-    // and 9386-9402. The texture-entry rules' own bodies — the ones that touch
+    // `PRIM_GLTF_*` rules, and `GetPrimParams` 9034-9406's at 9112-9135, 9137-9144
+    // and 9388-9398. The texture-entry rules' own bodies — the ones that touch
     // nothing but one parsed entry and one side count — are in
     // [`crate::prim_params_faces`], and this file is what they need from the frame:
     // the stored entry, the host's inventory, the override store and the viewer

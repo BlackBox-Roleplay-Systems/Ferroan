@@ -29056,7 +29056,7 @@ impl Scene {
                 // The pin's cases at 9053 PRIM_COLOR, 9066 PRIM_TEXTURE, 9082
                 // PRIM_GLOW, 9091 PRIM_FULLBRIGHT, 9100 PRIM_BUMP_SHINY, 9112
                 // PRIM_TEXGEN with the three material rules sharing its
-                // selection, 9137 IW_PRIM_ALPHA and 9386 PRIM_RENDER_MATERIAL
+                // selection, 9137 IW_PRIM_ALPHA and 9388 PRIM_RENDER_MATERIAL
                 // with the four `PRIM_GLTF_*` rules. Every one of them reads its
                 // face with the reader's own lenient conversion where the pin
                 // uses `Convert.ToInt32` and with `is int` where the pin does,

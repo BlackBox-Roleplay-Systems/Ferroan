@@ -61,7 +61,7 @@
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs (SetPrimRule 7871 with the Q503
 //     face cases at 7875 PRIM_COLOR, 7888 PRIM_TEXTURE, 7915 PRIM_GLOW, 7937
 //     PRIM_FULLBRIGHT, 7951 PRIM_BUMP_SHINY, 8226 PRIM_TEXGEN and 8242
-//     IW_PRIM_ALPHA; GetPrimParams 9034-9148 with the same rules' read cases at
+//     IW_PRIM_ALPHA; GetPrimParams 9034-9406 with the same rules' read cases at
 //     9053-9110, 9112-9135 and 9137-9144; the per-face material writes and the
 //     comment block above them 8964-9011; FacesRead 9023-9032; GetFaceMaterial
 //     7408-7439; ConditionalTextureNameOrUUID 9552-9562)
@@ -592,7 +592,7 @@ fn set_mapping(mapping: u8) -> TextureFaceSet {
     }
 }
 
-// ── The getter rules (GetPrimParams 9034-9148) ──────────────────────────────
+// ── The getter rules (GetPrimParams 9034-9406) ──────────────────────────────
 
 /// PRIM_COLOR's read (9053-9064): `<R, G, B>` and `A` per face, the effective
 /// face's RGBA. A face the entry does not have answers `Vector3.One` and `1f`
