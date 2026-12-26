@@ -6150,10 +6150,7 @@ impl ScriptThread {
     /// stop is worse than none, and the caller can retry.
     pub fn save_scripts(&self) -> Result<Vec<SavedScript>, ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.submit(Command::SaveAll {
-            reply,
-            write: None,
-        })?;
+        self.submit(Command::SaveAll { reply, write: None })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
