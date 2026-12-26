@@ -593,6 +593,12 @@ mod scene_object_animation;
 // (Q795c). The port of the pin's `Scene.ObjectOwner` body and of its deed gate
 // is `object_owner`.
 mod scene_object_owner;
+// Q532's health row: the six `os*` health and damage calls of P4.G18.3, whose
+// bodies and two helpers live in their own module. New methods of this row land
+// there and not in this file, which is busy; the declaration above and the
+// dispatch arms below are the only edits it carries, as Q474's and Q533's rows
+// set.
+mod scene_ossl_health;
 mod scene_position;
 mod scene_region_identity;
 mod scene_remote_load;
@@ -655,6 +661,13 @@ pub use scene_admin_xml::{SceneXmlFormat, SceneXmlLoadRefusal};
 // module, not a Q795 move: this file carries only the declaration and the
 // dispatch arm below, the shape Q483's and Q480a's rows set.
 mod scene_push;
+// Q743's telehub row (P5.22): the five `HandleOnEstateManageTelehub` commands
+// and the `TelehubInfo` reply. New methods of this row land there and not in
+// this file, which is busy; the declaration, the two `Request` variants and
+// their arms, the two install methods and their call sites are the whole of its
+// edit here, as Q466's and Q483's rows did. The types and the two spawn-point
+// conversions are `crate::telehub`.
+mod scene_telehub;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2649,6 +2662,16 @@ pub(crate) enum Request {
         allow: Option<bool>,
         reply: oneshot::Sender<bool>,
     },
+    /// Where an arriving avatar's character is created (Q829): the arrival
+    /// centre over the map the frame holds now, answered to the region so the
+    /// `GridUser` row it writes at the arrival carries the centre and not the
+    /// seat `terrain_login` lifted to. The pin creates the actor in
+    /// `JoltScene.CreateAvatar` and `ActivityDetector` samples
+    /// `AbsolutePosition` after it, so the two agree on all three axes.
+    ArrivalCentre {
+        position: [f32; 3],
+        reply: oneshot::Sender<[f32; 3]>,
+    },
     /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
     /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
     /// live `LandData`, so an arrival after a parcel edit must see the edited
@@ -4308,6 +4331,16 @@ pub(crate) enum Request {
         run: bool,
         reply: oneshot::Sender<()>,
     },
+    /// One (260) `telehub` command (Q743), which
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs` 1573-1616)
+    /// runs on the command word and answers with `SendTelehubInfo` at
+    /// 2413-2443. The answer carries the two columns a `Save()` would persist
+    /// and the region's write worker stores them, or the refusal that made the
+    /// pin's own handler store nothing.
+    Telehub {
+        input: crate::telehub::TelehubInput,
+        reply: oneshot::Sender<crate::telehub::TelehubOutcome>,
+    },
     /// `RegionInfo.RegionSettings.TelehubObject`, which the set-home chain's
     /// group arm reads: `ClientOnSetHome` (`LandManagementModule.cs`
     /// 2659-2660) resolves the uuid to a group and 2673 tests whether that
@@ -4315,6 +4348,13 @@ pub(crate) enum Request {
     /// region with no telehub answers no group allow.
     TelehubObject {
         uuid: Uuid,
+        reply: oneshot::Sender<()>,
+    },
+    /// `RegionInfo.RegionSettings.l_SpawnPoints` (Q743), installed at startup
+    /// beside [`Request::TelehubObject`] and read by the telehub reply, which
+    /// turns each row into a world direction at `SendTelehubInfo` 2424-2427.
+    TelehubSpawnPoints {
+        spawn_points: Vec<crate::settings::SpawnPoint>,
         reply: oneshot::Sender<()>,
     },
     Teleport {
@@ -7913,6 +7953,26 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The centre the frame creates an arriving character at (Q829): over the
+    /// integer terrain cell the character door reads and not the interpolated
+    /// [`Self::ground`] height, the arithmetic `work_for` runs for the
+    /// descriptor it posts. An error when the region has no map, as
+    /// [`Self::ground`] is.
+    ///
+    /// A region the stand-in owns is answered the pose it asked about and not a
+    /// centre, because the pin applies `ArrivalCentreZ` only inside the Jolt
+    /// module's `CreateAvatar` (`JoltScene.cs` 1164-1221 at Pin10) and every
+    /// other backend takes the position as given. The region needs no branch on
+    /// the owner: it asks, and the answer is the number its record keeps.
+    pub fn arrival_centre(&self, position: [f32; 3]) -> Result<Pending<[f32; 3]>, TerrainError> {
+        if !self.has_map {
+            return Err(TerrainError::NoMap);
+        }
+        let (reply, answer) = pending();
+        self.request(Request::ArrivalCentre { position, reply })?;
+        Ok(answer)
+    }
+
     pub fn layers(&self) -> Result<Pending<Vec<TerrainLayer>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Layers { reply })?;
@@ -10407,6 +10467,17 @@ fn answer(
             }
             let _ = reply.send(scene.allow_land_resell);
         }
+        Request::ArrivalCentre { position, reply } => {
+            // Q829: the owner decides, through the one function both doors read.
+            // A region the stand-in owns answers the pose it was asked about,
+            // which is the seat `terrain_login` lifted to and the number its
+            // record keeps, so the row, the packet and the step are one number.
+            let _ = reply.send(character::arrival_centre_lifted(
+                scene.pose_owner,
+                map,
+                position,
+            ));
+        }
         Request::ArrivalOverlay {
             agent,
             position,
@@ -10471,7 +10542,31 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
-            let pose = avatar.pose;
+            let mut pose = avatar.pose;
+            // The answer is `AbsolutePosition`: the pin logs it while
+            // `PhysicsActor` is still null and so logs `StartPos`, hands that
+            // to `MakeRootAgent`, and then re-reads it for
+            // `MoveAgentIntoRegion`, by which time the getter has written
+            // `m_pos = PhysicsActor.Position` and returned it
+            // (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so
+            // on a region whose character is Jolt's the packet carries the
+            // centre `CreateAvatar` spawns the actor at, which is the number the
+            // create loop derives from the pose the frame keeps. A region that
+            // seats the avatar before it serves the login holds that seat here,
+            // and the packet has to carry the centre or the wire and `GridUser`
+            // report two numbers (Q829). The record keeps its own pose and the
+            // next drain writes the actor onto it, as the getter writes the
+            // actor onto `m_pos` at that same re-read.
+            //
+            // The gate is the pose owner and not the heightmap, and it is the
+            // same one the region's own ask goes through: `ArrivalCentreZ` has
+            // one production caller, inside the Jolt module's `CreateAvatar`, so
+            // a region the stand-in owns answers the seat its record keeps and
+            // the packet, the row and the step stay one number. Lifting on the
+            // map alone put the centre in this packet while chat read the seat
+            // out of the record, which is what the merge queue's chat leg
+            // refused.
+            pose.position = character::arrival_centre_lifted(scene.pose_owner, map, pose.position);
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
@@ -12460,11 +12555,32 @@ fn answer(
             }
             let _ = reply.send(());
         }
+        Request::Telehub { input, reply } => {
+            // Q743. The region's write worker runs one command per job, after
+            // the `CanIssueEstateCommand` gate and the queue send, so this arm
+            // is the frame's whole half of `HandleOnEstateManageTelehub`
+            // (1573-1616): the switch and the reply. A viewer whose circuit is
+            // gone gets the packet nothing, as `Scene::send` drops it.
+            let outcome = scene.telehub_command(input);
+            let _ = reply.send(outcome);
+        }
         Request::TelehubObject { uuid, reply } => {
             // The region installs the stored row's telehub before logins, as it
             // does the water height. What reads it back is the set-home
             // handler, which freezes `telehub_here` from it.
             scene.telehub_object = uuid;
+            let _ = reply.send(());
+        }
+        Request::TelehubSpawnPoints {
+            spawn_points,
+            reply,
+        } => {
+            // Q743. The region installs the stored row's spawn points at
+            // startup, beside the telehub object above, as it does the water
+            // height. What reads them back is the telehub reply, which turns
+            // each row into a world direction (`SendTelehubInfo` 2424-2427) and
+            // the set-home group arm, which reads the object they belong to.
+            scene.spawn_points = spawn_points;
             let _ = reply.send(());
         }
         Request::Teleport {
@@ -22557,6 +22673,25 @@ impl Scene {
             // script runs on and the pin defers both off the script thread.
             SCENE_SET_DAMAGE => self.scene_set_damage(call),
             SCENE_GET_HEALTH => self.scene_get_health(call),
+            // Q532's six health calls (P4.G18.3): the two readers `osGetHealth`
+            // and `osGetHealRate`, the two that set a value or a rate,
+            // `osSetHealth` and `osSetHealRate`, and the two that move health by
+            // an amount, `osCauseDamage` and `osCauseHealing`. All six bodies are
+            // `frame/scene_ossl_health.rs`, this row's own module, and no body of
+            // one lives here; the damage `osCauseDamage` raises and the fall
+            // `osSetHealth` raises both go through Q474's
+            // `Scene::raise_damage_worn`, the one split of `ScenePresence.cs`
+            // 5815-5855 that row left, and `osCauseHealing` stores with no door
+            // at all. Each opens with the pin's own `OsslCheck` level — `None`
+            // for the two readers, `High` for the four that change something —
+            // which `scene_ossl_check` resolves against the calling part's owner
+            // and item.
+            SCENE_OS_CAUSE_DAMAGE => self.scene_os_cause_damage(call),
+            SCENE_OS_CAUSE_HEALING => self.scene_os_cause_healing(call),
+            SCENE_OS_GET_HEALTH => self.scene_os_get_health(call),
+            SCENE_OS_GET_HEAL_RATE => self.scene_os_get_heal_rate(call),
+            SCENE_OS_SET_HEALTH => self.scene_os_set_health(call),
+            SCENE_OS_SET_HEAL_RATE => self.scene_os_set_heal_rate(call),
             // Q490's six prim media bindings (P4.G10.4): the set, the get and
             // the clear on the script's own part and on one link. The bodies
             // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
@@ -36740,6 +36875,12 @@ mod tests {
     mod object_owners_replay;
     mod object_rez_replay;
     mod onrez_replay;
+    // Q532's health row's own tests: the six `os*` health and damage calls'
+    // refusals and bounds. The name is the row's and not the fixture's, which
+    // the replay module beside it carries, as `health_damage` and
+    // `damage_health_replay` set.
+    mod ossl_health;
+    mod ossl_health_replay;
     mod ossl_info_replay;
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
@@ -36773,6 +36914,7 @@ mod tests {
     mod stored_arrival;
     mod sun_moon_day_replay;
     mod targets_replay;
+    mod telehub_replay;
     mod teleports;
     mod teleports_replay;
     mod terrain_download;
@@ -36940,6 +37082,7 @@ mod tests {
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -59579,7 +59722,8 @@ mod tests {
                 // no agent id either: its six `TimeInfo` fields are the phase,
                 // the two legacy constants and the two zero vectors, and the
                 // viewer-time tests read the phase off the feed directly.
-                | AvatarPacket::ViewerTime(_) => None,
+                | AvatarPacket::ViewerTime(_)
+                | AvatarPacket::TelehubInfo(_) => None,
             })
             .collect()
     }
@@ -61557,6 +61701,7 @@ mod tests {
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
             telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),

@@ -2292,6 +2292,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::EstateCovenantReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateCovenantReply(packet));
                 }
+                // The frame already built the telehub reply from the installed
+                // telehub state and its spawn points (Q743). It carries no
+                // `AgentData`, so unlike `RegionInfo` above there is no session
+                // for the circuit to stamp.
+                ferroan_scene::AvatarPacket::TelehubInfo(packet) => {
+                    out.push(ferroan_client::AvatarPacket::TelehubInfo(packet));
+                }
                 // The frame already built the `setaccess` packet from the
                 // changed manager list (Q617); only the circuit's own
                 // session is missing, and `take_avatar_packets` stamps it.
@@ -12840,10 +12847,18 @@ mod tests {
             // as the pin's `RegionLoaded` (EstateModule.cs 117–127) leaves
             // it. The hub is the handler's teleport leg's, which no dispatch
             // path calls.
+            //
+            // The connector is `None` (Q725) and the fan-out queue is `None`
+            // (Q719): the harness runs no write worker, serves no `/estate`
+            // route and opens no estate store for the walk, so neither the
+            // covenant trigger nor the handler's two receive-side legs has a
+            // caller here, and the harness asserts the raise's delivery and
+            // the dispatch's routing rather than a post.
             let estate_handler = ferroan_region::estate::handler(
                 &config,
                 scene.as_ref(),
                 &ferroan_client::ServerTeleportHub::new(),
+                None,
             );
             let running = tokio::spawn(dispatch_circuits(
                 circuit,
@@ -12857,6 +12872,7 @@ mod tests {
                 region_writes,
                 caps.clone(),
                 estate_handler,
+                None,
                 None,
             ));
             let tasks = vec![
@@ -19581,5 +19597,105 @@ mod tests {
         assert_eq!(heard[0].agent_data.agent_id, agent);
         assert_eq!(heard[0].region_info.sim_name, b"Q714 Route\0");
         assert_eq!(heard[0].region_info2.product_name, b"Basic\0");
+    }
+
+    /// Q829: the `GridUser` row an arrival writes carries the centre the
+    /// character is created at and not the seat `terrain_login` lifted to. The
+    /// scene test reads the frame's door; this reads the region's own write, so
+    /// a `serve_agent` that went back to reporting the seat fails here. The map
+    /// is the live login's geometry — the captured `start_pos` `<128, 128, 0>`
+    /// (`fixtures/region-login/create-agent.request.json`) over a 25.0 m cell,
+    /// the height of the generated pinhead-island's cell (128, 128) — where
+    /// `movement_z` lifts the seat to 25.81 and the pin's `ArrivalCentreZ`
+    /// (`JoltScene.cs` 1214-1221) puts the actor at 25.0 + 1.05 + 0.0 + 0.01.
+    /// The expected centre is read off the committed capture in
+    /// `fixtures/arrival-centre/` and not typed here: that capture is the C#
+    /// region at the pin's own measurement over this cell, `26.059999465942383`,
+    /// whose f32 is the `26.06` the row must carry, 0.25 m above the seat. A
+    /// literal written from the formula would be the number Ferroan's arithmetic
+    /// gives over the same cell, so a lift wrong in the same way as the literal
+    /// would have passed.
+    ///
+    /// The region is opened through `with_region_ini` on an ini that says
+    /// `physics = Jolt`, because Q829 gates the lift on the pose owner and not on
+    /// the map: `ArrivalCentreZ` has one production caller, inside the Jolt
+    /// module's `CreateAvatar`, so a region on D38's stand-in reports the seat
+    /// and this row would read 25.81.
+    #[tokio::test]
+    async fn the_region_reports_the_centre_the_character_is_created_at() {
+        let map = ferroan_scene::Heightmap::from_cells(256, 256, vec![25.0; 256 * 256]);
+        // Q829: a Jolt region, opened through the one door that resolves the
+        // operator's ini. `start_region` hands a config no door resolves, so its
+        // frame answers D38's stand-in and the arrival is the seat; the same map
+        // and the same login through that door answer 25.81 and redden below.
+        let frame = Arc::new(
+            TerrainFrame::with_region_ini(
+                Some(map),
+                None,
+                Arc::default(),
+                None,
+                Default::default(),
+                true,
+                true,
+                String::new(),
+                Config::parse("[Startup]\nphysics = Jolt\n").expect("the region ini"),
+            )
+            .unwrap(),
+        );
+        let mut harness = Harness::with_god_account(Some(frame)).await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, expect, 2).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while harness.count("setposition") == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the root arrival reports a position");
+        // The guard is dropped before `finish`, which needs the harness mutably.
+        let text = {
+            let requests = harness.requests.lock().unwrap();
+            let field = requests
+                .iter()
+                .find(|fields| fields.get("METHOD") == Some(&Field::Str("setposition".into())))
+                .and_then(|fields| fields.get("Position"))
+                .unwrap_or_else(|| panic!("the root arrival posted a position"));
+            match field {
+                Field::Str(text) => text.clone(),
+                _ => panic!("the posted position is not a string"),
+            }
+        };
+        let mut coordinates = text
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or_else(|| panic!("a `<x, y, z>` vector, got {text:?}"))
+            .split(',');
+        let mut values = [0.0f32; 3];
+        for value in &mut values {
+            *value = coordinates
+                .next()
+                .unwrap_or_else(|| panic!("three coordinates, got {text:?}"))
+                .trim()
+                .parse()
+                .unwrap_or_else(|error: std::num::ParseFloatError| panic!("{text:?}: {error}"));
+        }
+        assert!(
+            coordinates.next().is_none(),
+            "no fourth coordinate: {text:?}"
+        );
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/arrival-centre/exchanges.json"
+        ))
+        .expect("the arrival-centre capture parses");
+        let captured: [f32; 3] =
+            serde_json::from_value(fixture["online"]["arrival_position"].clone())
+                .expect("the capture's arrival position is three decimals");
+        assert_eq!(
+            values, captured,
+            "the row carries the arrival centre and not the 25.81 seat: {text}"
+        );
+        harness.finish().await.unwrap();
     }
 }

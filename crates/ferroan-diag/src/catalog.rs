@@ -1494,6 +1494,27 @@ pub const ESTATE_WRITE_QUEUE: &str = "estate.write-queue";
 /// aborts the task, because a stop that waited forever on a store that will
 /// not answer is a region that will not stop.
 pub const ESTATE_STOP_BOUND: &str = "estate.stop-bound";
+/// Jobs the estate connector's send queue holds (`estate.post-queue`, Q725).
+/// One job is one admitted send — a covenant change, an estate-list change, an
+/// estate message or a teleport home — whose targeting and posts the connector's
+/// one long-lived worker runs. The pin bounds nothing here: `SendUpdateCovenant`
+/// spawns per call through `Util.FireAndForget` (`EstateConnector.cs` 93-104 at
+/// Pin10 `7dbaf74dd6`) and the other four post on the caller's thread
+/// (144-189), so a slow estate grows the pin's thread count and no queue.
+/// A full queue refuses the post: the diag readout, a warning and the
+/// structured error the trigger's caller hears, and nothing is sent.
+pub const ESTATE_POST_QUEUE: &str = "estate.post-queue";
+/// The reply one estate-connector POST may read (`estate.post-reply-bytes`,
+/// Q725). The pin's `MakeRequest` reads the whole answer under a 250 MB
+/// `MaxResponseContentBufferSize` (`WebUtil.cs` 298 at Pin10
+/// `7dbaf74dd6`) with no length check of its own; the estate receiver answers
+/// the pin's `BoolResult` XML, about a hundred bytes, so Ferroan bounds the
+/// read at 65,536 and refuses past it. The observable answer is the pin's
+/// either way — an oversized read throws inside the pin's `ReadToEnd` and lands
+/// in `Call`'s catch (`EstateConnector.cs` 216-219), which logs at Debug and
+/// leaves the method's false at 221, and so does the refusal here — the bound
+/// changes the readout and the memory, not the verdict.
+pub const ESTATE_POST_REPLY_BYTES: &str = "estate.post-reply-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";

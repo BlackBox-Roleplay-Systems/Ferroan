@@ -803,6 +803,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask set-home generate|verify
+       cargo xtask telehub generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
@@ -1081,6 +1082,8 @@ fn main() -> ExitCode {
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
         ["set-home", "verify"] => access_oracle::run("set-home", "SetHomeOracle", false),
+        ["telehub", "generate"] => access_oracle::run("telehub", "TelehubOracle", true),
+        ["telehub", "verify"] => access_oracle::run("telehub", "TelehubOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
