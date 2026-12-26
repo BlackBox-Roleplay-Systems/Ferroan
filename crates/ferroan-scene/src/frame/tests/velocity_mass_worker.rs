@@ -50,7 +50,7 @@
 //!   `PrimFlags.Physics` bit — and this is the one place a handler that
 //!   consulted only one of them can be told from the pin's single test.
 //! - `a_non_finite_ask_is_stored_as_zero`: `Util.IsNanOrInfinity`
-//!   (1062-1066, 1114-1118) replaces the value with `Vector3.Zero` rather
+//!   (1064-1067, 1110-1113) replaces the value with `Vector3.Zero` rather
 //!   than refusing the call, so the body ends at rest instead of at a value
 //!   Ferroan's own seams would have refused — the linear one only `note()`s a
 //!   refusal while the angular one reports `physics.prim-finite`.
@@ -475,7 +475,7 @@ fn a_non_physical_part_answers_the_pins_void_and_stores_nothing() {
     );
 }
 
-/// `Util.IsNanOrInfinity` (1062-1066, 1114-1118): a non-finite component is
+/// `Util.IsNanOrInfinity` (1064-1067, 1110-1113): a non-finite component is
 /// replaced with `Vector3.Zero` before it reaches the actor, so the body ends
 /// at rest. Ferroan has to make the same replacement itself, because its two
 /// seams do not agree with each other: the angular one reports

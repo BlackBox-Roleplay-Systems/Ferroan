@@ -396,7 +396,7 @@ impl Scene {
         } else {
             force
         };
-        // `Util.IsNanOrInfinity` (1062-1066, 1114-1118): the pin stores zero
+        // `Util.IsNanOrInfinity` (1064-1067, 1110-1113): the pin stores zero
         // for a non-finite component rather than refusing the call.
         let force = normalise_motion(force);
         if let Some(physics) = physics {
@@ -575,7 +575,7 @@ impl Scene {
     }
 }
 
-/// `Util.IsNanOrInfinity` (`SceneObjectPart.cs` 1062-1066 and 1114-1118):
+/// `Util.IsNanOrInfinity` (`SceneObjectPart.cs` 1064-1067 and 1110-1113):
 /// the pin replaces a non-finite value with `Vector3.Zero` before it stores
 /// or forwards one, so the replacement is the value, and a refusal would be
 /// a different behaviour. Component-wise, as the pin's is: .NET's
