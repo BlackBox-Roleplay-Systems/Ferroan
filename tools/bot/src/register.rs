@@ -85,6 +85,9 @@ pub enum Bot {
     Roots,
     Uploads,
     ObjectCross,
+    /// The attachment module's six client packets, then a second login whose
+    /// arrival walk rezzes what the first left worn (Q571g).
+    Attach,
     SeatedCross,
     /// One rider sits on the seeded sit-target prim; no crossing.
     SeatedSit,
@@ -136,6 +139,10 @@ pub enum Compare {
     ParcelTiming,
     ParcelProperties,
     ObjectCross,
+    /// A C# run writes `attach/attach.json` under the run directory. A Ferroan
+    /// run builds the same document from its own capture and requires it to
+    /// equal `fixtures/attach/attach.json`.
+    Attach,
     SeatedCross,
     /// A C# run finishes the seeded sit-target capture in
     /// `fixtures/seeded-sit/`. The Ferroan-against-capture comparison is the
@@ -409,6 +416,11 @@ const HELP_OBJECT_CROSS: &str = concat!(
     "       cargo xtask live run object-cross grid --physics basicphysics\n",
     "       cargo xtask live run object-cross grid --region ferroan --physics basicphysics\n",
     "       cargo xtask live object-cross-fixtures <capture-dir>\n",
+);
+
+const HELP_ATTACH: &str = concat!(
+    "       cargo xtask live run attach grid --physics basicphysics\n",
+    "       cargo xtask live run attach grid --region ferroan --physics basicphysics\n",
 );
 
 const HELP_SEATED_CROSS: &str = concat!(
@@ -916,6 +928,14 @@ pub const SCENARIOS: &[Scenario] = &[
     .settle_second()
     .help(10, HELP_OBJECT_CROSS),
     row(
+        "attach",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(37),
+        Bot::Attach,
+        Compare::Attach,
+    )
+    .help(116, HELP_ATTACH),
+    row(
         "seated-cross",
         Flags::Pin8,
         Ferroan::Deny,
@@ -1248,7 +1268,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance and script-teleport scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport and attach scenarios"
         );
     }
 }

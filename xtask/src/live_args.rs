@@ -2319,6 +2319,8 @@ mod tests {
             "bakes",
             "parcel-hide",
             "set-appearance",
+            // Q571g's row, added here with the row so the sweep reaches it.
+            "attach",
             "not-a-scenario",
         ];
         for scenario in KNOWN {
@@ -2446,6 +2448,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "attach"
         ) && region
             && !grid
         {
@@ -2536,6 +2539,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "attach"
         ) && !region))
             && (!grid || region || !physics.is_basic())
         {
