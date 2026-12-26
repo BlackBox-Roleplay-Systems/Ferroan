@@ -790,9 +790,11 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
+       cargo xtask set-home generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
+       cargo xtask viewer-time generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
@@ -1064,6 +1066,8 @@ fn main() -> ExitCode {
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
+        ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
+        ["set-home", "verify"] => access_oracle::run("set-home", "SetHomeOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -1078,6 +1082,8 @@ fn main() -> ExitCode {
         ["environment-module", "verify"] => {
             access_oracle::run("environment-module", "EnvironmentModuleOracle", false)
         }
+        ["viewer-time", "generate"] => access_oracle::run("viewer-time", "ViewerTimeOracle", true),
+        ["viewer-time", "verify"] => access_oracle::run("viewer-time", "ViewerTimeOracle", false),
         ["region-write", "generate"] => {
             access_oracle::run("region-write", "RegionWriteOracle", true)
         }

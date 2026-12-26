@@ -223,6 +223,8 @@ jobs:
     # unmeasured command, `parcel-freeze-eject verify` (Q658a), for the same
     # reason: it waits out the pin's own thirty second freeze timer, so its
     # weight is one build plus about forty seconds.
+    # It carries a third, `set-home verify` (Q658b), which postdates
+    # that measurement, with no measured weight of its own either.
     timeout-minutes: 55
     steps:
       - name: Check out source
@@ -260,6 +262,7 @@ jobs:
           cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify
+          cargo xtask set-home verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
           cargo xtask parcel-ownership verify
