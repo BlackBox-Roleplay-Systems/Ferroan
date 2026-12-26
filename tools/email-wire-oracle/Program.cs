@@ -77,10 +77,17 @@ internal static class Program
         {
             var observation = await RecordAsync(record).ConfigureAwait(false);
             // The configured password must not reach the recording. MailKit puts
-            // it on the wire inside the AUTH token, so the token is replaced by a
-            // marker here and only the username — not a secret — is kept.
+            // it on the wire inside the AUTH token, or, in the LOGIN flow, as the
+            // base64 response to the second challenge, so the token and that
+            // response are replaced by a marker here and only the username — not
+            // a secret — is kept. The check refuses the recording anyway when
+            // either the plain text or its base64 survives.
             var serialised = JsonSerializer.Serialize(observation);
-            if (record.Password is { Length: > 0 } secret && serialised.Contains(secret, StringComparison.Ordinal))
+            if (record.Password is { Length: > 0 } secret
+                && (serialised.Contains(secret, StringComparison.Ordinal)
+                    || serialised.Contains(
+                        Convert.ToBase64String(Encoding.UTF8.GetBytes(secret)),
+                        StringComparison.Ordinal)))
             {
                 Console.Error.WriteLine($"email-wire: case {record.Id} recorded the configured password");
                 return 1;
@@ -161,8 +168,9 @@ internal static class Program
     private static string VersionOf(Type type) =>
         type.Assembly.GetName().Version?.ToString() ?? "unknown";
 
-    /// <summary>One recorded send. The fields are the ones `SendEmail` reads, so
-    /// a case names the pin's inputs and nothing else.</summary>
+    /// <summary>One recorded send. The fields are the ones `SendEmail` reads,
+    /// plus the one thing the host answers with, so a case names the pin's
+    /// inputs and the receiver's advertisement and nothing else.</summary>
     private sealed record Case(
         string Id,
         string Subject,
@@ -175,7 +183,8 @@ internal static class Program
         string HostName,
         string Login,
         string Password,
-        SecureSocketOptions Options);
+        SecureSocketOptions Options,
+        string AdvertiseAuth = null);
 
     private static List<Case> Cases() =>
     [
@@ -230,7 +239,31 @@ internal static class Program
             "lsl.opensim.local",
             "mailer@example.com",
             "hunter2-not-a-real-password",
-            SecureSocketOptions.None),
+            SecureSocketOptions.None,
+            "AUTH PLAIN LOGIN"),
+        // The host below advertises only `AUTH LOGIN`, which is the case that
+        // decides the mechanism the pin's MailKit negotiates when PLAIN is not
+        // on offer. MailKit ranks the advertised mechanisms by its own security
+        // order and PLAIN ranks above LOGIN, so `auth` above gets the `AUTH
+        // PLAIN` token whatever order the host listed them in; with only LOGIN
+        // on offer, the same `Authenticate(login, password)` at
+        // `EmailModule.cs` 501-502 runs the LOGIN challenge flow, and the
+        // receiver answers the bare command with the two 334s the mechanism
+        // expects.
+        new(
+            "auth-login-only",
+            "hello",
+            "a line\n",
+            "recipient@example.com",
+            "Prim Name",
+            "Ferroan Test Region",
+            "128, 64, 100",
+            null,
+            "lsl.opensim.local",
+            "mailer@example.com",
+            "hunter2-not-a-real-password",
+            SecureSocketOptions.None,
+            "AUTH LOGIN"),
         new(
             "subject-injection",
             "real\r\nX-Injected: yes\r\n",
@@ -349,7 +382,7 @@ internal static class Program
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         using var cancelled = new CancellationTokenSource();
-        var serve = ServeOneAsync(listener, record.Login is { Length: > 0 }, cancelled.Token);
+        var serve = ServeOneAsync(listener, record.AdvertiseAuth, cancelled.Token);
 
         var observation = new Dictionary<string, object> { ["id"] = record.Id };
         observation["message"] = new Dictionary<string, object>
@@ -490,7 +523,7 @@ internal static class Program
     /// connected, which is the observation for an address the parser refuses.</summary>
     private static async Task<Capture> ServeOneAsync(
         TcpListener listener,
-        bool advertiseAuth,
+        string advertiseAuth,
         CancellationToken cancelled)
     {
         TcpClient connection;
@@ -552,15 +585,41 @@ internal static class Program
                 case "EHLO":
                 case "HELO":
                     await WriteLineAsync("250-ferroan-retest");
-                    if (advertiseAuth)
-                        await WriteLineAsync("250-AUTH PLAIN LOGIN");
+                    if (advertiseAuth is { Length: > 0 })
+                        await WriteLineAsync("250-" + advertiseAuth);
                     await WriteLineAsync("250 SIZE 10485760");
                     capture.Replies.Add("250");
                     break;
                 case "AUTH":
+                    var parts = text.Split(' ', '\t', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 2 && parts[1].Equals("LOGIN", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // The LOGIN challenge flow. The bare command is already
+                        // recorded as sent above; what follows it are the two
+                        // responses `SaslMechanismLogin` answers with, under the
+                        // 334s the mechanism expects — the login's, which the
+                        // settings above already carry in the clear and which is
+                        // not a secret, is kept, and the password's, which
+                        // carries the secret, is marked.
+                        await WriteLineAsync("334 VXNlciA=");
+                        capture.Replies.Add("334");
+                        var user = await ReadLineAsync().ConfigureAwait(false);
+                        if (user is null)
+                            return capture;
+                        capture.Commands.Add(user);
+                        await WriteLineAsync("334 UGFzc3dvcmQ=");
+                        capture.Replies.Add("334");
+                        var secret = await ReadLineAsync().ConfigureAwait(false);
+                        if (secret is null)
+                            return capture;
+                        capture.Commands.Add("<password>");
+                        await WriteLineAsync("235 2.7.0 Authentication successful");
+                        capture.Replies.Add("235");
+                        break;
+                    }
                     // The token carries the password, so the line is recorded as
                     // its mechanism and nothing else.
-                    capture.Commands[^1] = "AUTH " + text.Split(' ', '\t').Skip(1).FirstOrDefault();
+                    capture.Commands[^1] = "AUTH " + parts.Skip(1).FirstOrDefault();
                     await WriteLineAsync("235 2.7.0 Authentication successful");
                     capture.Replies.Add("235");
                     break;

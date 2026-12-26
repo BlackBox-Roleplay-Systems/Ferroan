@@ -18,7 +18,7 @@
 //! Nothing is compared against a Ferroan round trip — the fixture is the C# side's
 //! bytes and the receiver's record of them.
 //!
-//! Some cases reproduce the recording byte for byte once the five values the
+//! Some cases reproduce the recording byte for byte once the six values the
 //! fixture masks are replaced by the same markers, and their command sequence
 //! and both envelope addresses agree. The rest do not, and [`DIVERGED`] names
 //! each one, what differs and where it is recorded. Every case is still witnessed
@@ -55,24 +55,30 @@ const ACCEPT: Duration = Duration::from_secs(20);
 /// that a transport which did open a socket would have been recorded.
 const NEGATIVE: Duration = Duration::from_millis(500);
 
-/// The password the `auth` case configures. It reaches the wire inside the
-/// `AUTH PLAIN` token and nowhere this file records.
+/// A password of this file's own, never any case's: the recording marks every
+/// place a password reaches the wire — the `AUTH PLAIN` token and, in the LOGIN
+/// flow, the base64 response to the second challenge — so what this file sends
+/// cannot be read off the recording.
 const PASSWORD: &str = "retest-secret";
 
 /// What the recording's `EHLO` argument stands for: MailKit sends the machine's
 /// own host name and this file cannot, so both mask it.
 const LOCAL_DOMAIN: &str = "<local-domain>";
 
-/// The cases whose recorded `EHLO` advertises `AUTH`, which is the receiver's
-/// configuration and not an outcome. [`the_receiver_advertises_what_the_case_says`]
-/// checks the recording agrees.
-const AUTH_CASES: [&str; 1] = ["auth"];
+/// The cases whose recorded `EHLO` advertises `AUTH`, and what it advertises —
+/// the receiver's configuration and not an outcome.
+/// [`the_receiver_advertises_what_the_case_says`] checks the recording agrees.
+const AUTH_ADVERTISED: [(&str, &str); 2] = [
+    ("auth", "AUTH PLAIN LOGIN"),
+    ("auth-login-only", "AUTH LOGIN"),
+];
 
 /// The cases whose DATA section Ferroan reproduces byte for byte, command sequence
 /// and both envelope addresses included.
-const BYTE_EXACT: [&str; 6] = [
+const BYTE_EXACT: [&str; 7] = [
     "plain-ascii",
     "auth",
+    "auth-login-only",
     "body-dot",
     "body-no-trailing-feed",
     "body-empty",
@@ -281,7 +287,7 @@ impl Capture {
 /// so `STARTTLS` is refused the way the recording's is.
 async fn serve_one(
     listener: &TcpListener,
-    advertise_auth: bool,
+    advertise_auth: Option<&str>,
     wait: Duration,
 ) -> Option<Capture> {
     let Ok(Ok((mut stream, _peer))) = tokio::time::timeout(wait, listener.accept()).await else {
@@ -303,18 +309,41 @@ async fn serve_one(
             "EHLO" | "HELO" => {
                 commands.push(format!("{keyword} {LOCAL_DOMAIN}"));
                 let mut reply = String::from("250-ferroan-retest\r\n");
-                if advertise_auth {
-                    reply.push_str("250-AUTH PLAIN LOGIN\r\n");
+                if let Some(advertise) = advertise_auth {
+                    reply.push_str("250-");
+                    reply.push_str(advertise);
+                    reply.push_str("\r\n");
                 }
                 reply.push_str("250 SIZE 10485760\r\n");
                 stream.write_all(reply.as_bytes()).await.ok()?;
                 stream.flush().await.ok()?;
             }
             "AUTH" => {
-                // The token carries the password, so only the mechanism is kept.
-                let mechanism = line.split_whitespace().nth(1).unwrap_or("");
-                commands.push(format!("AUTH {mechanism}"));
-                write_line(&mut stream, "235 2.7.0 Authentication successful").await?;
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() == 2 && parts[1].eq_ignore_ascii_case("LOGIN") {
+                    // The LOGIN challenge flow, recorded the way the oracle
+                    // records it: the bare command as sent, then the two base64
+                    // responses under the two 334s — the login's, which is not a
+                    // secret and is kept, and the password's, which carries one
+                    // and is marked.
+                    commands.push(line.clone());
+                    write_line(&mut stream, "334 VXNlciA=").await?;
+                    let Some(user) = read_line(&mut stream).await else {
+                        break;
+                    };
+                    commands.push(user);
+                    write_line(&mut stream, "334 UGFzc3dvcmQ=").await?;
+                    let Some(_secret) = read_line(&mut stream).await else {
+                        break;
+                    };
+                    commands.push("<password>".to_owned());
+                    write_line(&mut stream, "235 2.7.0 Authentication successful").await?;
+                } else {
+                    // The token carries the password, so only the mechanism is kept.
+                    let mechanism = parts.get(1).copied().unwrap_or("");
+                    commands.push(format!("AUTH {mechanism}"));
+                    write_line(&mut stream, "235 2.7.0 Authentication successful").await?;
+                }
             }
             "DATA" => {
                 commands.push("DATA".to_owned());
@@ -516,7 +545,11 @@ async fn replay(case: &Value) -> Run {
     } else {
         NEGATIVE
     };
-    let capture = serve_one(&listener, AUTH_CASES.contains(&id), waiting).await;
+    let advertise = AUTH_ADVERTISED
+        .iter()
+        .find(|(named, _)| *named == id)
+        .map(|(_, advertise)| *advertise);
+    let capture = serve_one(&listener, advertise, waiting).await;
     shutdown.notify_waiters();
     worker.abort();
     let _ = worker.await;
@@ -813,7 +846,10 @@ fn the_receiver_advertises_what_the_case_says() {
         .collect();
     assert_eq!(
         advertising,
-        AUTH_CASES.to_vec(),
+        AUTH_ADVERTISED
+            .iter()
+            .map(|(named, _)| *named)
+            .collect::<Vec<_>>(),
         "the recording's authenticated cases moved"
     );
 }

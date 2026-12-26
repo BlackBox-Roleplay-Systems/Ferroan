@@ -277,6 +277,93 @@
       ]
     },
     {
+      "id": "auth-login-only",
+      "message": {
+        "object_id": "6f1c2b3a-4d5e-4f60-8192-a3b4c5d6e7f8",
+        "owner_id": "0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9",
+        "address": "recipient@example.com",
+        "subject": "hello",
+        "body": "a line\n",
+        "name": "Prim Name",
+        "region": "Ferroan Test Region",
+        "position": "128, 64, 100"
+      },
+      "settings": {
+        "from": null,
+        "from_address": null,
+        "host_name": "lsl.opensim.local",
+        "login": "mailer@example.com",
+        "tls": false
+      },
+      "failure": null,
+      "commands": [
+        "EHLO <local-domain>",
+        "AUTH LOGIN",
+        "bWFpbGVyQGV4YW1wbGUuY29t",
+        "<password>",
+        "MAIL FROM:<6f1c2b3a-4d5e-4f60-8192-a3b4c5d6e7f8@lsl.opensim.local> SIZE=<size>",
+        "RCPT TO:<recipient@example.com>",
+        "DATA",
+        "QUIT"
+      ],
+      "data": "RnJvbTogNmYxYzJiM2EtNGQ1ZS00ZjYwLTgxOTItYTNiNGM1ZDZlN2Y4QGxzbC5vcGVuc2ltLmxvY2FsDQpEYXRlOiA8ZGF0ZT4NClN1YmplY3Q6IGhlbGxvDQpNZXNzYWdlLUlkOiA8bWVzc2FnZS1pZD4NClRvOiByZWNpcGllbnRAZXhhbXBsZS5jb20NClgtT3duZXItSUQ6IDBhMWIyYzNkLTRlNWYtNDA2MS04MjkzLWE0YjVjNmQ3ZThmOQ0KWC1UYXNrLUlEOiA2ZjFjMmIzYS00ZDVlLTRmNjAtODE5Mi1hM2I0YzVkNmU3ZjgNCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgNCg0KT2JqZWN0LU5hbWU6IFByaW0gTmFtZQ0KUmVnaW9uOiBGZXJyb2FuIFRlc3QgUmVnaW9uDQpMb2NhbC1Qb3NpdGlvbjogMTI4LCA2NCwgMTAwDQoNCmEgbGluZQ==",
+      "sections": 1,
+      "headers": [
+        [
+          "From",
+          "6f1c2b3a-4d5e-4f60-8192-a3b4c5d6e7f8@lsl.opensim.local"
+        ],
+        [
+          "Date",
+          "<date>"
+        ],
+        [
+          "Subject",
+          "hello"
+        ],
+        [
+          "Message-Id",
+          "<message-id>"
+        ],
+        [
+          "To",
+          "recipient@example.com"
+        ],
+        [
+          "X-Owner-ID",
+          "0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9"
+        ],
+        [
+          "X-Task-ID",
+          "6f1c2b3a-4d5e-4f60-8192-a3b4c5d6e7f8"
+        ],
+        [
+          "MIME-Version",
+          "1.0"
+        ],
+        [
+          "Content-Type",
+          "text/plain; charset=utf-8"
+        ]
+      ],
+      "envelope_from": "<6f1c2b3a-4d5e-4f60-8192-a3b4c5d6e7f8@lsl.opensim.local>",
+      "envelope_to": [
+        "<recipient@example.com>"
+      ],
+      "replies": [
+        "220",
+        "250",
+        "334",
+        "334",
+        "235",
+        "250",
+        "250",
+        "354",
+        "250",
+        "221"
+      ]
+    },
+    {
       "id": "subject-injection",
       "message": {
         "object_id": "6f1c2b3a-4d5e-4f60-8192-a3b4c5d6e7f8",

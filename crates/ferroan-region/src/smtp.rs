@@ -563,7 +563,6 @@ struct Advertised {
     starttls: bool,
     auth_plain: bool,
     auth_login: bool,
-    auth: bool,
 }
 
 /// `EHLO <name>` and the extensions the reply advertises. MailKit re-sends
@@ -583,7 +582,6 @@ async fn ehlo(reader: &mut Reader, settings: &SmtpSettings) -> Result<Advertised
         starttls: false,
         auth_plain: false,
         auth_login: false,
-        auth: false,
     };
     for line in &reply.lines {
         let (keyword, rest) = split_keyword(line);
@@ -591,7 +589,6 @@ async fn ehlo(reader: &mut Reader, settings: &SmtpSettings) -> Result<Advertised
             "SIZE" => advertised.size = true,
             "STARTTLS" => advertised.starttls = true,
             "AUTH" => {
-                advertised.auth = true;
                 advertised.auth_plain = rest
                     .split(|b| b.is_ascii_whitespace())
                     .any(|m| m.eq_ignore_ascii_case(b"PLAIN"));
@@ -665,10 +662,25 @@ async fn upgrade(reader: &mut Reader, settings: &SmtpSettings) -> Result<Adverti
     ehlo(reader, settings).await
 }
 
-/// `AUTH PLAIN`, which is the mechanism the pin's MailKit picks when the server
-/// advertises `AUTH PLAIN LOGIN`: `EmailModule.cs` 501-502 hands MailKit a
-/// `NetworkCredential` and no mechanism preference. The pin authenticates only
-/// when the login and the password are both non-empty.
+/// The mechanism the pin's MailKit picks, from the two a configured login and
+/// password can be handed for. `EmailModule.cs` 501-502 calls
+/// `Authenticate(login, password)` with no mechanism preference, and MailKit
+/// 4.18.2 ranks the server's advertised mechanisms by its own security order —
+/// SCRAM, NTLM, DIGEST-MD5 and CRAM-MD5 above PLAIN, PLAIN above LOGIN
+/// (`SaslMechanism.RankedAuthenticationMechanisms`) — and uses the first one it
+/// can build from those credentials, whatever order the server listed them in.
+/// A host advertising `AUTH PLAIN` therefore gets the `AUTH PLAIN` token; a host
+/// advertising only `AUTH LOGIN` gets the LOGIN challenge flow the
+/// `auth-login-only` recording case fixes: the bare command, then the login and
+/// the password as two base64 responses under the 334s the server sends between
+/// them. `SaslMechanismLogin` sends no initial response and ignores the
+/// challenge text; MailKit accepts a 235 wherever it comes and any other code
+/// is a refusal. The pin authenticates only when the login and the password are
+/// both non-empty.
+///
+/// Ferroan implements PLAIN and LOGIN only, so a host advertising just one of
+/// the stronger mechanisms is refused under [`Failure::AuthUnsupported`] where
+/// the pin would negotiate it; the crate's entry records that difference.
 async fn authenticate(
     reader: &mut Reader,
     settings: &SmtpSettings,
@@ -677,17 +689,50 @@ async fn authenticate(
     if settings.login.is_empty() || settings.password.is_empty() {
         return Ok(());
     }
-    if !(advertised.auth_plain || advertised.auth_login) {
+    if advertised.auth_plain {
+        let secret = format!("\0{}\0{}", settings.login, settings.password.wire());
+        let token = base64::engine::general_purpose::STANDARD.encode(secret.as_bytes());
+        reader
+            .write_line(format!("AUTH PLAIN {token}"))
+            .await
+            .map_err(|_| Failure::Connect)?;
+        await_code(reader, 235, Failure::AuthRejected).await?;
+        return Ok(());
+    }
+    if !advertised.auth_login {
         return Err(Failure::AuthUnsupported);
     }
-    let secret = format!("\0{}\0{}", settings.login, settings.password.wire());
-    let token = base64::engine::general_purpose::STANDARD.encode(secret.as_bytes());
     reader
-        .write_line(format!("AUTH PLAIN {token}"))
+        .write_line("AUTH LOGIN".to_owned())
         .await
         .map_err(|_| Failure::Connect)?;
-    await_code(reader, 235, Failure::AuthRejected).await?;
-    Ok(())
+    // MailKit's challenge loop: a 235 wherever it comes authenticates, a 334
+    // asks for the next response — the login's, then the password's — and any
+    // other code is a refusal.
+    let mut responded = false;
+    loop {
+        let reply = reader.read_reply().await?;
+        if reply.code == 235 {
+            return Ok(());
+        }
+        if reply.code != 334 {
+            return Err(Failure::AuthRejected);
+        }
+        let bytes = if responded {
+            settings.password.wire().as_bytes()
+        } else {
+            settings.login.as_bytes()
+        };
+        respond(reader, bytes).await?;
+        responded = true;
+    }
+}
+
+/// One LOGIN challenge response: the credential's bytes base64-encoded, on
+/// their own line, which is the shape `SaslMechanismLogin`'s answers take.
+async fn respond(reader: &mut Reader, bytes: &[u8]) -> Result<(), Failure> {
+    let token = base64::engine::general_purpose::STANDARD.encode(bytes);
+    reader.write_line(token).await.map_err(|_| Failure::Connect)
 }
 
 async fn mail_from(
@@ -1298,7 +1343,20 @@ mod tests {
     }
 
     impl Receiver {
+        /// A receiver advertising `AUTH PLAIN LOGIN` and answering any `AUTH`
+        /// command with `235`.
         async fn start() -> Self {
+            Self::start_advertising("AUTH PLAIN LOGIN", false).await
+        }
+
+        /// A receiver whose `EHLO` reply advertises `advertise` — an empty string
+        /// leaves the reply without an `AUTH` line — and, when `login_flow`,
+        /// answers a bare `AUTH LOGIN` with the two 334 challenges the mechanism
+        /// runs under, recording the responses the client sends under them as the
+        /// commands they are.
+        async fn start_advertising(advertise: &str, login_flow: bool) -> Self {
+            // The spawned task outlives the argument, so it owns its copy.
+            let advertise = advertise.to_owned();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let lines = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1335,9 +1393,39 @@ mod tests {
                         write.write_all(b"221 Bye\r\n").await.ok();
                         break;
                     }
-                    let reply: &[u8] = if upper.starts_with("EHLO") {
-                        b"250-ferroan.test\r\n250 AUTH PLAIN LOGIN SIZE 10485760\r\n"
-                    } else if upper.starts_with("AUTH") {
+                    if upper.starts_with("EHLO") {
+                        let mut reply = String::from("250-ferroan.test\r\n");
+                        if advertise.is_empty() {
+                            reply.push_str("250 SIZE 10485760\r\n");
+                        } else {
+                            reply.push_str(&format!("250 {advertise} SIZE 10485760\r\n"));
+                        }
+                        write.write_all(reply.as_bytes()).await.ok();
+                        continue;
+                    }
+                    if login_flow && upper == "AUTH LOGIN" {
+                        // The two challenges and the response under each, then the
+                        // acceptance MailKit's loop looks for.
+                        write.write_all(b"334 VXNlciA=\r\n").await.ok();
+                        let mut response = Vec::new();
+                        if read.read_until(b'\n', &mut response).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        seen.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push(String::from_utf8_lossy(&response).trim_end().to_owned());
+                        write.write_all(b"334 UGFzc3dvcmQ=\r\n").await.ok();
+                        let mut response = Vec::new();
+                        if read.read_until(b'\n', &mut response).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        seen.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push(String::from_utf8_lossy(&response).trim_end().to_owned());
+                        write.write_all(b"235 Ok\r\n").await.ok();
+                        continue;
+                    }
+                    let reply: &[u8] = if upper.starts_with("AUTH") {
                         b"235 Ok\r\n"
                     } else if upper.starts_with("DATA") {
                         in_data = true;
@@ -1935,6 +2023,109 @@ mod tests {
                 .unwrap_or_default(),
             format!("\0operator@example.com\0{PASSWORD}").into_bytes(),
             "AUTH PLAIN carried something other than the configured login and password"
+        );
+    }
+
+    /// A host advertising only `AUTH LOGIN` gets the LOGIN challenge flow: the
+    /// bare command, then the login and the password as two base64 responses
+    /// under the two 334s. This is the negotiation MailKit 4.18.2 runs when
+    /// PLAIN is not advertised — `SaslMechanism` ranks PLAIN above LOGIN, so a
+    /// host advertising both gets the token above — and the
+    /// `auth-login-only` case of `fixtures/email-wire` fixes the same bytes
+    /// from the pin's side.
+    #[tokio::test]
+    async fn a_server_advertising_only_login_gets_the_login_challenge_flow() {
+        let receiver = Receiver::start_advertising("AUTH LOGIN", true).await;
+        let (egress, queue) = Egress::new(settings_on(receiver.addr.port()));
+        assert!(egress.submit(&record("recipient@example.com", "hello", "a line\n")));
+        let shutdown = Arc::new(Notify::new());
+        let worker = egress.spawn(queue, Arc::clone(&shutdown));
+        wait_for_command(&receiver, "QUIT").await;
+        shutdown.notify_waiters();
+        worker
+            .await
+            .expect("the transport task ended without panicking");
+
+        let commands = receiver.commands();
+        let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        let at = commands
+            .iter()
+            .position(|line| line == "AUTH LOGIN")
+            .unwrap_or_else(|| panic!("the receiver saw no bare AUTH LOGIN: {commands:?}"));
+        assert_eq!(
+            commands.get(at + 1).map(String::as_str),
+            Some(encode("operator@example.com").as_str()),
+            "the first challenge response was not the configured login: {commands:?}"
+        );
+        assert_eq!(
+            commands.get(at + 2).map(String::as_str),
+            Some(encode(PASSWORD).as_str()),
+            "the second challenge response was not the configured password: {commands:?}"
+        );
+        assert!(
+            !commands.iter().any(|line| line.starts_with("AUTH PLAIN")),
+            "a host advertising only LOGIN received an AUTH PLAIN token: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|line| line.starts_with("MAIL FROM:")),
+            "authentication never completed and the message never followed: {commands:?}"
+        );
+    }
+
+    /// A host advertising no `AUTH` at all is refused before any credential
+    /// reaches the wire: the pin's MailKit throws `NotSupportedException` there
+    /// and the pin's catch at `EmailModule.cs` 511-514 logs one line, and
+    /// Ferroan logs its own fixed line for the same refusal. The refusal is a
+    /// log line and not a command, so the witness is the line itself, waited
+    /// for, and then the record of what the receiver did see.
+    #[tokio::test]
+    async fn a_server_advertising_no_auth_is_refused_without_sending_one() {
+        let receiver = Receiver::start_advertising("", false).await;
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        // This thread's default, set before the worker spawns: the runtime is
+        // current-thread, so the worker is polled here and its lines reach it.
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+
+        let (egress, queue) = Egress::new(settings_on(receiver.addr.port()));
+        assert!(egress.submit(&record("recipient@example.com", "hello", "a line\n")));
+        let shutdown = Arc::new(Notify::new());
+        let worker = egress.spawn(queue, Arc::clone(&shutdown));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let logged = String::from_utf8_lossy(
+                &lines
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone(),
+            )
+            .to_string();
+            if logged.contains(Failure::AuthUnsupported.text()) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the refusal never logged anything: {logged}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        shutdown.notify_waiters();
+        worker
+            .await
+            .expect("the transport task ended without panicking");
+
+        let commands = receiver.commands();
+        assert!(
+            commands.iter().any(|line| line.starts_with("EHLO")),
+            "the refusal came before EHLO, which is where the advertisement is read: {commands:?}"
+        );
+        assert!(
+            !commands.iter().any(|line| line.starts_with("AUTH")),
+            "a host advertising no AUTH received one: {commands:?}"
         );
     }
 
