@@ -11,7 +11,7 @@
 //! (`osGetSittingAvatarsCount()`) and 14196-14200 (`osGetSittingAvatarsCount(key)`)
 //! at Pin10 `7dbaf74dd6`. The three writes are one line each over the three
 //! cores Q507's `ll` calls already reach — `CreateLinkCore` 6847-6878,
-//! `BreakLinkCore` 6899-6955 and `BreakAllLinksCore` 6985-6999 — and the pin's
+//! `BreakLinkCore` 6899-6955 and `BreakAllLinksCore` 6985-7000 — and the pin's
 //! own comments at 6839-6846, 6898 and 6984 name those cores as the doors the
 //! forced calls take. This module is the row's own area, as Q795c's split asks
 //! of a feature: `frame.rs` carries the module line, the one dispatch arm
@@ -25,23 +25,23 @@
 //! bodies that wrap them, and every line of it is skipped.
 //!
 //! Skipped, with the pin's line for each (`llCreateLink` 6797-6837,
-//! `llBreakLink` 6880-6897, `llBreakAllLinks` 6957-6983):
+//! `llBreakLink` 6880-6896, `llBreakAllLinks` 6957-6982):
 //!
 //! - the script's own inventory item, `GetInventorySelf()` — 6802-6804,
-//!   6886-6887 and 6969-6970. A forced call reads no item, so a call that
+//!   6886-6887 and 6968-6969. A forced call reads no item, so a call that
 //!   names none is not refused for it;
 //! - the `PERMISSION_CHANGE_LINKS` mask gate and its shout — 6806-6812
 //!   (`"Script trying to link but PERMISSION_CHANGE_LINKS permission not set!"`
-//!   plus `ScriptSleep(1000)`), 6888-6892 (`"llBreakLink: PERMISSION_CHANGE_LINKS
-//!   not set"` plus `ScriptSleep(1000)`) and 6971-6975
+//!   plus `ScriptSleep(1000)`), 6888-6893 (`"llBreakLink: PERMISSION_CHANGE_LINKS
+//!   not set"` plus `ScriptSleep(1000)`) and 6970-6974
 //!   (`"llBreakAllLinks: PERMISSION_CHANGE_LINKS not set"`, no sleep). The
 //!   pin's own test states the difference for the last of the three:
 //!   `Tests/InWorldz.Phlox.Tests/NumbersFormattingTests.cs` 31 records
 //!   "`llBreakAllLinks` needs PERMISSION_CHANGE_LINKS …;
-//!   `osForceBreakAllLinks` does not" and 435-442 runs it with
+//!   `osForceBreakAllLinks` does not" and 434-442 runs it with
 //!   `r.Self.PermsMask = 0` and asserts `Assert.Empty(r.Errors)`;
 //! - the granter gate, `item.PermsGranter != m_host.ParentGroup.OwnerID` —
-//!   6814-6819 and 6976-6980, whose text is YEngine's
+//!   6815-6819 and 6975-6979, whose text is YEngine's
 //!   `"llCreateLink: PERMISSION_CHANGE_LINKS not set by script owner"`;
 //! - the region's edit right on the script's own object and on the target,
 //!   `World.Permissions.CanEditObject` — 6825-6826 and 6827-6833;
@@ -49,25 +49,25 @@
 //!   `"llCreateLink: " + reason`. `CreateLinkCore` **returns** why it did not
 //!   link and `osForceCreateLink` drops the string: 6844-6845 says
 //!   "llCreateLink shouts it, as SL does; osForceCreateLink stays silent, as
-//!   YEngine's CreateLink", and the body at 12633 is the core called as a
+//!   YEngine's CreateLink", and the body at 12634 is the core called as a
 //!   statement.
 //!
 //! Kept, because they are in the cores and not in the permission question.
-//! `CreateLinkCore` keeps: the null host and an attached host (6848); the
-//! target's UUID parse and the zero key (6850); the target part's existence
-//! and its group (6851-6852); the target group's attachment (6853); the shared
-//! owner and **both** roots' `RootPart.OwnerMask & Modify` (6855-6860, the
+//! `CreateLinkCore` keeps: the null host and an attached host (6849); the
+//! target's UUID parse and the zero key (6851); the target part's existence
+//! and its group (6852-6853); the target group's attachment (6854); the shared
+//! owner and **both** roots' `RootPart.OwnerMask & Modify` (6857-6860, the
 //! two owner and rights checks the pin's core still runs, read off
 //! `OwnerMask` as Halcyon and YEngine read it); the already-one-linkset no-op
-//! (6864); and the `ScriptSleep(1000)` that follows a link and no other path
-//! (6875). `BreakLinkCore` keeps: the null host and an attached host (6900);
+//! (6865); and the `ScriptSleep(1000)` that follows a link and no other path
+//! (6876). `BreakLinkCore` keeps: the null host and an attached host (6901);
 //! the `LINK_ROOT` path's delink-every-child-then-relink-under-the-first
-//! (6904-6927); `linknum < LINK_THIS` (6933); the three set shapes that name no
-//! single prim (6936-6940); `LINK_THIS` as the script's own prim (6941-6942);
-//! the group's own `GetLinkNumPart` resolution (6944-6945); the null part
-//! (6947); and the root's "can't break root this way" refusal (6948).
-//! `BreakAllLinksCore` keeps: the null host and an attached host (6986) and
-//! `parentGroup.PrimCount < 2` (6989). Note what the two break cores do
+//! (6904-6928); `linknum < LINK_THIS` (6934); the three set shapes that name no
+//! single prim (6938-6941); `LINK_THIS` as the script's own prim (6942-6944);
+//! the group's own `GetLinkNumPart` resolution (6946); the null part (6950);
+//! and the root's "can't break root this way" refusal (6951).
+//! `BreakAllLinksCore` keeps: the null host and an attached host (6987) and
+//! `parentGroup.PrimCount < 2` (6990). Note what the two break cores do
 //! **not** carry, and so what the forced calls do not add: neither reads an
 //! `OwnerMask` modify bit and neither stands a sitter up, where YEngine's
 //! `BreakLink` (`LSL_Api.cs` 5013-5097, the modify check at 5023 and the
@@ -85,8 +85,8 @@
 //!
 //! # Threat level and the shipped permission line, per function
 //!
-//! The three writes are `OsslCheck(TlVeryLow, "<name>")` — 12632, 12639 and
-//! 12646 — and their shipped lines are estate forms, so with no world every
+//! The three writes are `OsslCheck(TlVeryLow, "<name>")` — 12633, 12640 and
+//! 12647 — and their shipped lines are estate forms, so with no world every
 //! caller is refused (D229, whose found-note half is docs/found/Q546.md):
 //!
 //! | function | pin line | threat | shipped `Allow_` line |
@@ -153,22 +153,22 @@ use super::*;
 /// The pin's core returns a `string` — why it did not link — and its two
 /// `return null` paths are not the same null: one is "nothing to do" and the
 /// other is "already one linkset". `osForceCreateLink` drops the string whole,
-/// 12633 calling the core as a statement and the comment at 6844-6845 saying
+/// 12634 calling the core as a statement and the comment at 6844-6845 saying
 /// why, so this port's core carries no text and the three shapes are the whole
 /// of what the forced call can tell its caller. The two strings stay where the
 /// pin keeps them for shouting: `llCreateLink`'s copy of the core in
-/// [`Scene::scene_create_link`] returns 6849's "the target is not a prim in
-/// this region, or is attached to an avatar" and 6859's "this object and the
+/// [`Scene::scene_create_link`] returns 6850's "the target is not a prim in
+/// this region, or is attached to an avatar" and 6860's "this object and the
 /// target must both be modifiable and have the same owner", and shouts each
 /// under `"llCreateLink: "` at 6835-6836.
 enum LinkCore {
     /// The two groups merged, the event and the schedule ran and the core's
-    /// `ScriptSleep(1000)` (6875) is owed.
+    /// `ScriptSleep(1000)` (6876) is owed.
     Linked,
-    /// 6848's null host or attached group, or 6864's `group1 == group2`: the
+    /// 6849's null host or attached group, or 6865's `group1 == group2`: the
     /// pin returns `null` with no work and no sleep.
     Silent,
-    /// 6850-6860's refusal — the target is not a prim here or is attached, or
+    /// 6851-6860's refusal — the target is not a prim here or is attached, or
     /// the two objects do not share an owner or are not both modifiable.
     Refused,
 }
@@ -213,11 +213,11 @@ impl Scene {
     /// every caller on a region running it (D229). What runs after the gate is
     /// the core and nothing else — no inventory item, no
     /// `PERMISSION_CHANGE_LINKS` mask, no granter, no `CanEditObject` on
-    /// either object, and no shout, because 12633 calls the core as a
+    /// either object, and no shout, because 12634 calls the core as a
     /// statement and drops the string it returns (6844-6845).
     ///
     /// The null host and an attached host are the core's own first test
-    /// (6848), so they are answered here only through it; a gone part is the
+    /// (6849), so they are answered here only through it; a gone part is the
     /// bridge's own, as every scene call's is.
     fn scene_force_create_link(&self, call: &SceneCall) -> SceneAnswer {
         self.scene_gated(ThreatLevel::VeryLow, "osForceCreateLink", || {
@@ -236,7 +236,7 @@ impl Scene {
             };
             let target_text = String::from_utf8_lossy(target_text);
             match self.create_link_core(local_id, &target_text, parent) {
-                // `ScriptSleep(1000)` (6875) is the core's own and runs on the
+                // `ScriptSleep(1000)` (6876) is the core's own and runs on the
                 // success path only.
                 LinkCore::Linked => SceneAnswer::ValueDelayed {
                     value: SceneValue::Void,
@@ -258,7 +258,8 @@ impl Scene {
     /// The gate is the row's table above: the master switch in the generated
     /// arm, the per-function test here against the shipped estate line at
     /// `osslDefaultEnable.ini` 99. The core then answers the link number with
-    /// none of `llBreakLink`'s item, mask or granter checks (6886-6893), and
+    /// none of `llBreakLink`'s item or mask checks (6886-6893 — it has no
+    /// granter gate, which `llCreateLink` and `llBreakAllLinks` both carry), and
     /// with no modify bit and no sitter stand-up, because
     /// `BreakLinkCore` (6899-6955) carries neither where YEngine's
     /// `LSL_Api.BreakLink` (5013-5097) carries both.
@@ -284,10 +285,10 @@ impl Scene {
     /// The gate is the row's table above: the master switch in the generated
     /// arm, the per-function test here against the shipped estate line at
     /// `osslDefaultEnable.ini` 98. The core then delinks every child with the
-    /// `Changed.LINK` event inside the loop (6995-6998) and runs no
+    /// `Changed.LINK` event inside the loop (6995-6999) and runs no
     /// `ScriptSleep`, sets no `HasGroupChanged` and schedules no full update,
     /// so the call carries no pause of its own — which is the difference the
-    /// pin's test at `NumbersFormattingTests.cs` 435-442 witnesses with
+    /// pin's test at `NumbersFormattingTests.cs` 434-442 witnesses with
     /// `PermsMask = 0` and `Assert.Empty(r.Errors)`.
     fn scene_force_break_all_links(&self, call: &SceneCall) -> SceneAnswer {
         self.scene_gated(ThreatLevel::VeryLow, "osForceBreakAllLinks", || {
@@ -305,14 +306,14 @@ impl Scene {
     /// `osForceCreateLink` both take, and the whole of what
     /// [`Self::scene_force_create_link`] runs after its gate.
     ///
-    /// The order is the pin's: the null host and the attached group (6848),
-    /// the target's parse and zero key (6850), the target part's existence and
-    /// its group (6851-6852), the target group's attachment (6853), then the
-    /// two owner and rights checks at 6855-6860 — the shared owner and both
+    /// The order is the pin's: the null host and the attached group (6849),
+    /// the target's parse and zero key (6851), the target part's existence and
+    /// its group (6852-6853), the target group's attachment (6854), then the
+    /// two owner and rights checks at 6857-6860 — the shared owner and both
     /// roots' `OwnerMask & Modify`, the modify bit read off each root as the
-    /// pin reads it — then the already-one-linkset no-op (6864), then the link
+    /// pin reads it — then the already-one-linkset no-op (6865), then the link
     /// itself. `parent != 0` keeps the script's own group and takes the target
-    /// into it (6861-6863), as SL documents and YEngine does; zero takes the
+    /// into it (6862-6863), as SL documents and YEngine does; zero takes the
     /// target's group and brings the script's into it.
     ///
     /// The core answers no text: the pin's own return value is the refusal
@@ -320,9 +321,9 @@ impl Scene {
     /// 6844-6845), and this row ports the door that drops it. The commit, the
     /// event and the schedule run in the pin's post order over the plans Q507
     /// established, and the caller owes the `ScriptSleep(1000)` this core's
-    /// 6875 runs.
+    /// 6876 runs.
     fn create_link_core(&self, local_id: u32, target_text: &str, parent: i32) -> LinkCore {
-        // 6848: `m_host?.ParentGroup == null || m_host.ParentGroup.IsAttachment`.
+        // 6849: `m_host?.ParentGroup == null || m_host.ParentGroup.IsAttachment`.
         if self.objects.is_attachment(local_id) {
             return LinkCore::Silent;
         }
@@ -332,11 +333,11 @@ impl Scene {
         let Some(parts) = self.live_group_parts(root) else {
             return LinkCore::Silent;
         };
-        // 6850: `!UUID.TryParse(target, out targetUUID) || targetUUID == UUID.Zero`.
+        // 6851: `!UUID.TryParse(target, out targetUUID) || targetUUID == UUID.Zero`.
         // The parse is [`try_parse_uuid`], the engine-proven port of the
         // pin's `UUID.TryParse` — leading and trailing spaces and the
         // hyphenated or bare spelling all carried, as
-        // `frame/scene_link_object_message.rs` 216-217 records for the same
+        // `frame/scene_link_object_message.rs` 215-217 records for the same
         // shape of argument — and it is the parser `scene_create_link` runs on
         // this same core's target, so the forced twin and the `ll` twin answer
         // the same text the same way.
@@ -344,7 +345,7 @@ impl Scene {
         else {
             return LinkCore::Refused;
         };
-        // 6851-6853: the target part, its group, and the group's attachment.
+        // 6852-6854: the target part, its group, and the group's attachment.
         let Some(target_local) = self.objects.local_id_of_uuid(target) else {
             return LinkCore::Refused;
         };
@@ -357,7 +358,7 @@ impl Scene {
         let Some(target_parts) = self.live_group_parts(target_root) else {
             return LinkCore::Refused;
         };
-        // 6855-6860: the two owner and rights checks the core keeps.
+        // 6857-6860: the two owner and rights checks the core keeps.
         let owner = parts[0].owner_id;
         if owner != target_parts[0].owner_id
             || parts[0].owner_mask & ferroan_types::PERM_MODIFY == 0
@@ -365,12 +366,12 @@ impl Scene {
         {
             return LinkCore::Refused;
         }
-        // 6864: `group1 == group2` — already one linkset, no event, no
+        // 6865: `group1 == group2` — already one linkset, no event, no
         // schedule and no sleep.
         if root == target_root {
             return LinkCore::Silent;
         }
-        // 6861-6863 and 6869-6875.
+        // 6862-6863 and 6870-6874.
         let (mine, theirs, surviving_root) = if parent != 0 {
             (parts, target_parts, root)
         } else {
@@ -398,15 +399,15 @@ impl Scene {
     /// `osForceBreakLink` both take, and the whole of what
     /// [`Self::scene_force_break_link`] runs after its gate.
     ///
-    /// The order is the pin's: the null host and the attached group (6900),
+    /// The order is the pin's: the null host and the attached group (6901),
     /// then `LINK_ROOT`, which delinks every child in link order, fires the
     /// event on the root that remains and re-links more than one child under
-    /// the first of them (6904-6927); then `linknum < LINK_THIS` (6933), the
-    /// three set shapes that name no single prim (6936-6940), `LINK_THIS` as
-    /// the script's own prim (6941-6942) and the group's own
-    /// `GetLinkNumPart` resolution for any other number (6944-6945); then the
-    /// null part (6947) and the root's "can't break root this way" refusal
-    /// (6948). Every refusal is the pin's silent return, and the two commits
+    /// the first of them (6904-6928); then `linknum < LINK_THIS` (6934), the
+    /// three set shapes that name no single prim (6938-6941), `LINK_THIS` as
+    /// the script's own prim (6942-6944) and the group's own
+    /// `GetLinkNumPart` resolution for any other number (6946); then the
+    /// null part (6950) and the root's "can't break root this way" refusal
+    /// (6951). Every refusal is the pin's silent return, and the two commits
     /// run through [`Scene::run_lsl_delink`] over the plans Q507 established.
     ///
     /// There is no modify check and no sitter stand-up here, because there is
@@ -415,7 +416,7 @@ impl Scene {
     /// Ferroan follows Phlox (D124).
     fn break_link_core(&self, local_id: u32, linknum: i32) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
-        // 6900.
+        // 6901.
         if self.objects.is_attachment(local_id) {
             return gone;
         }
@@ -427,13 +428,13 @@ impl Scene {
         };
         let clients = !self.viewers.is_empty();
         if linknum == LINK_ROOT {
-            // 6904-6927: the children delink in link order, the broken group
+            // 6904-6928: the children delink in link order, the broken group
             // fires on the root that remains, and more than one child
             // re-links under the first.
             let plan = link::plan_lsl_break_root(parts, self.objects.linkset_capacity(), clients);
             return self.run_lsl_delink(root, plan);
         }
-        // 6931-6948: the link constants and the invalid numbers. LINK_THIS is
+        // 6931-6951: the link constants and the invalid numbers. LINK_THIS is
         // the script's own prim; the three set shapes name no single prim;
         // anything below LINK_THIS is invalid. (-1 is LINK_SET, not LINK_THIS.)
         let child = if linknum < LINK_THIS
@@ -443,7 +444,7 @@ impl Scene {
         } else if linknum == LINK_THIS {
             Some(local_id)
         } else {
-            // `parentGroup.GetLinkNumPart(linknum)` (6945), the resolution
+            // `parentGroup.GetLinkNumPart(linknum)` (6946), the resolution
             // [`Scene::get_link_parts`]'s numeric branch carries.
             self.get_link_parts(local_id, linknum)
                 .into_iter()
@@ -453,7 +454,7 @@ impl Scene {
         let Some(child) = child else {
             return gone;
         };
-        // 6948: the root cannot break this way.
+        // 6951: the root cannot break this way.
         if child == root {
             return gone;
         }
@@ -461,20 +462,20 @@ impl Scene {
         self.run_lsl_delink(root, plan)
     }
 
-    /// `BreakAllLinksCore` (6985-6999): the door `llBreakAllLinks` and
+    /// `BreakAllLinksCore` (6985-7000): the door `llBreakAllLinks` and
     /// `osForceBreakAllLinks` both take, and the whole of what
     /// [`Self::scene_force_break_all_links`] runs after its gate.
     ///
-    /// The null host and the attached group (6986), then `PrimCount < 2`
-    /// (6989) — a solo runs nothing — then every child delinked with the
-    /// `Changed.LINK` event **inside** the loop (6995-6998). No modify check,
+    /// The null host and the attached group (6987), then `PrimCount < 2`
+    /// (6990) — a solo runs nothing — then every child delinked with the
+    /// `Changed.LINK` event **inside** the loop (6995-6999). No modify check,
     /// no `HasGroupChanged`, no `ScheduleGroupForFullUpdate` and no
     /// `ScriptSleep`, because the pin's core runs none of the four; and no
     /// sitter stand-up, where YEngine's `LSL_Api.BreakAllLinks` (5113-5129)
     /// does.
     fn break_all_links_core(&self, local_id: u32) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
-        // 6986.
+        // 6987.
         if self.objects.is_attachment(local_id) {
             return gone;
         }
@@ -484,7 +485,7 @@ impl Scene {
         let Some(parts) = self.live_group_parts(root) else {
             return gone;
         };
-        // 6989.
+        // 6990.
         if parts.len() < 2 {
             return gone;
         }
@@ -529,9 +530,9 @@ impl Scene {
     /// over the group whose root is `root` and whose parts are `parts`.
     ///
     /// The order is the pin's: an empty name and the two default prim names
-    /// answer -1 (6878-6879); the name map holds the **lowest** link number of
+    /// answer -1 (6879-6880); the name map holds the **lowest** link number of
     /// every named part, skipping the parts whose own name is empty or one of
-    /// those two (6887-6907); a name the map holds answers from it (6909-6914);
+    /// those two (6887-6907); a name the map holds answers from it (6910-6914);
     /// and a name no part holds takes the sitting avatars' numbers, which start
     /// at `m_parts.Count + 1` and run through `m_sittingAvatars` in its own
     /// order (6918-6931). Anything else answers -1 (6934).
@@ -543,7 +544,7 @@ impl Scene {
     /// agent id where the pin orders by sit order; docs/found/Q495.md records
     /// the divergence and the row's recording seats one avatar.
     fn group_link_number(&self, root: u32, parts: &[ObjectPart], name: &str) -> i32 {
-        // 6878-6879.
+        // 6879-6880.
         if name.is_empty() || name == "Object" || name == "Primitive" {
             return -1;
         }
@@ -565,11 +566,11 @@ impl Scene {
                 }
             }
         }
-        // 6909-6914.
+        // 6910-6914.
         if let Some(&link) = by_name.get(name) {
             return link;
         }
-        // 6916-6931: the sitting avatars take the numbers after the last prim.
+        // 6918-6931: the sitting avatars take the numbers after the last prim.
         // The pin counts `j` from `m_parts.Count + 1` and advances it with `i`,
         // so the numbers run consecutively through the sit list and the loop
         // ends with the list; zipping the two reads as the pin does.
@@ -615,10 +616,12 @@ impl Scene {
     /// `ParentGroup.PrimCount`, any part of the scene root or child and the
     /// whole group's count.
     ///
-    /// This is `llGetObjectPrimCount`'s body (11369-11374) statement for
-    /// statement, the pin carrying the two separately; Ferroan carries them
-    /// separately too, in the row that owns each. Ungated as above, and the
-    /// seated avatars are not added.
+    /// This is `llGetObjectPrimCount`'s body (11369-11374) with the zero key
+    /// and a null world added to its guard (14188) and `TryGetSceneObjectPart`'s
+    /// ternary in place of that body's `?.` and `?? 0` chain (14189); the pin
+    /// carries the two separately, and Ferroan carries them separately too, in
+    /// the row that owns each. Ungated as above, and the seated avatars are not
+    /// added.
     fn scene_os_get_prim_count_key(&self, call: &SceneCall) -> SceneAnswer {
         let answered = |count: usize| SceneAnswer::Value(SceneValue::Int(count as i32));
         let Some(target) = call.args.texts.first() else {

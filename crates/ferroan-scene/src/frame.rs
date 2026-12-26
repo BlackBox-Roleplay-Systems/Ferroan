@@ -36478,6 +36478,7 @@ mod tests {
     mod estate_bans;
     mod estate_flag_write;
     mod estate_groups;
+    mod forced_link_refusals;
     mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
