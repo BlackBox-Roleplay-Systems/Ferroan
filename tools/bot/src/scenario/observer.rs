@@ -761,7 +761,11 @@ mod tests {
 
         // The same terse block, renamed. The capture interleaves both circuits,
         // so a block for an avatar this circuit does not know as its peer is a
-        // real case and not a hypothetical one.
+        // real case and not a hypothetical one. Two circuits are armed and shown
+        // the same full update, and the only difference between what they are
+        // then shown is the four bytes of the local id: a circuit that never
+        // learned an id would refuse every terse block, and the comparison below
+        // would then hold on an implementation that sampled them all.
         const STRANGER: u32 = 4242;
         let mut stranger = terse.decode::<ImprovedTerseObjectUpdate>().unwrap();
         for block in &mut stranger.object_data {
@@ -769,17 +773,37 @@ mod tests {
         }
         let mut bytes = Vec::new();
         build_packet(&stranger, 1, false, false, &[], &mut bytes);
+        let renamed = parse_packet(&bytes).unwrap();
+
+        let mut known = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
+        known.record(&full, OWNER, WALKER).unwrap();
+        known.record(&terse, OWNER, WALKER).unwrap();
+        let with_peer = known
+            .take_pose_samples()
+            .expect("the peer's own blocks armed the circuit")
+            .0
+            .len();
+
         let mut nobody = ObservedAvatar {
             pose_samples: Some(PoseSamples::new()),
             ..Default::default()
         };
-        nobody
-            .record(&parse_packet(&bytes).unwrap(), OWNER, WALKER)
-            .unwrap();
-        assert_eq!(
-            nobody.take_pose_samples().expect("armed").0.len(),
-            0,
-            "a block for local id {STRANGER} is not the peer's pose"
+        nobody.record(&full, OWNER, WALKER).unwrap();
+        nobody.record(&renamed, OWNER, WALKER).unwrap();
+        let with_stranger = nobody
+            .take_pose_samples()
+            .expect("the same two records arm the same circuit")
+            .0
+            .len();
+
+        assert!(
+            with_peer > with_stranger,
+            "the captured terse block renamed to local id {STRANGER} cost the \
+             circuit no sample, so either the matcher ignored the id or the \
+             capture carried none to match ({with_peer} against {with_stranger})"
         );
     }
 
