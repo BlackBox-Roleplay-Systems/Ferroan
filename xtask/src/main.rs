@@ -288,6 +288,16 @@
 //! drawn from. `fixtures/maptile/textures.txt` is an input in both modes. It
 //! does not start the live harness.
 //!
+//! `mapimage generate` and `verify` rebuild the map image service oracle at
+//! the pin (Q30). It runs the pin's three map connectors (add, get, remove)
+//! on a loopback `BaseHttpServer` over a real `MapImageService` loaded through
+//! `LocalServiceModule`, with the grid check on for a second server over the
+//! pin's `NullRegionData`, and calls the service directly for the values the
+//! wire does not show. The runner allocates the serving port. It records the
+//! wire exchanges, the water JPEG, the uploaded inputs, and a name-to-SHA-256
+//! manifest of every tile file the service wrote after each phase; it does not
+//! start the live harness.
+//!
 //! `terrain-image generate` and `verify` rebuild the terrain image oracle at
 //! the pin (P5.18n, Q730; P5.18m, Q729). It calls the pinned `TIFF`, `JPEG`,
 //! `BMP`, `PNG`, `GIF` and `GenericSystemDrawing` loaders over a known
@@ -587,6 +597,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http auth-verify
        cargo xtask http status-generate
        cargo xtask http status-verify
+       cargo xtask http map-generate
+       cargo xtask http map-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
        cargo xtask login generate
@@ -712,6 +724,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-member generate|verify
        cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
+       cargo xtask mapimage generate|verify   (the map image service over HTTP and directly, Q30)
        cargo xtask terrain-image generate|verify   (terrain image loaders: JPEG, TIFF, BMP, PNG, GIF, Q730/Q729)
        cargo xtask terrain-image write-bmp [--write]   (the BMP body's standalone writer; checks the committed body, rewrites it under --write, Q729)
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
@@ -777,14 +790,17 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
+       cargo xtask set-home generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
+       cargo xtask viewer-time generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
        cargo xtask physics-sit generate|verify
        cargo xtask stand-pose generate|verify
+       cargo xtask local-teleport generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -1050,6 +1066,8 @@ fn main() -> ExitCode {
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
+        ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
+        ["set-home", "verify"] => access_oracle::run("set-home", "SetHomeOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -1064,6 +1082,8 @@ fn main() -> ExitCode {
         ["environment-module", "verify"] => {
             access_oracle::run("environment-module", "EnvironmentModuleOracle", false)
         }
+        ["viewer-time", "generate"] => access_oracle::run("viewer-time", "ViewerTimeOracle", true),
+        ["viewer-time", "verify"] => access_oracle::run("viewer-time", "ViewerTimeOracle", false),
         ["region-write", "generate"] => {
             access_oracle::run("region-write", "RegionWriteOracle", true)
         }
@@ -1113,6 +1133,18 @@ fn main() -> ExitCode {
         // every figure the pose is computed from read back beside it.
         ["stand-pose", "generate"] => access_oracle::run("stand-pose", "StandPoseOracle", true),
         ["stand-pose", "verify"] => access_oracle::run("stand-pose", "StandPoseOracle", false),
+        // Q511b (P4.G14.1b): the local teleport's velocity, the same shape again —
+        // a TestScene presence driven through the pin's own
+        // `ScenePresence.LocalTeleport` at Pin10, recording the boundary clamp
+        // (1914-1938) and the momentum gate (1993-1997) it leaves the presence
+        // with. The rig is actor-free, so the recorded velocity is the `m_velocity`
+        // the gate wrote and not the no-op actor's own.
+        ["local-teleport", "generate"] => {
+            access_oracle::run("local-teleport", "LocalTeleportOracle", true)
+        }
+        ["local-teleport", "verify"] => {
+            access_oracle::run("local-teleport", "LocalTeleportOracle", false)
+        }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -1152,6 +1184,8 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["http", "map-generate"] => http_oracle::map_generate(),
+        ["http", "map-verify"] => http_oracle::map_verify(),
         ["http", "estate-generate"] => http_oracle::estate_generate(),
         ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
@@ -1504,6 +1538,12 @@ fn main() -> ExitCode {
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
+        ["mapimage", "generate"] => {
+            access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", true)
+        }
+        ["mapimage", "verify"] => {
+            access_oracle::run_http("mapimage", "MapImageOracle", "mapimage", false)
+        }
         ["sculpt-j2k", "generate"] => sculpt_j2k::generate(),
         ["sculpt-j2k", "verify"] => sculpt_j2k::verify(),
         ["terrain-image", "generate"] => {

@@ -14,6 +14,7 @@ mod arrival;
 mod caps;
 mod chat;
 mod circuit;
+mod cross_attachment;
 mod datagram_log;
 mod entity_feed;
 mod estate_owner_message;
@@ -54,8 +55,9 @@ pub use circuit::{
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, PENDING_LOGINS,
     ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall,
     SceneDeparture, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest,
-    UdpCounters,
+    UdpCounters, ViewerAddresses,
 };
+pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
     agent_alert_message, alert_message, attached_sound, attached_sound_gain_change,

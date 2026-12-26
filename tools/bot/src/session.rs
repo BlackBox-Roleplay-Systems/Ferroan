@@ -679,7 +679,12 @@ impl Session {
             return;
         }
         // Terrain and stats can fill the inbox before a scenario reads
-        // AgentMovementComplete. The checks do not use these packets.
+        // AgentMovementComplete, and since Q569e the region's 2.5 s viewer-time
+        // delivery puts a steady 0.4 packets per second per viewer on the same
+        // circuit. These four are dropped before the inbox push rather than
+        // queued and then evicted, so a long scenario does not lose the packets
+        // it is waiting for to traffic it never reads. The checks do not use
+        // them; watching one arrive on the wire is Q569g's.
         if matches!(
             packet.id,
             id if id == LayerData::ID

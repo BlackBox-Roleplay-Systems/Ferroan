@@ -48,6 +48,7 @@ use crate::camera_ray::{
     CAMERA_RAY_BACKLOG, CameraRay, CameraReply, CastLimits, PendingRay, queue_miss,
 };
 
+use crate::character::HoverRequest;
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
@@ -1659,15 +1660,18 @@ impl Physics {
     /// `SetCharacterCarry` (3989-3997): the velocity an avatar arrived with,
     /// which `StepCharacter` fades to its controls' intent (4213-4214 on the
     /// ground, 4153-4159 in flight). `JoltCharacter.SetMomentum`
-    /// (`JoltCharacter.cs` 378-389) is the pin's one caller. A non-finite
+    /// (`JoltCharacter.cs` 378-382) is the pin's one caller. A non-finite
     /// velocity is counted and refused, as the pin's non-finite guard counts
     /// it; the stored carry stays.
     ///
-    /// Ferroan has no caller yet, and Q153c (P3.15c) left it that way when it
-    /// wired the character to the production frame: the pin's caller is the
-    /// actor's `SetMomentum`, which Ferroan has not ported, and Ferroan's own
-    /// arrival zeroes the pose's velocity (`arrive_at_rest`) before its owner
-    /// creates the character, so an arrival carries no momentum to set.
+    /// Q511b (P4.G14.1b) gave this its first caller: the frame's local-teleport
+    /// arm, which writes the call's clamped velocity to a placed character's
+    /// carry as the pin's `PhysicsActor?.SetMomentum` (1995) does. Q153c (P3.15c)
+    /// left it without one when it wired the character to the production frame,
+    /// because the pin's caller is the actor's `SetMomentum`, which Ferroan had
+    /// not ported, and Ferroan's own arrival zeroes the pose's velocity
+    /// (`arrive_at_rest`) before its owner creates the character, so an arrival
+    /// carries no momentum to set.
     pub fn set_scene_character_carry(
         &self,
         handle: u32,
@@ -1689,6 +1693,48 @@ impl Physics {
         velocity_change: [f32; 3],
     ) -> Result<(), NativeError> {
         self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
+    }
+
+    /// `SetCharacterConstantForce` (4453-4459): an attachment's `llSetForce`
+    /// acceleration on its wearer, in region axes. `StepCharacter` reads it each
+    /// step and adds its vertical part to gravity while walking or in the air
+    /// (4130-4135), carrying its velocity as a push's is. A non-finite
+    /// acceleration is counted and refused, as the pin's non-finite guard counts
+    /// it; the stored acceleration stays.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is
+    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 483-497), reached
+    /// from an attachment's `llSetForce`, which Ferroan's script layer (Phase 4)
+    /// has not ported. Q174 (P3.26) wires the backend and leaves this seam for
+    /// that caller.
+    pub fn set_scene_character_constant_force(
+        &self,
+        handle: u32,
+        acceleration: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_constant_force(handle, acceleration))
+    }
+
+    /// `SetCharacterHover` (4436-4451): where a worn attachment's hover holds
+    /// the capsule centre, as the height and base the pin's `HoverAt` delegate
+    /// closes over, and the spring's timescale. A closure cannot cross the thread
+    /// seam, so the delegate is kept as a [`HoverRequest`] and the height is
+    /// computed from the terrain, the water and the avatar's stand half each
+    /// step. A non-finite tau is counted and refused; on a hover and no-hover
+    /// transition the spring's carry and rise are cleared, as they are there.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is `JoltCharacter.PushHover`
+    /// (`JoltCharacter.cs` 556-562), reached from an attachment's
+    /// `llSetHoverHeight` and the hover properties, which Ferroan's script layer
+    /// (Phase 4) has not ported. Q174 (P3.26) wires the backend and leaves this
+    /// seam for that caller.
+    pub fn set_scene_character_hover(
+        &self,
+        handle: u32,
+        request: Option<HoverRequest>,
+        tau: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_hover(handle, request, tau))
     }
 
     /// `AddForce` (`JoltCharacter.cs` 477-482): a push as a force —
@@ -1840,7 +1886,14 @@ impl Physics {
     /// what `SetCharacterCarry` (3989-3997) stored through this rather than
     /// deriving 3995 inside the test, the way [`Self::scene_character_desired`]
     /// does for Q574's guard recording.
-    #[cfg(test)]
+    ///
+    /// Q511b (P4.G14.1b) gave [`Self::set_scene_character_carry`] its first
+    /// caller, the frame's local-teleport arm, and that arm's witness is in
+    /// `crates/ferroan-scene` - so this read-out is gated on the crate's
+    /// `test-support` feature as well as on `cfg(test)`, and `ferroan-scene`
+    /// enables it through its dev-dependency. An ordinary library consumer
+    /// still cannot reach it.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn scene_character_carry(&self, handle: u32) -> Result<Option<[f32; 3]>, NativeError> {
         self.with_scene(move |scene| Ok(scene.read_character_carry(handle)))
     }
@@ -1981,6 +2034,74 @@ impl Physics {
     pub fn set_scene_prim_float_on_water(&self, local: u32, on: bool) -> Result<(), NativeError> {
         self.with_scene(move |scene| {
             scene.set_prim_float_on_water(local, on);
+            Ok(())
+        })
+    }
+
+    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
+    /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
+    /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
+    /// factor the body rewrites with a wake (`ApplyScriptGravity`,
+    /// 2018–2024). A refusal is the guard's own `physics.prim-finite` report
+    /// and note, not an error: the call arrived and the pin's setter would
+    /// have ignored it too.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_buoyancy(&self, local: u32, value: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_buoyancy(local, value);
+            Ok(())
+        })
+    }
+
+    /// The move-to-target writes (`JoltPrim.Targets.cs` 89–118's `PIDTarget`,
+    /// `PIDTau` and `PIDActive`) for one placed part, the Q466a scene route's
+    /// write: an active request stores the target and the tau on the drive
+    /// the region scene hosts and registers the prim for its Update-rate
+    /// walk; a stop clears `PIDActive` and leaves the remembered target and
+    /// tau. The finiteness guard is the drive's own — a refused request
+    /// reports `physics.prim-finite` and stores nothing, as the pin's setter
+    /// refusals do — so this seam answers nothing about it.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_move(
+        &self,
+        local: u32,
+        target: [f32; 3],
+        tau: f32,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_move(local, target, tau, active);
+            Ok(())
+        })
+    }
+
+    /// The hover writes (`JoltPrim.Targets.cs` 120–172's `PIDHoverHeight`,
+    /// `PIDHoverType`, `PIDHoverTau`, `PIDHoverRepel` and `PIDHoverActive`)
+    /// for one placed part, on the same standing as
+    /// [`Self::set_scene_prim_move`]'s: an active request stores the height
+    /// — clamped to ±4096, as the pin's setter does — the surface the water
+    /// flag picked, the tau and the repel flag, and registers the prim; the
+    /// zero height's and the stop's write clears `PIDHoverActive` and leaves
+    /// the remembered fields. The finiteness guard is the drive's own, as in
+    /// [`Self::set_scene_prim_move`].
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_hover(
+        &self,
+        local: u32,
+        height: f32,
+        hover_type: u8,
+        tau: f32,
+        repel: bool,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_hover(local, height, hover_type, tau, repel, active);
             Ok(())
         })
     }
@@ -2587,6 +2708,10 @@ impl Engine {
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
                         // angular request to (`JoltPrim.cs` 1771).
                         .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
+                        // `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs`
+                        // 154–155): the speed cap a constant force on an
+                        // avatar is limited to (`JoltPhysicsBackend.cs` 4472).
+                        .with_body_max_linear_speed(loaded.config.body_max_linear_speed)
                         // `[Jolt] KeyframedMotionCarriesRiders`
                         // (`JoltConfig.cs` 141): the hint arm of
                         // `KinematicWanted` (`JoltPrim.Kinematic.cs`

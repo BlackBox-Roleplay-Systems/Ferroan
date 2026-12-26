@@ -12,12 +12,19 @@
 //! An include pattern over 4,096 bytes, a glob that would keep more than
 //! 10,000 paths, or a substitution that would grow past 16 MiB, is refused
 //! and reported through `ferroan-diag`.
+//!
+//! [`grid_info`] rides here because two crates a long way apart read the same
+//! resolution off the same parsed config — the region's grid identity
+//! (`ferroan-scene`, which re-exports it) and the grid service's hypergrid
+//! linker (`ferroan-services`) — and the config parser is the lowest thing
+//! both already depend on (Q37a2a).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod error;
 mod expand;
 mod glob;
+pub mod grid_info;
 mod load;
 mod parse;
 mod win32_case;

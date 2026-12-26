@@ -61,7 +61,7 @@ use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
-use ferroan_region::region_stop::{LiveBackup, finish_object_backup};
+use ferroan_region::region_stop::{BackupSink, LiveBackup, finish_object_backup};
 use ferroan_region::remote_admin::RemoteAdmin;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{AcceptedAgent, SimulationState};
@@ -2404,6 +2404,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // the circuit to stamp.
                 ferroan_scene::AvatarPacket::SetFollowCamProperties(packet) => {
                     out.push(ferroan_client::AvatarPacket::SetFollowCamProperties(packet));
+                }
+                // The viewer-time delivery (Q569e) reaches one viewer per
+                // packet: the frame built the phase from that viewer's own
+                // environment and day fraction, and the packet carries no
+                // `AgentData`, so as with the follow-cam setter above there is
+                // no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ViewerTime(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ViewerTime(packet));
                 }
             }
         }
@@ -6342,7 +6350,7 @@ mod tests {
         pool.close().await;
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
         let inbox = frame.take_backup_inbox().expect("backup inbox");
-        let mut backup = Some(LiveBackup::new(
+        let mut backup = Some(BackupSink::Owned(LiveBackup::new(
             frame.backup_sender(),
             ferroan_region::objects::spawn_backup_writer(
                 inbox,
@@ -6358,7 +6366,7 @@ mod tests {
                     local_id: 1,
                 },
             ),
-        ));
+        )));
         install_backup(&frame, ferroan_scene::BackupPolicy::default())
             .await
             .unwrap();
@@ -7094,7 +7102,7 @@ mod tests {
         // loop, and it lands on the cover row - this test's removal target - so
         // drain past it with a message of its own and mark the log after it.
         send_backup(
-            &live,
+            &live.tx,
             ferroan_scene::BackupBatch::default(),
             None,
             Vec::new(),
@@ -8150,6 +8158,123 @@ mod tests {
             squashed.matches("frame:terrain.clone()").count(),
             1,
             "the admin region closure hands the loaded frame to the region, not `None`"
+        );
+    }
+
+    /// `serve` attaches the region's runtime stop to the slot the listener
+    /// carries (Q690). `admin_delete_region` and `admin_close_region` run the
+    /// region's stop through that slot and answer `the region has no runtime
+    /// stop attached` when it holds nothing, so with the install deleted a
+    /// production region answers the pin's `success` true reply and stops
+    /// nothing — and every behavioural test of those two bodies builds its own
+    /// `AdminRegion` over its own slot, so each stays green. A second
+    /// `StopSlot` handed to the stage that builds the listener is the same hole
+    /// from the other side: the handle installs, the reply is identical, and no
+    /// listener reads the slot it went into. The arrangement is
+    /// `serve_hands_the_loaded_frame_to_the_remote_admin`'s, for the same
+    /// reason: `serve`'s body is the subject, so the argument is asserted in it.
+    /// A test that built its own slot and drove a delete would pass with
+    /// `serve`'s install deleted, which is the mutation this one exists to
+    /// refuse.
+    #[test]
+    fn serve_attaches_the_runtime_stop_to_the_listeners_slot() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // The driver's own text and the stage that builds the listener, sliced
+        // the way the test above slices them: the install is in the driver and
+        // the closure that reads the slot is in the stage.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let open = below
+            .find("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let after = &below[open..];
+        let close = after.find("\n}\n").expect("the stage's close");
+        let squashed_driver: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
+        let squashed_stage: String = after[..close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        // One slot, built in the driver and handed on. `AdminRegion::stop` is a
+        // required field, so a closure that drops it does not compile; these
+        // two are what name the lines a reader has to keep together.
+        assert_eq!(
+            squashed_driver.matches("StopSlot::new()").count(),
+            1,
+            "serve builds the region's stop slot once, and the listener reads that \
+             one"
+        );
+        assert!(
+            squashed_driver.contains("stage_listeners(&config,&terrain,&start_chat,&stop_slot)"),
+            "serve hands the slot it built to `stage_listeners`; a fresh slot at the \
+             call installs the handle where no listener reads it"
+        );
+        assert!(
+            squashed_stage.contains("stop_slot:&Arc<ferroan_region::remote_admin::StopSlot>"),
+            "`stage_listeners` takes the slot as a parameter"
+        );
+        assert_eq!(
+            squashed_stage.matches("stop:Arc::clone(stop_slot)").count(),
+            1,
+            "the region closure hands the slot to `AdminRegion`, once, for both binds"
+        );
+        // The install sits in the gap between the two stages that bracket it:
+        // `stage_workers` yields the simulation the handle stops and
+        // `stage_estate` takes that simulation mutably, so the code as written
+        // compiles in neither other order — and the assertion is what says so,
+        // in the words a reader needs when the gap moves.
+        let workers = driver
+            .find("stage_workers(")
+            .expect("the driver calls stage_workers");
+        let estate = driver
+            .find("stage_estate(")
+            .expect("the driver calls stage_estate");
+        let install = driver
+            .find("stop_slot.install(")
+            .expect("the driver installs the handle");
+        // `stage_http` is the bound that makes `STOP_NOT_ATTACHED` unreachable in
+        // production, and the reason is where the sockets are read rather than
+        // where they are bound: `stage_listeners` binds them and spawns nothing
+        // but the shutdown signal, and the `axum::serve` tasks that accept are
+        // spawned inside `stage_http`, so a request arriving earlier waits in the
+        // kernel's backlog. The two bounds above do not reach that far: an install
+        // moved past `stage_estate` and still before `stage_http` satisfies them,
+        // compiles — the mutable borrow `stage_estate` takes has ended by then —
+        // and would leave a delete served in that window destroying every scene
+        // object before answering a refusal the pin cannot produce.
+        let http = driver
+            .find("stage_http(")
+            .expect("the driver calls stage_http");
+        assert!(
+            workers < install && install < estate && install < http,
+            "the handle is installed after `stage_workers`, before `stage_estate` and \
+             before `stage_http`, whose stage spawns the tasks that accept"
+        );
+        assert_eq!(
+            squashed_driver.matches("stop_slot.install(").count(),
+            1,
+            "serve installs one handle into the slot"
+        );
+        // The handle's eight arguments, and the one seat this row leaves empty.
+        // `kick` is the sender that flips the circuits watch, which ends the
+        // dispatch task that answers the very call the stop runs for, so the stop
+        // takes `Scene.Close`'s kick loop over the sessions when it is `None`;
+        // `save` is the process's writer through the queue-only seat, so a stop
+        // writes the batch `Backup(true)` collected and leaves the writer's task
+        // handle to the shutdown that ends and joins it. A watch sender in the
+        // `kick` seat, an owned writer in the `save` seat, or a ninth argument
+        // reddens this.
+        assert!(
+            squashed_driver.contains(concat!(
+                "stop_slot.install(Arc::new(",
+                "ferroan_region::region_stop::RegionStop::new(",
+                "config.id,config.name.clone(),terrain.clone(),simulation.clone(),",
+                "None,start_chat.clone(),",
+                "object_backup.as_ref().map(|live|BackupSink::Shared(live.sender())),",
+                "ferroan_region::region_stop::STOP_BOUND,)))"
+            )),
+            "the handle takes the region's id, name, frame, simulation and chat \
+             route with the stop bound, no circuits watch, and the process's \
+             writer through the queue-only seat"
         );
     }
 
@@ -12214,6 +12339,32 @@ mod tests {
             .await
         }
 
+        /// The avatar-service harness (Q571e): `[AvatarService]`'s
+        /// `AvatarServerURI` names a stub that answers `getavatar` at `/avatar`
+        /// with the stored `_ap_` rows the test hands it, so `serve_agent` has
+        /// rows to post between the attach and the arrival. The stub answers
+        /// every agent the same reply and serves the one login a test drives;
+        /// its listener is dropped with the test runtime, as the mock grid
+        /// service's own handle is.
+        async fn with_avatar_service(scene: Option<Arc<TerrainFrame>>, rows: &'static str) -> Self {
+            let stub = axum::Router::new()
+                .route("/avatar", axum::routing::post(move || async move { rows }));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let uri = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!("[AvatarService]\nAvatarServerURI={uri}\n"),
+            )
+            .await
+        }
+
         /// [`Harness::with_scene`] with ini sections appended after the god
         /// settings, for a test whose wiring reads keys the fixed ini does not
         /// carry.
@@ -13179,6 +13330,56 @@ mod tests {
         assert_eq!(sim_stat(&idle_again, STATS_ID_ACTIVE_SCRIPTS), 0.0);
         assert_eq!(sim_stat(&idle_again, STATS_ID_SCRIPT_MS), 0.0);
         assert_eq!(sim_stat(&idle_again, STATS_ID_SCRIPT_EPS), 0.0);
+        harness.finish().await.unwrap();
+    }
+
+    /// The rows an arriving agent wears are the ones the avatar service
+    /// answered: `serve_agent` fetches them, posts them between the attach and
+    /// the arrival `serve_login` raises, and the presence that arrival builds
+    /// holds them. The post is the only production-wired behaviour of the
+    /// hand-off and `serve_agent`'s file carries no test module, so this walks
+    /// the shipped circuit path instead of calling the frame's door directly.
+    #[tokio::test]
+    async fn an_arriving_agent_wears_the_rows_the_avatar_service_stored() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            concat!(
+                "<ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+                "<_ap_4>11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222</_ap_4>",
+                "<_ap_6>33333333-3333-3333-3333-333333333333</_ap_6>",
+                "</result></ServerResponse>"
+            ),
+        )
+        .await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let row = |point: i32, item: &str| ferroan_scene::attachments::StoredAttachment {
+            point,
+            item: Some(Uuid::parse_str(item).unwrap()),
+        };
+        assert_eq!(
+            frame
+                .stored_attachment_rows(agent)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            vec![
+                row(4, "11111111-1111-1111-1111-111111111111"),
+                row(4, "22222222-2222-2222-2222-222222222222"),
+                row(6, "33333333-3333-3333-3333-333333333333"),
+            ],
+            "the presence the arrival built wears every stored row the service \
+             answered, in the reply's order"
+        );
         harness.finish().await.unwrap();
     }
 
@@ -17165,6 +17366,67 @@ mod tests {
             read,
             vec![1; 4096],
             "the routed mark stored the configured owner over the parcel, so no cell reads as the agent's"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q374a end to end through the region's own dispatch: a real UDP socket
+    /// opens the circuit, the circuit publishes the peer it was reached from,
+    /// the login-scene closure reads that board for the `Arrive` alone, and the
+    /// address lands on the presence the frame seated. Reading it back off the
+    /// frame is the only witness this crate has, the field being the scene's and
+    /// nothing outside it reading it until Q374's predicate lands; without this
+    /// test, deleting the post in `scene_call_with_address` or the `Arrive` arm
+    /// in the closure would leave every suite green.
+    ///
+    /// The bound before the arrival is the ordering the closure depends on: the
+    /// handshake is out, the presence is not seated yet, and the scene answers
+    /// `None` for an agent it does not hold, as the pin's null-presence guard at
+    /// `LSLSystemAPI.cs` 15384 answers false. After it, the address is the
+    /// socket's own local address — the transport peer, and nothing derived from
+    /// a packet field, a header or a script argument.
+    #[tokio::test]
+    async fn the_arrival_seat_carries_the_viewer_circuit_address_onto_the_presence() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        let from = socket.local_addr().unwrap();
+        wait_packet(&socket, RegionHandshake::ID).await;
+        assert_eq!(
+            frame
+                .viewer_address(owner.agent_id)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            None,
+            "the circuit has the peer and the scene has no presence for it yet"
+        );
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+        // The address rides a second post behind the arrival on the frame's own
+        // channel, so it lands after `AgentMovementComplete` is out. Wait for the
+        // read rather than for a timer, bounded as `scene_until` is.
+        let address = scene_until(
+            &frame,
+            |frame| frame.viewer_address(owner.agent_id).unwrap(),
+            |value| value.is_some(),
+        )
+        .await;
+        assert_eq!(
+            address,
+            Some(from),
+            "the presence holds the peer its circuit was reached from, whole and port included"
         );
         harness.finish().await.unwrap();
     }

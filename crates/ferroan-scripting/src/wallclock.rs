@@ -230,8 +230,10 @@ impl WallNow {
 
     /// The instant as .NET's tick count would hold it: the seconds' ticks
     /// plus the nanoseconds' ticks truncated, the conversion .NET's
-    /// `DateTime` makes from the clock's nanoseconds.
-    fn ticks(&self) -> i64 {
+    /// `DateTime` makes from the clock's nanoseconds. Public because Q569e's
+    /// `unix_micros` casts the count to a `double` the way `TimeSpan` does,
+    /// and a second transcription of the same two terms would only drift.
+    pub fn ticks(&self) -> i64 {
         self.secs.saturating_mul(10_000_000) + i64::from(self.nanos) / 100
     }
 

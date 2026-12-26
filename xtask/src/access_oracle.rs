@@ -35,7 +35,29 @@ pub fn run_into_doc(
     doc: &str,
     writing: bool,
 ) -> ExitCode {
-    match run_inner_doc(name, project, fixtures, Some(doc), writing) {
+    match run_inner_doc(name, project, fixtures, Some(doc), None, writing) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// [`run_into`] for an oracle that serves HTTP while it records: the runner
+/// allocates a private port and appends `--port <n>` to the action, so two
+/// recording runs on one machine never collide. The map image oracle (Q30)
+/// needs this; its run has a second, grid-on server whose port it probes for
+/// itself, because that one is not part of the recorded document.
+pub fn run_http(name: &str, project: &str, fixtures: &str, writing: bool) -> ExitCode {
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("oracle: could not allocate a port: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run_inner_doc(name, project, fixtures, None, Some(port), writing) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("oracle: {error}");
@@ -126,7 +148,7 @@ pub fn run_oar_save_verify() -> ExitCode {
 }
 
 fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result<(), String> {
-    run_inner_doc(name, project, fixtures, None, writing)
+    run_inner_doc(name, project, fixtures, None, None, writing)
 }
 
 fn run_inner_doc(
@@ -134,6 +156,7 @@ fn run_inner_doc(
     project: &str,
     fixtures: &str,
     doc: Option<&str>,
+    http_port: Option<u16>,
     writing: bool,
 ) -> Result<(), String> {
     let root = crate::repo_root();
@@ -158,6 +181,10 @@ fn run_inner_doc(
     if let Some(doc) = doc {
         args.push("--doc".into());
         args.push(doc.to_owned());
+    }
+    if let Some(http_port) = http_port {
+        args.push("--port".into());
+        args.push(http_port.to_string());
     }
     if !dotnet(&root, &reference, &artifacts, &project, "run", true, &args) {
         return Err(after_failure(&reference, "C# observations failed"));

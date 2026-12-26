@@ -1,0 +1,734 @@
+format 1
+channel harness
+scenario avatar-hover
+slope 00000000
+rate_hz 11
+physics_rate_hz 0
+duration 19
+frames 209
+reads 2
+steady FFC00000
+steady_horizontal FFC00000
+baseline det-886e0886-linux-x64
+heartbeat 1/11
+native_file libjoltc.so
+native_size 2701768
+native_sha256 27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B
+native_rid linux-x64
+native_origin Rebuilt
+package JoltPhysics.Native
+package_version 1.1.0
+terrain course 256
+terrain_formula z = y <= 40 ? 25 : 25 + (min(y, 100) - 40) * tan(slope * PI / 180)
+terrain_rows 256
+row 0 41C80000
+row 1 41C80000
+row 2 41C80000
+row 3 41C80000
+row 4 41C80000
+row 5 41C80000
+row 6 41C80000
+row 7 41C80000
+row 8 41C80000
+row 9 41C80000
+row 10 41C80000
+row 11 41C80000
+row 12 41C80000
+row 13 41C80000
+row 14 41C80000
+row 15 41C80000
+row 16 41C80000
+row 17 41C80000
+row 18 41C80000
+row 19 41C80000
+row 20 41C80000
+row 21 41C80000
+row 22 41C80000
+row 23 41C80000
+row 24 41C80000
+row 25 41C80000
+row 26 41C80000
+row 27 41C80000
+row 28 41C80000
+row 29 41C80000
+row 30 41C80000
+row 31 41C80000
+row 32 41C80000
+row 33 41C80000
+row 34 41C80000
+row 35 41C80000
+row 36 41C80000
+row 37 41C80000
+row 38 41C80000
+row 39 41C80000
+row 40 41C80000
+row 41 41C80000
+row 42 41C80000
+row 43 41C80000
+row 44 41C80000
+row 45 41C80000
+row 46 41C80000
+row 47 41C80000
+row 48 41C80000
+row 49 41C80000
+row 50 41C80000
+row 51 41C80000
+row 52 41C80000
+row 53 41C80000
+row 54 41C80000
+row 55 41C80000
+row 56 41C80000
+row 57 41C80000
+row 58 41C80000
+row 59 41C80000
+row 60 41C80000
+row 61 41C80000
+row 62 41C80000
+row 63 41C80000
+row 64 41C80000
+row 65 41C80000
+row 66 41C80000
+row 67 41C80000
+row 68 41C80000
+row 69 41C80000
+row 70 41C80000
+row 71 41C80000
+row 72 41C80000
+row 73 41C80000
+row 74 41C80000
+row 75 41C80000
+row 76 41C80000
+row 77 41C80000
+row 78 41C80000
+row 79 41C80000
+row 80 41C80000
+row 81 41C80000
+row 82 41C80000
+row 83 41C80000
+row 84 41C80000
+row 85 41C80000
+row 86 41C80000
+row 87 41C80000
+row 88 41C80000
+row 89 41C80000
+row 90 41C80000
+row 91 41C80000
+row 92 41C80000
+row 93 41C80000
+row 94 41C80000
+row 95 41C80000
+row 96 41C80000
+row 97 41C80000
+row 98 41C80000
+row 99 41C80000
+row 100 41C80000
+row 101 41C80000
+row 102 41C80000
+row 103 41C80000
+row 104 41C80000
+row 105 41C80000
+row 106 41C80000
+row 107 41C80000
+row 108 41C80000
+row 109 41C80000
+row 110 41C80000
+row 111 41C80000
+row 112 41C80000
+row 113 41C80000
+row 114 41C80000
+row 115 41C80000
+row 116 41C80000
+row 117 41C80000
+row 118 41C80000
+row 119 41C80000
+row 120 41C80000
+row 121 41C80000
+row 122 41C80000
+row 123 41C80000
+row 124 41C80000
+row 125 41C80000
+row 126 41C80000
+row 127 41C80000
+row 128 41C80000
+row 129 41C80000
+row 130 41C80000
+row 131 41C80000
+row 132 41C80000
+row 133 41C80000
+row 134 41C80000
+row 135 41C80000
+row 136 41C80000
+row 137 41C80000
+row 138 41C80000
+row 139 41C80000
+row 140 41C80000
+row 141 41C80000
+row 142 41C80000
+row 143 41C80000
+row 144 41C80000
+row 145 41C80000
+row 146 41C80000
+row 147 41C80000
+row 148 41C80000
+row 149 41C80000
+row 150 41C80000
+row 151 41C80000
+row 152 41C80000
+row 153 41C80000
+row 154 41C80000
+row 155 41C80000
+row 156 41C80000
+row 157 41C80000
+row 158 41C80000
+row 159 41C80000
+row 160 41C80000
+row 161 41C80000
+row 162 41C80000
+row 163 41C80000
+row 164 41C80000
+row 165 41C80000
+row 166 41C80000
+row 167 41C80000
+row 168 41C80000
+row 169 41C80000
+row 170 41C80000
+row 171 41C80000
+row 172 41C80000
+row 173 41C80000
+row 174 41C80000
+row 175 41C80000
+row 176 41C80000
+row 177 41C80000
+row 178 41C80000
+row 179 41C80000
+row 180 41C80000
+row 181 41C80000
+row 182 41C80000
+row 183 41C80000
+row 184 41C80000
+row 185 41C80000
+row 186 41C80000
+row 187 41C80000
+row 188 41C80000
+row 189 41C80000
+row 190 41C80000
+row 191 41C80000
+row 192 41C80000
+row 193 41C80000
+row 194 41C80000
+row 195 41C80000
+row 196 41C80000
+row 197 41C80000
+row 198 41C80000
+row 199 41C80000
+row 200 41C80000
+row 201 41C80000
+row 202 41C80000
+row 203 41C80000
+row 204 41C80000
+row 205 41C80000
+row 206 41C80000
+row 207 41C80000
+row 208 41C80000
+row 209 41C80000
+row 210 41C80000
+row 211 41C80000
+row 212 41C80000
+row 213 41C80000
+row 214 41C80000
+row 215 41C80000
+row 216 41C80000
+row 217 41C80000
+row 218 41C80000
+row 219 41C80000
+row 220 41C80000
+row 221 41C80000
+row 222 41C80000
+row 223 41C80000
+row 224 41C80000
+row 225 41C80000
+row 226 41C80000
+row 227 41C80000
+row 228 41C80000
+row 229 41C80000
+row 230 41C80000
+row 231 41C80000
+row 232 41C80000
+row 233 41C80000
+row 234 41C80000
+row 235 41C80000
+row 236 41C80000
+row 237 41C80000
+row 238 41C80000
+row 239 41C80000
+row 240 41C80000
+row 241 41C80000
+row 242 41C80000
+row 243 41C80000
+row 244 41C80000
+row 245 41C80000
+row 246 41C80000
+row 247 41C80000
+row 248 41C80000
+row 249 41C80000
+row 250 41C80000
+row 251 41C80000
+row 252 41C80000
+row 253 41C80000
+row 254 41C80000
+row 255 41C80000
+terrain_sha256 BD136786357244CAAC5A12418A907ED46C0F43E830C1C1F51330D996B6B229DB
+desc_half_height 3F533332
+desc_radius 3E666666
+desc_support_radius 3E666666
+desc_mass 3FFA3AE2
+desc_max_slope 3F5F66F3
+desc_step_height 3EE66666
+desc_push_strength 3F800000
+desc_jump_speed 40800000
+desc_user_data 1000
+desc_wants_contact_events 1
+desc_buoyancy 00000000
+intent_desired 00000000 00000000 00000000
+intent_jump 0
+intent_flying 0
+carry 00000000 00000000 00000000
+push 00000000 00000000 00000000
+character_handle 16777216
+marker_handle 16777217
+marker_layer AvatarQuery
+marker_motion Kinematic
+marker_user_data 1000
+marker_wants_contact_events 0
+settings_up 00000000 00000000 3F800000
+settings_plane_normal 00000000 00000000 3F800000
+settings_plane_distance BE666666
+settings_edge_removal 0
+settings_max_strength 42C80000
+push_cap 42C80000
+push_recovery 40A00000
+ext_step_up 00000000 00000000 3EE66666
+ext_step_down 00000000 00000000 BEE66666
+ext_min_step_forward 3CA3D70A
+ext_step_forward_test 3E19999A
+ext_cos_angle 3E8483EF
+ext_step_down_extra 00000000 00000000 00000000
+capsule_rotation 3F3504F3 00000000 00000000 3F3504F3
+state 0 px 42700000 py 42700000 pz 41D07AE1 vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D07AE1 marker_body 00800001 active 0 placed 1
+state 1 px 42700000 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz BDE0FC00 ax 00000000 ay 00000000 az BEE43A3E ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42700000 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 2 px 42700000 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42700000 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 3 px 42700000 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42700000 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 4 px 42700000 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42700000 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 5 px 42700000 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42700000 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 6 px 42700000 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42700000 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 7 px 42700000 py 42700000 pz 41D0A0F4 vx 00000000 vy 00000000 vz 3EA0F340 ax 00000000 ay 00000000 az 3EA0F3FE ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D0A0F4 marker_body 00800001 active 0 placed 0
+state 8 px 42700000 py 42700000 pz 41D13665 vx 00000000 vy 00000000 vz 3F4D7B60 ax 00000000 ay 00000000 az 3F4D7B91 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D13665 marker_body 00800001 active 0 placed 0
+state 9 px 42700000 py 42700000 pz 41D206E8 vx 00000000 vy 00000000 vz 3F8F5A10 ax 00000000 ay 00000000 az 3F8F59C8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D206E8 marker_body 00800001 active 0 placed 0
+state 10 px 42700000 py 42700000 pz 41D2FAB7 vx 00000000 vy 00000000 vz 3FA79E50 ax 00000000 ay 00000000 az 3FA79E8D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D2FAB7 marker_body 00800001 active 0 placed 0
+state 11 px 42700000 py 42700000 pz 41D40053 vx 00000000 vy 00000000 vz 3FB3DB40 ax 00000000 ay 00000000 az 3FB3DAEC ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D40053 marker_body 00800001 active 0 placed 0
+state 12 px 42700000 py 42700000 pz 41D50B13 vx 00000000 vy 00000000 vz 3FB76400 ax 00000000 ay 00000000 az 3FB7644D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D50B13 marker_body 00800001 active 0 placed 0
+state 13 px 42700000 py 42700000 pz 41D61207 vx 00000000 vy 00000000 vz 3FB4C7C0 ax 00000000 ay 00000000 az 3FB4C795 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D61207 marker_body 00800001 active 0 placed 0
+state 14 px 42700000 py 42700000 pz 41D70F13 vx 00000000 vy 00000000 vz 3FADF840 ax 00000000 ay 00000000 az 3FADF80B ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D70F13 marker_body 00800001 active 0 placed 0
+state 15 px 42700000 py 42700000 pz 41D7FE3D vx 00000000 vy 00000000 vz 3FA46CE0 ax 00000000 ay 00000000 az 3FA46D2B ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D7FE3D marker_body 00800001 active 0 placed 0
+state 16 px 42700000 py 42700000 pz 41D8DD25 vx 00000000 vy 00000000 vz 3F993F80 ax 00000000 ay 00000000 az 3F993F3A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D8DD25 marker_body 00800001 active 0 placed 0
+state 17 px 42700000 py 42700000 pz 41D9AA96 vx 00000000 vy 00000000 vz 3F8D3DB0 ax 00000000 ay 00000000 az 3F8D3DF6 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41D9AA96 marker_body 00800001 active 0 placed 0
+state 18 px 42700000 py 42700000 pz 41DA6636 vx 00000000 vy 00000000 vz 3F80FE00 ax 00000000 ay 00000000 az 3F80FDCF ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DA6636 marker_body 00800001 active 0 placed 0
+state 19 px 42700000 py 42700000 pz 41DB1044 vx 00000000 vy 00000000 vz 3F69D340 ax 00000000 ay 00000000 az 3F69D2EB ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DB1044 marker_body 00800001 active 0 placed 0
+state 20 px 42700000 py 42700000 pz 41DBA968 vx 00000000 vy 00000000 vz 3F529180 ax 00000000 ay 00000000 az 3F529138 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DBA968 marker_body 00800001 active 0 placed 0
+state 21 px 42700000 py 42700000 pz 41DC328E vx 00000000 vy 00000000 vz 3F3C9440 ax 00000000 ay 00000000 az 3F3C94A8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DC328E marker_body 00800001 active 0 placed 0
+state 22 px 42700000 py 42700000 pz 41DCACCC vx 00000000 vy 00000000 vz 3F281540 ax 00000000 ay 00000000 az 3F281526 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DCACCC marker_body 00800001 active 0 placed 0
+state 23 px 42700000 py 42700000 pz 41DD194C vx 00000000 vy 00000000 vz 3F153000 ax 00000000 ay 00000000 az 3F15308F ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DD194C marker_body 00800001 active 0 placed 0
+state 24 px 42700000 py 42700000 pz 41DD793F vx 00000000 vy 00000000 vz 3F03EE20 ax 00000000 ay 00000000 az 3F03EE52 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DD793F marker_body 00800001 active 0 placed 0
+state 25 px 42700000 py 42700000 pz 41DDCDD2 vx 00000000 vy 00000000 vz 3EE89440 ax 00000000 ay 00000000 az 3EE893BA ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DDCDD2 marker_body 00800001 active 0 placed 0
+state 26 px 42700000 py 42700000 pz 41DE1826 vx 00000000 vy 00000000 vz 3ECC6700 ax 00000000 ay 00000000 az 3ECC6793 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DE1826 marker_body 00800001 active 0 placed 0
+state 27 px 42700000 py 42700000 pz 41DE594D vx 00000000 vy 00000000 vz 3EB32B40 ax 00000000 ay 00000000 az 3EB32AF1 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DE594D marker_body 00800001 active 0 placed 0
+state 28 px 42700000 py 42700000 pz 41DE9246 vx 00000000 vy 00000000 vz 3E9CACC0 ax 00000000 ay 00000000 az 3E9CACF0 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DE9246 marker_body 00800001 active 0 placed 0
+state 29 px 42700000 py 42700000 pz 41DEC3FC vx 00000000 vy 00000000 vz 3E88B480 ax 00000000 ay 00000000 az 3E88B559 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DEC3FC marker_body 00800001 active 0 placed 0
+state 30 px 42700000 py 42700000 pz 41DEEF46 vx 00000000 vy 00000000 vz 3E6E1700 ax 00000000 ay 00000000 az 3E6E1886 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DEEF46 marker_body 00800001 active 0 placed 0
+state 31 px 42700000 py 42700000 pz 41DF14E7 vx 00000000 vy 00000000 vz 3E4EF580 ax 00000000 ay 00000000 az 3E4EF67D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DF14E7 marker_body 00800001 active 0 placed 0
+state 32 px 42700000 py 42700000 pz 41DF358F vx 00000000 vy 00000000 vz 3E339C00 ax 00000000 ay 00000000 az 3E339A4F ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DF358F marker_body 00800001 active 0 placed 0
+state 33 px 42700000 py 42700000 pz 41DF51DB vx 00000000 vy 00000000 vz 3E1BA200 ax 00000000 ay 00000000 az 3E1BA0DE ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DF51DB marker_body 00800001 active 0 placed 0
+state 34 px 42700000 py 42700000 pz 41DF6A57 vx 00000000 vy 00000000 vz 3E06AA00 ax 00000000 ay 00000000 az 3E06A8D5 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DF6A57 marker_body 00800001 active 0 placed 0
+state 35 px 42700000 py 42700000 pz 41DF7F7F vx 00000000 vy 00000000 vz 3DE8B800 ax 00000000 ay 00000000 az 3DE8B905 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DF7F7F marker_body 00800001 active 0 placed 0
+state 36 px 42700000 py 42700000 pz 41DF91C1 vx 00000000 vy 00000000 vz 3DC8D600 ax 00000000 ay 00000000 az 3DC8D70D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DF91C1 marker_body 00800001 active 0 placed 0
+state 37 px 42700000 py 42700000 pz 41DFA17E vx 00000000 vy 00000000 vz 3DAD1F00 ax 00000000 ay 00000000 az 3DAD204D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFA17E marker_body 00800001 active 0 placed 0
+state 38 px 42700000 py 42700000 pz 41DFAF0B vx 00000000 vy 00000000 vz 3D950F00 ax 00000000 ay 00000000 az 3D951353 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFAF0B marker_body 00800001 active 0 placed 0
+state 39 px 42700000 py 42700000 pz 41DFBAB3 vx 00000000 vy 00000000 vz 3D803800 ax 00000000 ay 00000000 az 3D803A22 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFBAB3 marker_body 00800001 active 0 placed 0
+state 40 px 42700000 py 42700000 pz 41DFC4B8 vx 00000000 vy 00000000 vz 3D5C6E00 ax 00000000 ay 00000000 az 3D5C655D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFC4B8 marker_body 00800001 active 0 placed 0
+state 41 px 42700000 py 42700000 pz 41DFCD53 vx 00000000 vy 00000000 vz 3D3D5200 ax 00000000 ay 00000000 az 3D3D47DD ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFCD53 marker_body 00800001 active 0 placed 0
+state 42 px 42700000 py 42700000 pz 41DFD4B5 vx 00000000 vy 00000000 vz 3D226C00 ax 00000000 ay 00000000 az 3D226C76 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFD4B5 marker_body 00800001 active 0 placed 0
+state 43 px 42700000 py 42700000 pz 41DFDB09 vx 00000000 vy 00000000 vz 3D0B3800 ax 00000000 ay 00000000 az 3D0B3AE6 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFDB09 marker_body 00800001 active 0 placed 0
+state 44 px 42700000 py 42700000 pz 41DFE075 vx 00000000 vy 00000000 vz 3CEE9000 ax 00000000 ay 00000000 az 3CEE80B6 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42700000 42700000 41DFE075 marker_body 00800001 active 0 placed 0
+state 45 px 427129E4 py 42700000 pz 41DFE519 vx 404CCCC0 vy 00000000 vz 3CCC3000 ax 404CCCCD ay 00000000 az 3CCC33F6 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 427129E4 42700000 41DFE519 marker_body 00800001 active 0 placed 0
+state 46 px 427253C8 py 42700000 pz 41DFE911 vx 404CCCC0 vy 00000000 vz 3CAEA000 ax 404CCCCD ay 00000000 az 3CAEA714 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 427253C8 42700000 41DFE911 marker_body 00800001 active 0 placed 0
+state 47 px 42737DAC py 42700000 pz 41DFEC76 vx 404CCCC0 vy 00000000 vz 3C955C00 ax 404CCCCD ay 00000000 az 3C954639 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42737DAC 42700000 41DFEC76 marker_body 00800001 active 0 placed 0
+state 48 px 4274A790 py 42700000 pz 41DFEF5C vx 404CCCC0 vy 00000000 vz 3C7F1000 ax 404CCCCD ay 00000000 az 3C7F3346 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4274A790 42700000 41DFEF5C marker_body 00800001 active 0 placed 0
+state 49 px 4275D174 py 42700000 pz 41DFF1D5 vx 404CCCC0 vy 00000000 vz 3C599800 ax 404CCCCD ay 00000000 az 3C59C1BD ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4275D174 42700000 41DFF1D5 marker_body 00800001 active 0 placed 0
+state 50 px 4276FB58 py 42700000 pz 41DFF3F1 vx 404CCCC0 vy 00000000 vz 3C39A000 ax 404CCCCD ay 00000000 az 3C39B162 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4276FB58 42700000 41DFF3F1 marker_body 00800001 active 0 placed 0
+state 51 px 4278253C py 42700000 pz 41DFF5BE vx 404CCCC0 vy 00000000 vz 3C1E7800 ax 404CCCCD ay 00000000 az 3C1E5AA9 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4278253C 42700000 41DFF5BE marker_body 00800001 active 0 placed 0
+state 52 px 42794F20 py 42700000 pz 41DFF747 vx 404CCCC0 vy 00000000 vz 3C071800 ax 404CCCCD ay 00000000 az 3C071FE1 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42794F20 42700000 41DFF747 marker_body 00800001 active 0 placed 0
+state 53 px 427A7904 py 42700000 pz 41DFF896 vx 404CCCC0 vy 00000000 vz 3BE65000 ax 404CCCCD ay 00000000 az 3BE63D51 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 427A7904 42700000 41DFF896 marker_body 00800001 active 0 placed 0
+state 54 px 427BA2E8 py 42700000 pz 41DFF9B3 vx 404CCCC0 vy 00000000 vz 3BC3F000 ax 404CCCCD ay 00000000 az 3BC42CF8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 427BA2E8 42700000 41DFF9B3 marker_body 00800001 active 0 placed 0
+state 55 px 427CCCCC py 42700000 pz 41DFFAA6 vx 404CCCC0 vy 00000000 vz 3BA71000 ax 404CCCCD ay 00000000 az 3BA6D14D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 427CCCCC 42700000 41DFFAA6 marker_body 00800001 active 0 placed 0
+state 56 px 427DF6B0 py 42700000 pz 41DFFB75 vx 404CCCC0 vy 00000000 vz 3B8E5000 ax 404CCCCD ay 00000000 az 3B8E3384 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 427DF6B0 42700000 41DFFB75 marker_body 00800001 active 0 placed 0
+state 57 px 427F2094 py 42700000 pz 41DFFC25 vx 404CCCC0 vy 00000000 vz 3B720000 ax 404CCCCD ay 00000000 az 3B7215FA ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 427F2094 42700000 41DFFC25 marker_body 00800001 active 0 placed 0
+state 58 px 4280253C py 42700000 pz 41DFFCBB vx 404CCCC0 vy 00000000 vz 3B4E4000 ax 404CCCCD ay 00000000 az 3B4DB85C ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4280253C 42700000 41DFFCBB marker_body 00800001 active 0 placed 0
+state 59 px 4280BA2E py 42700000 pz 41DFFD3A vx 404CCCC0 vy 00000000 vz 3B2EA000 ax 404CCCCD ay 00000000 az 3B2F4302 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4280BA2E 42700000 41DFFD3A marker_body 00800001 active 0 placed 0
+state 60 px 42814F20 py 42700000 pz 41DFFDA6 vx 404CCCC0 vy 00000000 vz 3B148000 ax 404CCCCD ay 00000000 az 3B144650 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42814F20 42700000 41DFFDA6 marker_body 00800001 active 0 placed 0
+state 61 px 4281E412 py 42700000 pz 41DFFE02 vx 404CCCC0 vy 00000000 vz 3AFD0000 ax 404CCCCD ay 00000000 az 3AFC47EA ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4281E412 42700000 41DFFE02 marker_body 00800001 active 0 placed 0
+state 62 px 42827904 py 42700000 pz 41DFFE50 vx 404CCCC0 vy 00000000 vz 3AD68000 ax 404CCCCD ay 00000000 az 3AD6BE2B ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42827904 42700000 41DFFE50 marker_body 00800001 active 0 placed 0
+state 63 px 42830DF6 py 42700000 pz 41DFFE92 vx 404CCCC0 vy 00000000 vz 3AB58000 ax 404CCCCD ay 00000000 az 3AB5E7D6 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42830DF6 42700000 41DFFE92 marker_body 00800001 active 0 placed 0
+state 64 px 4283A2E8 py 42700000 pz 41DFFECA vx 404CCCC0 vy 00000000 vz 3A9A0000 ax 404CCCCD ay 00000000 az 3A99ECC4 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4283A2E8 42700000 41DFFECA marker_body 00800001 active 0 placed 0
+state 65 px 428437DA py 42700000 pz 41DFFEFA vx 404CCCC0 vy 00000000 vz 3A840000 ax 404CCCCD ay 00000000 az 3A82A002 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428437DA 42700000 41DFFEFA marker_body 00800001 active 0 placed 0
+state 66 px 4284CCCC py 42700000 pz 41DFFF23 vx 404CCCC0 vy 00000000 vz 3A618000 ax 404CCCCD ay 00000000 az 3A5FC2E8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4284CCCC 42700000 41DFFF23 marker_body 00800001 active 0 placed 0
+state 67 px 428561BE py 42700000 pz 41DFFF46 vx 404CCCC0 vy 00000000 vz 3A408000 ax 404CCCCD ay 00000000 az 3A3E9CD5 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428561BE 42700000 41DFFF46 marker_body 00800001 active 0 placed 0
+state 68 px 4285F6B0 py 42700000 pz 41DFFF64 vx 404CCCC0 vy 00000000 vz 3A250000 ax 404CCCCD ay 00000000 az 3A226006 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4285F6B0 42700000 41DFFF64 marker_body 00800001 active 0 placed 0
+state 69 px 42868BA2 py 42700000 pz 41DFFF7D vx 404CCCC0 vy 00000000 vz 3A098000 ax 404CCCCD ay 00000000 az 3A0ACF66 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42868BA2 42700000 41DFFF7D marker_body 00800001 active 0 placed 0
+state 70 px 42872094 py 42700000 pz 41DFFF92 vx 404CCCC0 vy 00000000 vz 39E70000 ax 404CCCCD ay 00000000 az 39E69807 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42872094 42700000 41DFFF92 marker_body 00800001 active 0 placed 0
+state 71 px 4287B586 py 42700000 pz 41DFFFA4 vx 404CCCC0 vy 00000000 vz 39C60000 ax 404CCCCD ay 00000000 az 39C214F8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4287B586 42700000 41DFFFA4 marker_body 00800001 active 0 placed 0
+state 72 px 42884A78 py 42700000 pz 41DFFFB3 vx 404CCCC0 vy 00000000 vz 39A50000 ax 404CCCCD ay 00000000 az 39A633C3 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42884A78 42700000 41DFFFB3 marker_body 00800001 active 0 placed 0
+state 73 px 4288DF6A py 42700000 pz 41DFFFC0 vx 404CCCC0 vy 00000000 vz 398F0000 ax 404CCCCD ay 00000000 az 3989ED0C ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4288DF6A 42700000 41DFFFC0 marker_body 00800001 active 0 placed 0
+state 74 px 4289745C py 42700000 pz 41DFFFCB vx 404CCCC0 vy 00000000 vz 39720000 ax 404CCCCD ay 00000000 az 396F4392 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4289745C 42700000 41DFFFCB marker_body 00800001 active 0 placed 0
+state 75 px 428A094E py 42700000 pz 41DFFFD4 vx 404CCCC0 vy 00000000 vz 39460000 ax 404CCCCD ay 00000000 az 3948DD98 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428A094E 42700000 41DFFFD4 marker_body 00800001 active 0 placed 0
+state 76 px 428A9E40 py 42700000 pz 41DFFFDB vx 404CCCC0 vy 00000000 vz 391A0000 ax 404CCCCD ay 00000000 az 3923F531 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428A9E40 42700000 41DFFFDB marker_body 00800001 active 0 placed 0
+state 77 px 428B3332 py 42700000 pz 41DFFFE1 vx 404CCCC0 vy 00000000 vz 39040000 ax 404CCCCD ay 00000000 az 39000A41 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428B3332 42700000 41DFFFE1 marker_body 00800001 active 0 placed 0
+state 78 px 428BC824 py 42700000 pz 41DFFFE6 vx 404CCCC0 vy 00000000 vz 38DC0000 ax 404CCCCD ay 00000000 az 38DE6ABD ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428BC824 42700000 41DFFFE6 marker_body 00800001 active 0 placed 0
+state 79 px 428C5D16 py 42700000 pz 41DFFFEA vx 404CCCC0 vy 00000000 vz 38B00000 ax 404CCCCD ay 00000000 az 38B82EE9 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428C5D16 42700000 41DFFFEA marker_body 00800001 active 0 placed 0
+state 80 px 428CF208 py 42700000 pz 41DFFFED vx 404CCCC0 vy 00000000 vz 38840000 ax 404CCCCD ay 00000000 az 3893DBC6 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428CF208 42700000 41DFFFED marker_body 00800001 active 0 placed 0
+state 81 px 428D86FA py 42700000 pz 41DFFFF0 vx 404CCCC0 vy 00000000 vz 38840000 ax 404CCCCD ay 00000000 az 3860EBBE ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428D86FA 42700000 41DFFFF0 marker_body 00800001 active 0 placed 0
+state 82 px 428E1BEC py 42700000 pz 41DFFFF3 vx 404CCCC0 vy 00000000 vz 38840000 ax 404CCCCD ay 00000000 az 38645B43 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428E1BEC 42700000 41DFFFF3 marker_body 00800001 active 0 placed 0
+state 83 px 428EB0DE py 42700000 pz 41DFFFF6 vx 404CCCC0 vy 00000000 vz 38840000 ax 404CCCCD ay 00000000 az 385C8A0A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428EB0DE 42700000 41DFFFF6 marker_body 00800001 active 0 placed 0
+state 84 px 428F45D0 py 42700000 pz 41DFFFF8 vx 404CCCC0 vy 00000000 vz 38300000 ax 404CCCCD ay 00000000 az 38566D84 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428F45D0 42700000 41DFFFF8 marker_body 00800001 active 0 placed 0
+state 85 px 428FDAC2 py 42700000 pz 41DFFFFA vx 404CCCC0 vy 00000000 vz 38300000 ax 404CCCCD ay 00000000 az 3807FA2B ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 428FDAC2 42700000 41DFFFFA marker_body 00800001 active 0 placed 0
+state 86 px 42906FB4 py 42700000 pz 41DFFFFC vx 404CCCC0 vy 00000000 vz 38300000 ax 404CCCCD ay 00000000 az 380F015F ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42906FB4 42700000 41DFFFFC marker_body 00800001 active 0 placed 0
+state 87 px 429104A6 py 42700000 pz 41DFFFFE vx 404CCCC0 vy 00000000 vz 38300000 ax 404CCCCD ay 00000000 az 3809135D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429104A6 42700000 41DFFFFE marker_body 00800001 active 0 placed 0
+state 88 px 42919998 py 42700000 pz 41E00000 vx 404CCCC0 vy 00000000 vz 38300000 ax 404CCCCD ay 00000000 az 38051C38 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42919998 42700000 41E00000 marker_body 00800001 active 0 placed 0
+state 89 px 42922E8A py 42700000 pz 41E00001 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 3800D8D8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42922E8A 42700000 41E00001 marker_body 00800001 active 0 placed 0
+state 90 px 4292C37C py 42700000 pz 41E00002 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 3752319D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4292C37C 42700000 41E00002 marker_body 00800001 active 0 placed 0
+state 91 px 4293586E py 42700000 pz 41E00003 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 3776BAE4 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4293586E 42700000 41E00003 marker_body 00800001 active 0 placed 0
+state 92 px 4293ED60 py 42700000 pz 41E00004 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 3767767F ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4293ED60 42700000 41E00004 marker_body 00800001 active 0 placed 0
+state 93 px 42948252 py 42700000 pz 41E00005 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 37600C72 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42948252 42700000 41E00005 marker_body 00800001 active 0 placed 0
+state 94 px 42951744 py 42700000 pz 41E00006 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 375771A7 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42951744 42700000 41E00006 marker_body 00800001 active 0 placed 0
+state 95 px 4295AC36 py 42700000 pz 41E00007 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 374F050D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4295AC36 42700000 41E00007 marker_body 00800001 active 0 placed 0
+state 96 px 42964128 py 42700000 pz 41E00008 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 37469173 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42964128 42700000 41E00008 marker_body 00800001 active 0 placed 0
+state 97 px 4296D61A py 42700000 pz 41E00009 vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 373E1EE9 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4296D61A 42700000 41E00009 marker_body 00800001 active 0 placed 0
+state 98 px 42976B0C py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 37B00000 ax 404CCCCD ay 00000000 az 3735AC36 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42976B0C 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 99 px 4297FFFE py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az 372D3988 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4297FFFE 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 100 px 429894F0 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6F71748 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429894F0 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 101 px 429929E2 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B69D1D84 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429929E2 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 102 px 4299BED4 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6AAC13D ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 4299BED4 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 103 px 429A53C6 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8AFEC ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429A53C6 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 104 px 429AE8B8 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A9002A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429AE8B8 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 105 px 429B7DAA py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F400 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429B7DAA 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 106 px 429C129C py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F5D8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429C129C 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 107 px 429CA78E py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F591 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429CA78E 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 108 px 429D3C80 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59B ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429D3C80 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 109 px 429DD172 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429DD172 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 110 px 429E6664 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429E6664 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 111 px 429EFB56 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429EFB56 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 112 px 429F9048 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 429F9048 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 113 px 42A0253A py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A0253A 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 114 px 42A0BA2C py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A0BA2C 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 115 px 42A14F1E py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A14F1E 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 116 px 42A1E410 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A1E410 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 117 px 42A27902 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A27902 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 118 px 42A30DF4 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A30DF4 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 119 px 42A3A2E6 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A3A2E6 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 120 px 42A437D8 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A437D8 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 121 px 42A4CCCA py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A4CCCA 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 122 px 42A561BC py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A561BC 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 123 px 42A5F6AE py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A5F6AE 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 124 px 42A68BA0 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A68BA0 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 125 px 42A72092 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A72092 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 126 px 42A7B584 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A7B584 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 127 px 42A84A76 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A84A76 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 128 px 42A8DF68 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A8DF68 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 129 px 42A9745A py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42A9745A 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 130 px 42AA094C py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AA094C 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 131 px 42AA9E3E py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AA9E3E 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 132 px 42AB3330 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AB3330 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 133 px 42ABC822 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42ABC822 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 134 px 42AC5D14 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AC5D14 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 135 px 42ACF206 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42ACF206 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 136 px 42AD86F8 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AD86F8 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 137 px 42AE1BEA py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AE1BEA 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 138 px 42AEB0DC py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AEB0DC 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 139 px 42AF45CE py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AF45CE 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 140 px 42AFDAC0 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42AFDAC0 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 141 px 42B06FB2 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B06FB2 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 142 px 42B104A4 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B104A4 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 143 px 42B19996 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B19996 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 144 px 42B22E88 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B22E88 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 145 px 42B2C37A py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B2C37A 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 146 px 42B3586C py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B3586C 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 147 px 42B3ED5E py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B3ED5E 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 148 px 42B48250 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B48250 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 149 px 42B51742 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B51742 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 150 px 42B5AC34 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B5AC34 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 151 px 42B64126 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B64126 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 152 px 42B6D618 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B6D618 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 153 px 42B76B0A py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B76B0A 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 154 px 42B7FFFC py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B7FFFC 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 155 px 42B894EE py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B894EE 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 156 px 42B929E0 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B929E0 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 157 px 42B9BED2 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42B9BED2 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 158 px 42BA53C4 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BA53C4 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 159 px 42BAE8B6 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BAE8B6 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 160 px 42BB7DA8 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BB7DA8 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 161 px 42BC129A py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BC129A 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 162 px 42BCA78C py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BCA78C 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 163 px 42BD3C7E py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BD3C7E 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 164 px 42BDD170 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BDD170 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 165 px 42BE6662 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BE6662 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 166 px 42BEFB54 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BEFB54 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 167 px 42BF9046 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42BF9046 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 168 px 42C02538 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C02538 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 169 px 42C0BA2A py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C0BA2A 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 170 px 42C14F1C py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C14F1C 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 171 px 42C1E40E py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C1E40E 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 172 px 42C27900 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C27900 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 173 px 42C30DF2 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C30DF2 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 174 px 42C3A2E4 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C3A2E4 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 175 px 42C437D6 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C437D6 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 176 px 42C4CCC8 py 42700000 pz 41E0000A vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az B6A8F59A ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C4CCC8 42700000 41E0000A marker_body 00800001 active 0 placed 0
+state 177 px 42C4CCC8 py 42700000 pz 41DFAD0C vx 00000000 vy 00000000 vz BF643A5F ax 00000000 ay 00000000 az BEE43AE7 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C4CCC8 42700000 41DFAD0C marker_body 00800001 active 0 placed 0
+state 178 px 42C4CCC8 py 42700000 pz 41DEB412 vx 00000000 vy 00000000 vz BFE43A70 ax 00000000 ay 00000000 az BFAB2BD8 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C4CCC8 42700000 41DEB412 marker_body 00800001 active 0 placed 0
+state 179 px 42C4CCC8 py 42700000 pz 41DD151C vx 00000000 vy 00000000 vz C02B2BD8 ax 00000000 ay 00000000 az C00EA47C ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C4CCC8 42700000 41DD151C marker_body 00800001 active 0 placed 0
+state 180 px 42C4CCC8 py 42700000 pz 41DAD02A vx 00000000 vy 00000000 vz C0643A78 ax 00000000 ay 00000000 az C047B30C ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C4CCC8 42700000 41DAD02A marker_body 00800001 active 0 placed 0
+state 181 px 42C4CCC8 py 42700000 pz 41D7E53D vx 00000000 vy 00000000 vz C08EA460 ax 00000000 ay 00000000 az C08060CE ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C4CCC8 42700000 41D7E53D marker_body 00800001 active 0 placed 0
+state 182 px 42C4CCC8 py 42700000 pz 41D45454 vx 00000000 vy 00000000 vz C0AB2BB0 ax 00000000 ay 00000000 az C09CE816 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 42C4CCC8 42700000 41D45454 marker_body 00800001 active 0 placed 0
+state 183 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz C0ACE3B4 ax 00000000 ay 00000000 az C0B96F5E ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 184 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 185 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 186 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 187 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 188 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 189 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 190 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 191 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 192 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 193 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 194 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 195 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 196 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 197 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 198 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 199 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 200 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 201 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 202 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 203 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 204 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 205 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 206 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 207 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+state 208 px 42C4CCC8 py 42700000 pz 41D0666D vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 42C4CCC8 42700000 41D0666D marker_body 00800001 active 0 placed 0
+sample 42700000 42700000 41D0666D 00000000 00000000 BDE0FC00 touching 1 active 0
+sample 42700000 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42700000 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42700000 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42700000 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42700000 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42700000 42700000 41D0A0F4 00000000 00000000 3EA0F340 touching 0 active 0
+sample 42700000 42700000 41D13665 00000000 00000000 3F4D7B60 touching 0 active 0
+sample 42700000 42700000 41D206E8 00000000 00000000 3F8F5A10 touching 0 active 0
+sample 42700000 42700000 41D2FAB7 00000000 00000000 3FA79E50 touching 0 active 0
+sample 42700000 42700000 41D40053 00000000 00000000 3FB3DB40 touching 0 active 0
+sample 42700000 42700000 41D50B13 00000000 00000000 3FB76400 touching 0 active 0
+sample 42700000 42700000 41D61207 00000000 00000000 3FB4C7C0 touching 0 active 0
+sample 42700000 42700000 41D70F13 00000000 00000000 3FADF840 touching 0 active 0
+sample 42700000 42700000 41D7FE3D 00000000 00000000 3FA46CE0 touching 0 active 0
+sample 42700000 42700000 41D8DD25 00000000 00000000 3F993F80 touching 0 active 0
+sample 42700000 42700000 41D9AA96 00000000 00000000 3F8D3DB0 touching 0 active 0
+sample 42700000 42700000 41DA6636 00000000 00000000 3F80FE00 touching 0 active 0
+sample 42700000 42700000 41DB1044 00000000 00000000 3F69D340 touching 0 active 0
+sample 42700000 42700000 41DBA968 00000000 00000000 3F529180 touching 0 active 0
+sample 42700000 42700000 41DC328E 00000000 00000000 3F3C9440 touching 0 active 0
+sample 42700000 42700000 41DCACCC 00000000 00000000 3F281540 touching 0 active 0
+sample 42700000 42700000 41DD194C 00000000 00000000 3F153000 touching 0 active 0
+sample 42700000 42700000 41DD793F 00000000 00000000 3F03EE20 touching 0 active 0
+sample 42700000 42700000 41DDCDD2 00000000 00000000 3EE89440 touching 0 active 0
+sample 42700000 42700000 41DE1826 00000000 00000000 3ECC6700 touching 0 active 0
+sample 42700000 42700000 41DE594D 00000000 00000000 3EB32B40 touching 0 active 0
+sample 42700000 42700000 41DE9246 00000000 00000000 3E9CACC0 touching 0 active 0
+sample 42700000 42700000 41DEC3FC 00000000 00000000 3E88B480 touching 0 active 0
+sample 42700000 42700000 41DEEF46 00000000 00000000 3E6E1700 touching 0 active 0
+sample 42700000 42700000 41DF14E7 00000000 00000000 3E4EF580 touching 0 active 0
+sample 42700000 42700000 41DF358F 00000000 00000000 3E339C00 touching 0 active 0
+sample 42700000 42700000 41DF51DB 00000000 00000000 3E1BA200 touching 0 active 0
+sample 42700000 42700000 41DF6A57 00000000 00000000 3E06AA00 touching 0 active 0
+sample 42700000 42700000 41DF7F7F 00000000 00000000 3DE8B800 touching 0 active 0
+sample 42700000 42700000 41DF91C1 00000000 00000000 3DC8D600 touching 0 active 0
+sample 42700000 42700000 41DFA17E 00000000 00000000 3DAD1F00 touching 0 active 0
+sample 42700000 42700000 41DFAF0B 00000000 00000000 3D950F00 touching 0 active 0
+sample 42700000 42700000 41DFBAB3 00000000 00000000 3D803800 touching 0 active 0
+sample 42700000 42700000 41DFC4B8 00000000 00000000 3D5C6E00 touching 0 active 0
+sample 42700000 42700000 41DFCD53 00000000 00000000 3D3D5200 touching 0 active 0
+sample 42700000 42700000 41DFD4B5 00000000 00000000 3D226C00 touching 0 active 0
+sample 42700000 42700000 41DFDB09 00000000 00000000 3D0B3800 touching 0 active 0
+sample 42700000 42700000 41DFE075 00000000 00000000 3CEE9000 touching 0 active 0
+sample 427129E4 42700000 41DFE519 404CCCC0 00000000 3CCC3000 touching 0 active 0
+sample 427253C8 42700000 41DFE911 404CCCC0 00000000 3CAEA000 touching 0 active 0
+sample 42737DAC 42700000 41DFEC76 404CCCC0 00000000 3C955C00 touching 0 active 0
+sample 4274A790 42700000 41DFEF5C 404CCCC0 00000000 3C7F1000 touching 0 active 0
+sample 4275D174 42700000 41DFF1D5 404CCCC0 00000000 3C599800 touching 0 active 0
+sample 4276FB58 42700000 41DFF3F1 404CCCC0 00000000 3C39A000 touching 0 active 0
+sample 4278253C 42700000 41DFF5BE 404CCCC0 00000000 3C1E7800 touching 0 active 0
+sample 42794F20 42700000 41DFF747 404CCCC0 00000000 3C071800 touching 0 active 0
+sample 427A7904 42700000 41DFF896 404CCCC0 00000000 3BE65000 touching 0 active 0
+sample 427BA2E8 42700000 41DFF9B3 404CCCC0 00000000 3BC3F000 touching 0 active 0
+sample 427CCCCC 42700000 41DFFAA6 404CCCC0 00000000 3BA71000 touching 0 active 0
+sample 427DF6B0 42700000 41DFFB75 404CCCC0 00000000 3B8E5000 touching 0 active 0
+sample 427F2094 42700000 41DFFC25 404CCCC0 00000000 3B720000 touching 0 active 0
+sample 4280253C 42700000 41DFFCBB 404CCCC0 00000000 3B4E4000 touching 0 active 0
+sample 4280BA2E 42700000 41DFFD3A 404CCCC0 00000000 3B2EA000 touching 0 active 0
+sample 42814F20 42700000 41DFFDA6 404CCCC0 00000000 3B148000 touching 0 active 0
+sample 4281E412 42700000 41DFFE02 404CCCC0 00000000 3AFD0000 touching 0 active 0
+sample 42827904 42700000 41DFFE50 404CCCC0 00000000 3AD68000 touching 0 active 0
+sample 42830DF6 42700000 41DFFE92 404CCCC0 00000000 3AB58000 touching 0 active 0
+sample 4283A2E8 42700000 41DFFECA 404CCCC0 00000000 3A9A0000 touching 0 active 0
+sample 428437DA 42700000 41DFFEFA 404CCCC0 00000000 3A840000 touching 0 active 0
+sample 4284CCCC 42700000 41DFFF23 404CCCC0 00000000 3A618000 touching 0 active 0
+sample 428561BE 42700000 41DFFF46 404CCCC0 00000000 3A408000 touching 0 active 0
+sample 4285F6B0 42700000 41DFFF64 404CCCC0 00000000 3A250000 touching 0 active 0
+sample 42868BA2 42700000 41DFFF7D 404CCCC0 00000000 3A098000 touching 0 active 0
+sample 42872094 42700000 41DFFF92 404CCCC0 00000000 39E70000 touching 0 active 0
+sample 4287B586 42700000 41DFFFA4 404CCCC0 00000000 39C60000 touching 0 active 0
+sample 42884A78 42700000 41DFFFB3 404CCCC0 00000000 39A50000 touching 0 active 0
+sample 4288DF6A 42700000 41DFFFC0 404CCCC0 00000000 398F0000 touching 0 active 0
+sample 4289745C 42700000 41DFFFCB 404CCCC0 00000000 39720000 touching 0 active 0
+sample 428A094E 42700000 41DFFFD4 404CCCC0 00000000 39460000 touching 0 active 0
+sample 428A9E40 42700000 41DFFFDB 404CCCC0 00000000 391A0000 touching 0 active 0
+sample 428B3332 42700000 41DFFFE1 404CCCC0 00000000 39040000 touching 0 active 0
+sample 428BC824 42700000 41DFFFE6 404CCCC0 00000000 38DC0000 touching 0 active 0
+sample 428C5D16 42700000 41DFFFEA 404CCCC0 00000000 38B00000 touching 0 active 0
+sample 428CF208 42700000 41DFFFED 404CCCC0 00000000 38840000 touching 0 active 0
+sample 428D86FA 42700000 41DFFFF0 404CCCC0 00000000 38840000 touching 0 active 0
+sample 428E1BEC 42700000 41DFFFF3 404CCCC0 00000000 38840000 touching 0 active 0
+sample 428EB0DE 42700000 41DFFFF6 404CCCC0 00000000 38840000 touching 0 active 0
+sample 428F45D0 42700000 41DFFFF8 404CCCC0 00000000 38300000 touching 0 active 0
+sample 428FDAC2 42700000 41DFFFFA 404CCCC0 00000000 38300000 touching 0 active 0
+sample 42906FB4 42700000 41DFFFFC 404CCCC0 00000000 38300000 touching 0 active 0
+sample 429104A6 42700000 41DFFFFE 404CCCC0 00000000 38300000 touching 0 active 0
+sample 42919998 42700000 41E00000 404CCCC0 00000000 38300000 touching 0 active 0
+sample 42922E8A 42700000 41E00001 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 4292C37C 42700000 41E00002 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 4293586E 42700000 41E00003 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 4293ED60 42700000 41E00004 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 42948252 42700000 41E00005 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 42951744 42700000 41E00006 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 4295AC36 42700000 41E00007 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 42964128 42700000 41E00008 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 4296D61A 42700000 41E00009 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 42976B0C 42700000 41E0000A 404CCCC0 00000000 37B00000 touching 0 active 0
+sample 4297FFFE 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429894F0 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429929E2 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 4299BED4 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429A53C6 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429AE8B8 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429B7DAA 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429C129C 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429CA78E 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429D3C80 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429DD172 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429E6664 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429EFB56 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 429F9048 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A0253A 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A0BA2C 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A14F1E 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A1E410 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A27902 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A30DF4 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A3A2E6 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A437D8 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A4CCCA 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A561BC 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A5F6AE 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A68BA0 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A72092 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A7B584 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A84A76 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A8DF68 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42A9745A 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AA094C 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AA9E3E 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AB3330 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42ABC822 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AC5D14 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42ACF206 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AD86F8 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AE1BEA 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AEB0DC 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AF45CE 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42AFDAC0 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B06FB2 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B104A4 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B19996 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B22E88 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B2C37A 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B3586C 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B3ED5E 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B48250 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B51742 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B5AC34 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B64126 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B6D618 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B76B0A 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B7FFFC 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B894EE 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B929E0 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42B9BED2 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BA53C4 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BAE8B6 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BB7DA8 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BC129A 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BCA78C 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BD3C7E 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BDD170 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BE6662 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BEFB54 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42BF9046 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C02538 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C0BA2A 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C14F1C 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C1E40E 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C27900 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C30DF2 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C3A2E4 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C437D6 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C4CCC8 42700000 41E0000A 404CCCC0 00000000 00000000 touching 0 active 0
+sample 42C4CCC8 42700000 41DFAD0C 00000000 00000000 BF643A5F touching 0 active 0
+sample 42C4CCC8 42700000 41DEB412 00000000 00000000 BFE43A70 touching 0 active 0
+sample 42C4CCC8 42700000 41DD151C 00000000 00000000 C02B2BD8 touching 0 active 0
+sample 42C4CCC8 42700000 41DAD02A 00000000 00000000 C0643A78 touching 0 active 0
+sample 42C4CCC8 42700000 41D7E53D 00000000 00000000 C08EA460 touching 0 active 0
+sample 42C4CCC8 42700000 41D45454 00000000 00000000 C0AB2BB0 touching 0 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 C0ACE3B4 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
+sample 42C4CCC8 42700000 41D0666D 00000000 00000000 00000000 touching 1 active 0
