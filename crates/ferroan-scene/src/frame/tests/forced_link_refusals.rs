@@ -799,7 +799,7 @@ fn fl_key_table(key: Uuid) -> Vec<(&'static str, String, bool)> {
         ("not-a-key", "not-a-key".to_owned(), false),
         (
             "absent-part",
-            Uuid::from_u128(0x5411_063).to_string(),
+            Uuid::from_u128(0x0541_1063).to_string(),
             false,
         ),
     ]
