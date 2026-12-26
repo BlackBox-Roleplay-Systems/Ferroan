@@ -52,9 +52,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
-    CapsRegistry, GroupChatPacket, HandshakeConfig, LandLayer, NameSource, RegionTerrainMessage,
-    SceneAgentData, SceneAnswer, SceneRefused, SceneReply, TerrainHeightsMessage,
-    TerrainTextureMessage, UserName,
+    CapsRegistry, DIALOG_SESSION_GROUP_START, GroupChatPacket, HandshakeConfig, LandLayer,
+    NameSource, RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneRefused, SceneReply,
+    TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -1477,7 +1477,7 @@ const MAX_GROUP_CHAT_POSTS: usize = 8;
 /// calls are synchronous there, and the viewer reads no answer: the two
 /// elements on its event queue are the whole of what it sees. Ferroan's two
 /// calls are async and the circuit posts this fire-and-forget — `post_scene`
-/// (`circuit.rs` 4913-4917) drops the answer it is handed, so a `Waiting`
+/// drops the answer it is handed, so a `Waiting`
 /// answer here would be cancelled unpolled and the module would never run —
 /// and the work therefore rides a spawned task exactly as a god mark's two
 /// existence lookups do ([`god_mark_post`]) and the 386 bridge does
@@ -4060,6 +4060,151 @@ mod tests {
         // sharing violation.
         drop(on);
         drop(off);
+        scratch.assert_removed();
+    }
+
+    /// Wait until every place in `posts` is free again, so the tasks the posts
+    /// started have ended and the databases they read are idle. The timeout is
+    /// the assertion's failure message, as [`queued_elements`]'s is.
+    async fn places_returned(posts: &Arc<Semaphore>, want: usize) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while posts.available_permits() < want {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the tasks gave their places back");
+    }
+
+    /// A `SessionGroupStart` for `group` from `by`, in the shape the circuit's
+    /// dialog switch builds from the viewer's packet.
+    fn group_start_packet(by: Uuid, group: Uuid) -> GroupChatPacket {
+        GroupChatPacket {
+            dialog: DIALOG_SESSION_GROUP_START,
+            from_agent: by,
+            to_agent: by,
+            session: group,
+        }
+    }
+
+    /// The bound on the places a region holds for session packets in flight
+    /// (Q753), read at the function the login-scene closure's arm calls:
+    /// [`MAX_GROUP_CHAT_POSTS`] packets are posted in a row, each answers as
+    /// applied, and the next is refused with its own readout — so both the bound
+    /// and the report have a witness and neither is only a comment. The permit
+    /// bound with `let _` instead of a name, which releases its place at the end
+    /// of the statement and so spends the place on every packet, is witnessed by
+    /// the poll in the middle: the places are spent before it and still spent
+    /// after it, because the tasks it starts are parked on their first lookup
+    /// and not finished.
+    ///
+    /// Not over the wire, and the difference is the point. The circuit awaits
+    /// between datagrams, a spawned task is polled inside that window and gives
+    /// its place back inside it, so which packet would be the one past the bound
+    /// is the scheduler's answer and not the bound's. This runtime is
+    /// single-threaded for the same reason, and the posts below carry no await
+    /// between them, so the tasks they start cannot have run.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_group_chat_packet_past_the_bound_is_refused_and_reports_it() {
+        let east = Uuid::from_u128(0x0a);
+        let seat = Uuid::from_u128(1);
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q753-bound");
+        let groups = seeded_groups(&scratch).await;
+        assert!(
+            groups.registered(),
+            "the local connector did not open, so the gate would answer off"
+        );
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        caps.register_agent(&format!("/CAPS/{seat}-0000/"), seat)
+            .expect("the agent registers");
+        let group_chat = ferroan_region::group_chat::GroupChat::new(
+            ferroan_region::group_chat::Gate::from_config(
+                &Config::parse(&format!(
+                    "[Groups]\nEnabled = true\nMessagingModule = {}\n",
+                    ferroan_region::group_chat::MESSAGING_MODULE
+                ))
+                .expect("the gate config parses"),
+            )
+            .expect("the gate reads"),
+            groups.clone(),
+            caps,
+        );
+        assert!(
+            group_chat.active(),
+            "the gate is on and the connector is open, so the bound is what answers"
+        );
+
+        let posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+        // The guard is held only across synchronous statements, as its own note
+        // requires, so every await in this test sits outside it.
+        let (refused, spent) = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop");
+            for _ in 0..MAX_GROUP_CHAT_POSTS {
+                let answer =
+                    group_chat_post(&group_chat, &posts, seat, group_start_packet(seat, east));
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "a packet inside the bound answers as applied"
+                );
+            }
+            let answer = group_chat_post(&group_chat, &posts, seat, group_start_packet(seat, east));
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "the packet past the bound answers as applied, as the circuit's own drop does"
+            );
+            (
+                limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop") - before,
+                posts.available_permits(),
+            )
+        };
+        assert_eq!(
+            refused,
+            1,
+            "exactly one packet of the {} was refused, so each of the first {} took a place",
+            MAX_GROUP_CHAT_POSTS + 1,
+            MAX_GROUP_CHAT_POSTS
+        );
+        assert_eq!(
+            spent, 0,
+            "every place is spent, so the refusal is the bound's and not a task's"
+        );
+
+        // The eight tasks have not run yet, because nothing has awaited. Poll
+        // them once — on this test's single-threaded runtime that is all the
+        // scheduler does before returning here — and the places are still spent:
+        // each task is now parked inside the group record lookup its first
+        // statement makes, and a permit released at the end of a statement
+        // instead of held for the task's life would have given its place back in
+        // this window. This is the half of the bound a post count cannot show,
+        // and it is only deterministic because the runtime has one thread.
+        tokio::task::yield_now().await;
+        assert_eq!(
+            posts.available_permits(),
+            0,
+            "the tasks hold their places while they run, so the bound counts packets in flight"
+        );
+
+        places_returned(&posts, MAX_GROUP_CHAT_POSTS).await;
+        {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop");
+            let answer = group_chat_post(&group_chat, &posts, seat, group_start_packet(seat, east));
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "a packet after the tasks ended answers as applied"
+            );
+            assert_eq!(
+                limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop"),
+                before,
+                "a packet posted after the tasks ended finds a place and is not refused"
+            );
+        }
+        places_returned(&posts, MAX_GROUP_CHAT_POSTS).await;
+
+        groups.close().await;
+        drop(group_chat);
+        drop(groups);
         scratch.assert_removed();
     }
 
