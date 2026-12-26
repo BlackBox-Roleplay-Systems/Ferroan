@@ -146,9 +146,16 @@ impl Made {
         self.owner == Some(agent)
     }
 
+    /// Notes prims as made on the ground, to be deleted. Idempotent, and it has
+    /// to be: [`note_scan`] notes what a walk scanned and the step that called
+    /// the walk notes what it asked for, and the same handle twice would send
+    /// two deletes, the second of which the region refuses — so a cleanup that
+    /// took everything away would report a refusal.
     fn note(&mut self, prims: &[SeenObject]) {
         for prim in prims {
-            self.prims.push(prim.local_id);
+            if !self.prims.contains(&prim.local_id) {
+                self.prims.push(prim.local_id);
+            }
         }
     }
 
@@ -217,17 +224,42 @@ fn scan(session: &mut Session, known: &mut Known) -> Scan {
     found
 }
 
-/// Notes what one scan found, as worn. Both walks call it on every scan, before
-/// the alert is refused and before the count is checked, so an object the region
-/// reported is in the put-away list whether or not the step it arrived with went
-/// on; a drive that fails leaves the walk with everything it had already scanned
-/// in the list. Noted as worn and not as a ground prim: what these two walks wait
-/// for is a rez the run itself asked for, so what they find is an attachment, and
-/// a detach that takes it back into the inventory ends it where a delete would
-/// destroy it.
-fn note_scan(made: &mut Made, seen: &Scan) {
-    for prim in &seen.prims {
-        made.wear(prim.local_id);
+/// What a walk is waiting for, and so what each object it reports is.
+///
+/// A walk cannot tell the two apart by looking at them: a box rezzed on the
+/// ground and an attachment rezzed onto the avatar both arrive as a prim object
+/// update, and [`Scan`] carries no attached flag. The caller knows what it asked
+/// the region for and says so, because [`put_away`] retires the two differently
+/// and the pin answers each differently. `Client_OnObjectDetach`
+/// (`AttachmentsModule.cs` 1505) looks the group up by local id and does not ask
+/// whether it is an attachment, so a `113` reaches `DetachSingleAttachmentToInv`
+/// (916) either way; there the first guard is `so.AttachedAvatar.NotEqual(sp.UUID)`,
+/// which a group on the ground fails because its `AttachedAvatar` is nil, and the
+/// pin logs a warning and returns without touching it (`SceneObjectGroup.cs`
+/// 437 declares the property, and only the attachment rez sets it, at 1145).
+/// Only the delete takes a ground box away, and the detach is what ends an
+/// attachment: it clears the appearance row and rewrites the item (950).
+#[derive(Clone, Copy)]
+enum Wanted {
+    /// An attachment the run's own rez asked for.
+    Attachment,
+    /// A prim on the ground the run's own rez asked for.
+    Box,
+}
+
+/// Notes what one scan found, as the walk's caller knows it to be. Both walks
+/// call it on every scan, before the alert is refused and before the count is
+/// checked, so an object the region reported is in the put-away list whether or
+/// not the step it arrived with went on; a drive that fails leaves the walk with
+/// everything it had already scanned in the list.
+fn note_scan(made: &mut Made, seen: &Scan, wanted: Wanted) {
+    match wanted {
+        Wanted::Attachment => {
+            for prim in &seen.prims {
+                made.wear(prim.local_id);
+            }
+        }
+        Wanted::Box => made.note(&seen.prims),
     }
 }
 
@@ -243,7 +275,11 @@ async fn drive(session: &mut Session) -> Result<(), String> {
 /// `made` is the caller's, and the walk notes into it as it scans rather than
 /// handing its list back at the end: the `?` at a call site discards an `Err`,
 /// and the objects a step saw before failing are exactly the ones the cleanup
-/// has to retire.
+/// has to retire. What it finds is noted as [`Wanted::Attachment`] and not as a
+/// box, because a settle waits for nothing the run asked for: anything it sees is
+/// a leftover or an unexpected extra, and the detach is the action the pin refuses
+/// without touching an object that is not attached (918), where a delete would
+/// destroy something this run did not make.
 async fn settle(
     session: &mut Session,
     known: &mut Known,
@@ -255,7 +291,7 @@ async fn settle(
     while Instant::now() < budget {
         drive(session).await?;
         let seen = scan(session, known);
-        note_scan(made, &seen);
+        note_scan(made, &seen, Wanted::Attachment);
         if let Some(alert) = seen.alert {
             return Err(format!("the region refused a step with \"{alert}\""));
         }
@@ -274,7 +310,9 @@ async fn settle(
     ))
 }
 
-/// Drives until `count` new prims arrive, refusing an alert on the way.
+/// Drives until `count` new prims arrive, refusing an alert on the way, and
+/// notes each one as `wanted` — what the caller asked the region for, since the
+/// walk cannot read it off the update.
 ///
 /// As with [`settle`], the walk notes into the caller's `made` as it scans. A
 /// count that comes up short is the common case here: the 396 asks for two and
@@ -284,6 +322,7 @@ async fn wait_prims(
     session: &mut Session,
     known: &mut Known,
     made: &mut Made,
+    wanted: Wanted,
     count: usize,
 ) -> Result<Vec<SeenObject>, String> {
     let budget = Instant::now() + WAIT;
@@ -291,7 +330,7 @@ async fn wait_prims(
     while prims.len() < count && Instant::now() < budget {
         drive(session).await?;
         let seen = scan(session, known);
-        note_scan(made, &seen);
+        note_scan(made, &seen, wanted);
         if let Some(alert) = seen.alert {
             return Err(format!("the region refused a step with \"{alert}\""));
         }
@@ -383,6 +422,10 @@ fn detach_to_inventory(agent: Agent, item: Uuid) -> DetachAttachmentIntoInv {
 }
 
 /// Rezzes one box and returns the prim the region reported for it.
+///
+/// The walk is told [`Wanted::Box`]: what it waits for is a prim on the ground,
+/// and a box noted as an attachment would be detached by the cleanup, which the
+/// pin refuses at 918 and leaves on the ground.
 async fn rez_box(
     session: &mut Session,
     known: &mut Known,
@@ -390,7 +433,9 @@ async fn rez_box(
     at: Vec3,
 ) -> Result<SeenObject, String> {
     send(session, &world::box_at(session.agent(), at, BOX_SCALE)).await?;
-    Ok(wait_prims(session, known, made, 1).await?.remove(0))
+    Ok(wait_prims(session, known, made, Wanted::Box, 1)
+        .await?
+        .remove(0))
 }
 
 /// Takes a copy of one prim and returns the item the copy added to Objects.
@@ -495,7 +540,9 @@ async fn wear_and_drive(
     // borrow of `session` that `send` takes free of the message builders.
     let agent = session.agent();
 
-    // 1. Two boxes on the ground.
+    // 1. Two boxes on the ground. Noted as ground prims by the walks inside
+    // `rez_box` as they scanned, and again here from what the step asked for;
+    // `Made::note` ignores the repeat rather than deleting one box twice.
     let first = rez_box(session, &mut known, made, FIRST_AT).await?;
     let second = rez_box(session, &mut known, made, SECOND_AT).await?;
     made.note(&[first, second]);
@@ -506,7 +553,7 @@ async fn wear_and_drive(
 
     // 3. 395: wear the first copy at LeftHand.
     send(session, &rez_item(agent, first_item, LEFT_HAND)).await?;
-    let rezzed = wait_prims(session, &mut known, made, 1).await?;
+    let rezzed = wait_prims(session, &mut known, made, Wanted::Attachment, 1).await?;
     // The walk already noted the prim as worn; what the step adds is the ground
     // list, so a detach that the region refuses still ends in a delete.
     made.note(&rezzed);
@@ -527,7 +574,7 @@ async fn wear_and_drive(
     // The walk noted both prims as worn before it could fail on the count; what
     // the step adds is the ground list, so a detach the region refuses still
     // ends in a delete.
-    let mut pair = wait_prims(session, &mut known, made, 2).await?;
+    let mut pair = wait_prims(session, &mut known, made, Wanted::Attachment, 2).await?;
     made.note(&pair);
     // The pair carries no id the run chose. `RezMultipleAttachmentsFromInventory`
     // walks the list and calls `RezSingleAttachmentFromInventory` for each entry
@@ -585,14 +632,14 @@ async fn wear_and_drive(
 /// Both walks it calls take `made` and note into it as they scan, so the
 /// arrival's own ids are in the put-away list before either of them can leave
 /// by an error: a walk that saw the wrong number of objects, one that never
-/// went quiet, or one the region refused all leave nothing worn behind. They
-/// are noted as worn and not as ground prims: the arrival rezzes attachments,
-/// and a detach that takes one back into the inventory ends it where a delete
-/// would destroy something. What the two return is used for the count and for
-/// nothing else.
+/// went quiet, or one the region refused all leave nothing worn behind. Both are
+/// told [`Wanted::Attachment`], since what the arrival rezzes is an attachment
+/// and the detach is what ends one: it takes the object out of the scene and
+/// rewrites its item (`AttachmentsModule.cs` 950), the same end step 4 drives.
+/// What the two return is used for the count and for nothing else.
 async fn arrive_wearing(session: &mut Session, made: &mut Made) -> Result<usize, String> {
     let mut known = Known::new();
-    let found = wait_prims(session, &mut known, made, 1).await?;
+    let found = wait_prims(session, &mut known, made, Wanted::Attachment, 1).await?;
     let settled = settle(session, &mut known, made).await?;
     let total = found.len() + settled.len();
     if total != 1 {
@@ -743,7 +790,7 @@ mod tests {
             }],
             alert: Some("no".to_owned()),
         };
-        note_scan(&mut made, &seen);
+        note_scan(&mut made, &seen, Wanted::Attachment);
         assert_eq!(made.worn, vec![11]);
         assert!(
             made.prims.is_empty(),
@@ -752,8 +799,44 @@ mod tests {
         // A second scan of the same object adds nothing. A walk will not report
         // one twice — `known` holds it — but a duplicate would send two detaches
         // and leave the region refusing the second.
-        note_scan(&mut made, &seen);
+        note_scan(&mut made, &seen, Wanted::Attachment);
         assert_eq!(made.worn, vec![11]);
+    }
+
+    #[test]
+    fn a_box_a_walk_scanned_is_noted_as_a_ground_prim() {
+        let mut made = Made::for_session(Agent {
+            agent_id: Uuid::from_u128(1),
+            session_id: Uuid::from_u128(2),
+            circuit_code: 3,
+        });
+        // `rez_box` waits for a prim on the ground and tells the walk so, because
+        // the walk cannot read it off the update: both a box and an attachment
+        // arrive as a prim object update. The classification is the whole
+        // cleanup. Noted as an attachment the box is sent a `113`, which the pin
+        // refuses at `AttachmentsModule.cs` 918 — its `AttachedAvatar` is nil
+        // rather than this agent's — and it stays on the ground; noted as a ground
+        // prim it is sent the delete that takes it away.
+        let seen = Scan {
+            prims: vec![SeenObject {
+                local_id: 20,
+                full_id: Uuid::from_u128(6),
+                position: [0.0; 3],
+                scale: [0.0; 3],
+                pcode: world::PCODE_PRIM,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            }],
+            alert: None,
+        };
+        note_scan(&mut made, &seen, Wanted::Box);
+        assert_eq!(made.prims, vec![20]);
+        assert!(made.worn.is_empty(), "a box is deleted, not detached");
+        // The step that called the walk notes what it asked for as well, and the
+        // repeat has to be ignored rather than turned into a second delete the
+        // region refuses, which would report a good cleanup as a refusal.
+        note_scan(&mut made, &seen, Wanted::Box);
+        made.note(&seen.prims);
+        assert_eq!(made.prims, vec![20]);
     }
 
     #[test]
