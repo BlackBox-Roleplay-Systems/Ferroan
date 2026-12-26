@@ -379,6 +379,7 @@ impl TerrainFrame {
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
+            viewer_delivery: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -428,6 +429,12 @@ impl TerrainFrame {
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
             vehicle_forwarded: Vec::new(),
+            #[cfg(test)]
+            move_forwarded: Vec::new(),
+            #[cfg(test)]
+            hover_forwarded: Vec::new(),
+            #[cfg(test)]
+            buoyancy_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
