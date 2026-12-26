@@ -1,0 +1,5 @@
+# `physics.sit-status-avatars`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `physics.sit-status-avatars` | 256 avatars in one `jolt sitstatus` report, in either table it reads | `crates/ferroan-physics/src/sit_status.rs` | hard | no | `SitStatus` reads two tables and caps neither: `byId` is built over every value of `_avatars` (925-927) and the walk reads every presence `GetScenePresences()` yields (931), so the cap is Ferroan's. 256 is the depth of the scene's own character table, which `physics.scene-characters` refuses past before a character exists, and the presence table is the same region's avatar population, so one figure bounds both. A caller past either is refused with this id and answers no line, as `physics.avatar-status-avatars` refuses a report past its avatar cap; the missing backend answers before the bound (`JoltScene.cs` 674-675) and the missing scene answers at 923 without reading either table, so the pin would have reported every character and every root. Nothing in the region path reaches the refusal, and the report's one block per root is bounded by the same 256. |
