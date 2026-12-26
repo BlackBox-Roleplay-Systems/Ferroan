@@ -97,12 +97,21 @@ pub struct Mailbox {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SmtpRecord {
     pub from: String,
+    /// `SMTP_MAIL_FROM.Address`, the bare envelope sender. `from` is
+    /// `MailboxAddress.ToString()` and carries a display name when the operator
+    /// configured one.
+    pub from_address: String,
     pub to: String,
     pub address: String,
     pub subject: String,
     pub body: String,
     pub owner_id: String,
     pub task_id: String,
+    /// `Util.UnixTimeSinceEpoch()` when the message was built, which is what
+    /// MailKit's own `Date` header carries (`EmailModule.cs` 468-489 sets none).
+    pub date: i64,
+    /// The identifier MailKit puts in the `Message-Id` header's angle brackets.
+    pub message_id: Uuid,
 }
 
 /// Post-`Initialise` settings. Host resolution has already succeeded.
@@ -183,7 +192,13 @@ pub struct EmailModule {
     next_smtp_addrs: f64,
     smtp_last: f64,
     smtp_count: f64,
-    sent: Vec<SmtpRecord>,
+    /// The last message the module built. One slot, not a list: it exists so a
+    /// fixture can read what the pin would have sent, and the transport holds
+    /// the message itself once [`Self::egress`] is installed.
+    sent: Option<SmtpRecord>,
+    /// The region's outbound transport (Q370b). `None` on a module built by
+    /// [`Self::new`] alone, which records and sends nothing.
+    egress: Option<crate::smtp::Egress>,
 }
 
 /// Facts for one `SendEmail`. The prim name, position text, and region text
@@ -245,8 +260,37 @@ impl EmailModule {
             next_smtp_addrs: start + 3600.0,
             smtp_last: start,
             smtp_count: f64::from(config.smtp_per_day),
-            sent: Vec::new(),
+            sent: None,
+            egress: None,
         })
+    }
+
+    /// [`Self::new`] with the region's outbound transport installed (Q370b).
+    /// `Some` under the same conditions, and `None` for the same one: a
+    /// `smtp_from` MimeKit's strict parse rejects stops `Initialise` before it
+    /// reaches `m_Enabled`, and a module that never enabled sends nothing whether
+    /// or not a transport is waiting.
+    pub fn with_egress(config: EmailConfig, egress: crate::smtp::Egress) -> Option<Self> {
+        let mut module = Self::new(config)?;
+        module.egress = Some(egress);
+        Some(module)
+    }
+
+    /// Hand the installed transport to its one worker and return its handle
+    /// (Q370b). One task for the region's lifetime, not one per mail ([D6]):
+    /// the pin's `SendEmail` sends inline and so holds the caller for the whole
+    /// dialogue, which a frame thread cannot do, and `docs/found/Q370b.md`
+    /// records the difference.
+    ///
+    /// `None` when the module holds no transport, which is what
+    /// [`Self::new`] installs. The module keeps its own transport either way, so
+    /// later mails still reach the queue the worker drains.
+    pub fn spawn_egress(
+        &mut self,
+        rx: tokio::sync::mpsc::Receiver<crate::smtp::Queued>,
+        shutdown: std::sync::Arc<tokio::sync::Notify>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        Some(self.egress.as_ref()?.spawn(rx, shutdown))
     }
 
     pub fn enabled(&self) -> bool {
@@ -430,7 +474,7 @@ impl EmailModule {
     }
 
     pub fn last_smtp(&self) -> Option<&SmtpRecord> {
-        self.sent.last()
+        self.sent.as_ref()
     }
 
     fn inter_object(&self, address: &str) -> bool {
@@ -465,9 +509,10 @@ impl EmailModule {
             Token::Allowed => {}
         }
         let object_text = req.object_id.to_string();
-        let (from, subject) = if let Some(from) = &self.smtp_from {
+        let (from, from_address, subject) = if let Some(from) = &self.smtp_from {
             (
                 from.text.clone(),
+                from.address.clone(),
                 format!("(OSObj{object_text}) {}", req.subject),
             )
         } else {
@@ -475,17 +520,24 @@ impl EmailModule {
             let Some(parsed) = mailbox_loose(&raw) else {
                 return Ok("smtpfail");
             };
-            (parsed.text, req.subject.to_owned())
+            (parsed.text, parsed.address, req.subject.to_owned())
         };
-        self.sent.push(SmtpRecord {
+        let record = SmtpRecord {
             from,
+            from_address,
             to: mail_to.text.clone(),
             address: mail_to.address.clone(),
             subject,
             body: object_body(req.name, req.region, req.position, req.body),
             owner_id: req.owner_id.to_string(),
             task_id: object_text,
-        });
+            date: req.unix_time,
+            message_id: Uuid::new_v4(),
+        };
+        if let Some(egress) = &self.egress {
+            egress.submit(&record);
+        }
+        self.sent = Some(record);
         Ok("smtp")
     }
 
@@ -619,7 +671,7 @@ fn parse_mailbox(input: &str, allow_without_domain: bool) -> Option<Mailbox> {
             return None;
         }
         let address = addr_spec(inner, allow_without_domain)?;
-        let name = input[..open].trim();
+        let name = unquote_name(input[..open].trim());
         if name.is_empty() {
             return Some(Mailbox {
                 text: address.clone(),
@@ -627,7 +679,7 @@ fn parse_mailbox(input: &str, allow_without_domain: bool) -> Option<Mailbox> {
             });
         }
         return Some(Mailbox {
-            text: format!("\"{}\" <{address}>", quote_name(name)),
+            text: format!("\"{}\" <{address}>", quote_name(&name)),
             address,
         });
     }
@@ -710,6 +762,36 @@ fn domain_ok(text: &str) -> bool {
 
 fn quote_name(name: &str) -> String {
     name.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The display name as MimeKit parses it: a quoted one loses its quotes and its
+/// escapes, because [`quote_name`] puts them back when `MailboxAddress.ToString()`
+/// renders. `EmailModule.cs` 166-172 hands `SMTP_SERVER_FROM` to
+/// `MailboxAddress.TryParse`, and `fixtures/email-wire`'s `from-set` case
+/// configures `"Grid Operator" <operator@example.com>`, whose text MimeKit renders
+/// with the name quoted once — not with its own quotes still inside them, which is
+/// what reading the name out of the input verbatim would produce.
+fn unquote_name(name: &str) -> String {
+    let Some(rest) = name.strip_prefix('"') else {
+        return name.to_owned();
+    };
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let Some(escaped) = chars.next() else {
+                return name.to_owned();
+            };
+            out.push(escaped);
+            continue;
+        }
+        if ch == '"' {
+            return out;
+        }
+        out.push(ch);
+    }
+    // An unterminated quote is the name as written, which `quote_name` escapes.
+    name.to_owned()
 }
 
 fn has_break(text: &str) -> bool {

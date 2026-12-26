@@ -9013,6 +9013,27 @@ mod tests {
              experience connector; a fresh holder answers the same missing-store \
              returns as no install at all"
         );
+        // Q370b: the same shape for the email install. `start_email`'s own
+        // behaviour is witnessed in `startup.rs`'s tests; what no test of that
+        // function can see is whether this stage calls it and puts what comes
+        // back on the services, and a stage that did neither would ship a region
+        // whose `[SMTP]` section configured a module no script could reach.
+        assert!(
+            squashed.contains("start_email(config,&now)"),
+            "the email module is built from the region's own read before the \
+             services are built over it, which is the order the pin's module load \
+             takes: `AddRegion` returns before it claims the interface slot when \
+             the read left the module off (`EmailModule.cs` 216-219)"
+        );
+        assert!(
+            squashed.contains(
+                "services=services.with_email(Arc::clone(&installed.module),now.clone())"
+            ),
+            "the module `start_email` built is the one the door holds; dropping \
+             this install leaves every region answering the missing-module \
+             returns for `llEmail`, `llTargetedEmail` and `llGetNextEmail` while \
+             every test stays green"
+        );
         assert!(
             squashed.contains("ScriptServiceDoorSource::new(&services)"),
             "the source the frame installs is over the holder the stage built"
@@ -9035,17 +9056,21 @@ mod tests {
              item, the window the row names and Q460's grid install shares"
         );
         assert!(
-            squashed.contains("environment_module,services,))"),
+            squashed.contains("environment_module,services,email_egress,))"),
             "the stage hands the strong holder back as the fifth element of its \
-             tuple; dropping it there leaves nothing for the driver to hold"
+             tuple and the mail worker's end as the sixth; dropping either there \
+             leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            driver_squashed.contains("environment_module,_services)=stage_environment("),
+            driver_squashed
+                .contains("environment_module,_services,_email_egress,)=stage_environment("),
             "the driver binds the fifth element as the named `_services`, which \
-             holds the `Arc` the installed doors upgrade weakly for the run; `_` \
-             there drops it at the `let` and the doors answer the pin's \
-             missing-store returns from then on (D240)"
+             holds the `Arc` the installed doors upgrade weakly for the run, and \
+             the sixth as the named `_email_egress`, whose drop ends the mail \
+             worker; `_` in either place drops it at the `let` and the doors \
+             answer the pin's missing-store returns from then on (D240), while \
+             the mail worker outlives the region"
         );
     }
 
