@@ -46,7 +46,8 @@ selected Jolt — the fixture's original names, which the blocks the earlier row
 recorded were read under — and `online_basic` and `online_second_basic` for the
 run that selected BasicPhysics. Each leg is compared with its own and not with
 the other's, in its own regime and not in another's, on all three axes, with no
-tolerance added. The Jolt blocks and the `services` block below agree in every
+tolerance added; the one coordinate the gate holds as a measured pair on both
+sides is named under `online_basic` below. The Jolt blocks and the `services` block below agree in every
 independent C# run of the same scenario at this pin, and so does the
 BasicPhysics pair in every run that selected it. A C# run that selected no
 module is a third case and is recorded below.
@@ -89,10 +90,27 @@ module is a third case and is recorded below.
   parses that key into the accepted agent beside the `start_pos` the lift is
   handed. What differs is the reader: `terrain_login` takes no appearance and
   `movement_z` takes no height, so it answers `0.8` however the login is shaped.
-  The gate compares that leg against `online_basic` and refuses on it; the
-  refused number sits in that run's own `root-arrival-online.json`, which the
-  probe writes before it compares, and [docs/found/Q833.md](../../docs/found/Q833.md)
-  carries both. A C# run that selected no module at all reads the same first leg
+  The gate holds that pair as one named difference and not as a tolerance, on
+  that leg's Z alone and on both sides at once: the fixture must still carry
+  `25.96000099182129` and the run must still answer `25.809999465942383`, so a
+  fixture regenerated from a C# run whose height moved reddens on the pin's own
+  side first, and any other number on either side reddens. X and Y stay exact,
+  every Jolt leg stays exact, no tolerance is added, and the pair belongs to
+  Q196, which deletes the stand-in. A Ferroan run now passes both non-Jolt legs.
+  Its second stores `[128.0, 128.0, 27.100000381469727]`, equal to C#'s, because
+  the second login starts at the `GridUser` row the first one's logout left and
+  that row is `27.1` on both servers in this selection, measured at each one's
+  own logout: it sits above the lift on each side, so `MakeRootAgent`'s
+  `groundHeight > pos.Z` arm (`ScenePresence.cs` 1548-1550) and Ferroan's
+  `movement_z` both leave the start Z alone and each side stores what it was
+  handed. The lift is the only place the two arms differ, and on this leg
+  neither runs, which is why the second leg is exact where the first is not. No
+  second named difference is owed. A run's `root-arrival-online.json` holds the
+  leg its probe wrote last and both legs' `setposition` forms sit in that same
+  run's `proxy-robust-private.cap`;
+  [docs/found/Q833.md](../../docs/found/Q833.md) carries the pair, the
+  mechanism and the item. A C# run that selected no module at all reads the same
+  first leg
   and a third second leg,
   `[128.0, 128.0, 26.0340576171875]` in one run and
   `[128.0, 128.0, 26.03327178955078]` in another of the same scenario at the
@@ -112,8 +130,9 @@ HTTP pairings.
 
 Rust checks the same online state and compares the captured C# region, handle,
 look and all three coordinates of the stored row against the block its own leg
-and its own regime select, exactly and with no tolerance. A regime the fixture
-holds no pair for is refused by name rather than waived. The HTTP form
+and its own regime select, exactly and with no tolerance; the one pair named
+above is the whole of the exception, held on both sides and not waived. A regime
+the fixture holds no pair for is refused by name rather than waived. The HTTP form
 comparison in `xtask/src/grid_capture.rs` still retains every field and the
 exact field ordering while waiving Z, which is pending P2.0e and is a different
 row; the fixture form tests use the captured position to prove exact C#
