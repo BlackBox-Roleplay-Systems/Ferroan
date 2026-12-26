@@ -52,8 +52,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
-    CapsRegistry, HandshakeConfig, LandLayer, NameSource, RegionTerrainMessage, SceneAgentData,
-    SceneAnswer, SceneRefused, SceneReply, TerrainHeightsMessage, TerrainTextureMessage, UserName,
+    CapsRegistry, GroupChatPacket, HandshakeConfig, LandLayer, NameSource, RegionTerrainMessage,
+    SceneAgentData, SceneAnswer, SceneRefused, SceneReply, TerrainHeightsMessage,
+    TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -69,7 +70,7 @@ use ferroan_region::staff::StaffGate;
 use ferroan_region::status::{RegionMeters, with_request_counts};
 use ferroan_scene::TerrainFrame;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -182,6 +183,13 @@ fn run() -> Result<(), RunError> {
     // and `docs/found/Q819.md` records the divergence. An error from any start
     // ends the process the way an error from the first one does, because the
     // loop returns it unchanged and `main` prints it.
+    // Q802: the saved-script store is one per process, created here and
+    // cloned into every generation the loop runs: a stop's save writes the
+    // entries into it and the next start's walk reads them back through the
+    // frame. The pin's rows live in its SQLite `script_state.db` and survive
+    // the process; Ferroan's store is in memory and lives within it
+    // (`docs/found/Q802.md` records the divergence).
+    let script_store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
     // Q692: the one long-lived worker `region_lifecycle` holds both delayed
     // actions with. It is spawned once per process and never per request, which
     // is the row's rule and not a preference: a task started per call would
@@ -191,14 +199,15 @@ fn run() -> Result<(), RunError> {
     // `Refusal::NoWorker` once the abort below has taken its receiver, so a
     // request arriving after the loop is refused rather than silently dropped.
     let lifecycle = runtime.spawn(region_lifecycle::run());
-    let started = runtime.block_on(region_restart::run_starts(|| async move {
+    let started = runtime.block_on(region_restart::run_starts(move || {
         // Q819: the start is one named function and this loop is the only thing
         // between it and the runtime, so every generation clears the readout the
         // generation before it left. The clear is the start's and not the loop's,
         // so that a test driving the loop beside this crate's counter tests cannot
         // wipe a count it is measuring — a grep for `ferroan_diag::metrics()`
         // under `crates/ferroan-region/src` finds 80 reads across 25 files.
-        start_region(load).await
+        let store = Arc::clone(&script_store);
+        async move { start_region(load, store).await }
     }));
     // The loop has answered, so no start is waiting on a deadline and nothing is
     // left to fire. The worker is aborted rather than asked to stop: it holds no
@@ -1451,6 +1460,67 @@ fn god_mark_post(
         // queue drops the mark as it drops any other, and there is no answer
         // left to carry. `_slot` drops here, or during a panic's unwind.
         let _ = frame.parcel_god_mark(agent, local_id, land, owner_exists, group_exists);
+    });
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// Group chat session packets one region holds in flight (Q753). Each carries
+/// the pin's two connector calls — `GetGroupRecord` (666) and `MayChat` (668)
+/// — which `GroupsMessagingModule.OnInstantMessage` (649-725) makes on the
+/// client's async job queue, and a flood of session packets would otherwise
+/// start a task per packet. Past the cap the packet is dropped with a readout,
+/// as the pin's job queue drops one past 5000 (`LLClientView.cs` 786 and 801
+/// over the engine 555 builds; `JobEngine.cs` 66 holds the bound and
+/// `QueueJob` 182-216 enforces it) and the circuit drops one past
+/// `client.group-updates`. The ceiling is
+/// [`MAX_GOD_MARKS`]'s and for its reason: both hold two lookups per packet,
+/// and the pin runs both handlers on that one queue.
+const MAX_GROUP_CHAT_POSTS: usize = 8;
+
+/// `GroupsMessagingModule.OnInstantMessage` (649-725) for one viewer packet:
+/// the module's two event-queue elements and nothing else.
+///
+/// The pin raises this from `HandlerImprovedInstantMessage`
+/// (`LLClientView.cs` 9126-9149) on the client's own task, its two connector
+/// calls are synchronous there, and the viewer reads no answer: the two
+/// elements on its event queue are the whole of what it sees. Ferroan's two
+/// calls are async and the circuit posts this fire-and-forget — `post_scene`
+/// drops the answer it is handed, so a `Waiting`
+/// answer here would be cancelled unpolled and the module would never run —
+/// and the work therefore rides a spawned task exactly as a god mark's two
+/// existence lookups do ([`god_mark_post`]) and the 386 bridge does
+/// (`request_agent_data_update`).
+///
+/// A module the gate leaves off spends no place and starts no task, which is
+/// the pin's unregistered-module case: `HandlerImprovedInstantMessage` builds
+/// the message and raises `OnInstantMessage` on a module that is not there.
+fn group_chat_post(
+    group_chat: &ferroan_region::group_chat::GroupChat,
+    posts: &Arc<Semaphore>,
+    agent: Uuid,
+    packet: GroupChatPacket,
+) -> SceneAnswer {
+    if !group_chat.active() {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let Ok(place) = posts.clone().try_acquire_owned() else {
+        ferroan_diag::drop_bound(
+            ferroan_diag::REGION_GROUP_CHAT_POSTS,
+            ferroan_diag::Kind::Hard,
+            MAX_GROUP_CHAT_POSTS as u64,
+            (MAX_GROUP_CHAT_POSTS + 1) as u64,
+            "group chat",
+        );
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    };
+    let group_chat = group_chat.clone();
+    tokio::spawn(async move {
+        // A named binding, not `let _`: that drops the permit at the end of the
+        // statement and spends the place on every packet. An owned permit
+        // returns its place on every exit path, a panic's unwind included, so
+        // this is [`MarkSlot`]'s job without a second guard type.
+        let _place = place;
+        let _outcome = group_chat.on_instant_message(agent, &packet).await;
     });
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
@@ -3837,6 +3907,324 @@ mod tests {
             "a refused agent queues nothing"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// Seat a viewer in `harness` and hand back its circuit identity and the
+    /// socket the region serves it on, arrived: the login this repository's own
+    /// admission fixture writes, the circuit code opened over UDP, and the
+    /// movement that completes the arrival.
+    async fn seated_viewer(harness: &Harness) -> (CircuitExpect, tokio::net::UdpSocket) {
+        let expect = harness.admit(false, false).await;
+        let socket = open(harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        (expect, socket)
+    }
+
+    /// One `SessionGroupStart` for `group`, the packet a viewer's ChatterBox
+    /// sends to open a session. `MessageBlock.ID` carries the group and
+    /// `ToAgentID` the same: the pin builds `im.imSessionID` from the former
+    /// (`LLClientView.cs` 9142) and the module reads it as the group at
+    /// 659-682, and the recipient of a session's start is the group and not an
+    /// avatar. The packet needs its own sequence — a reliable packet whose
+    /// sequence the circuit has already noted is dropped as a resend (2149) —
+    /// and its own agent id, which `valid_packet_ids` matches against this
+    /// circuit before the dialog switch reads it (6053-6066).
+    async fn send_group_start(
+        socket: &tokio::net::UdpSocket,
+        expect: CircuitExpect,
+        group: Uuid,
+        sequence: u32,
+    ) {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.message_block.to_agent_id = group;
+        packet.message_block.id = group;
+        packet.message_block.region_id = expect.region_id;
+        packet.message_block.dialog = ferroan_client::DIALOG_SESSION_GROUP_START;
+        packet.message_block.from_agent_name = b"Viewer\0Resident\0\0".to_vec();
+        packet.message_block.message = b"hello\0".to_vec();
+        send(socket, &packet, sequence).await;
+    }
+
+    /// The agent's caps queue, polled until it holds `want` elements. The
+    /// module's work runs on the task the post spawned, because the circuit
+    /// posts fire-and-forget and drops the answer, so nothing hands the test the
+    /// moment the elements land. The timeout is the assertion's failure message.
+    async fn queued_elements(harness: &Harness, agent: Uuid, want: usize) -> Vec<Vec<u8>> {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let events = harness
+                    .state
+                    .caps()
+                    .queued_events(agent)
+                    .expect("the seated agent's queue reads");
+                if events.len() >= want {
+                    return events;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the module queued its elements")
+    }
+
+    /// Q753 end to end over the region harness: a seated viewer's
+    /// `SessionGroupStart` rides UDP into the region's circuit, the circuit's
+    /// dialog switch posts it as one `SceneCall::GroupChat`, and
+    /// `dispatch_circuits`'s login-scene closure hands it to the module, which
+    /// answers with the two elements 672 and 679 enqueue and with nothing on the
+    /// wire.
+    ///
+    /// This is the witness for that arm, and no other test in the row was: the
+    /// client's test drives the same decode against a scene that only records the
+    /// post, and the module's tests call `on_instant_message` directly, so
+    /// nothing in the row crossed the closure. `scene_call.rs` answers `Applied`
+    /// for any group chat that reaches the frame, which is what left deleting the
+    /// arm invisible to every one of them while the row's headline behaviour —
+    /// the two elements a start queues — went unwitnessed end to end.
+    ///
+    /// The second region is the same seed, the same seat — a member of East
+    /// holding the chat power on it — the same packet and the same recipe with
+    /// the one key the gate reads left out. Its connector is open and its queue
+    /// readable, so its empty queue is a queue that could have been written and
+    /// the difference between the two is the gate; it is read only after the
+    /// first region's queue filled, so its window is the fill's own and not an
+    /// assumption.
+    #[tokio::test]
+    async fn a_group_chat_session_start_reaches_the_module_over_the_wire() {
+        // East, the group `fixtures/group-memberships/seed.sql` stores, and the
+        // one seat holds `JoinChat` in once `HARNESS_SEAT_ROLE` is applied.
+        let east = Uuid::from_u128(0x0a);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q753-wire");
+        let (groups_db, user_db) = seeded_store(&scratch, true).await;
+        let mut on =
+            Harness::with_group_chat(Some(Arc::clone(&frame)), &groups_db, &user_db, true).await;
+        let mut off = Harness::with_group_chat(Some(frame), &groups_db, &user_db, false).await;
+        assert!(
+            on.groups.registered(),
+            "the gate-on region's connector did not open"
+        );
+        assert!(
+            off.groups.registered(),
+            "the gate-off region's connector did not open, so its empty queue would prove nothing"
+        );
+
+        let (viewer, socket) = seated_viewer(&on).await;
+        let (outsider, other) = seated_viewer(&off).await;
+        send_group_start(&socket, viewer, east, 3).await;
+        send_group_start(&other, outsider, east, 3).await;
+
+        let stored = queued_elements(&on, viewer.agent_id, 2).await;
+        assert_eq!(stored.len(), 2, "672 then 679 queue two elements");
+        let reply = std::str::from_utf8(&stored[0]).expect("the queue stores UTF-8");
+        let list = std::str::from_utf8(&stored[1]).expect("the queue stores UTF-8");
+        // 672's reply first, then 679's list, in the order the queue stored
+        // them. The bytes are the pin's own record and
+        // `the_driven_start_stores_the_bytes_the_pin_enqueued` compares them;
+        // what is new here is that they came through the circuit and the
+        // closure, and that the closure's module read the group from the
+        // connector rather than being handed one.
+        assert!(
+            reply
+                .starts_with("<map><key>message</key><string>ChatterBoxSessionStartReply</string>"),
+            "672 did not store the start reply first: {reply}"
+        );
+        assert!(
+            list.starts_with(
+                "<map><key>message</key><string>ChatterBoxSessionAgentListUpdates</string>"
+            ),
+            "679 did not store the agent list second: {list}"
+        );
+        // The name 666's lookup answered, read off the connector the closure ran
+        // and not typed here: a region that posted the call and read no group
+        // would answer `Refused` at 666-668 and queue nothing at all.
+        let name = on
+            .groups
+            .group_record(Uuid::nil(), east, None)
+            .await
+            .expect("the lookup answers")
+            .expect("the seed stores East")
+            .group_name;
+        assert!(
+            reply.contains(&format!("<key>session_name</key><string>{name}</string>")),
+            "the reply does not carry the name the connector answered: {reply}"
+        );
+
+        assert!(
+            off.state.caps().present(outsider.agent_id),
+            "the gate-off region's seat is not registered, so its empty queue proves nothing"
+        );
+        let nothing = off
+            .state
+            .caps()
+            .queued_events(outsider.agent_id)
+            .expect("the queue reads");
+        assert!(
+            nothing.is_empty(),
+            "the gate-off region queued {} element(s) for the same dialog",
+            nothing.len()
+        );
+
+        on.finish().await.unwrap();
+        off.finish().await.unwrap();
+        // Both connectors' pools are closed by their `finish`, so the folder
+        // goes: docs/TESTING.md asks a test that opens a temporary database to
+        // leave no handle behind, and on Windows an open one makes the removal a
+        // sharing violation.
+        drop(on);
+        drop(off);
+        scratch.assert_removed();
+    }
+
+    /// Wait until every place in `posts` is free again, so the tasks the posts
+    /// started have ended and the databases they read are idle. The timeout is
+    /// the assertion's failure message, as [`queued_elements`]'s is.
+    async fn places_returned(posts: &Arc<Semaphore>, want: usize) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while posts.available_permits() < want {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the tasks gave their places back");
+    }
+
+    /// A `SessionGroupStart` for `group` from `by`, in the shape the circuit's
+    /// dialog switch builds from the viewer's packet.
+    fn group_start_packet(by: Uuid, group: Uuid) -> GroupChatPacket {
+        GroupChatPacket {
+            // Fully qualified: only this test module reads the constant, and a
+            // crate-root `use` for it is dead in the non-test build of the
+            // binary, which `-D warnings` refuses.
+            dialog: ferroan_client::DIALOG_SESSION_GROUP_START,
+            from_agent: by,
+            to_agent: by,
+            session: group,
+        }
+    }
+
+    /// The bound on the places a region holds for session packets in flight
+    /// (Q753), read at the function the login-scene closure's arm calls:
+    /// [`MAX_GROUP_CHAT_POSTS`] packets are posted in a row, each answers as
+    /// applied, and the next is refused with its own readout — so both the bound
+    /// and the report have a witness and neither is only a comment. The permit
+    /// bound with `let _` instead of a name, which releases its place at the end
+    /// of the statement and so spends the place on every packet, is witnessed by
+    /// the poll in the middle: the places are spent before it and still spent
+    /// after it, because the tasks it starts are parked on their first lookup
+    /// and not finished.
+    ///
+    /// Not over the wire, and the difference is the point. The circuit awaits
+    /// between datagrams, a spawned task is polled inside that window and gives
+    /// its place back inside it, so which packet would be the one past the bound
+    /// is the scheduler's answer and not the bound's. This runtime is
+    /// single-threaded for the same reason, and the posts below carry no await
+    /// between them, so the tasks they start cannot have run.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_group_chat_packet_past_the_bound_is_refused_and_reports_it() {
+        let east = Uuid::from_u128(0x0a);
+        let seat = Uuid::from_u128(1);
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q753-bound");
+        let groups = seeded_groups(&scratch).await;
+        assert!(
+            groups.registered(),
+            "the local connector did not open, so the gate would answer off"
+        );
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        caps.register_agent(&format!("/CAPS/{seat}-0000/"), seat)
+            .expect("the agent registers");
+        let group_chat = ferroan_region::group_chat::GroupChat::new(
+            ferroan_region::group_chat::Gate::from_config(
+                &Config::parse(&format!(
+                    "[Groups]\nEnabled = true\nMessagingModule = {}\n",
+                    ferroan_region::group_chat::MESSAGING_MODULE
+                ))
+                .expect("the gate config parses"),
+            )
+            .expect("the gate reads"),
+            groups.clone(),
+            caps,
+        );
+        assert!(
+            group_chat.active(),
+            "the gate is on and the connector is open, so the bound is what answers"
+        );
+
+        let posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+        // The guard is held only across synchronous statements, as its own note
+        // requires, so every await in this test sits outside it.
+        let (refused, spent) = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop");
+            for _ in 0..MAX_GROUP_CHAT_POSTS {
+                let answer =
+                    group_chat_post(&group_chat, &posts, seat, group_start_packet(seat, east));
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "a packet inside the bound answers as applied"
+                );
+            }
+            let answer = group_chat_post(&group_chat, &posts, seat, group_start_packet(seat, east));
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "the packet past the bound answers as applied, as the circuit's own drop does"
+            );
+            (
+                limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop") - before,
+                posts.available_permits(),
+            )
+        };
+        assert_eq!(
+            refused,
+            1,
+            "exactly one packet of the {} was refused, so each of the first {} took a place",
+            MAX_GROUP_CHAT_POSTS + 1,
+            MAX_GROUP_CHAT_POSTS
+        );
+        assert_eq!(
+            spent, 0,
+            "every place is spent, so the refusal is the bound's and not a task's"
+        );
+
+        // The eight tasks have not run yet, because nothing has awaited. Poll
+        // them once — on this test's single-threaded runtime that is all the
+        // scheduler does before returning here — and the places are still spent:
+        // each task is now parked inside the group record lookup its first
+        // statement makes, and a permit released at the end of a statement
+        // instead of held for the task's life would have given its place back in
+        // this window. This is the half of the bound a post count cannot show,
+        // and it is only deterministic because the runtime has one thread.
+        tokio::task::yield_now().await;
+        assert_eq!(
+            posts.available_permits(),
+            0,
+            "the tasks hold their places while they run, so the bound counts packets in flight"
+        );
+
+        places_returned(&posts, MAX_GROUP_CHAT_POSTS).await;
+        {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop");
+            let answer = group_chat_post(&group_chat, &posts, seat, group_start_packet(seat, east));
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "a packet after the tasks ended answers as applied"
+            );
+            assert_eq!(
+                limit_hits(ferroan_diag::REGION_GROUP_CHAT_POSTS, "drop"),
+                before,
+                "a packet posted after the tasks ended finds a place and is not refused"
+            );
+        }
+        places_returned(&posts, MAX_GROUP_CHAT_POSTS).await;
+
+        groups.close().await;
+        drop(group_chat);
+        drop(groups);
+        scratch.assert_removed();
     }
 
     /// The real offline-IM service on a temporary copy of the fixture schema,
@@ -6555,7 +6943,7 @@ mod tests {
             Duration::from_secs(120),
             Some(frame),
             GodAccount::plain(),
-            "EstateCommunicationsHandler=Some Other Handler\n".to_owned(),
+            "[Estates]\nEstateCommunicationsHandler=Some Other Handler\n".to_owned(),
         )
         .await;
         let owner = harness.admit(false, false).await;
@@ -9662,7 +10050,12 @@ mod tests {
         )
         .unwrap();
         let config = RegionConfig::from_configs(&server, &regions).unwrap();
-        match serve(config).await {
+        match serve(
+            config,
+            Arc::new(ferroan_scene::script_store::ScriptStore::new()),
+        )
+        .await
+        {
             Err(RunError::Config(error)) => {
                 let text = error.to_string();
                 assert!(
@@ -12884,6 +13277,12 @@ mod tests {
         // the job the dispatch closure queued. No other test sends a write, so
         // every other harness's queue stays empty and never fills.
         region_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
+        // The groups connector the region serves, copied out before the config
+        // moves into the dispatch task. A harness whose connector is local holds
+        // that service's two pools open, and [`Harness::finish`] closes them
+        // once the dispatch task has ended (Q753; docs/TESTING.md asks a test
+        // that opens a temporary database to leave no handle behind).
+        groups: GroupsClient,
     }
     impl Drop for Harness {
         fn drop(&mut self) {
@@ -13112,6 +13511,56 @@ mod tests {
             .await
         }
 
+        /// The group chat harness (Q753): the local groups connector open over
+        /// the two databases [`Harness::seeded_store`] copied, and `[Groups]`
+        /// carrying the pair the config pass registers the connector on. The
+        /// grid user store is named in the section the fixed ini already carries,
+        /// which is why the harness merges its settings instead of appending
+        /// them.
+        ///
+        /// `messaging` writes the one key the module's gate reads,
+        /// `[Groups] MessagingModule`. Everything else — the seed, the pair, the
+        /// harness recipe and the packet a test sends — is the same in both, so
+        /// a test that seats a viewer in both regions differs by that key alone.
+        /// `MessagingEnabled` is written by neither: the gate defaults it true,
+        /// so leaving it out is what turns the module on.
+        async fn with_group_chat(
+            scene: Option<Arc<TerrainFrame>>,
+            groups_db: &std::path::Path,
+            user_db: &std::path::Path,
+            messaging: bool,
+        ) -> Self {
+            let connection =
+                |path: &std::path::Path| format!("Data Source={};Version=3", path.display());
+            let gate = if messaging {
+                format!(
+                    "MessagingModule={}\n",
+                    ferroan_region::group_chat::MESSAGING_MODULE
+                )
+            } else {
+                String::new()
+            };
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!(
+                    "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+                     ServicesConnectorModule=Groups Local Service Connector\n\
+                     Realm=os_groups\nConnectionString={}\n{gate}\
+                     [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+                     [GridUserService]\nConnectionString={}\n",
+                    connection(groups_db),
+                    connection(user_db),
+                ),
+            )
+            .await
+        }
+
         /// One `&`-separated form field's value, searching every pair. The
         /// walk's own requests lead with `METHOD`, so a first-pair-only read
         /// answers the empty string for the rest.
@@ -13284,9 +13733,10 @@ mod tests {
             harness
         }
 
-        /// [`Harness::with_scene`] with ini sections appended after the god
-        /// settings, for a test whose wiring reads keys the fixed ini does not
-        /// carry.
+        /// [`Harness::with_scene`] with the test's own ini keys merged over the
+        /// god settings, for a test whose wiring reads keys the fixed ini does
+        /// not carry. A key may also join a section the fixed ini does carry,
+        /// which appending text could not do; see the merge below.
         #[allow(clippy::too_many_arguments)]
         async fn with_scene_and_settings(
             short_timeout: bool,
@@ -13370,13 +13820,35 @@ mod tests {
                 Some(owner) => format!("[LandManagement]\nDefaultAdministratorOwnerUUID={owner}\n"),
                 None => String::new(),
             };
-            let config = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}{land_settings}{extra_settings}"
+            let mut config = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}{land_settings}"
             )).unwrap();
+            // The test's own keys are merged in and not appended as text. A
+            // repeated ini section replaces the earlier one
+            // (`ferroan-config`), so appending a second `[GridUserService]`
+            // block would drop the `GridUserServerURI` the parse below requires,
+            // and the group-chat harness (Q753) has to add a `ConnectionString`
+            // to that same section. A merge copies a section key by key, so a
+            // caller naming a section the fixed ini already carries joins that
+            // section, and one naming no section at all joins none: every
+            // caller here names its own, the estate test among them, because
+            // the key it silences is read from `[Estates]`.
+            config
+                .merge(&Config::parse(&extra_settings).unwrap())
+                .unwrap();
             let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
             config.login_connect_wait = login_wait;
             config.resolve_control_plane().await.unwrap();
+            // The pin's groups module is not live until `Initialise` completes,
+            // and the region's startup is the pass that opens a local connector
+            // (`startup.rs`). The harness runs no startup pass, so it opens the
+            // connector here or a local source stays pending and
+            // `registered()` answers false. Every other variant is already final
+            // at `from_config` — no `[Groups]` section, the remote pair, or the
+            // HG pair the config pass leaves unregistered — and `open` returns
+            // those unchanged, so this is a no-op for them.
+            config.resolve_groups().await.unwrap();
             if short_timeout {
                 config.circuit_timing.ack_timeout = Duration::from_millis(20);
             }
@@ -13414,6 +13886,7 @@ mod tests {
             let (region_writes, region_inbox) =
                 mpsc::channel(ferroan_region::region_info_write::WRITE_QUEUE);
             let circuit_for_harness = circuit.clone();
+            let groups_for_harness = config.groups.clone();
             // Q664: the estate handler the (260) `instantmessage` raise
             // delivers through. The harness serves no `/estate` route, but
             // the `[Estates]` section is present with no other handler named,
@@ -13475,6 +13948,7 @@ mod tests {
                 users,
                 account_hits,
                 region_inbox,
+                groups: groups_for_harness,
             }
         }
 
@@ -13745,10 +14219,16 @@ mod tests {
             if let Some(stop) = self.stop.take() {
                 let _ = stop.send(true);
             }
-            tokio::time::timeout(Duration::from_secs(3), self.running.take().unwrap())
-                .await
-                .unwrap()
-                .unwrap()
+            let finished =
+                tokio::time::timeout(Duration::from_secs(3), self.running.take().unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            // The dispatch task has ended, so nothing reads the connector again
+            // and a local one's two pools close here. A client with no local
+            // source — every harness but the group chat one — closes nothing.
+            self.groups.close().await;
+            finished
         }
     }
 
@@ -18430,14 +18910,48 @@ mod tests {
         }
     }
 
-    /// A local groups client over the Q745 fixture store, seeded the way the
-    /// `groups.rs` tests seed theirs: agent one is an East member, agent two
-    /// holds East's owners role but has no principal row, and agent three is
-    /// in no group. The scratch directory outlives the returned client, whose
-    /// service holds both pools — the groups store and the grid user store,
-    /// as the shipped `SQLiteStandalone.ini` names them — open until the
-    /// caller closes it.
-    async fn seeded_groups(scratch: &ferroan_testkit::TempDir) -> GroupsClient {
+    /// The `Chat` role the module's `MayChat` (261-265) tests: the seeded
+    /// memberships carry no chat power, so a seed that expects a session to open
+    /// adds one to East for agents one and two, whose roles are `Member` and
+    /// `Owner`. The library's copy is in
+    /// `crates/ferroan-region/src/group_chat/tests.rs`, which this binary's
+    /// tests cannot reach.
+    const CHAT_ROLE: &str = "\
+INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','Chat','Chat',65536);
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000001'),
+       ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000002');";
+
+    /// The seat the region harness gives its first viewer: a member of East
+    /// holding the [`CHAT_ROLE`] role. The login fixture names
+    /// `00000000-0000-4000-8000-000000000001`, which is neither of the library's
+    /// two — those carry zeros where this carries `4000-8000` — and the
+    /// committed seed stores no `os_groups_membership` row for it, so
+    /// `MayChat` (261-265), which reads the membership through the connector,
+    /// answers none and refuses the start. The seed derives
+    /// `os_groups_rolemembership` from `os_groups_membership` with one `SELECT`
+    /// that has run by the time this applies, so both tables are written here.
+    /// The same id is the harness ini's `DefaultEstateOwnerUUID`, which is why
+    /// the harness's viewer is its estate owner and a stranger to every group
+    /// the fixture stores.
+    const HARNESS_SEAT_ROLE: &str = "\
+INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-4000-8000-000000000001','00000000-0000-0000-0000-000000000030');
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000030','00000000-0000-4000-8000-000000000001');";
+
+    /// The Q745 fixture store copied into `scratch` with the memberships seed
+    /// applied over it, and the grid user fixture copied beside it, because the
+    /// local service opens both pools (`GroupsServiceBase.cs` 36-37, 84-90).
+    /// `chat` adds [`CHAT_ROLE`] and [`HARNESS_SEAT_ROLE`], the chat power for
+    /// the agents each kind of test seats. Returns the two database paths, which
+    /// the caller names in the config it builds; `scratch` outlives them, and
+    /// the client opened over them holds both files open until it is closed.
+    async fn seeded_store(
+        scratch: &ferroan_testkit::TempDir,
+        chat: bool,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = scratch.path().join("os_groups_Store.db");
         std::fs::copy(
@@ -18464,7 +18978,26 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        if chat {
+            sqlx::raw_sql(CHAT_ROLE).execute(&pool).await.unwrap();
+            sqlx::raw_sql(HARNESS_SEAT_ROLE)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
         ferroan_db::close_sqlx_pool(&pool).await;
+        (path, user)
+    }
+
+    /// A local groups client over the Q745 fixture store, seeded the way the
+    /// `groups.rs` tests seed theirs: agent one is an East member, agent two
+    /// holds East's owners role but has no principal row, and agent three is
+    /// in no group. The scratch directory outlives the returned client, whose
+    /// service holds both pools — the groups store and the grid user store,
+    /// as the shipped `SQLiteStandalone.ini` names them — open until the
+    /// caller closes it.
+    async fn seeded_groups(scratch: &ferroan_testkit::TempDir) -> GroupsClient {
+        let (path, user) = seeded_store(scratch, false).await;
         let mut config = Config::parse(
             "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
         )

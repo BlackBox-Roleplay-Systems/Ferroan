@@ -21,7 +21,8 @@
 // does `llGetPermissionsKey` and `llTakeControls`
 // (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md):
 // a session the frame drives answers from here, and a host-less one — a
-// restored script until P4.27c wires its routing — answers from its own
+// restore outside a region, since Q802 wires a region restart's routing —
+// answers from its own
 // record. The P4.12 recording session's trampoline for the same name carries
 // the `_perm` suffix (`ll_get_permissions_perm` in this file's executor.cpp)
 // so the two are not one redefinition, the convention Q475's `llTakeControls`
