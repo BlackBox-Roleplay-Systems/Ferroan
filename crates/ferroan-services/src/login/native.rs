@@ -676,6 +676,12 @@ pub struct LLLoginService {
     /// the reply's `libService != null` test (347) leaves out of the library
     /// sections the same way.
     library: Option<Library>,
+    /// Q832: the gate over repeated wrong passwords, which the pin leaves
+    /// switched off. Consulted at the top of [`Self::admit_inner`] and of
+    /// [`Self::set_level`], before any store read and before the password is
+    /// checked, and fed at the two places the pin answers a wrong password.
+    /// [D-Q832](../../../../docs/decisions/D-Q832-login-failure-limit.md)
+    failure_limit: super::failure_limit::FailureGate,
 }
 
 impl std::fmt::Debug for LLLoginService {
@@ -705,6 +711,7 @@ impl LLLoginService {
     ) -> Self {
         let welcome_message = Mutex::new(startup.welcome_message.clone());
         let min_login_level = Mutex::new(startup.min_login_level);
+        let failure_limit = super::failure_limit::FailureGate::new(startup.failure_limit.clone());
         Self {
             startup,
             stores,
@@ -713,6 +720,7 @@ impl LLLoginService {
             min_login_level,
             welcome_message,
             library,
+            failure_limit,
         }
     }
 
@@ -763,6 +771,21 @@ impl LLLoginService {
     }
 
     async fn admit_inner(&self, request: &LoginRequest, session: Uuid) -> Result<Admission, ()> {
+        // Q832: the pause, answered before any store read and before the pin's
+        // own client rules, so a paused client is told to wait whatever else
+        // the section configures and the account's existence is never tested.
+        // The reason is the wrong-password reply's own, so the shape carries
+        // nothing that tells one name from another.
+        if let super::failure_limit::Verdict::Paused { retry_after } =
+            self.failure_limit
+                .check(request.viewer_source, &request.first, &request.last)
+        {
+            return Ok(Admission::Refused(FailedLoginResponse::new(
+                "key",
+                &super::failure_limit::pause_message(retry_after),
+            )));
+        }
+
         // 381–385: the client name the two patterns are matched against. A
         // version with a space in it is the name on its own; otherwise the
         // channel and the version are joined with one space.
@@ -923,6 +946,12 @@ impl LLLoginService {
             super::handlers::parse_pin_uuid(trimmed).ok()
         };
         let Some(secure_session) = secure_session else {
+            // Q832: one wrong password. The pin's own line goes first and
+            // unchanged; the gate writes its own line only when this failure
+            // starts a pause, and that line names the address and the two
+            // names and never a password or its hash.
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             tracing::info!(
                 "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: authentication failed",
                 request.first,
@@ -930,6 +959,12 @@ impl LLLoginService {
             );
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         };
+        // Q832: the password was right, so this address and account's count
+        // goes. Everything below can still refuse the login — the grid record,
+        // the duplicate presence — and none of those refusals is a wrong
+        // password, so none of them counts.
+        self.failure_limit
+            .success(request.viewer_source, &request.first, &request.last);
 
         // 497–498: the GridUser record.
         let principal = account.principal_id.to_string();
@@ -1845,7 +1880,14 @@ impl LLLoginService {
     /// `SetLevel` (303–352): gated by `AllowRemoteSetLoginLevel`, the reply
     /// mixes the string `"false"` at 307 with the bool `true` at 350, and the
     /// pin's own spelling of both is kept.
-    pub async fn set_level(&self, first: &str, last: &str, passwd: &str, level: i32) -> XmlValue {
+    pub async fn set_level(
+        &self,
+        first: &str,
+        last: &str,
+        passwd: &str,
+        level: i32,
+        client_ip: SocketAddr,
+    ) -> XmlValue {
         let refused = || {
             XmlValue::struct_of(vec![(
                 "success".to_string(),
@@ -1854,6 +1896,25 @@ impl LLLoginService {
         };
         if !self.startup.allow_remote_set_login_level {
             return refused();
+        }
+        // Q832: the pause, before the password is checked and after the pin's
+        // own gate, so a grid that leaves `AllowRemoteSetLoginLevel` off — the
+        // default — answers exactly what the pin answers and this adds nothing
+        // to that path. The address is the connection's own: the handler passes
+        // it, and neither the pin nor Ferroan reads a forwarded-for header on
+        // this method. The reply keeps the pin's `success` member and adds a
+        // `message`, which is a Ferroan difference the pin has no counterpart
+        // for and which is recorded as one.
+        if let super::failure_limit::Verdict::Paused { retry_after } =
+            self.failure_limit.check(client_ip.ip(), first, last)
+        {
+            return XmlValue::struct_of(vec![
+                ("success".to_string(), XmlValue::Text("false".to_string())),
+                (
+                    "message".to_string(),
+                    XmlValue::Text(super::failure_limit::pause_message(retry_after)),
+                ),
+            ]);
         }
         let account = match self.stores.user_account(Uuid::nil(), first, last).await {
             Ok(Some(account)) => account,
@@ -1896,9 +1957,14 @@ impl LLLoginService {
         if token.token.trim().is_empty()
             || super::handlers::parse_pin_uuid(token.token.trim()).is_err()
         {
+            // Q832: one wrong password, counted and logged by the gate as the
+            // admission's is.
+            self.failure_limit.failure(client_ip.ip(), first, last);
             tracing::info!("[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed");
             return refused();
         }
+        // Q832: the password was right, so this address and account's count goes.
+        self.failure_limit.success(client_ip.ip(), first, last);
         // 347: the pin's assignment, and the only thing `SetLevel` stores — the
         // reply carries no member for it, so the recording carries the stored
         // value beside the reply and `set_level_matches_the_recording` reads it
@@ -2102,16 +2168,18 @@ impl super::service::LoginService for LLLoginService {
     }
 
     /// `SetLevel` (303–352). The pin's fifth argument, `clientIP`, is never
-    /// read in its body, and neither is it here.
+    /// read in its body; Q832 reads it, because the wrong-password limit needs
+    /// an address and the handler hands it the connection's own — this method
+    /// reads no forwarded-for header, at the pin or here.
     fn set_level<'a>(
         &'a self,
         first: &'a str,
         last: &'a str,
         passwd: &'a str,
         level: i32,
-        _client_ip: SocketAddr,
+        client_ip: SocketAddr,
     ) -> super::service::LoginFuture<'a, XmlValue> {
-        Box::pin(async move { self.set_level(first, last, passwd, level).await })
+        Box::pin(async move { self.set_level(first, last, passwd, level, client_ip).await })
     }
 }
 
@@ -2926,6 +2994,12 @@ mod tests {
             client_ip: "192.0.2.10:50000".parse().unwrap(),
             viewer_source: "192.0.2.10".parse().unwrap(),
         }
+    }
+
+    /// The address [`login_request`] connects from, which `SetLevel`'s fifth
+    /// argument takes since Q832.
+    fn client_address() -> SocketAddr {
+        "192.0.2.10:50000".parse().unwrap()
     }
 
     /// A store nothing configures.
@@ -4719,7 +4793,7 @@ mod tests {
             launch_recorder(),
             None,
         );
-        let reply = login.set_level("F", "L", "p", 5).await;
+        let reply = login.set_level("F", "L", "p", 5, client_address()).await;
         assert_eq!(
             reply,
             XmlValue::struct_of(vec![(
@@ -4741,7 +4815,7 @@ mod tests {
             })
         });
         let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder(), None);
-        let reply = login.set_level("F", "L", "p", 5).await;
+        let reply = login.set_level("F", "L", "p", 5, client_address()).await;
         // 350: the bool `true`, against 307's string `"false"`.
         assert_eq!(
             reply,
@@ -4957,7 +5031,7 @@ mod tests {
         // and so is the site the finding's "reports a change that never
         // landed" is strongest at.
         assert_eq!(
-            login.set_level("F", "L", "p", 5).await,
+            login.set_level("F", "L", "p", 5, client_address()).await,
             XmlValue::struct_of(vec![("success".to_string(), XmlValue::Bool(true))])
         );
         assert_eq!(login.min_login_level(), 5, "SetLevel's write did not land");
