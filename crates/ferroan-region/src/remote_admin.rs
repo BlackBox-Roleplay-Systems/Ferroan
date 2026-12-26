@@ -3399,8 +3399,10 @@ fn reset_land_request_log(group: Option<Uuid>, music: Option<&str>, flags: Optio
 ///
 /// 176–177 adds [`CONSOLE_COMMAND_METHOD`] whenever the key is not empty, and
 /// 181–194 then either registers every name in the table or only the named ones.
-/// An empty key therefore registers everything except the console command,
-/// which is what the pin's own comment (172–175) says and what the code does.
+/// An empty key therefore registers everything except the console command. The
+/// pin's comment at 172–175 says the name "won't be available If you just leave
+/// the option out", but an absent key reads `all` at 170 and so registers it:
+/// only a key present and empty leaves it out.
 pub fn registered_names(enabled_methods: &str) -> Vec<String> {
     let mut names: Vec<String> = METHOD_NAMES.iter().map(|name| (*name).to_owned()).collect();
     if !enabled_methods.is_empty() {
