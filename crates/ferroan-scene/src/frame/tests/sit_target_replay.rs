@@ -1328,6 +1328,30 @@ fn ll_un_sit_stands_nobody_on_the_calls_that_name_no_sitter() {
         !scene.presences[&agent_uuid()].body.is_sitting(),
         "an avatar that never sat is not stood"
     );
+
+    // The frame whose land branch stands: the host's owner holds the parcel the
+    // seat is on, the seat is the stranger's, and the sitter is the one seated.
+    // A stand keyed on the land rather than on the argument runs here, so this
+    // is the refusal that tells the two apart — 4079's `sp == null` returns
+    // before the land is read at all.
+    let mut scene = st_unsit_frame(stranger_uuid(), owner_uuid());
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(owner_uuid(), 0)));
+    seated(&mut scene);
+    assert_eq!(
+        st_send(
+            &mut scene,
+            &st_call(
+                SCENE_UN_SIT,
+                foreign_uuid(),
+                &[&ghost_uuid().to_string()],
+                &[],
+                &[],
+                &[]
+            ),
+        ),
+        st_void()
+    );
+    sitter_still_seated(&scene);
 }
 
 /// `llSitOnLink` (21196-21252): the codes the row carries. An id the grammar
