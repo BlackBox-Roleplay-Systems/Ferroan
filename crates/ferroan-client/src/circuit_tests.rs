@@ -18532,3 +18532,257 @@ async fn the_clear_follow_cam_properties_packet_leaves_the_template_defaults() {
         "the object whose scripted camera was cleared"
     );
 }
+
+/// The dialog family's three outbound sends leave through the circuit's own
+/// encode arms, and the one bit on the wire that no template row can account
+/// for is 195's.
+///
+/// `ScriptDialog` (190) and `LoadURL` (194) take `encode_payload`'s own answer,
+/// which reads the template — 190 `Zerocoded` at `message_template.msg` 4279,
+/// 194 `Unencoded` at 4353 — and sets `reliable: true` for every send, so their
+/// flags and their bodies are the template's and nothing else. 194 is this
+/// test's control for "no override where the pin sets none": the pin's
+/// `SendLoadURL` writes no header field (3246-3257 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and neither does the arm.
+/// `ScriptTeleportRequest` (195) is the family's one override —
+/// `SendScriptTeleportRequest` sets `Header.Zerocoded` by hand at 3874 over a
+/// row the template marks `Trusted Unencoded` (4371), so
+/// `msgs::ScriptTeleportRequest::ZEROCODED` is false and the
+/// `AvatarPacket::ScriptTeleportRequest` arm is the only place that forces
+/// `Coding::Zero`.
+///
+/// The replay in `ferroan-scene` cannot witness that, and not by choice either:
+/// the crate does not depend on `ferroan-client` at all, so its replay builds
+/// with `build_packet`, which takes the template's answer and leaves the bit
+/// clear — the reason the viewer-time test above records. So this test builds each
+/// baseline the same way and from the same message, and compares the two
+/// datagrams. The message is identical either way and the only difference is
+/// the coding, and `build_raw` keeps the coded form only while it is not longer
+/// (`packet.rs` 342), so on 195 a set flag beside a shorter datagram says the
+/// arm's override ran and not merely that it was asked for. Both sides are read
+/// back through `parse_packet`, which zero-decodes, so the comparison is of
+/// bodies and not of one coded buffer against a decoded one.
+///
+/// The teleport body carries a long zero run so the coding has something to
+/// shorten: the sim name is the one-argument overload's answer to an input whose
+/// content stops at a NUL after one character, leaving 202 zero bytes of array
+/// behind it. That is what the frame's `llMapDestination` path puts on the wire
+/// and what `dialog_wire.rs` witnesses the rule by; here it is only the shape
+/// that makes "the coding ran" observable rather than a flag nobody can see
+/// take effect. The input is 200 characters and not longer so the array stays
+/// whole inside the template's `Variable 1` one-byte count: past 255 bytes this
+/// family's uncapped rule meets a cut that belongs to `Writer::var1` and not to
+/// the coding, and a test that reached it would be witnessing that rule instead.
+/// The pin cannot carry more either: probed through `tools/dialog-bytes-oracle`,
+/// the package answers a 300-character name with the whole 301-byte array under
+/// a count byte of 45, the length taken as a `byte`, so its own packet
+/// desynchronizes.
+#[tokio::test]
+async fn the_dialog_family_leaves_with_the_coding_its_own_arm_forces() {
+    use ferroan_protocol::msgs::{
+        LoadURL, ScriptDialog, ScriptTeleportRequest, script_dialog, script_teleport_request,
+    };
+    use ferroan_protocol::{Msg, MsgId, PacketFlags};
+
+    let mut dialog = ScriptDialog::default();
+    dialog.data.object_id = Uuid::from_u128(0x190);
+    dialog.data.object_name = ferroan_protocol::str_field("Dialog Object");
+    dialog.data.first_name = ferroan_protocol::str_field("Test");
+    dialog.data.last_name = ferroan_protocol::str_field("User");
+    dialog.data.message = ferroan_protocol::str_field("Press a button");
+    dialog.data.chat_channel = 3;
+    dialog.data.image_id = Uuid::nil();
+    dialog.owner_data = vec![script_dialog::OwnerData {
+        owner_id: Uuid::nil(),
+    }];
+
+    let mut url = LoadURL::default();
+    url.data.object_id = Uuid::from_u128(0x194);
+    url.data.object_name = ferroan_protocol::str_field("Load URL Object");
+    url.data.owner_id = Uuid::nil();
+    url.data.message = ferroan_protocol::str_field("A message");
+    url.data.url = ferroan_protocol::str_field("https://example.invalid/");
+
+    let mut teleport = ScriptTeleportRequest::default();
+    teleport.data.object_name = ferroan_protocol::str_field("Map Object");
+    let sim_input = format!("s\0{}", "z".repeat(200));
+    teleport.data.sim_name = ferroan_protocol::string_to_bytes_uncapped(&sim_input);
+    teleport.options = vec![script_teleport_request::Options { flags: 0 }];
+    assert_eq!(
+        teleport.data.sim_name.len(),
+        203,
+        "3876's one-argument overload sizes the array by the whole input"
+    );
+    assert!(
+        teleport.data.sim_name.len() <= 255,
+        "the array stays whole inside the template's one-byte count, so this \
+         test witnesses the coding and not `Writer::var1`'s cut"
+    );
+
+    // The three baselines: each message through `build_packet`, which takes the
+    // template's own answer for the coding. These are what the `ferroan-scene`
+    // replay produces, and the reason it cannot witness the override.
+    fn plain_datagram<M: Msg>(message: &M) -> Vec<u8> {
+        let mut out = Vec::new();
+        assert_eq!(
+            ferroan_protocol::build_packet(message, 0, true, false, &[], &mut out),
+            0,
+            "no ack rides the baseline"
+        );
+        out
+    }
+    let dialog_plain = plain_datagram(&dialog);
+    let url_plain = plain_datagram(&url);
+    let teleport_plain = plain_datagram(&teleport);
+    assert_eq!(
+        teleport_plain[0] & PacketFlags::ZEROCODED,
+        0,
+        "4371 marks 195 Unencoded, so the template's answer leaves the bit clear"
+    );
+    assert!(
+        !ScriptTeleportRequest::ZEROCODED,
+        "the generated message carries the template's answer, so the arm has to override it"
+    );
+
+    let source = Arc::new(BlockFeed::default());
+    source.packets.lock().unwrap().extend([
+        crate::AvatarPacket::ScriptDialog(Box::new(dialog)),
+        crate::AvatarPacket::LoadURL(Box::new(url)),
+        crate::AvatarPacket::ScriptTeleportRequest(Box::new(teleport)),
+    ]);
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let found = |id: MsgId| -> Vec<&Vec<u8>> {
+        sent.iter()
+            .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == id))
+            .collect()
+    };
+
+    // 190: the template's coding, carried through unchanged. The baseline is
+    // parsed the same way, because `parse_packet` zero-decodes and a coded
+    // buffer and a decoded body are not two views of one thing.
+    let dialogs = found(ScriptDialog::ID);
+    assert_eq!(dialogs.len(), 1, "one 190 on the wire");
+    let packet = parse_packet(dialogs[0]).unwrap();
+    let baseline = parse_packet(&dialog_plain).unwrap();
+    assert_eq!(packet.id, MsgId::Low(190));
+    assert_ne!(
+        packet.flags & PacketFlags::RELIABLE,
+        0,
+        "every send in the family goes on a reliable channel"
+    );
+    assert!(packet.acks.is_empty(), "no ack rides the datagram");
+    assert_ne!(
+        packet.flags & PacketFlags::ZEROCODED,
+        0,
+        "4279 marks 190 Zerocoded, and the body does leave coded"
+    );
+    assert_eq!(
+        packet.flags & PacketFlags::ZEROCODED,
+        baseline.flags & PacketFlags::ZEROCODED,
+        "the arm adds nothing to a coding the template already answers"
+    );
+    assert_eq!(
+        packet.body, baseline.body,
+        "the body leaves as the template's coding answers it"
+    );
+    assert_eq!(
+        packet.decode::<ScriptDialog>().unwrap().data.object_id,
+        Uuid::from_u128(0x190),
+        "the object the script dialogged"
+    );
+
+    // 194: the control. The pin's sender writes no header field, so the arm
+    // writes none either and the body leaves raw.
+    let urls = found(LoadURL::ID);
+    assert_eq!(urls.len(), 1, "one 194 on the wire");
+    let packet = parse_packet(urls[0]).unwrap();
+    let baseline = parse_packet(&url_plain).unwrap();
+    assert_eq!(packet.id, MsgId::Low(194));
+    assert_ne!(
+        packet.flags & PacketFlags::RELIABLE,
+        0,
+        "every send in the family goes on a reliable channel"
+    );
+    assert!(packet.acks.is_empty(), "no ack rides the datagram");
+    assert_eq!(
+        packet.flags & PacketFlags::ZEROCODED,
+        0,
+        "4353 marks 194 Unencoded and `SendLoadURL` sets no header field"
+    );
+    assert_eq!(
+        packet.body, baseline.body,
+        "the body leaves raw, as the control's baseline has it"
+    );
+    assert_eq!(
+        packet.decode::<LoadURL>().unwrap().data.url,
+        ferroan_protocol::str_field("https://example.invalid/"),
+        "the url the script asked the viewer to open"
+    );
+
+    // 195: the family's one override, and the only bit here that no template
+    // row accounts for.
+    let teleports = found(ScriptTeleportRequest::ID);
+    assert_eq!(teleports.len(), 1, "one 195 on the wire");
+    let packet = parse_packet(teleports[0]).unwrap();
+    let baseline = parse_packet(&teleport_plain).unwrap();
+    assert_eq!(packet.id, MsgId::Low(195));
+    assert_ne!(
+        packet.flags & PacketFlags::RELIABLE,
+        0,
+        "every send in the family goes on a reliable channel"
+    );
+    assert!(packet.acks.is_empty(), "no ack rides the datagram");
+    assert_ne!(
+        packet.flags & PacketFlags::ZEROCODED,
+        0,
+        "3874's bit, which only the arm's `Coding::Zero` can set over 4371"
+    );
+    assert_eq!(
+        baseline.flags & PacketFlags::ZEROCODED,
+        0,
+        "the same message through the template's answer leaves the bit clear, so \
+         the bit above is the arm's and not the template's"
+    );
+
+    // The coding ran and not only the flag: the two datagrams carry the same
+    // message and the same header, so the whole difference is the coding, and
+    // the coded one is the shorter because the sim name's 202 zero bytes leave
+    // as two run markers. A `Plain` arm leaves this datagram the length of the
+    // baseline's and the flag above clear.
+    assert!(
+        teleports[0].len() < teleport_plain.len(),
+        "the datagram is coded, {} against the template's {}",
+        teleports[0].len(),
+        teleport_plain.len()
+    );
+    assert_eq!(
+        packet.body, baseline.body,
+        "the coding carried the whole message and changed nothing in it"
+    );
+    let decoded = packet.decode::<ScriptTeleportRequest>().unwrap();
+    assert_eq!(
+        decoded.data.sim_name,
+        ferroan_protocol::string_to_bytes_uncapped(&sim_input),
+        "the coding carried the whole array and not only its content"
+    );
+    assert_eq!(
+        decoded.data.object_name,
+        ferroan_protocol::str_field("Map Object"),
+        "the object the script asked the viewer to map"
+    );
+}
