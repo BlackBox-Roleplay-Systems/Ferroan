@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
 use ferroan_diag::Kind;
+use sha2::{Digest, Sha256};
 
 use super::open::{LoginError, SECTION, nini_bool, nini_int};
 
@@ -303,8 +304,31 @@ impl Row {
     }
 }
 
-/// One address and the two names a request carried.
-type AccountKey = (IpAddr, String, String);
+/// One address and the two names a request carried, as bounded digests.
+type AccountKey = (IpAddr, NameKey, NameKey);
+
+/// A name's digest, and the only form of one either table keeps.
+///
+/// The count bound alone does not bound the bytes. The two names are
+/// attacker-chosen text inside a request body the crate bounds at 1 MiB under
+/// `http.post-body` and not a byte at a time, and a table holds up to
+/// [`FAILURE_KEY_CAP`] of them for the length of its window — up to
+/// [`MAX_SPAN_MS`], a week — so keeping the text would let a few gigabytes of
+/// traffic hold gigabytes of it long after the traffic stopped. A digest holds
+/// sixteen bytes per name whatever the request carried, and the whole name is
+/// digested rather than a prefix of it, so two names that differ only past a
+/// long shared prefix stay two accounts and one cannot lock the other out by
+/// matching its beginning.
+type NameKey = [u8; 16];
+
+/// The first sixteen bytes of the name's SHA-256, a digest this crate already
+/// depends on and does not add.
+fn name_key(name: &str) -> NameKey {
+    let digest = Sha256::digest(name.as_bytes());
+    let mut key = [0_u8; 16];
+    key.copy_from_slice(&digest[..16]);
+    key
+}
 
 #[derive(Debug, Default)]
 struct Tables {
@@ -492,7 +516,7 @@ impl FailureGate {
         }
         let now = self.now();
         let address = Self::address_key(address);
-        let account: AccountKey = (address, first.to_string(), last.to_string());
+        let account: AccountKey = (address, name_key(first), name_key(last));
         let guard = self
             .tables
             .lock()
@@ -531,7 +555,7 @@ impl FailureGate {
         }
         let now = self.now();
         let keyed = Self::address_key(address);
-        let account: AccountKey = (keyed, first.to_string(), last.to_string());
+        let account: AccountKey = (keyed, name_key(first), name_key(last));
         let mut guard = self
             .tables
             .lock()
@@ -573,7 +597,7 @@ impl FailureGate {
             return;
         }
         let keyed = Self::address_key(address);
-        let account: AccountKey = (keyed, first.to_string(), last.to_string());
+        let account: AccountKey = (keyed, name_key(first), name_key(last));
         let mut guard = self
             .tables
             .lock()
@@ -865,7 +889,7 @@ mod tests {
         let (gate, clock) = gate(4_096, 600_000, 30_000);
         let attacker: IpAddr = "198.51.100.7".parse().unwrap();
         wrong(&gate, &clock, attacker, "Ada", "Lovelace");
-        let key: AccountKey = (attacker, "Ada".to_string(), "Lovelace".to_string());
+        let key: AccountKey = (attacker, name_key("Ada"), name_key("Lovelace"));
         // A flood of invented names from invented addresses, each holding a
         // single failure, filling both tables past their cap and keeping them
         // full. The window is ten minutes and the clock moves a millisecond at
@@ -901,6 +925,44 @@ mod tests {
                 .map(|row| row.count),
             Some(2)
         );
+    }
+
+    #[test]
+    fn an_oversized_name_is_counted_and_kept_as_a_digest_not_as_its_text() {
+        // The body bound is 1 MiB and says nothing about how much of it a name
+        // takes, so the two names one request carries can both be near that,
+        // and a table of 4096 of them is held for the length of the window. The
+        // count bound does not bound that; the digest does.
+        let (gate, clock) = gate(2, 600_000, 30_000);
+        let address: IpAddr = "198.51.100.7".parse().unwrap();
+        let prefix = "A".repeat(200_000);
+        let long = format!("{prefix}B");
+
+        wrong(&gate, &clock, address, &long, "Lovelace");
+        let tables = gate.tables.lock().unwrap();
+        let held: Vec<&AccountKey> = tables.by_account.keys().collect();
+        // Counted, not skipped: an oversized name is no way past the limit,
+        // which is what a bound that refused the entry would leave open.
+        assert_eq!(held.len(), 1, "an oversized name was not counted");
+        assert_eq!(held[0].0, address);
+        // The key carries the digest of the whole name and none of its 200 000
+        // bytes, for both names.
+        assert_eq!(held[0].1, name_key(&long));
+        assert_eq!(held[0].2, name_key("Lovelace"));
+        drop(tables);
+
+        // The second failure starts the pause, so the digest lost neither the
+        // entry nor the pause it stands for.
+        wrong(&gate, &clock, address, &long, "Lovelace");
+        assert!(paused(&gate.check(address, &long, "Lovelace")));
+
+        // And a name that differs only past that shared prefix is a second
+        // account, not the first: this is what a bound keeping a prefix of the
+        // text would merge, and then let one name lock the other out.
+        let other = format!("{prefix}C");
+        wrong(&gate, &clock, address, &other, "Lovelace");
+        assert!(!paused(&gate.check(address, &other, "Lovelace")));
+        assert!(paused(&gate.check(address, &long, "Lovelace")));
     }
 
     #[test]

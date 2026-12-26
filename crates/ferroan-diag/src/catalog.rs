@@ -1995,7 +1995,13 @@ pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 /// Ferroan bounds both tables, expires their entries by time, and when one is
 /// full evicts the weakest entry — fewest failures first — so a flood of
 /// invented names does not push out the entry of a real attacker; the drop is
-/// reported under this id.
+/// reported under this id. The entry count is not the whole bound: the two
+/// names an entry names are attacker-chosen text inside a body bounded only at
+/// [`HTTP_POST_BODY`]'s 1 MiB, and a week-long window would hold 4096 of them
+/// long after the traffic stopped, so each is kept as the first sixteen bytes
+/// of its SHA-256 and never as its text — 32 bytes of name per entry at the
+/// cap — and the whole name is digested rather than a prefix of it, so two
+/// names that differ only past a long shared prefix stay two accounts.
 /// [D-Q832](../../../docs/decisions/D-Q832-login-failure-limit.md).
 pub const LOGIN_FAILURE_KEYS: &str = "login.failure-keys";
 
