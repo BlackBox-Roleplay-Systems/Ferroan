@@ -108,6 +108,18 @@ pub(super) async fn dispatch_circuits(
     // drops the deed packet unless the module is registered. The flag rides
     // every later serve; the shipped config leaves it off.
     circuit.set_groups_module(groups.registered());
+    // GroupsMessagingModule (P5.23c, Q753): a group chat session's four dialogs
+    // are answered here and not by the frame, for the same reason the 386 above
+    // is — the module reads the groups connector and writes the caps registry's
+    // event queues, and neither is the frame's. The gate is
+    // `[Groups] MessagingModule` (83-127), which the shipped region leaves
+    // unset, so `active()` answers false and the arm below posts nothing. The
+    // caps handle is copied out here because the terrain block below moves it.
+    let group_chat = ferroan_region::group_chat::GroupChat::new(
+        config.group_chat.clone(),
+        groups.clone(),
+        caps.clone(),
+    );
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
@@ -148,6 +160,23 @@ pub(super) async fn dispatch_circuits(
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            // Q753: a group chat session's four dialogs — `SessionAdd` (13),
+            // `SessionGroupStart` (15), `SessionSend` (17) and `SessionDrop`
+            // (18). The pin raises `OnInstantMessage` from
+            // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) and
+            // `GroupsMessagingModule.OnInstantMessage` (649-725) answers with
+            // two event-queue elements and no packet at all, so this is a post
+            // with no answer: `SceneReply::Applied`, which is what a post with
+            // no answer is. The outcome the module reached is read off the
+            // agent's queue and off its session state, not off the answer — the
+            // pin gives the viewer no answer to read either.
+            if let SceneCall::GroupChat(packet) = call {
+                let group_chat = group_chat.clone();
+                return SceneAnswer::wait(async move {
+                    let _outcome = group_chat.on_instant_message(agent, &packet).await;
+                    Ok(SceneReply::Applied)
+                });
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
