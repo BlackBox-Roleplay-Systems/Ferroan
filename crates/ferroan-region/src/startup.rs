@@ -2186,6 +2186,27 @@ async fn stage_estate(
                     tracing::warn!("ferroan-region: the telehub object was not installed: {error}");
                 }
             }
+            // The spawn points the telehub floater's reply turns into world
+            // directions (Q743). `SendTelehubInfo` (2424-2427) reads
+            // `RegionInfo.RegionSettings.l_SpawnPoints` and passes each row
+            // through `SpawnPoint.GetLocation`, so a region that restarted with
+            // a stored list answers the same points it answered before. The row
+            // reader cut the list at `region.spawn-points` and kept the first
+            // that many in row order (`settings.rs` 110-111), which is the order
+            // `spawnpoint remove` addresses, so the install keeps that order and
+            // the two requests above install the object and its list together.
+            match frame.set_telehub_spawn_points(settings.spawn_points.clone()) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the spawn points were not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: the spawn points were not installed: {error}");
+                }
+            }
         }
     }
     Ok((region_write_drive, estate_write_drive, estate_connector))

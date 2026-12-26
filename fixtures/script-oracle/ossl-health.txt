@@ -1,0 +1,129 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+section scene
+engine InWorldz.Phlox
+allow-damage false
+health 100
+invulnerable true
+heal-rate 0.5
+sends 0
+section damage
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osCauseDamage true
+allow-damage true
+script f91f35289f692d6a941eaa552044e2619cfece4196f7ffc235805e03b9edbb48
+said 0 64616d6167652d63616c6c6564
+state Waiting
+health 90
+sends 1
+send 90
+section healing
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osCauseHealing true
+allow-damage false
+script 7f1ff927195fb18848d2eafafd30b5cb144c279d31fba9bfbdf31ed0d4f3872f
+said 0 6865616c696e672d63616c6c6564
+state Waiting
+amount -50
+health 50
+sends 1
+send 50
+section healing-floor
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osCauseHealing true
+allow-damage false
+script 87001369b540890f400b26268706875f5dbb8d6bd3a774c71f7bb8ed6af23192
+said 0 6865616c696e672d666c6f6f722d63616c6c6564
+state Waiting
+amount -1000
+health -900
+sends 1
+send -900
+section set-health
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osSetHealth true
+allow-damage false
+script 6b4ab9085d8a950a9bfd63dee566e613af3470a15adffbf52e503670a59df571
+said 0 7365742d6865616c74682d63616c6c6564
+state Waiting
+value 50
+health 50
+sends 1
+send 50
+section set-health-zero
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osSetHealth true
+allow-damage false
+script 5ef8e99a1f3302abfaed2a9cdb499e834a4c259d8b06d13306cd5f96ab114429
+said 0 7365742d6865616c74682d7a65726f2d63616c6c6564
+state Waiting
+value 0
+health 1
+sends 1
+send 1
+section set-health-rise
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osSetHealth true
+allow-damage false
+script 1ee31f8dfb989abc1c24b6966baf849fc1c56f49bf74b25aba2ec6633d38677f
+said 0 7365742d6865616c74682d726973652d63616c6c6564
+state Waiting
+value 250
+health 100
+sends 1
+send 100
+section heal-rate
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osSetHealRate true
+allow-damage false
+script 01eacddca8fcd3cc7cee8d14905bdd19ead7e464e0bfd0983148f0e6510f7365
+said 0 72617465203530
+said 0 7261746520313030
+said 0 726174652030
+state Waiting
+heal-rate 0
+section readers
+engine InWorldz.Phlox
+allow-damage false
+script aab7a5ea48c4f4e8303ab5074c49f47e1574be70406ffee11d5791e7ec711b0a
+said 0 6865616c746820313030
+said 0 6865616c7468202d31
+said 0 6865616c7468202d31
+said 0 6865616c7468202d31
+said 0 72617465203235
+said 0 726174652030
+said 0 726174652030
+state Waiting
+health 100
+heal-rate 25
+section gate-threat
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel VeryLow
+allow-damage true
+script 1d1e24de36c3fcaf6900e9c8360a5d360cdcd62a176538739c41266b8e573549
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303533333520656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f735365744865616c52617465207065726d697373696f6e2064656e6965642e2020416c6c6f77656420746872656174206c6576656c20697320566572794c6f77206275742066756e6374696f6e20746872656174206c6576656c2069732048696768
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetHealRate permission denied.  Allowed threat level is VeryLow but function threat level is High
+health 100
+heal-rate 0.5
+sends 0
+section gate-switch-off
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel High
+ossl Allow_osSetHealRate true
+ossl AllowOSFunctions false
+allow-damage true
+script 1d1e24de36c3fcaf6900e9c8360a5d360cdcd62a176538739c41266b8e573549
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303533333620656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+health 100
+heal-rate 0.5
+sends 0
