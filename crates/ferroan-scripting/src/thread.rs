@@ -8113,11 +8113,18 @@ fn script_main(
                 // false and the lane moves on, and an item with no handler
                 // for the event drops the post at its delivery, as the
                 // recording's no-handler section shows. The aggregate the
-                // gate reads covers the held items only: the pin's part
-                // aggregate also covers a stopped script's mask
-                // (`SceneObjectPartInventory.cs` 560's commented-out
-                // `ScriptRunning` check), and [found/Q837.md] records the
-                // divergence.
+                // gate reads is the held items' masks OR-ed together, as the
+                // pin's part aggregate ORs every entry of `m_scriptEvents`
+                // (`SceneObjectPart.cs` 5451-5465 at Pin10 `7dbaf74dd6`), and
+                // an entry leaves it only when the script instance is removed
+                // (`RemoveScriptEvents` 3212-3229, called from
+                // `SceneObjectPartInventory.cs` 787 and `Scene.Inventory.cs`
+                // 1935 and 2040): a stopped script keeps its entry,
+                // `StopScriptInstance` (838-845) removing nothing. A Ferroan
+                // session leaves `started` only when its drive faults or the
+                // engine refuses it, so a faulted script stops gating the post
+                // here and keeps gating it there; docs/found/Q837.md records
+                // that.
                 let bit = 1u64 << (post.event.index() as u64 - 1);
                 let mut child_handled = false;
                 for item in &route.items {
