@@ -20,9 +20,11 @@
 //!   over `ResetNow` (841-902) and the pin's own
 //!   `Tests/InWorldz.Phlox.Tests/StoppedScriptResetTests.cs`.
 //! * **a pending enable answers first** — `GetScriptRunning`'s own order
-//!   (924-940). Ferroan's command loop takes one command per pass and applies a
-//!   request before it drops the entry, so a read taken from outside a drive
-//!   always sees the applied flag; the window itself is held by the unit test
+//!   (923-938), captured as the `pending-enable` scenario. Ferroan's command loop
+//!   takes one command per pass and applies a request before it drops the entry,
+//!   so a read taken from outside a drive always sees the applied flag;
+//!   [`an_applied_stop_answers_what_the_capture_applied_to`] holds the applied
+//!   pair against the capture, and the window itself is held by the unit test
 //!   beside [`RegionHeld::running`] in `src/thread.rs`, where a session can be
 //!   read with a request recorded over a flag that disagrees with it, and by the
 //!   pin's own harness, which stops its scheduler and pumps `DoWork` by hand.
@@ -36,8 +38,18 @@
 //! changes what the recording Q336 replays holds, and
 //! [`the_killed_session_still_answers_region_state`] is where the change is
 //! written down.
+//!
+//! No script source is written here. Each test compiles the bytes the pin ran:
+//! `fixtures/region-trace/trace.txt` records every scenario's `source` line, and
+//! [`trace_fixture`] hands it over, so a test and the capture cannot drift into
+//! running different LSL. The tests then compare their reads against the same
+//! scenario's recorded facts, and say which facts have no Ferroan counterpart —
+//! the run queue and the item's stored `Running` flag are the pin's, and
+//! `docs/tranquillity-bugs/` records why.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod trace_fixture;
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -46,6 +58,7 @@ use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
     RegionStart, ScriptLifecycle, ScriptThread, StartRouting,
 };
+use trace_fixture::{scenario, Scenario};
 use uuid::Uuid;
 
 /// The frozen clock's reading every run starts at, as `reset_outside_run.rs`
@@ -67,37 +80,59 @@ fn routing() -> StartRouting {
     }
 }
 
-/// The script every lifecycle test drives: a global that counts, said from
-/// `state_entry` and moved on by a touch. The same shape the pin's own
-/// `StoppedScriptResetTests.cs` uses, so a reset's fresh globals read `up 1`
-/// and not `up 2` on either side.
-const TALKER: &str = r#"integer n;
-default {
-    state_entry() { n = n + 1; llSay(0, "up " + (string)n); }
-    touch_start(integer t) { n = n + 10; llSay(0, "n " + (string)n); }
-}"#;
-
-/// A script the engine ends with an error on a touch. `llModPow`'s zero
-/// modulus throws on the pin's first statement (`LSLSystemAPI.cs` 1518-1527),
-/// so the run state the script reaches is the one `TerminateWithError`
-/// (3452-3476) writes. The call sits in `touch_start` and not in
-/// `state_entry` because the session has to be held and driven once before the
-/// kill: a start whose first drive faults has no session to keep, the open's
-/// own record is dropped with it, and the kill leaves as the start's `Err`
-/// alone. `docs/found/Q799.md` records that divergence.
-const CRASHER: &str = r#"default {
-    state_entry() { llSay(0, "crasher up"); }
-    touch_start(integer t) {
-        llSay(0, "touching");
-        llModPow(1, 1, 0);
-        llSay(0, "after");
-    }
-}"#;
-
 /// The message the kill carries, which `TerminateWithError` records as the
-/// script's `TerminatedReason` (3458): the .NET `DivideByZeroException` text
-/// the pin's throw gives.
+/// script's `TerminatedReason` (3458): the .NET `DivideByZeroException` text the
+/// pin's throw gives. The capture records only that the kill's shout went out
+/// (`killed-shout yes`), because the shout carries the item's random asset id;
+/// the message itself is held here and nowhere in the fixture.
 const CRASH_MESSAGE: &str = "Attempted to divide by zero.";
+
+/// The capture's `yes`/`no` token as the boolean a Ferroan read answers.
+fn pin_bool(trace: &Scenario, key: &str) -> bool {
+    match trace.requires(key) {
+        "yes" => true,
+        "no" => false,
+        other => panic!("the capture's {key} fact is neither yes nor no: {other}"),
+    }
+}
+
+/// The capture's `True`/`False` token, as `SchedulerHarness.StatusOf` spells the
+/// scheduler's `GeneralEnable`.
+fn pin_flag(trace: &Scenario, key: &str) -> bool {
+    match trace.requires(key) {
+        "True" => true,
+        "False" => false,
+        other => panic!("the capture's {key} fact is neither True nor False: {other}"),
+    }
+}
+
+/// The capture's says on one channel, as the text Ferroan's sink hands over:
+/// the pin's `SaidOn` and the session's sink record the same thing, so the two
+/// lists are compared and not merely counted.
+fn pin_says(trace: &Scenario, channel: i32) -> Vec<String> {
+    trace
+        .says()
+        .into_iter()
+        .filter(|say| say.channel == channel)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect()
+}
+
+/// The capture's integer fact, as a count.
+fn pin_count(trace: &Scenario, key: &str) -> usize {
+    trace
+        .requires(key)
+        .parse()
+        .unwrap_or_else(|error| panic!("the capture's {key} fact is not a count: {error}"))
+}
+
+/// How many of a session's says begin with a prefix: the capture's `runs`,
+/// `reset-runs` and `started-runs` counted the same way.
+fn said_count(said: &[String], prefix: &str) -> usize {
+    said.iter()
+        .filter(|text| text.starts_with(prefix))
+        .count()
+}
 
 /// One item on one thread: the identity the scheduler keys it by, the notes it
 /// hands over, and what those notes said. The shape `reset_outside_run.rs`
@@ -181,6 +216,15 @@ impl Side {
         }
     }
 
+    /// Forgets what the session has said and shouted, so the window a test
+    /// compares is the one the capture recorded. The pin's
+    /// `SchedulerHarness.ClearSaid` does the same to its `Said` and `SaidOn`
+    /// lists, and the capture's `said` lines are always taken after one.
+    fn clear_said(&mut self) {
+        self.said.clear();
+        self.shouted.clear();
+    }
+
     fn drain(&mut self) {
         while let Ok(note) = self.notes.try_recv() {
             match note {
@@ -256,11 +300,13 @@ impl Side {
 /// thread's whole held set, fails on the sibling's `n 11`.
 #[test]
 fn the_stopped_sibling_goes_quiet_and_its_sibling_keeps_running() {
+    let trace = scenario("sibling-stopped");
+    let source = trace.source_text();
     let mut thread = ScriptThread::start().unwrap();
-    let mut first = Side::start(&thread, TALKER, 0x0799_0001);
-    let mut second = Side::start(&thread, TALKER, 0x0799_0002);
-    assert_eq!(first.said, vec!["up 1".to_owned()]);
-    assert_eq!(second.said, vec!["up 1".to_owned()]);
+    let mut first = Side::start(&thread, source, 0x0799_0001);
+    let mut second = Side::start(&thread, source, 0x0799_0002);
+    assert_eq!(first.said, vec!["entered".to_owned()]);
+    assert_eq!(second.said, vec!["entered".to_owned()]);
 
     // The viewer's Running box unticked on the second script: the general
     // enable the checkbox changes and nothing else (Q799's decision 3). The
@@ -274,41 +320,64 @@ fn the_stopped_sibling_goes_quiet_and_its_sibling_keeps_running() {
 
     assert_eq!(
         first.said,
-        vec!["up 1".to_owned(), "n 11".to_owned()],
+        vec!["entered".to_owned(), "touched".to_owned()],
         "the sibling stopped with its stopped neighbour"
     );
     assert_eq!(
         second.said,
-        vec!["up 1".to_owned()],
+        vec!["entered".to_owned()],
         "the stopped script spoke after its stop"
     );
 
-    // The four reads. The stopped script is still loaded and still held, its
-    // flag is off and its neighbour's is on. `IsParcelPaused` is false on both:
-    // the parcel is not what stopped this one.
+    // The four reads, each against the capture's own answer for the same act.
     let stopped = second.lifecycle(&thread);
+    let sibling = first.lifecycle(&thread);
     assert!(stopped.loaded, "a stopped script is not loaded");
-    assert!(
-        !stopped.running,
+    assert_eq!(
+        stopped.running,
+        pin_bool(&trace, "stopped-running"),
         "the stop did not answer through GetScriptRunning"
     );
-    assert!(
-        !stopped.general_enable,
+    assert_eq!(
+        stopped.general_enable,
+        pin_flag(&trace, "stopped-general-enable"),
         "the stop did not turn the owner's flag off"
     );
-    assert!(!stopped.terminated, "a stop is not a termination");
-    assert!(!stopped.parcel_paused, "a stop is not a parcel pause");
-    let sibling = first.lifecycle(&thread);
-    assert!(
-        sibling.running && sibling.general_enable,
+    assert_eq!(
+        sibling.running,
+        pin_bool(&trace, "sibling-running"),
         "the sibling was stopped with its neighbour"
     );
+    assert!(sibling.general_enable, "the sibling's enable went off");
+    assert!(!stopped.terminated, "a stop is not a termination");
+    assert!(!stopped.parcel_paused, "a stop is not a parcel pause");
+
+    // The stimulus: the pin drops it on the stopped script and runs it on the
+    // sibling, and the capture's one say is the sibling's.
+    assert_eq!(
+        second.said.iter().any(|text| text == "touched"),
+        pin_bool(&trace, "stopped-stimulus-ran")
+    );
+    assert_eq!(
+        first.said.iter().any(|text| text == "touched"),
+        pin_bool(&trace, "sibling-stimulus-ran")
+    );
+    assert_eq!(pin_says(&trace, 0), vec!["touched".to_owned()]);
+
     // The session stays held while it is stopped, as the pin's interpreter stays
     // in `m_AllScripts`: `IsLoaded` answers and the last record still reads.
-    assert!(
+    assert_eq!(
         thread.region_state(second.item).unwrap().is_some(),
+        pin_bool(&trace, "stopped-interpreter"),
         "the stopped script's session was dropped"
     );
+
+    // Two of the capture's facts have no Ferroan counterpart and are not
+    // compared: `stopped-on-run-queue` and `sibling-on-run-queue`, which read
+    // the scheduler's run queue that `ScriptLifecycle` does not carry, and
+    // `stopped-item-flag` and `sibling-item-flag`, the item's stored `Running`
+    // flag, which lives in the scene's inventory and not on the script thread.
+    // `docs/tranquillity-bugs/` records the flag's two doors.
     thread.stop().unwrap();
 }
 
@@ -318,24 +387,39 @@ fn the_stopped_sibling_goes_quiet_and_its_sibling_keeps_running() {
 /// `ViewerResetOfARunningScriptStillRestartsIt`.
 #[test]
 fn a_reset_of_a_running_script_runs_state_entry_again() {
+    let trace = scenario("reset-while-running");
+    let source = trace.source_text();
     let mut thread = ScriptThread::start().unwrap();
-    let mut run = Side::start(&thread, TALKER, 0x0799_0010);
+    let mut run = Side::start(&thread, source, 0x0799_0010);
     assert_eq!(run.last_said(), Some("up 1"));
     run.touch(&thread);
     assert_eq!(run.last_said(), Some("n 11"));
     assert!(run.lifecycle(&thread).running);
 
+    // The capture clears its lists before the reset, so the window it records is
+    // the reset's own: one `state_entry` over globals that went back to zero.
+    run.clear_said();
     assert!(run.reset(&thread), "the door answered false for a held session");
 
     assert_eq!(
         run.said,
-        vec!["up 1".to_owned(), "n 11".to_owned(), "up 1".to_owned()],
+        pin_says(&trace, 0),
         "the reset did not run a fresh state_entry over the script's own globals"
     );
+    assert_eq!(
+        said_count(&run.said, "up "),
+        pin_count(&trace, "runs"),
+        "the reset ran its state_entry more than once"
+    );
     let lifecycle = run.lifecycle(&thread);
-    assert!(
+    assert_eq!(
         lifecycle.running,
+        pin_bool(&trace, "running"),
         "a reset of a running script left it stopped"
+    );
+    assert_eq!(
+        lifecycle.general_enable,
+        pin_flag(&trace, "general-enable")
     );
     assert!(!lifecycle.terminated);
     assert!(run.killed.is_empty());
@@ -349,21 +433,37 @@ fn a_reset_of_a_running_script_runs_state_entry_again() {
 /// `ApplyEnableDisable`'s enable arm (2050-2060) the second.
 #[test]
 fn a_stopped_script_reset_stays_stopped_and_a_start_runs_state_entry_once() {
+    let trace = scenario("reset-while-stopped");
+    let source = trace.source_text();
     let mut thread = ScriptThread::start().unwrap();
-    let mut run = Side::start(&thread, TALKER, 0x0799_0020);
+    let mut run = Side::start(&thread, source, 0x0799_0020);
     run.touch(&thread);
     assert_eq!(run.last_said(), Some("n 11"));
 
     run.set_enabled(&thread, false);
     let stopped = run.lifecycle(&thread);
-    assert!(!stopped.running && !stopped.general_enable, "the stop did not take");
     assert!(stopped.loaded, "a stopped script is not loaded");
-
-    assert!(run.reset(&thread), "the door answered false");
     assert_eq!(
-        run.said,
-        vec!["up 1".to_owned(), "n 11".to_owned()],
-        "a reset of a stopped script ran a state_entry"
+        stopped.general_enable,
+        pin_flag(&trace, "stopped-general-enable"),
+        "the stop did not take"
+    );
+    assert!(!stopped.running, "the stop did not answer running");
+
+    // The capture clears its lists before the reset, so `reset-runs` counts only
+    // what the reset itself ran: nothing, because a reset does not start a
+    // stopped script.
+    run.clear_said();
+    assert!(run.reset(&thread), "the door answered false");
+    assert!(
+        run.said.is_empty(),
+        "a reset of a stopped script ran a state_entry: {:?}",
+        run.said
+    );
+    assert_eq!(
+        said_count(&run.said, "up "),
+        pin_count(&trace, "reset-runs"),
+        "the reset of a stopped script ran a state_entry"
     );
     let after = run.lifecycle(&thread);
     assert!(
@@ -375,14 +475,67 @@ fn a_stopped_script_reset_stays_stopped_and_a_start_runs_state_entry_once() {
     run.set_enabled(&thread, true);
     assert_eq!(
         run.said,
-        vec!["up 1".to_owned(), "n 11".to_owned(), "up 1".to_owned()],
+        pin_says(&trace, 0),
         "the start did not run the state_entry the reset queued, once, over \
          the globals the reset cleared"
     );
-    assert!(
-        run.lifecycle(&thread).running,
+    assert_eq!(
+        said_count(&run.said, "up "),
+        pin_count(&trace, "started-runs")
+    );
+    let started = run.lifecycle(&thread);
+    assert_eq!(
+        started.running,
+        pin_bool(&trace, "started-running"),
         "the start did not answer running"
     );
+    assert_eq!(
+        started.general_enable,
+        pin_flag(&trace, "started-general-enable")
+    );
+    thread.stop().unwrap();
+}
+
+/// The capture's `pending-enable`, and the half of it Ferroan has no readout
+/// for. `ChangeEnabledStatus` (774-783) records the request and wakes the
+/// scheduler; the apply is `ProcessEnableDisable` (2038-2076) on the scheduler
+/// thread, and `GetScriptRunning` (923-938) looks the request up before the
+/// flag's own value — "this thread applies a request before it drops the entry,
+/// so a read that finds no entry sees the applied flag". The harness opens that
+/// window because it stops the master thread and pumps `DoWork` by hand.
+///
+/// Ferroan's command loop takes one command per pass and applies a request
+/// inside `region_work` before the next command is taken, so a read from outside
+/// a drive always sees the applied pair: `pending-running` and
+/// `pending-general-enable` have no counterpart here. The window itself is held
+/// by the unit test beside `RegionHeld::running` in `src/thread.rs`, which builds
+/// a session with a request recorded over a flag that disagrees with it. What
+/// this test holds is the applied pair, against the capture's — and the pair that
+/// discriminates is `general_enable`, `True` before the apply and `False` after.
+#[test]
+fn an_applied_stop_answers_what_the_capture_applied_to() {
+    let trace = scenario("pending-enable");
+    let source = trace.source_text();
+    let mut thread = ScriptThread::start().unwrap();
+    let mut run = Side::start(&thread, source, 0x0799_0050);
+    assert_eq!(run.said, vec!["entered".to_owned()]);
+    assert!(run.lifecycle(&thread).running);
+
+    run.set_enabled(&thread, false);
+
+    let applied = run.lifecycle(&thread);
+    assert_eq!(
+        applied.running,
+        pin_bool(&trace, "applied-running"),
+        "the applied stop did not answer as the capture's"
+    );
+    assert_eq!(
+        applied.general_enable,
+        pin_flag(&trace, "applied-general-enable"),
+        "the applied stop did not turn the owner's flag off"
+    );
+    assert!(!applied.terminated, "a stop is not a termination");
+    assert!(applied.loaded, "a stopped script is not loaded");
     thread.stop().unwrap();
 }
 
@@ -393,8 +546,10 @@ fn a_stopped_script_reset_stays_stopped_and_a_start_runs_state_entry_once() {
 /// route the SL wiki's crash monitor restarts a crashed script by.
 #[test]
 fn a_crashed_script_stays_terminated_and_a_reset_starts_it() {
+    let trace = scenario("crashed-then-reset");
+    let source = trace.source_text();
     let mut thread = ScriptThread::start().unwrap();
-    let mut run = Side::start(&thread, CRASHER, 0x0799_0030);
+    let mut run = Side::start(&thread, source, 0x0799_0030);
     assert_eq!(run.said, vec!["crasher up".to_owned()]);
 
     run.touch(&thread);
@@ -415,35 +570,68 @@ fn a_crashed_script_stays_terminated_and_a_reset_starts_it() {
         "the kill's shout, carrying the engine's message, is not among {:?}",
         run.shouted
     );
-
-    // Decision 1: the session the engine ended keeps its place, so the four
-    // reads answer it.
-    let ended = run.lifecycle(&thread);
-    assert!(ended.loaded, "a terminated script is not loaded");
-    assert!(ended.terminated, "IsTerminated does not answer the kill");
-    assert!(
-        !ended.running && !ended.general_enable,
-        "TerminateWithError's flag is still on"
+    assert_eq!(
+        !run.shouted.is_empty(),
+        pin_bool(&trace, "killed-shout")
+    );
+    assert_eq!(
+        run.said.iter().any(|text| text == "after"),
+        pin_bool(&trace, "killed-line-after"),
+        "the line after the call that ends the script ran"
     );
 
+    // Decision 1: the session the engine ended keeps its place, so the four
+    // reads answer it, each against the capture's answer for the same kill.
+    let ended = run.lifecycle(&thread);
+    assert!(ended.loaded, "a terminated script is not loaded");
+    assert_eq!(
+        ended.terminated,
+        pin_bool(&trace, "killed-terminated"),
+        "IsTerminated does not answer the kill"
+    );
+    assert_eq!(
+        ended.running,
+        pin_bool(&trace, "killed-running"),
+        "the ended script still answers as running"
+    );
+    assert_eq!(
+        ended.general_enable,
+        pin_flag(&trace, "killed-general-enable"),
+        "TerminateWithError's flag is still on"
+    );
+    assert_eq!(
+        thread.region_state(run.item).unwrap().is_some(),
+        pin_bool(&trace, "killed-interpreter"),
+        "the ended script's session was dropped"
+    );
+
+    // The capture clears its lists before the reset, so `restart-runs` and its
+    // one say are the reset's own.
+    run.clear_said();
     assert!(run.reset(&thread), "the door answered false");
     assert_eq!(
         run.said,
-        vec![
-            "crasher up".to_owned(),
-            "touching".to_owned(),
-            "crasher up".to_owned(),
-        ],
+        pin_says(&trace, 0),
         "the reset of a crashed script did not run it again"
     );
+    assert_eq!(
+        said_count(&run.said, "crasher up"),
+        pin_count(&trace, "restart-runs")
+    );
     let restarted = run.lifecycle(&thread);
-    assert!(
-        !restarted.terminated,
+    assert_eq!(
+        restarted.terminated,
+        pin_bool(&trace, "restart-terminated"),
         "the reset left the termination reason standing"
     );
-    assert!(
-        restarted.running && restarted.general_enable,
+    assert_eq!(
+        restarted.running,
+        pin_bool(&trace, "restart-running"),
         "the reset of a crashed script left it stopped"
+    );
+    assert_eq!(
+        restarted.general_enable,
+        pin_flag(&trace, "restart-general-enable")
     );
     thread.stop().unwrap();
 }
@@ -455,8 +643,10 @@ fn a_crashed_script_stays_terminated_and_a_reset_starts_it() {
 /// and this is the test that says why.
 #[test]
 fn the_killed_session_still_answers_region_state() {
+    let trace = scenario("crashed-then-reset");
+    let source = trace.source_text();
     let mut thread = ScriptThread::start().unwrap();
-    let mut run = Side::start(&thread, CRASHER, 0x0799_0040);
+    let mut run = Side::start(&thread, source, 0x0799_0040);
     let before = run.state(&thread).expect("the started session's record");
     assert!(before.finished, "the first drive did not run to its end");
 
