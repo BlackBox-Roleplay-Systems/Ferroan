@@ -85,10 +85,11 @@
 //! package Pin10 binds (`Directory.Build.props` 30-34), and neither is the
 //! closed form. `Vector3 * Quaternion` is the matrix rotation
 //! [`crate::obb::rotate_vec`] transcribes bit for bit; `Quaternion.CreateFromEulers`
-//! is the half-angle product of the three axis rotations, and
-//! `Vector3.Normalize` guards on a length squared above 1e-6 and answers the
-//! zero vector rather than a NaN, so an offset of no length stores a yaw of 0,
-//! a **negative zero** pitch and a distance of 0. The fixture
+//! is the half-angle product of the three axis rotations, and `Vector3.Normalize`
+//! is [`crate::look_at::normalize_vec3`], the crate's own transcription of it,
+//! which guards on a length squared above `1e-6` and answers the zero vector
+//! rather than a NaN, so an offset of no length stores a yaw of 0, a **negative
+//! zero** pitch and a distance of 0. The fixture
 //! `fixtures/telehub/observations.json` measures both over literal cases and
 //! the replay in [`crate::frame`] compares bit for bit.
 //!
@@ -107,6 +108,7 @@
 //! answers with the two columns a `Save()` would persist, and the region's
 //! write worker stores them.
 
+use crate::look_at::normalize_vec3;
 use crate::obb::rotate_vec;
 use crate::settings::{MAX_SPAWN_POINTS, SpawnPoint};
 use uuid::Uuid;
@@ -252,11 +254,12 @@ pub struct TelehubOutcome {
 /// The three steps are the pin's and in its order. The distance is the offset's
 /// length taken **before** the normalise (42-43), so it is the true world
 /// distance and not 1. The rotation is conjugated by negating `w` (47) — the
-/// local frame's direction — and the offset is then normalised (49), which
-/// guards on a length squared above 1e-6 and answers the zero vector rather
-/// than a NaN ([`normalize_guarded`]). The yaw is `atan2(y, x)` (52) and the
-/// pitch is **minus** `atan2(z, sqrt(x² + y²))` (55), so an offset straight up
-/// stores a pitch of `-π/2`.
+/// local frame's direction — and the offset is then normalised (49) by
+/// [`crate::look_at::normalize_vec3`], which guards on a length squared above
+/// `1e-6` and answers the zero vector rather than a NaN, so the distance keeps
+/// the length it was given while the direction goes to zero. The yaw is
+/// `atan2(y, x)` (52) and the pitch is **minus** `atan2(z, sqrt(x² + y²))` (55),
+/// so an offset straight up stores a pitch of `-π/2`.
 ///
 /// A zero-length offset stores `yaw = 0`, `pitch = -0` and `distance = 0`:
 /// `atan2(0, 0)` is `0` and the negation at 55 makes the pitch a negative zero,
@@ -270,7 +273,7 @@ pub(crate) fn set_location(pos: [f32; 3], rot: [f32; 4], point: [f32; 3]) -> Spa
     // the pin's is — a struct passed by value.
     let conjugate = [rot[0], rot[1], rot[2], -rot[3]];
     let mut offset = rotate_vec(offset, conjugate);
-    offset = normalize_guarded(offset);
+    offset = normalize_vec3(offset);
     SpawnPoint {
         distance,
         // 52: `MathF.Atan2(offset.Y, offset.X)`.
@@ -344,28 +347,13 @@ pub(crate) fn create_from_eulers(roll: f32, pitch: f32, yaw: f32) -> [f32; 4] {
     ]
 }
 
-/// `Vector3.Normalize()` (OpenMetaverse 1.2.9, `Vector3.cs` 224-268), in place.
-///
-/// The guard is on the length **squared** above `1e-6f`, so an offset shorter
-/// than a millimetre is zeroed with it and not merely an exact zero, and there
-/// is no division by zero and no NaN on either side of it. Above the guard the
-/// package's SSE4.1 path divides each component by the square root
-/// (`Sse.Divide(ma, Sse.Sqrt(mb))`) while its scalar path multiplies by the
-/// reciprocal of the square root (`1f / MathF.Sqrt(factor)`); the two differ in
-/// the last bit, and the fixture measures which one this host's CPU takes
-/// and the replay compares against it.
-pub(crate) fn normalize_guarded(v: [f32; 3]) -> [f32; 3] {
-    let factor = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-    if factor > 1e-6 {
-        let root = factor.sqrt();
-        [v[0] / root, v[1] / root, v[2] / root]
-    } else {
-        [0.0, 0.0, 0.0]
-    }
-}
-
-/// `Vector3.Length()` (OpenMetaverse 1.2.9, `Vector3.cs` 194-205): the plain
+/// `Vector3.Length()`, in `OpenMetaverse.Types/Vector3.cs` at the libopenmetaverse
+/// revision `docs/REFERENCES.md` names — the package build Pin10 binds: the plain
 /// square root of the sum of the squares, with no guard and no epsilon.
+///
+/// No line range is claimed for it: no libopenmetaverse source is on this host.
+/// The crate's record for that file's lines is [`crate::look_at`]'s manifest and
+/// its probe, which is also where this module takes `Vector3.Normalize` from.
 pub(crate) fn length(v: [f32; 3]) -> f32 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }

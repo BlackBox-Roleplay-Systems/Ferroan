@@ -964,6 +964,45 @@
     },
     {
       "input": {
+        "name": "spawn-add-stale-hub",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "hub",
+        "part": "beacon",
+        "index": 0,
+        "prelude": "none",
+        "after": "remove",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-0000-0000-000000000000",
+            "objectName": "",
+            "objectNameBytes": "",
+            "pos": [
+              0,
+              0,
+              0
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": []
+          }
+        ],
+        "saves": 0,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
         "name": "spawn-remove-no-telehub",
         "command": "spawnpoint remove",
         "group": "rest",
@@ -1925,6 +1964,78 @@
           64,
           96,
           30
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-quarter-the-guard",
+        "pos": [
+          0,
+          0,
+          0
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0.0003,
+          0.0004,
+          0
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0,
+          "pitch": -0.0,
+          "distance": 0.0005
+        },
+        "get": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "set-quadruple-the-guard",
+        "pos": [
+          0,
+          0,
+          0
+        ],
+        "rot": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "point": [
+          0.0012,
+          0.0016,
+          0
+        ],
+        "yaw": 0,
+        "pitch": 0,
+        "distance": 0
+      },
+      "expected": {
+        "set": {
+          "yaw": 0.92729515,
+          "pitch": -0.0,
+          "distance": 0.002
+        },
+        "get": [
+          0,
+          0,
+          0
         ]
       }
     },

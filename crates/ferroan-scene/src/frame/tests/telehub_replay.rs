@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q743's (P5.22) telehub replay: the thirty-three commands and the
-//! twenty-three conversions `fixtures/telehub/observations.json` recorded from
+//! Q743's (P5.22) telehub replay: the thirty-four commands and the
+//! twenty-five conversions `fixtures/telehub/observations.json` recorded from
 //! the pin's own `EstateManagementModule.HandleOnEstateManageTelehub`
 //! (1573-1616), `SendTelehubInfo` (2413-2443), `TelehubManager` (48-91) and
 //! `RegionSettings` (38-70 and 481-517), at the revision Pin10 names.
@@ -272,8 +272,8 @@ fn the_recorded_conversions_are_the_transcriptions_own() {
     let fixture = fixture();
     assert_eq!(
         fixture.conversions.len(),
-        23,
-        "the recording has twenty-three conversions"
+        25,
+        "the recording has twenty-five conversions"
     );
     for row in &fixture.conversions {
         let input = &row.input;
@@ -578,7 +578,7 @@ fn refusals(id: &str) -> u64 {
     0
 }
 
-/// The thirty-three recorded commands, replayed through a real frame.
+/// The thirty-four recorded commands, replayed through a real frame.
 #[test]
 fn the_recorded_commands_are_the_pins_answers() {
     let fixture = fixture();
@@ -586,8 +586,8 @@ fn the_recorded_commands_are_the_pins_answers() {
     let telehub = uuid(&rig.telehub);
     assert_eq!(
         fixture.cases.len(),
-        33,
-        "the recording has thirty-three cases"
+        34,
+        "the recording has thirty-four cases"
     );
 
     for case in &fixture.cases {

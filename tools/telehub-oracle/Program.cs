@@ -53,7 +53,9 @@
 // it zero, and what is stored is `(yaw 0, pitch -0, distance 0)` whatever the
 // viewer sent. The guard is OpenMetaverse's `Vector3.Normalize`'s own divisor
 // check and not a line of `RegionSettings.cs`, and no libopenmetaverse source is
-// on this host to cite it to; the recording is the witness. `spawn-add-root-part`
+// on this host to read; the crate's `look_at.rs` cites it at `Vector3.cs`
+// 816-845 and `tools/lookat-oracle` probes the library's own, so the port reuses
+// that transcription and the recording witnesses the shape. `spawn-add-root-part`
 // records exactly that, and `spawn-add-arm-part` records the same command over a
 // linked child, where the offset is real.
 //
@@ -83,7 +85,11 @@
 // `info-ui-after-removed` records the zero block, and `spawn-add-group-removed`
 // records the same stored state on the command path: the deleted group makes
 // the part read at 1599 answer null, the `return` at 1601 skips the reply, and
-// `AddSpawnPoint`'s guards at 70-75 never run.
+// `AddSpawnPoint`'s guards at 70-75 never run. `spawn-add-stale-hub` is the case
+// that reaches the second of those two guards: its addressed part is the beacon,
+// which is alive, so 1599 resolves and the pin stops at 73-75 instead — nothing
+// stored, no save, and the reply still sent, because the handler reaches its
+// `break` at 1603.
 
 using System.Reflection;
 using System.Text.Json;
@@ -352,6 +358,18 @@ static class Program
         new("spawn-add-group-removed", "spawnpoint add", Group: "rest", Stored: "nil",
             Part: "root", Prelude: "connect", After: "remove"),
 
+        // `spawnpoint add` over a stored telehub whose group is gone, with the
+        // addressed part alive. Removing the group leaves the column holding the
+        // removed id (TB443), so 70's `IsZero()` is false and 73's
+        // `GetSceneObjectGroup` answers null: the `return` at 75 is the pin's
+        // group guard and not its nil one. Nothing is stored and no `Save()`
+        // runs, but the handler still reaches its `break` at 1603, so the viewer
+        // is answered. `spawn-add-group-removed` cannot show this, because its
+        // addressed part is gone too and 1601 returns before `AddSpawnPoint`
+        // runs at all.
+        new("spawn-add-stale-hub", "spawnpoint add", Group: "rest", Stored: "hub",
+            Part: "beacon", After: "remove"),
+
         // `spawnpoint remove` with no telehub: the guard at 86-87.
         new("spawn-remove-no-telehub", "spawnpoint remove", Group: "rest", Stored: "nil"),
 
@@ -390,7 +408,7 @@ static class Program
             Part: "root", Prelude: "connect", After: "turn"),
     ];
 
-    /// The conversion cases, twelve in one direction and eleven in the other.
+    /// The conversion cases, fourteen in one direction and eleven in the other.
     ///
     /// The six `set-plus-*`, `set-minus-*`, `set-up` and `set-down` rows are the
     /// axis-aligned directions at an identity rotation. They fix the sign of each
@@ -408,13 +426,25 @@ static class Program
     /// rows are what prove the conjugation runs on the offset and in that
     /// direction, rather than on the result or the other way round.
     ///
-    /// `set-below-the-guard` and `set-zero-offset` are the two offsets
-    /// `Normalize()` refuses. The guard is on the length **squared** above
-    /// `1e-6f`, so a 1e-4 offset is refused too, and `Distance` — taken at 43,
+    /// `set-below-the-guard`, `set-zero-offset` and `set-quarter-the-guard` are
+    /// the three offsets `Normalize()` refuses. The guard is on the length
+    /// **squared** above `1e-6f`, so a 1e-4 offset is refused too, and
+    /// `Distance` — taken at 43,
     /// before the normalisation at 49 — keeps the length it was given while the
     /// direction goes to zero. That disagreement between the two stored fields is
     /// the observation, and a port that normalised first would store a distance
     /// of zero instead.
+    ///
+    /// `set-quarter-the-guard` and `set-quadruple-the-guard` are the two rows the
+    /// first recording did not have, and they are what pins the threshold rather
+    /// than merely witnessing it: a 3-4-5 offset whose length squared is a
+    /// quarter of `1e-6f` and one whose length squared is four times it, so the
+    /// guard is answered from below and from above. Every other recorded offset
+    /// has a length squared of 0, 1e-8 or at least 1, so without these two a
+    /// port with any threshold in that whole gap answers the file identically.
+    /// The second is the one that discriminates: it normalises to a yaw of about
+    /// 0.927 while keeping its distance, and a port that raised the guard to
+    /// 1e-3 would store a yaw of 0 on it.
     ///
     /// The five `get-plus-*`, `get-minus-*`, `get-up` and `get-down` rows are the
     /// axis-aligned directions back, at an identity rotation, and fix the order of
@@ -454,6 +484,10 @@ static class Program
             new float[] { 1e-4f, 0, 0 }, 0, 0, 0),
         new("set-zero-offset", new float[] { 64, 96, 30 }, Quat(Turned),
             new float[] { 64, 96, 30 }, 0, 0, 0),
+        new("set-quarter-the-guard", new float[] { 0, 0, 0 }, new float[] { 0, 0, 0, 1 },
+            new float[] { 3e-4f, 4e-4f, 0 }, 0, 0, 0),
+        new("set-quadruple-the-guard", new float[] { 0, 0, 0 }, new float[] { 0, 0, 0, 1 },
+            new float[] { 1.2e-3f, 1.6e-3f, 0 }, 0, 0, 0),
         new("get-plus-x", new float[] { 64, 96, 30 }, new float[] { 0, 0, 0, 1 },
             new float[] { 0, 0, 0 }, 0, 0, 10),
         new("get-plus-y", new float[] { 64, 96, 30 }, new float[] { 0, 0, 0, 1 },
