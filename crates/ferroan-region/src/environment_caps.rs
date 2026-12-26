@@ -97,6 +97,7 @@ use ferroan_scene::{
     SharedEnvironment, TerrainFrame, ViewerEnvironment,
     environment_caps::{EnvironmentCapsParcel, EnvironmentCapsRead},
 };
+use ferroan_services::parse_i32;
 use uuid::Uuid;
 
 use crate::config::ObjectStore;
@@ -473,10 +474,17 @@ fn parcelid(exchange: &CapExchange) -> i32 {
     // 457: `Int32.TryParse(..., out parcelid)`. The `out` is written on failure,
     // so text that is not a signed 32-bit integer leaves `0` and not the `-1`
     // the initialiser at 451 set: a garbage `parcelid` names local parcel `0`
-    // and the handler stays in the parcel arm. `TryParse` allows leading and
-    // trailing whitespace and a leading sign, which `parse` allows too, and a
-    // value outside the range fails both.
-    text.trim().parse().unwrap_or(0)
+    // and the handler stays in the parcel arm. The parse is
+    // `ferroan_services::parse_i32`'s and not `str::trim()`'s, because the two
+    // trim different sets. The pin's parser takes U+0009-U+000D and U+0020 at the
+    // front and NULs and then that same set at the back, and refuses every other
+    // whitespace character, so `?parcelid=<U+00A0>7` reads as the `0` the `out` is
+    // written with here exactly as it does at the pin, where a Rust `trim()` would
+    // have read parcel 7 and sent the get and the delete to different parcels.
+    // `experience_caps.rs` takes the same helper for the same reason, and the set
+    // is the one `fixtures/friends/dotnet-parse.json` records under
+    // `integer_cases`, probed from the pin's own parser.
+    parse_i32(text).unwrap_or(0)
 }
 
 /// `DeleteExtEnvironmentSettings` 439-446: the success body, built with
@@ -1051,6 +1059,14 @@ mod tests {
             ("parcelid=007", 7),
             ("parcelid=+7", 7),
             ("parcelid= 7 ", 7),
+            // The three whitespace characters the pin's parser refuses and Rust's
+            // `trim()` strips: each reads as the `0` the `TryParse` `out` is
+            // written with, so the parcel arm takes local parcel 0 and not the
+            // parcel the digits name.
+            ("parcelid=\u{a0}7", 0),
+            ("parcelid=7\u{a0}", 0),
+            ("parcelid=\u{3000}7", 0),
+            ("parcelid=\u{85}7", 0),
             ("parcelid=-1", REGION_PARCEL),
             ("parcelid=7&parcelid=8", 7),
         ] {
@@ -1079,6 +1095,52 @@ mod tests {
                 got == REGION_PARCEL,
                 region,
                 "the query {query:?} takes the region arm"
+            );
+        }
+    }
+
+    /// `Initialise` 76-92 gates the whole module on `[ClientStack.LindenCaps]`'s
+    /// `Cap_EnvironmentSettings` reading exactly `localhost`, and
+    /// `caps_policy::cap_grants` is where that gate becomes the seed the viewer's
+    /// cap list carries. This is the wiring test for the `grant` call and the only
+    /// one: every other test here builds its own `CapExchange` and calls `handle`,
+    /// so a grant that admitted `LOCALHOST`, that read a prefix, or that granted
+    /// one of the two names and not the other would pass all of them. The row
+    /// closes on the two cap URLs resolving for a viewer that asked for either
+    /// name, and this is the leg that resolves them.
+    #[test]
+    fn the_two_names_are_granted_only_by_the_exactly_localhost_word() {
+        for (text, granted) in [
+            (
+                "[Startup]\n[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+                true,
+            ),
+            ("[Startup]\n", false),
+            ("[Startup]\n[ClientStack.LindenCaps]\n", false),
+            (
+                "[Startup]\n[ClientStack.LindenCaps]\nCap_EnvironmentSettings=LOCALHOST\n",
+                false,
+            ),
+            (
+                "[Startup]\n[ClientStack.LindenCaps]\n\
+                 Cap_EnvironmentSettings=localhost.localdomain\n",
+                false,
+            ),
+            (
+                "[Startup]\n[ClientStack.LindenCaps]\nCap_EnvironmentSettings=false\n",
+                false,
+            ),
+        ] {
+            let grants = crate::caps_policy::cap_grants(&Config::parse(text).unwrap()).unwrap();
+            assert_eq!(
+                grants.contains(ENVIRONMENT_SETTINGS_CAP),
+                granted,
+                "EnvironmentSettings for {text:?}"
+            );
+            assert_eq!(
+                grants.contains(EXT_ENVIRONMENT_CAP),
+                granted,
+                "ExtEnvironment for {text:?}"
             );
         }
     }
