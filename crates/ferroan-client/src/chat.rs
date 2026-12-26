@@ -836,7 +836,10 @@ mod tests {
     /// here has already reached every listen that matches it. The four
     /// arguments a match carries — the channel, the NPC's name, its agent id
     /// and the message (`PhloxListenManager.PostListenEvent`, 581) — are
-    /// proved through the frame in `ferroan-scene`.
+    /// proved through the frame in `ferroan-scene`, by
+    /// `an_npcs_words_reach_a_listen_and_one_past_the_post_cap_reaches_none` in
+    /// `src/frame/tests/listen_delivery_replay.rs`, which creates an NPC, speaks
+    /// it through the frame's own door and reads all four back.
     #[test]
     fn an_npc_say_reaches_a_viewer_in_range() {
         let hub = RegionChat::new();
@@ -885,15 +888,20 @@ mod tests {
     /// `cut_message`. The seam is the cut: a port that dropped it from
     /// `publish_agent` fails here.
     ///
-    /// Q836 moved the listen half out. A listen hears the line whole, because
+    /// Q836 moved the listen half out, and the two bounds on it do not meet.
     /// `PhloxListenManager`'s `DeliverChat` cuts nothing (485–583) and the
-    /// bound `script.listen-text-bytes` is 3072 UTF-8 bytes — the densest line
-    /// `llRegionSay`'s `CapCharacters` leaves (Q365) — so a 1101-byte line fits
-    /// it; that is proved through the frame in `ferroan-scene`. A line past
-    /// 3072 bytes still drops at the listen bound before its filters; its
-    /// readout is pinned in `tests/npc_chat_drop_readout.rs`, a separate test
-    /// binary with one test inside it, where the delta across the one call is
-    /// exactly that call's.
+    /// store's bound `script.listen-text-bytes` is 3072 UTF-8 bytes — the
+    /// densest line `llRegionSay`'s `CapCharacters` leaves (Q365) — so a
+    /// 1101-byte line is admitted; but the posted event is bounded by
+    /// `script.chat-bytes` at 1024 bytes, which the engine boundary refuses as
+    /// well, so this line is refused at the post and no listen hears it. The pin
+    /// bounds no message on that path (`PhloxListenManager.cs` 751–778) and
+    /// delivers it whole; the divergence is recorded in `docs/found/Q836.md` and
+    /// pinned end to end by the frame's own NPC run, which hears a short line
+    /// and hears nothing for one byte past the post cap. A line past 3072 bytes
+    /// still drops at the listen bound before its filters; its readout is pinned
+    /// in `tests/npc_chat_drop_readout.rs`, a separate test binary with one test
+    /// inside it, where the delta across the one call is exactly that call's.
     #[test]
     fn an_npc_line_past_1100_utf16_units_is_cut_for_the_viewer() {
         let hub = RegionChat::new();
@@ -1640,9 +1648,15 @@ mod tests {
     ///
     /// Q836 moved the script half out. That a debug-channel line is range-limited
     /// for a listener by the spoken type's range — 5 m hears a debug whisper,
-    /// exactly 10 m does not, and 200 m does not — is proved through the frame
-    /// in `ferroan-scene`, and `listens.rs`'s own cases carry the range
-    /// arithmetic.
+    /// exactly 10 m does not, and 200 m does not — is no run's evidence yet: the
+    /// frame's replay takes its channels and its types from `listens.txt`, which
+    /// carries no debug row, and the one debug-channel object chat in
+    /// `ferroan-scene` asserts the viewer's packet and no listen. What the frame
+    /// does carry is the spoken kind, `deliver_script_chat` passing it through
+    /// unchanged, and what `listens.rs`'s
+    /// `a_whisper_and_a_shout_carry_their_own_ranges` carries is the per-kind
+    /// range arithmetic at the manager. The three distances need a run of their
+    /// own.
     #[tokio::test]
     async fn a_debug_channel_line_is_uncapped_for_its_owner() {
         let source = Uuid::from_u128(0x9311);
@@ -1689,9 +1703,11 @@ mod tests {
     /// `m_host.Name` to `Scene.SimChat` uncapped (`LSLSystemAPI.cs` 670-683)
     /// and its listen path bounds no name (`PhloxListenManager.cs` 751-778),
     /// so a listener hears the part's raw name and the message as the API cut
-    /// — `CapChatBytes`, 1024, `LSLSystemAPI.cs` 1570 — and that asymmetry is
-    /// proved through the frame in `ferroan-scene`. The say path this row
-    /// replaced fed the listener the packet's cut forms on both.
+    /// — `CapChatBytes`, 1024, `LSLSystemAPI.cs` 1570 — and that asymmetry has
+    /// no run of its own yet: the frame's replay takes its name and its message
+    /// from `listens.txt`'s own recorded rows, both short, and nothing in
+    /// `ferroan-scene` speaks a past-cap name or a cut one to a listen. The say
+    /// path this row replaced fed the listener the packet's cut forms on both.
     #[tokio::test]
     async fn a_part_name_past_the_wire_field_reaches_the_viewer_cut() {
         let source = Uuid::from_u128(0x1111);

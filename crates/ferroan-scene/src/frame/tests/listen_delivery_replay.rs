@@ -54,6 +54,17 @@
 //! witnesses at the sink — is witnessed reaching the one store and posting
 //! through it, and not only the store behind it.
 //!
+//! The module's fifth run is the NPC's words, of which no recording carries a
+//! row and whose speaker is no prim: the file places no NPC, so the run creates
+//! one and speaks it through the frame's own NPC door. Two things are witnessed
+//! there and nowhere else. The four arguments a match posts for an NPC line —
+//! the channel, the NPC's name, its agent id and the message — are compared, so
+//! a wrong name or key in the door's line fails here. And the line one byte
+//! past the post cap reaches no listener although the store's text bound admits
+//! it, which is Ferroan's own bound and not the pin's: `PostListenEvent` bounds
+//! no message and delivers it whole (`PhloxListenManager.cs` 751-778 at Pin10),
+//! a divergence `docs/found/Q836.md` records.
+//!
 //! The chain the run reproduces is the pin's own and in its order:
 //! `PhloxListenManager.DeliverChat` 485-583 at Pin10 `7dbaf74dd6` — the exact
 //! range outside it at 557, a prim not hearing its own words at 537-538 — and
@@ -92,6 +103,15 @@ const LISTENS_ASSET: u128 = 0x1e3302;
 const LISTENS_NEAR: u128 = 0x9999;
 const LISTENS_FAR: u128 = 0xaaaa;
 const LISTENS_UNSEATED: u128 = 0x5151;
+
+/// The NPC the fifth run creates, and the group its create carries. The keys are
+/// the run's and not the file's, because the file places no NPC; the name is the
+/// two strings the module stores at the create and posts joined by a space, as
+/// `NPCAvatar.Name` reads them (`NPCAvatar.cs` 597-600 at Pin10).
+const LISTENS_NPC: u128 = 0x6e70;
+const LISTENS_NPC_GROUP: u128 = 0x6e71;
+const LISTENS_NPC_FIRST: &str = "Speaker";
+const LISTENS_NPC_LAST: &str = "Npc";
 
 /// The script the avatar run starts. The recording carries no avatar speaker,
 /// so no fixture registers for one: the two wildcard registrations are this
@@ -1021,6 +1041,153 @@ fn a_region_say_reaches_the_listen_through_the_frames_own_arm() {
         }],
         "the listens a region say posted are not the ones the pin's chain would \
          post, out of the {} notes the run made",
+        notes.len()
+    );
+}
+
+/// The NPC's words through the region's own NPC door, which no recording carries
+/// a row of: `NPCModule.Say` (294-312 at Pin10) raises
+/// `NPCAvatar.SendOnChatFromClient` (255-278), and the line the frame gives the
+/// store carries the NPC's name, its agent id, its presence's position and the
+/// trimmed text. What a match then posts is the channel, that name, that id and
+/// the message (`PhloxListenManager.PostListenEvent` 751-778), and the run reads
+/// all four back out of what the listener said, so a door that named the wrong
+/// speaker or keyed the wrong id fails here and not only in the manager.
+///
+/// The middle line is the bound the pin does not have. The store's text bound is
+/// `script.listen-text-bytes` at 3072 UTF-8 bytes and the posted event's is
+/// `script.chat-bytes` at 1024, so a line between the two is admitted by the
+/// store and refused at the post, and the listener hears nothing where the pin
+/// delivers it whole — the divergence `docs/found/Q836.md` records. The cap is
+/// pinned where it lives, by
+/// `an_oversize_listen_post_is_refused_before_it_is_queued` in
+/// `ferroan-scripting`'s `thread.rs`; what this run adds is that the region's own
+/// path posts the line and the silence is the post's and not a path that stopped,
+/// which the two short lines either side of it hold open.
+#[test]
+fn an_npcs_words_reach_a_listen_and_one_past_the_post_cap_reaches_none() {
+    let recording = listens_recording();
+    let listener = &recording.listener;
+    let channel = recording
+        .heard
+        .iter()
+        .map(|row| row.channel)
+        .find(|heard| *heard != 0)
+        .expect(
+            "every channel the file's listen rows name is 0, and the run needs one that is not",
+        );
+
+    let frame = listens_frame(
+        &listens_ini(&recording),
+        vec![listens_scripted_group(
+            listener,
+            Some(LISTENS_LISTENER_SCRIPT),
+        )],
+    );
+    // The shipped `[NPC]` section, installed by hand: this ini carries none, and
+    // a region with no such section holds no `INPCModule` and so has no create
+    // path at all (`NPCModule.cs` 78-82).
+    frame
+        .set_npc_config(crate::npc::NpcModuleConfig::default())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the module installs");
+
+    frame
+        .create_npc(crate::npc::NpcCreate {
+            agent_id: Some(Uuid::from_u128(LISTENS_NPC)),
+            first_name: LISTENS_NPC_FIRST.to_owned(),
+            last_name: LISTENS_NPC_LAST.to_owned(),
+            // A metre off the listener and inside the say range the file's own
+            // `ranges` line gives, so the distance is not what the run turns on.
+            position: [listener.at[0] + 1.0, listener.at[1], listener.at[2]],
+            owner: Uuid::from_u128(LISTENS_OWNER),
+            sense_as_agent: true,
+            group_title: "- NPC -".to_owned(),
+            group_id: Uuid::from_u128(LISTENS_NPC_GROUP),
+            appearance: crate::npc::NpcAppearance {
+                visual_params: vec![9, 8, 7],
+                texture: vec![6, 5],
+                height: 1.85,
+                hover: 0.25,
+            },
+        })
+        .expect("the create is admitted")
+        .blocking_wait()
+        .expect("the create answers")
+        .expect("the npc is held");
+
+    let rx = listens_start(
+        &frame,
+        &format!(
+            r#"default
+{{
+    state_entry()
+    {{
+        llListen({channel}, "", NULL_KEY, "");
+    }}
+    listen(integer channel, string name, key id, string message)
+    {{
+        llSay(0, (string)channel + "|" + name + "|" + (string)id + "|" + message);
+    }}
+}}
+"#
+        ),
+        listener.key,
+        LISTENS_LISTENER_SCRIPT,
+    );
+
+    // One byte past the post cap and well under the store's text bound: the
+    // window the middle line lives in. Asserted on the numbers so a bound moving
+    // out of that window reddens here and not only on the silence below.
+    let past_the_post = ferroan_scripting::POST_MESSAGE_BYTES + 1;
+    assert!(
+        past_the_post < ferroan_scripting::LISTEN_TEXT_BYTES,
+        "the post cap and the store's text bound have swapped places: {past_the_post} \
+         against {}",
+        ferroan_scripting::LISTEN_TEXT_BYTES
+    );
+
+    let speak = |text: &str| {
+        let verdict = frame
+            .npc_say_channel(Uuid::from_u128(LISTENS_NPC), channel, text)
+            .expect("the door answers")
+            .blocking_wait()
+            .expect("the door replies");
+        assert!(
+            matches!(
+                verdict,
+                crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(_))
+            ),
+            "the door answered {verdict:?}, so the line never reached the store"
+        );
+    };
+    speak("the npc spoke");
+    speak(&"c".repeat(past_the_post));
+    speak("the npc spoke again");
+
+    let notes = listens_notes(&rx);
+    let name = format!("{LISTENS_NPC_FIRST} {LISTENS_NPC_LAST}");
+    let key = Uuid::from_u128(LISTENS_NPC).to_string();
+    assert_eq!(
+        listens_reports(&notes),
+        vec![
+            ListensHeard {
+                channel,
+                name: name.clone(),
+                key: key.clone(),
+                message: "the npc spoke".to_owned(),
+            },
+            ListensHeard {
+                channel,
+                name,
+                key,
+                message: "the npc spoke again".to_owned(),
+            },
+        ],
+        "the listens the NPC's door posted are not the ones the pin's chain would \
+         post, and the line past the post cap should have posted none, out of the {} \
+         notes the run made",
         notes.len()
     );
 }
