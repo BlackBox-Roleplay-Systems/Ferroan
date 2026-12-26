@@ -11,6 +11,10 @@ publish.workspace = true
 ferroan-diag = { path = "../ferroan-diag" }
 
 [dev-dependencies]
+# The grid identity's port-grammar test hashes the measured fixture against the
+# digest committed beside it; the same dev-dependency `ferroan-services` and
+# `ferroan-types` already carry.
+sha2 = "0.10.9"
 ferroan-testkit = { path = "../ferroan-testkit" }
 
 [lints]

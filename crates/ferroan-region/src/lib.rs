@@ -71,6 +71,7 @@ pub mod script_http;
 pub mod script_http_door;
 pub mod script_rez_drive;
 pub mod service_door;
+pub mod set_home_drive;
 pub mod settings;
 pub mod simulation;
 pub mod simulation_client;
