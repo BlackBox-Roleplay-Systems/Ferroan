@@ -71,12 +71,15 @@
 //! disabled completion walks nobody, sends nothing and answers the empty
 //! report. The third reads no guard, because `StoreOnRegion` (222-248) and
 //! `WindlightRefresh` (259-288) carry none and the pin's setters call both
-//! on a disabled module; its own note gives the measurement. The cap
-//! handlers that call the push group at the module's other five sites
-//! (427, 435, 630, 641 and 781, with the second arguments P5.80f's row
-//! maps), and the OSSL entries, reach the same dispatch; the AdvEnv branch's
-//! estate call is pending under P5.13b whatever the caller, and the report's
-//! `estate_pending` counts it.
+//! on a disabled module; its own note gives the measurement. A fourth,
+//! [`delete_region_environment`], is the same unguarded pair with the null
+//! store — `DeleteExtEnvironmentSettings`'s 426-427 — and it is the one the
+//! region's `ExtEnvironment` delete reaches; 435's parcel arm reaches
+//! [`windlight_refresh`] with `for_region` false through the scene's own cell
+//! clear. The three sites still owed with P5.80f's writes are 630, 641 and 781,
+//! with the second arguments that row maps, and the OSSL entries reach the same
+//! dispatch; the AdvEnv branch's estate call is pending under P5.13b whatever
+//! the caller, and the report's `estate_pending` counts it.
 
 use std::sync::{Arc, atomic::Ordering};
 
@@ -250,6 +253,74 @@ pub async fn reset_environment(
     if !store_ran {
         return Ok(RefreshReport::default());
     }
+    windlight_refresh(frame, caps, environment, 0, true).await
+}
+
+/// `DeleteExtEnvironmentSettings`'s region completion (424-428): the region's
+/// stored environment removed and then `WindlightRefresh(0)` with the pin's
+/// default `forRegion`. This is the fifth of the module's store-then-refresh
+/// pairs and the first whose store is the **null** one, so the row goes and the
+/// walk answers `WindlightReset` — `MakeLightShareData` reads
+/// [`EnvironmentModule::get_region_environment`], which the store has just
+/// nulled (229-230), and the light share is null.
+///
+/// **No `Enabled` guard, and that is the pin's shape.** 426 calls
+/// [`EnvironmentModule::store_on_region`] directly, which (222-248) reads no
+/// guard, and 427 calls `WindlightRefresh` (259-288), which reads none either.
+/// [`reset_environment`] above is the guarded form of the same two calls and is
+/// *not* what 426-428 does: the pin's `ResetEnvironmentSettings` returns at
+/// 252-253 before either, so a viewer that deletes a region environment on a
+/// region whose `Cap_EnvironmentSettings` is not `localhost` still gets the row
+/// removed and still gets the reset. The grant is what is gated — a viewer
+/// reaches these handlers only through the module's `Enabled` check (76-92) —
+/// so the guard's absence matters for a region whose configuration moved
+/// between the grant and the delete.
+///
+/// The store is `store_on_region(pool, None)` — 226-231's null branch, which
+/// removes the row of the module's own region and resets the version to `-1`.
+/// It needs no clone and no second borrow the way [`store_region_environment`]
+/// does, because there is no object to hand back.
+///
+/// The three arms are [`store_and_refresh`]'s and its reason is the same: the
+/// pin's `StoreOnRegion` catches its own failure at 244-247 and 427's walk runs
+/// regardless, so a region with no store configured or with a store that will
+/// not open still pushes to its viewers and still answers, and the failure is
+/// warned on the `tracing` registry rather than returned. What the no-store arm
+/// cannot do is remove anything, so the module keeps the row it has and the
+/// walk answers the environment rather than the reset; the pin has no such
+/// configuration, so nothing observes the difference.
+///
+/// The pool is opened for this call and closed when the store answers, as the
+/// environment worker's, the backup writer's and the terrain writer's are.
+pub async fn delete_region_environment(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &Arc<Mutex<EnvironmentModule>>,
+    store: Option<&ObjectStore>,
+) -> Result<RefreshReport, TerrainError> {
+    match store {
+        None => tracing::warn!(
+            "ferroan-region: no object store is configured, so the region \
+             environment the viewer deleted was removed from the viewers but not \
+             from the row"
+        ),
+        Some(store) => match open_pool(store).await {
+            Err(error) => tracing::warn!(
+                "ferroan-region: the region store would not open, so the region \
+                 environment the viewer deleted was removed from the viewers but \
+                 not from the row: {error}"
+            ),
+            Ok(pool) => {
+                // 426: the null store, under the module's own lock, and the
+                // guard is dropped before the walk locks it again.
+                let mut module = environment.lock().await;
+                module.store_on_region(&pool, None).await;
+                drop(module);
+                pool.close().await;
+            }
+        },
+    }
+    // 427: `WindlightRefresh(0)`, the pin's default `forRegion`.
     windlight_refresh(frame, caps, environment, 0, true).await
 }
 

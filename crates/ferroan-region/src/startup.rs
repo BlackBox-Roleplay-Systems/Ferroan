@@ -114,6 +114,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         estate_change_info_caps,
         media,
         experience_caps,
+        environment_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -154,6 +155,13 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &object_backup,
     )
     .await?;
+    // Q569f: the environment cap's two handles. The stage above built the
+    // simulation the module lives in and installed it on the frame, so this is
+    // the first point both the light-share walk's registry and the replies'
+    // `regionID` exist; until it runs the cap answers 501, and the listener
+    // does not serve until after. The registry is the same one the chain above
+    // was built from and the module the same `Arc` the frame holds.
+    environment_caps.bind(caps.clone(), simulation.environment());
     // Q690: attach the region's stop. `kick` is left out because the sender that
     // flips the circuits watch ends `stage_circuits`'s dispatch task and with it
     // the process, and the remote-admin listener is what answers the call that
@@ -739,7 +747,7 @@ async fn stage_listeners(
 }
 
 /// The cap registry: the fetch and bake caps, the parcel,
-/// region-info, estate-access, inventory and experience caps, the
+/// region-info, estate-access, inventory, experience and environment caps, the
 /// media cap and the registry that composes them.
 #[allow(clippy::needless_borrow)]
 async fn stage_caps(
@@ -756,6 +764,7 @@ async fn stage_caps(
         Arc<ferroan_region::estate_change_info::EstateChangeInfoCaps>,
         Arc<ferroan_region::object_media::ObjectMedia>,
         Arc<ferroan_region::experience_caps::ExperienceCaps>,
+        Arc<ferroan_region::environment_caps::EnvironmentCaps>,
     ),
     RunError,
 > {
@@ -834,6 +843,15 @@ async fn stage_caps(
         config.experience.clone(),
         config.groups.clone(),
     ));
+    // EnvironmentModule.OnRegisterCaps (352-369) registers the two environment
+    // names on the region's own event, and both reads go through the frame the
+    // same way the media capability's does, so this sits before it. The delete's
+    // row write and viewer walk need the object store, which is the region's own
+    // and the same one the terrain and estate writers open per job.
+    let environment_caps = Arc::new(ferroan_region::environment_caps::EnvironmentCaps::new(
+        terrain.clone(),
+        config.object_store.clone(),
+    ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
@@ -867,7 +885,7 @@ async fn stage_caps(
                     ),
                     experience_caps.service(),
                 ),
-                media.service(),
+                ferroan_region::viewer_bakes::compose(environment_caps.service(), media.service()),
             ),
         )),
     )?;
@@ -887,6 +905,7 @@ async fn stage_caps(
         estate_change_info_caps,
         media,
         experience_caps,
+        environment_caps,
     ))
 }
 

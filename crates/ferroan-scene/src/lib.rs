@@ -111,6 +111,7 @@ mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
+pub mod environment_caps;
 pub mod environment_door;
 mod environment_module;
 mod error;

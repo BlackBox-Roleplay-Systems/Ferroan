@@ -18,6 +18,7 @@ pub mod config;
 pub mod create_region;
 pub mod currency;
 pub mod email;
+pub mod environment_caps;
 pub mod estate;
 pub mod estate_access;
 pub mod estate_change_info;

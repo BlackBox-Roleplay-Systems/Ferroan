@@ -845,6 +845,37 @@ impl ParcelMap {
         )
     }
 
+    /// `LandObject.StoreEnvironment(null)` (2152-2168) for **one** parcel: the
+    /// cell and the version of the parcel `local_id` names, and the id back
+    /// when the version moved.
+    ///
+    /// [`Self::clear_environments`] is the same method run over every parcel by
+    /// `LandChannel.ClearAllEnvironments` (`LandChannel.cs` 216-221); this is
+    /// the one `DeleteExtEnvironmentSettings` (`EnvironmentModule.cs` 434) runs,
+    /// on the single land object `GetLandObject(parcel)` answered. Both assign
+    /// the null cell and then `-1` to the version — 2155-2157 — and both run
+    /// `UpdateLandObject` (2165) and `SendLandUpdateToAvatarsOverMe` (2166)
+    /// only where `lastVersion != LandData.EnvironmentVersion` (2163), so the
+    /// `bool` here is that comparison and not a test for a cell having been
+    /// there: a parcel that already carried `-1` with a null cell is stored
+    /// like every other and moves nothing, which is why the delete of a parcel
+    /// with no environment walks no viewer.
+    ///
+    /// `None` is the pin's `GetLandObject` answering null, or answering a land
+    /// object whose `LandData` is null (431-432): nothing is stored, no walk
+    /// runs, and the handler still answers its success body (439-446).
+    pub fn clear_environment(&self, local_id: i32) -> Option<(ParcelMap, bool)> {
+        let parcel = self.by_local_id(local_id)?.clone();
+        let moved = parcel.environment_version != NO_ENVIRONMENT_VERSION;
+        let cleared = Parcel {
+            environment: None,
+            environment_version: NO_ENVIRONMENT_VERSION,
+            ..parcel
+        };
+        let map = self.replaced(local_id, cleared)?;
+        Some((map, moved))
+    }
+
     /// `XmlRpcResetLand`'s parcel loop (`RemoteAdminPlugin.cs` 2291-2305):
     /// every parcel of the region takes the request's writes, in the pin's
     /// field order — music, then group, then flags — and none of the three is

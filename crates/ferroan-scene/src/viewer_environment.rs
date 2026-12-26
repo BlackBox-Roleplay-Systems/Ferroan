@@ -692,6 +692,97 @@ impl ViewerEnvironment {
         Ok(Llsd::Array(array.to_vec()))
     }
 
+    /// `ViewerEnvironment.ToOSD`, 442-453: the cell map, in the map's own key
+    /// order — `day_cycle`, `day_length`, `day_offset`, `flags`, `env_version`,
+    /// `track_altitudes` — which is the order `OSDMap` enumerates and therefore
+    /// the order every serializer below writes.
+    ///
+    /// [`Self::to_osd_string`] is this map through
+    /// [`to_notation_full`](ferroan_llsd::to_notation_full), and the two cap
+    /// replies below are this map inside a larger one; the three share it so
+    /// the key order and the six values cannot drift between them.
+    ///
+    /// `Altitudes` is a `float[]`, so the three entries are reals and not
+    /// integers, and `version` is the module's counter as the pin's `StoreOnRegion`
+    /// left it (222-248) — the port reads it back with [`Self::version`].
+    pub fn to_osd(&self) -> Llsd {
+        let mut map = Map::new();
+        map.insert("day_cycle".to_owned(), self.cycle.to_osd());
+        map.insert("day_length".to_owned(), Llsd::Integer(self.day_length));
+        map.insert("day_offset".to_owned(), Llsd::Integer(self.day_offset));
+        map.insert("flags".to_owned(), Llsd::Integer(self.flags));
+        map.insert("env_version".to_owned(), Llsd::Integer(self.version));
+        map.insert(
+            "track_altitudes".to_owned(),
+            Llsd::Array(
+                self.altitudes
+                    .map(|altitude| Llsd::Real(f64::from(altitude)))
+                    .to_vec(),
+            ),
+        );
+        Llsd::Map(map)
+    }
+
+    /// `ViewerEnvironment.ToCapBytes`, 468-492: the `ExtEnvironment` get's body,
+    /// as an LLSD tree the caller serializes.
+    ///
+    /// The map carries the cell's own six keys plus `parcel_id` and `region_id`
+    /// (481-482) inside `environment`, and `parcel_id`, `success` beside them
+    /// (484-485). `ToOSD()` answers an `OSDMap` and 480 casts it, so the inner
+    /// map is the one [`Self::to_osd`] builds and the two `parcel_id` keys are
+    /// the same value written twice, as the pin writes it twice.
+    ///
+    /// **The cache is not modelled.** 486-487 memoize the serialized bytes in
+    /// `m_cachedbytes` under `m_cachedbytesLock`, and `InvalidateCaches` (459-466)
+    /// is the only writer that clears them; Q569b records the same omission for
+    /// `FromWLOSD`'s call at 120, and the omission stays invisible here for the
+    /// reason it gives — every member that mutates an environment calls
+    /// `InvalidateCaches`, so a cached answer can never outlive the state it
+    /// describes. Building the tree per call answers the same bytes.
+    ///
+    /// The `Err` [`Self::to_wlosd`] can raise is not reachable from here: 468
+    /// serializes the cell map, and every value in it serializes — the day-cycle
+    /// name is a plain field whose null the writer records as the empty string,
+    /// and no slot of it is the C# `null` a water track's missing frame leaves.
+    pub fn to_cap_bytes(&self, region: Uuid, parcel: i32) -> Llsd {
+        let Llsd::Map(cell) = self.to_osd() else {
+            // `to_osd` builds a map; the arm exists for the compiler and cannot
+            // be reached.
+            return Llsd::Undef;
+        };
+        let mut inner = cell;
+        inner.insert("parcel_id".to_owned(), Llsd::Integer(parcel));
+        inner.insert("region_id".to_owned(), Llsd::Uuid(region));
+        let mut outer = Map::new();
+        outer.insert("environment".to_owned(), Llsd::Map(inner));
+        outer.insert("parcel_id".to_owned(), Llsd::Integer(parcel));
+        outer.insert("success".to_owned(), Llsd::Boolean(true));
+        Llsd::Map(outer)
+    }
+
+    /// `ViewerEnvironment.ToCapWLBytes`, 494-511: the `EnvironmentSettings`
+    /// get's body, [`Self::to_wlosd`] serialized.
+    ///
+    /// The two methods differ in what they send and only in that: 505 calls
+    /// `ToWLOSD(messageID, regionID)` and 480 calls `ToOSD()`. `messageID` is
+    /// `UUID.Zero` on the one call site (`EnvironmentModule.cs` 703) and the
+    /// region is the module's own, so the caller passes both.
+    ///
+    /// The cache is not modelled, for the reason [`Self::to_cap_bytes`] gives;
+    /// `m_cachedWLbytes` and `m_cachedbytes` share the one lock (455, 474, 500) and
+    /// the one invalidator.
+    ///
+    /// The `Err` is the one [`Self::to_wlosd`] raises — a water track naming a
+    /// frame the dictionary does not hold, which leaves the pin's slot 3 the C#
+    /// null `ViewerEnvironment.cs` 125 seeds and `ViewerDaycycle.cs` 129-134
+    /// never overwrites — and the handler answers it as a 500 with no body. The
+    /// pin's own 500 on this method is the null 701 leaves: `VEnv.ToCapWLBytes`
+    /// at 703 throws before it enters, `GetEnvironmentSettings` (676-719) does
+    /// not catch it, and `SimpleStreamHandler.Handle` 98-101 answers it.
+    pub fn to_cap_wl_bytes(&self, message: Uuid, region: Uuid) -> Result<Llsd, FrameError> {
+        self.to_wlosd(message, region)
+    }
+
     fn apply_osd(&mut self, body: &Osd) -> Modelled {
         let Osd::Map(map) = body else {
             return Ok(());
@@ -762,26 +853,18 @@ impl ViewerEnvironment {
         self.cycle.water_frames.len() + self.cycle.sky_frames.len()
     }
 
-    /// `ToOSD` plus `SerializeLLSDNotationFull`. Every value serializes: the
+    /// `ToOSDString`'s non-`xml` branch, 528-540: [`Self::to_osd`] through
+    /// `SerializeLLSDNotationFull`. Every value serializes: the
     /// C# day-cycle name is a plain field whose null the writer records as
     /// the empty string (the Pin10 fixture stores `'name':''` for the
     /// default cycle), so nothing on this path fails.
+    ///
+    /// The `try` at 530 and the empty `catch` at 538 answer `String.Empty` at
+    /// 539, which no value in the map can reach; Q569b records the same for
+    /// the module's own caller, and the port's `to_osd` is total for the same
+    /// reason.
     pub fn to_osd_string(&self) -> String {
-        let mut map = Map::new();
-        map.insert("day_cycle".to_owned(), self.cycle.to_osd());
-        map.insert("day_length".to_owned(), Llsd::Integer(self.day_length));
-        map.insert("day_offset".to_owned(), Llsd::Integer(self.day_offset));
-        map.insert("flags".to_owned(), Llsd::Integer(self.flags));
-        map.insert("env_version".to_owned(), Llsd::Integer(self.version));
-        map.insert(
-            "track_altitudes".to_owned(),
-            Llsd::Array(
-                self.altitudes
-                    .map(|altitude| Llsd::Real(f64::from(altitude)))
-                    .to_vec(),
-            ),
-        );
-        to_notation_full(&Llsd::Map(map))
+        to_notation_full(&self.to_osd())
     }
 
     /// `ViewerEnvironment.GatherAssets`, 812-815: `Cycle?.GatherAssets(uuids)`.
@@ -791,6 +874,49 @@ impl ViewerEnvironment {
     /// unconditional.
     pub fn gather_assets<S: GatheredAssets + ?Sized>(&self, gathered: &mut S) {
         self.cycle.gather_assets(gathered);
+    }
+
+    /// `ViewerEnvironment.DefaultToOSD`, 551-570: the reply the `ExtEnvironment`
+    /// get answers when no environment was found for the parcel it named.
+    ///
+    /// It is not a [`ViewerEnvironment`](Self) serialized: the pin builds the
+    /// two maps by hand, and the inner one carries only `is_default`,
+    /// `region_id` and `track_altitudes` at the three literals 555-557 — which
+    /// are the field initializers of a fresh cell's `Altitudes` (83) written as
+    /// reals, so the answer reads as the default cell's altitudes without the
+    /// cell's other four keys. `parcel_id` is added to **both** maps and only
+    /// when `parcel >= 0` (559-560, 567-568), which is what the `-1` the query
+    /// leaves when it carries no `parcelid` selects: the region's answer, with
+    /// no parcel key at all.
+    ///
+    /// The caller serializes it with `SerializeLLSDXmlToBytes` (484), the same
+    /// writer [`Self::to_cap_bytes`] and [`Self::to_cap_wl_bytes`] go through,
+    /// and the pin's own `null` answer for the two cap replies — the
+    /// array-wrapped map with only `messageID` and `regionID`
+    /// (`EnvironmentModule.cs` 494-500, 707-713) — is the handler's, not this
+    /// method's, because `SerializeLLSDXmlToBytes` raises nothing here.
+    pub fn default_to_osd(region: Uuid, parcel: i32) -> Llsd {
+        let mut inner = Map::new();
+        inner.insert("is_default".to_owned(), Llsd::Boolean(true));
+        inner.insert("region_id".to_owned(), Llsd::Uuid(region));
+        inner.insert(
+            "track_altitudes".to_owned(),
+            Llsd::Array(
+                [1000.0f32, 2000.0, 3000.0]
+                    .map(|altitude| Llsd::Real(f64::from(altitude)))
+                    .to_vec(),
+            ),
+        );
+        if parcel >= 0 {
+            inner.insert("parcel_id".to_owned(), Llsd::Integer(parcel));
+        }
+        let mut outer = Map::new();
+        outer.insert("environment".to_owned(), Llsd::Map(inner));
+        outer.insert("success".to_owned(), Llsd::Boolean(true));
+        if parcel >= 0 {
+            outer.insert("parcel_id".to_owned(), Llsd::Integer(parcel));
+        }
+        Llsd::Map(outer)
     }
 }
 
@@ -4191,5 +4317,237 @@ mod tests {
             .to_wlosd(message, region)
             .expect_err("the recorded cell is one the pin cannot serialize");
         assert!(matches!(error, FrameError::MissingWaterFrame), "{error:?}");
+    }
+
+    /// Q569f (P5.80f): the four trees `EnvironmentModule`'s three delivered
+    /// handlers serialize, each against the bytes
+    /// `tools/environment-caps-oracle` recorded from the pinned
+    /// `ViewerEnvironment`, `OSDParser.SerializeLLSDXmlToBytes` and
+    /// `LLSDxmlEncode2`. Nothing below is computed by this crate's own reader,
+    /// so a field the port renames, drops or reorders differs here and not only
+    /// in a field-level assertion.
+    ///
+    /// The two cells are the rig's own and it records them as `cell name=…
+    /// bytes=…` lines, so the input is read from the fixture and not restated
+    /// here: a one-frame sky cycle and a two-frame blend.
+    const CAPS_CASES: &str = include_str!("../../../fixtures/environment-caps/cases.txt");
+
+    /// The rig's region id, which the bodies below name.
+    fn caps_region() -> uuid::Uuid {
+        uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("the rig's region id")
+    }
+
+    /// The recorded line of `kind` whose `key=value` pairs all match. `kind`
+    /// carries its trailing space, because `cap` is a prefix of `capcache`.
+    fn caps_record(kind: &str, pairs: &[(&str, &str)]) -> String {
+        for line in CAPS_CASES.lines() {
+            if !line.starts_with(kind) {
+                continue;
+            }
+            let head = line.split(" bytes=").next().unwrap_or(line);
+            let matched = pairs
+                .iter()
+                .all(|(key, value)| head.contains(&format!("{key}={value}")));
+            if matched {
+                return line.to_owned();
+            }
+        }
+        panic!("the fixture carries no {kind}record matching {pairs:?}");
+    }
+
+    /// One recorded line's `key=value` field.
+    fn caps_field(line: &str, key: &str) -> String {
+        let head = line.split(" bytes=").next().unwrap_or(line);
+        let prefix = format!("{key}=");
+        head.split(' ')
+            .find_map(|field| field.strip_prefix(prefix.as_str()))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("the record {line} carries no {key}"))
+    }
+
+    /// The body a [`caps_record`] returned and the length the rig recorded
+    /// beside it. Both are compared: the length is what makes a body carrying a
+    /// newline visible here rather than in a diff, which is the rig's own
+    /// reason for recording it.
+    fn caps_body(line: &str) -> (Vec<u8>, usize) {
+        let (_, bytes) = line
+            .split_once(" bytes=")
+            .unwrap_or_else(|| panic!("the record {line} carries no body"));
+        let length: usize =
+            caps_field(line, "len")
+                .parse()
+                .unwrap_or_else(|error: std::num::ParseIntError| {
+                    panic!("the record {line} carries a length that is not a number: {error}")
+                });
+        (bytes.as_bytes().to_vec(), length)
+    }
+
+    /// Compare one port body against one recorded line, and the recorded
+    /// length against the recorded body.
+    fn caps_assert(kind: &str, pairs: &[(&str, &str)], built: Llsd, what: &str) {
+        let (want, length) = caps_body(&caps_record(kind, pairs));
+        let built = ferroan_llsd::to_xml(&built);
+        assert_eq!(built, want, "{what}: the port's bytes differ");
+        assert_eq!(length, want.len(), "{what}: the recorded length");
+    }
+
+    /// The cell the rig recorded under `name`, through the same
+    /// `FromOSDString` (513-526) the pin's data layer runs on the stored
+    /// cell before the handlers read `land.LandData.Environment` (479, 698).
+    /// The rig records no length beside a cell, because a cell is the input
+    /// and not a reply, so this reads the body and not [`caps_body`].
+    fn caps_cell(name: &str) -> ViewerEnvironment {
+        let line = caps_record("cell ", &[("name", name)]);
+        let (_, text) = line
+            .split_once(" bytes=")
+            .unwrap_or_else(|| panic!("the cell record for {name} carries no body"));
+        ViewerEnvironment::from_osd_string(text)
+            .unwrap_or_else(|| panic!("the port's FromOSDString refused the recorded cell {name}"))
+    }
+
+    /// `ToOSD` (442-453), the tree all three cap bodies carry. Recorded on its
+    /// own so a port that builds the outer map correctly and the inner one
+    /// wrongly still differs.
+    #[test]
+    fn the_to_osd_tree_is_the_bytes_the_pin_recorded() {
+        for name in ["single", "blend"] {
+            let environment = caps_cell(name);
+            caps_assert(
+                "osd ",
+                &[("cell", name)],
+                environment.to_osd(),
+                &format!("{name}: ToOSD"),
+            );
+        }
+    }
+
+    /// `ToWLOSD(message, region)`, the tree `ToCapWLBytes` serializes at
+    /// 505-506. The message id is the zero the `GetEnvironmentSettings` 703
+    /// passes.
+    #[test]
+    fn the_to_wlosd_tree_is_the_bytes_the_pin_recorded() {
+        for name in ["single", "blend"] {
+            let environment = caps_cell(name);
+            let tree = environment
+                .to_wlosd(uuid::Uuid::nil(), caps_region())
+                .unwrap_or_else(|error| panic!("{name}: ToWLOSD refused: {error:?}"));
+            caps_assert(
+                "wlosd ",
+                &[("cell", name)],
+                tree,
+                &format!("{name}: ToWLOSD"),
+            );
+        }
+    }
+
+    /// `ToCapBytes(regionID, parcelID)` (468-492), the `ExtEnvironment` get's
+    /// body. Every parcel id the port's handlers can reach: the `-1` the region
+    /// arm leaves, the `0` an unparseable query value leaves, the local id the
+    /// region's parcel fixture holds and an ordinary one.
+    #[test]
+    fn the_cap_body_is_the_bytes_the_pin_recorded_for_every_parcel_id() {
+        for name in ["single", "blend"] {
+            let environment = caps_cell(name);
+            for parcel in [-1, 0, 1, 7] {
+                let text = parcel.to_string();
+                caps_assert(
+                    "cap ",
+                    &[
+                        ("cell", name),
+                        ("region", "11111111-1111-1111-1111-111111111111"),
+                        ("parcel", text.as_str()),
+                    ],
+                    environment.to_cap_bytes(caps_region(), parcel),
+                    &format!("{name}: ToCapBytes(parcel {parcel})"),
+                );
+            }
+        }
+    }
+
+    /// `ToCapWLBytes(UUID.Zero, regionID)` (494-511), the `EnvironmentSettings`
+    /// get's body.
+    #[test]
+    fn the_cap_wl_body_is_the_bytes_the_pin_recorded() {
+        for name in ["single", "blend"] {
+            let environment = caps_cell(name);
+            let tree = environment
+                .to_cap_wl_bytes(uuid::Uuid::nil(), caps_region())
+                .unwrap_or_else(|error| panic!("{name}: ToCapWLBytes refused: {error:?}"));
+            caps_assert(
+                "capwl ",
+                &[("cell", name)],
+                tree,
+                &format!("{name}: ToCapWLBytes"),
+            );
+        }
+    }
+
+    /// `DefaultToOSD(regionID, parcel)` (551-570), what the `ExtEnvironment`
+    /// get answers at 481-487 for a parcel holding no cell. The method is
+    /// static and reads no cell, so there is one answer per parcel id and not
+    /// one per cell; the rig records it under each cell and the first record of
+    /// each id is the one compared.
+    #[test]
+    fn the_default_body_is_the_bytes_the_pin_recorded_for_every_parcel_id() {
+        for parcel in [-1, 0, 1, 7] {
+            let text = parcel.to_string();
+            caps_assert(
+                "default ",
+                &[
+                    ("region", "11111111-1111-1111-1111-111111111111"),
+                    ("parcel", text.as_str()),
+                ],
+                ViewerEnvironment::default_to_osd(caps_region(), parcel),
+                &format!("DefaultToOSD(parcel {parcel})"),
+            );
+        }
+    }
+
+    /// The pin's memoisation, recorded rather than reproduced.
+    /// `ToCapBytes` 476-487 caches its bytes in `m_cachedbytes` and only
+    /// `InvalidateCaches` (459-466) clears them, so one instance asked for two
+    /// parcels answers the first parcel's bytes both times — the rig's
+    /// `capcache` line records that as `same=True`. The port models no cache
+    /// and answers each parcel's own bytes, which is why the two calls below
+    /// differ; the divergence is recorded in `docs/found/Q569f.md`, and it is
+    /// invisible to a viewer only because every mutating member the pin has
+    /// calls `InvalidateCaches` (Q569b records the same omission).
+    #[test]
+    fn the_pins_cap_memoisation_is_recorded_and_the_port_models_none() {
+        for name in ["single", "blend"] {
+            let line = caps_record("capcache ", &[("cell", name)]);
+            assert_eq!(
+                caps_field(&line, "same"),
+                "True",
+                "{name}: the rig recorded the pin answering one body twice"
+            );
+            let first: usize = caps_field(&line, "first")
+                .parse()
+                .expect("the recorded first length");
+            let second: usize = caps_field(&line, "second")
+                .parse()
+                .expect("the recorded second length");
+            assert_eq!(first, second, "{name}: the pin's two bodies are the one");
+
+            let environment = caps_cell(name);
+            let region_arm = ferroan_llsd::to_xml(&environment.to_cap_bytes(caps_region(), -1));
+            let parcel_arm = ferroan_llsd::to_xml(&environment.to_cap_bytes(caps_region(), 7));
+            assert_ne!(
+                region_arm, parcel_arm,
+                "{name}: the port answers each parcel's own bytes, where the pin cached"
+            );
+            for (parcel, built) in [(-1, region_arm), (7, parcel_arm)] {
+                let text = parcel.to_string();
+                let (want, _) = caps_body(&caps_record(
+                    "cap ",
+                    &[
+                        ("cell", name),
+                        ("region", "11111111-1111-1111-1111-111111111111"),
+                        ("parcel", text.as_str()),
+                    ],
+                ));
+                assert_eq!(built, want, "{name}: ToCapBytes(parcel {parcel})");
+            }
+        }
     }
 }

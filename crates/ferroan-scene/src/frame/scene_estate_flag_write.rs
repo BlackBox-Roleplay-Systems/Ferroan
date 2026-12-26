@@ -292,7 +292,14 @@ impl Scene {
     /// docs/found/Q713.md record both — and `TriggerParcelPrimCountUpdate`
     /// (1009) is the prim-count taint docs/found/Q716.md records unwired with
     /// the clear's event half.
-    fn send_land_update_over_me(&mut self, local_id: i32) {
+    ///
+    /// `pub(super)` and not private: Q569f's `DeleteExtEnvironmentSettings`
+    /// runs the same walk for the one parcel its delete names
+    /// (`EnvironmentModule.cs` 435, through `StoreEnvironment` 2166), and a
+    /// sibling module of `frame` cannot reach a method private to this one.
+    /// The body is unchanged and the second caller adds no bound of its own —
+    /// one parcel, one walk — which is why the budget below stays this row's.
+    pub(super) fn send_land_update_over_me(&mut self, local_id: i32) {
         for (agent, _) in self.viewer_order() {
             let Some(avatar) = self.presences.get(&agent) else {
                 continue;
