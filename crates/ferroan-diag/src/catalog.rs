@@ -1079,6 +1079,36 @@ pub const REGION_ATTACHMENTS: &str = "region.attachments";
 /// refuses outside input owes a readout whether or not the reference leaves
 /// one, and the pin's `LogWarning` is neither a wire nor a log contract.
 pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
+/// Arrival walks one avatar may have in flight (`region.attachment-walks`,
+/// Q571e1). One walk is one `AttachmentsModule.RezAttachments` (399–544) over
+/// one arriving presence: the appearance read, one `GetMultipleItems` for every
+/// worn item (495) and the loop that rezzes what the answer holds (499–542).
+/// The pin's two cannot overlap, because `ScenePresence.CompleteMovement` runs
+/// on the scene's thread and calls `RezAttachments` synchronously (2531–2546),
+/// so a second firing for one presence waits for the first. Ferroan's walk
+/// fetches over the inventory service and cannot run on the frame thread (D39),
+/// so the wait has to be a bound: a relogin, or a Hypergrid arrival that
+/// completes twice, while one walk still holds the avatar's appearance rows is
+/// refused and reported, and the rows stay worn until the first walk lifts or
+/// rezzes them. A refused walk costs the avatar nothing the pin's own wait
+/// would not have cost it.
+pub const REGION_ATTACHMENT_WALKS: &str = "region.attachment-walks";
+/// Wear posts one region may have in flight (`region.attachment-wear-posts`,
+/// Q571e1). One post is one viewer's `RezSingleAttachmentFromInv` (395) or
+/// `RezMultipleAttachmentsFromInv` (396) across the thread boundary D39 draws:
+/// a task of its own, because the circuit's arm posts and drops the answer,
+/// asking the frame for the plan its gates leave and posting what the plan
+/// answers to the region's rez worker. The pin runs both handlers to completion
+/// on the packet's own thread (`LLClientView.cs` 9382–9387 and 9389–9400, over
+/// `AttachmentsModule.cs` 1429–1443 and 1445–1452) and caps nothing of its own;
+/// its only bound is the client stack's job queue, 5000 jobs shared by every
+/// packet kind, which drops one past that (`JobEngine.cs` `QueueJob` 182–216).
+/// Ferroan's frame request channel is unbounded, so nothing else bounds the
+/// task set a flood of either packet leaves: the cap counts the posts in flight
+/// per region, one per packet, and a post past it is refused before the frame's
+/// door is asked and reported here. The viewer's packet still answers applied,
+/// because 9385 and 9399 invoke and drop and there is no answer to withhold.
+pub const REGION_ATTACHMENT_WEAR_POSTS: &str = "region.attachment-wear-posts";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -1451,6 +1481,27 @@ pub const ESTATE_WRITE_QUEUE: &str = "estate.write-queue";
 /// aborts the task, because a stop that waited forever on a store that will
 /// not answer is a region that will not stop.
 pub const ESTATE_STOP_BOUND: &str = "estate.stop-bound";
+/// Jobs the estate connector's send queue holds (`estate.post-queue`, Q725).
+/// One job is one admitted send — a covenant change, an estate-list change, an
+/// estate message or a teleport home — whose targeting and posts the connector's
+/// one long-lived worker runs. The pin bounds nothing here: `SendUpdateCovenant`
+/// spawns per call through `Util.FireAndForget` (`EstateConnector.cs` 93-104 at
+/// Pin10 `7dbaf74dd6`) and the other four post on the caller's thread
+/// (144-189), so a slow estate grows the pin's thread count and no queue.
+/// A full queue refuses the post: the diag readout, a warning and the
+/// structured error the trigger's caller hears, and nothing is sent.
+pub const ESTATE_POST_QUEUE: &str = "estate.post-queue";
+/// The reply one estate-connector POST may read (`estate.post-reply-bytes`,
+/// Q725). The pin's `MakeRequest` reads the whole answer under a 250 MB
+/// `MaxResponseContentBufferSize` (`WebUtil.cs` 298 at Pin10
+/// `7dbaf74dd6`) with no length check of its own; the estate receiver answers
+/// the pin's `BoolResult` XML, about a hundred bytes, so Ferroan bounds the
+/// read at 65,536 and refuses past it. The observable answer is the pin's
+/// either way — an oversized read throws inside the pin's `ReadToEnd` and lands
+/// in `Call`'s catch (`EstateConnector.cs` 216-219), which logs at Debug and
+/// leaves the method's false at 221, and so does the refusal here — the bound
+/// changes the readout and the memory, not the verdict.
+pub const ESTATE_POST_REPLY_BYTES: &str = "estate.post-reply-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
