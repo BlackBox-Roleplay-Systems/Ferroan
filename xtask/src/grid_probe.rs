@@ -1730,7 +1730,9 @@ fn observations(directory: &Path, pin: &str) -> Result<([Value; 2], Value), Stri
 /// fixture made from one run describes one regime, and the regimes the pin's own
 /// region answers differently are not one observation. The first directory
 /// supplies the exchanges and the channel marker as well as its pair, because
-/// those are the run the fixture's HTTP form comparison reads.
+/// those are the run the fixture's HTTP form comparison reads. Neither may name
+/// no module either: the blocks are named by the regime, and one that named none
+/// would be filed under a name the gate reads for no regime.
 pub fn generate_root_arrival(
     directory: &Path,
     second_directory: Option<&Path>,
@@ -1751,6 +1753,27 @@ pub fn generate_root_arrival(
             "both run directories selected {}, and the fixture holds one pair of observations \
              per regime: give one run that selected Jolt and one that selected BasicPhysics",
             regimes.0.label()
+        ));
+    }
+    // A directory whose ini names no module is refused here, before any
+    // observation is read and before the fixture is written, because the block
+    // name this would file it under is not one the gate reads: the gate looks a
+    // pair up by [`Physics::fixture_regime`], which maps both non-Jolt selections
+    // onto the BasicPhysics pair, so a run with no `physics` key would land in
+    // `_shipped` blocks nothing reads while the fixture lost the `_basic` pair
+    // every non-Jolt Ferroan login reads. That absent key is also what a Ferroan
+    // region's ini carries outside the Jolt selection, and this extractor reads
+    // C# revisions and C# captures.
+    for (root, regime) in [(directory, regimes.0), (second, regimes.1)] {
+        if regime != Physics::Shipped {
+            continue;
+        }
+        return Err(format!(
+            "{} selects no physics module, and the fixture holds one pair of observation blocks \
+             per regime the gate can read: a run whose region ini names no module would be filed \
+             under a name no gate reads, so give one run that selected Jolt and one that selected \
+             BasicPhysics",
+            root.display()
         ));
     }
     let ([first_leg, second_leg], marker) = observations(directory, &pin)?;
@@ -2773,6 +2796,66 @@ mod tests {
             "{error}"
         );
         fs::remove_dir_all(missing).unwrap();
+    }
+
+    /// Q833: the extractor files each directory's observations under the block
+    /// name its own regime spells, and the gate reads them by
+    /// [`Physics::fixture_regime`], which maps both non-Jolt selections onto the
+    /// BasicPhysics pair. A directory whose ini names no module would therefore be
+    /// filed under `_shipped`, a name no gate reads, while the fixture lost the
+    /// `_basic` pair every non-Jolt Ferroan login reads. It is refused before any
+    /// observation is read and before the fixture is written. The refused runs
+    /// carry nothing but an ini, so the byte comparison at the end witnesses the
+    /// order: a refusal that came after the write would have left the committed
+    /// fixture rewritten, and one that came after the observation read would have
+    /// failed on the missing capture instead of naming the regime.
+    #[test]
+    fn a_run_directory_that_names_no_physics_module_cannot_poison_the_fixture() {
+        fn run_directory(startup: &str) -> std::path::PathBuf {
+            let root = crate::repo_root()
+                .join(".scratch")
+                .join(format!("regime-poison-{}", uuid::Uuid::new_v4()));
+            let config = root.join("home/config");
+            fs::create_dir_all(&config).unwrap();
+            fs::write(
+                config.join("RegionServer.ini"),
+                format!("[Startup]\n{startup}"),
+            )
+            .unwrap();
+            root
+        }
+        let fixture = crate::repo_root().join("fixtures/root-arrival/exchanges.json");
+        let committed = fs::read(&fixture).unwrap();
+        let jolt = run_directory("physics = Jolt\n");
+        let basic = run_directory("physics = basicphysics\n");
+        // A region ini carrying every key the harness writes but `physics`, which
+        // is what a Ferroan region's ini looks like outside the Jolt selection.
+        let no_module = run_directory("meshing = Meshmerizer\n");
+        let no_module_text = no_module.display().to_string();
+        // The no-module directory sits in each seat in turn, so the refusal names
+        // the directory it refused and not whichever one was read first.
+        for (first, second) in [
+            (jolt.as_path(), no_module.as_path()),
+            (no_module.as_path(), jolt.as_path()),
+            (no_module.as_path(), basic.as_path()),
+            (basic.as_path(), no_module.as_path()),
+        ] {
+            let error = generate_root_arrival(first, Some(second)).unwrap_err();
+            assert!(
+                error.contains("selects no physics module") && error.contains(&no_module_text),
+                "{error}"
+            );
+        }
+        // Two directories naming no module are refused by the same-regime guard
+        // and refused all the same, so neither seat escapes the rule.
+        let none = no_module.as_path();
+        let error = generate_root_arrival(none, Some(none)).unwrap_err();
+        assert!(error.contains("both run directories selected"), "{error}");
+        // And the committed fixture is the fixture this test started with.
+        assert_eq!(fs::read(&fixture).unwrap(), committed);
+        fs::remove_dir_all(jolt).unwrap();
+        fs::remove_dir_all(basic).unwrap();
+        fs::remove_dir_all(no_module).unwrap();
     }
 
     #[test]

@@ -21,7 +21,10 @@ the key the harness wrote, and not taken from the command line: an extractor
 that took it on trust could label a Jolt run's observations as a no-module
 run's, after which the gate would compare a Ferroan run against numbers no C#
 region produced. Two directories that selected the same regime are refused, and
-so is one directory alone.
+so is one directory alone. So is one whose ini names no module: the gate reads
+the non-Jolt pair under the BasicPhysics name, so a run naming nothing would be
+filed under `_shipped`, a name no gate reads, and the fixture would lose the
+pair every non-Jolt Ferroan login reads.
 
 `PresenceDetector.DoOnMakeRootAgent` calls `ReportAgent(session, region)`.
 `ActivityDetector.DoOnMakeRootAgent` calls `SetLastPosition(user, region,
@@ -121,8 +124,10 @@ module is a third case and is recorded below.
   and no gate compares them, because a Ferroan region's ini carries
   `physics = Jolt` for the Jolt selection and no key at all for the other two,
   so a Ferroan run that selected no module and one that selected BasicPhysics
-  are one region reading one ini, and the extractor reads that absent key as the
-  shipped selection, which the comparison collapses onto the BasicPhysics pair.
+  are one region reading one ini, and the gate reads that absent key as the
+  shipped selection, which `Physics::fixture_regime` collapses onto the
+  BasicPhysics pair. The extractor refuses that absent key rather than filing it,
+  for the reason above.
 - `services.griduser-setposition` — the form the region posted, whose `Position`
   carries the first centre as `26.06`, its f32 spelling.
 - `ferroan-first-basic.json` — the one file in this directory whose `source` is
