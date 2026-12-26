@@ -958,16 +958,25 @@ mod tests {
         let mut cells = vec![0.0f32; 32 * 32];
         cells[0] = 5.0;
         cells[17 * 32 + 17] = 5.0;
+        // Off the diagonal, and the only sample that is. A fold that swaps the
+        // two factors puts this one in patch 2, which no sample earns, so the
+        // index list reads the swap where a count would not.
+        cells[17] = 5.0;
         let mut map = Heightmap::from_loader_cells(32, 32, cells);
-        assert_eq!(map.tainted_patches(), 2, "two patches hold a written cell");
+        assert_eq!(
+            map.tainted_patches(),
+            3,
+            "three patches hold a written cell"
+        );
         assert!(map.is_tainted_at(0, 0));
         assert!(map.is_tainted_at(17, 17));
-        assert!(!map.is_tainted_at(16, 0), "the patch beside them is clear");
+        assert!(map.is_tainted_at(17, 0));
+        assert!(!map.is_tainted_at(0, 17), "the patch no sample touched");
         assert!(!map.is_tainted_at(0, 31));
         assert_eq!(
             map.check_terrain_updates(),
-            vec![0, 3],
-            "the check answers the two patches, ascending"
+            vec![0, 1, 3],
+            "the check answers the three patches, ascending"
         );
         assert!(map.terrain_tick_pending(), "the check raised the save flag");
         assert!(map.take_terrain_tick());
