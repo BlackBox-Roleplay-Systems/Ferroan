@@ -35,9 +35,10 @@
 //! that reads them. A region restart inside one process — the shape Q819 gave
 //! the region — carries the scripts' state across the stop; a whole process's
 //! exit carries nothing, and the next process's first start begins every
-//! script fresh. A save that crosses its bound is late and not lost: the
-//! command loop answers the whole save at once, so the wait runs past the
-//! bound and the stop still writes what the loop answered with.
+//! script fresh. A save that crosses its bound is late and not lost: the hook
+//! gives the wait up at [`SAVE_BOUND`], the command stays queued with the store
+//! as its writer, and the entries land when the drive in flight returns — a
+//! drive that never returns lands nothing.
 //!
 //! The store needs no bound of its own, but the bound it has is not
 //! `script.region-held`. An entry exists only when a save carried it, and a

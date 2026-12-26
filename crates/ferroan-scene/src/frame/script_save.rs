@@ -57,12 +57,13 @@ use super::*;
 /// diag readout `script.save-bound` carries the elapsed milliseconds.
 ///
 /// The hook writes nothing itself. The store goes to the command as its
-/// writer, so the loop is what writes it on all three answers: the two that
-/// answered have written it by the time the hook logs, and the one that gave
-/// up writes it when the drive in flight returns. That is what lets the bound
-/// be a bound at all — the hook does not have to outlive the drive to write the
-/// store, so the reaping `run.rs` owes after it is not held on a script that
-/// may never come back to its command loop.
+/// writer, so the loop is what writes it: the save that answered inside the
+/// bound has written the store by the time the hook logs, a refusal writes
+/// nothing, and the one that gave up is written by the command's own writer
+/// when the drive in flight returns. That is what lets the bound be a bound at
+/// all — the hook does not have to outlive the drive to write the store, so the
+/// reaping `run.rs` owes after it is not held on a script that may never come
+/// back to its command loop.
 pub(super) fn save_at_stop(clock: &FrameScriptClock) {
     let (Some(thread), Some(store)) = (clock.thread.as_ref(), clock.store.as_ref()) else {
         return;
