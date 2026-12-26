@@ -1,0 +1,2 @@
+before-count		osGetPrimCount()
+force	osForceCreateLink("00000000-0000-0000-0000-00000541100c", LINK_SET);	llGetNumberOfPrims()
