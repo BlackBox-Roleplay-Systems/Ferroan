@@ -51,8 +51,10 @@
 //!
 //! Viewers get `SendLandUpdateToAvatarsOverMe` for every parcel in the new map,
 //! as 1982-1983 does, and no `ParcelOverrides`: the pin's storage path sends no
-//! overlay — of its eleven `SendParcelOverlay` call sites none is in this path —
-//! and its only other trigger, `TriggerRegionInfoChange`
+//! overlay — of its twelve live `SendParcelOverlay` sites, eleven in
+//! `LandManagementModule.cs` and the forwarding one at `LandChannel.cs` 171,
+//! none is in this path, and the nearest is the agent-arrival send at 507 behind
+//! its `if (overlay)` — and its only other trigger, `TriggerRegionInfoChange`
 //! (`EstateManagementModule.cs` 220-226), pushes an estate covenant and nothing
 //! to a client. docs/found/Q221.md records the stale overlay that leaves.
 
