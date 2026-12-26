@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The port handout the integration tests of this folder share (Q825).
+//!
+//! Every file under `crates/ferroan-robust/tests` is its own binary, and
+//! libtest runs the tests of a binary in the threads of that one process, so
+//! two tests of the same file run at the same time. [`free_port`] binds the
+//! ephemeral port, reads the number and releases it, and the operating system
+//! offers that number again once the probe is gone: two tests drawing at the
+//! same moment can be handed the same one. The first to bind owns the port,
+//! the other's child refuses its own startup and exits, and a readiness loop
+//! that polls the port alone is satisfied by the first test's server — so the
+//! second test asks its own route and is answered by a listener that has no
+//! route for it. That is what reddened
+//! `the_account_plugins_open_the_stores_when_the_list_leaves_the_connectors_out`
+//! on Windows: its `POST /accounts` came back 404, the pin's unknown-path
+//! answer, from the appearance test's listener.
+//!
+//! One set per process closes it. A number handed out is kept, so no two tests
+//! of a binary are ever given the same one, and the tests still run in
+//! parallel: the set is held for the length of one bind and not for the length
+//! of a test. Nothing here serialises them.
+//!
+//! The set is per process because the collision is. `cargo test` runs the test
+//! binaries of a workspace one after another, so two of them are never up at
+//! the same time; a port some third process holds is outside what a handout in
+//! this process can see, and the tests that start a process retry a start the
+//! child refuses rather than trusting a port that answers from elsewhere.
+//!
+//! The module is included by `#[path]` in each test file that starts the
+//! `ferroan-robust` binary, the way
+//! `crates/ferroan-scripting/tests/rot_harness/mod.rs` is shared by the two
+//! rotation tests. Each binary that includes it gets its own set, which is the
+//! scope the collision has.
+
+use std::collections::HashSet;
+use std::net::TcpListener;
+use std::sync::Mutex;
+
+/// The ports this process has handed out. A `Mutex` and not a `OnceLock`
+/// because the handout is a set that grows, and the lock covers one bind and
+/// not one test.
+static HANDOUT: Mutex<HashSet<u16>> = Mutex::new(HashSet::new());
+
+/// A port nothing else holds and no other test of this binary has been handed.
+///
+/// A number the operating system offers that the set already carries is drawn
+/// again rather than returned, because offering it again is exactly what a
+/// released probe allows. The loop ends on the first number the set does not
+/// carry, the set only grows by numbers this process gave out, and a binary
+/// needs a handful of them against the tens of thousands the ephemeral range
+/// holds, so a draw that keeps colliding is not reachable in practice.
+pub fn free_port() -> u16 {
+    let mut handed = HANDOUT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("the port").port();
+        drop(listener);
+        if handed.insert(port) {
+            return port;
+        }
+    }
+}

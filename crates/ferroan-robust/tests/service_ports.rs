@@ -58,13 +58,16 @@
 //! does the same for the appearance read, whose modules come from the sections
 //! (`AppearanceService.cs` 70-76 and 91-99).
 
+#[path = "port_harness/mod.rs"]
+mod port_harness;
+
+use port_harness::free_port;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::SocketAddr;
-use std::net::TcpListener as StdTcpListener;
 use std::net::TcpStream as BlockingStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -441,25 +444,31 @@ impl Drop for TempDir {
     }
 }
 
-/// The started process, killed when the test ends on any path so a failing
-/// assertion cannot leave a listener behind.
-struct Running(Child);
+/// The started process and the ports it was started on, killed when the test
+/// ends on any path so a failing assertion cannot leave a listener behind.
+struct Running {
+    child: Child,
+    ports: Vec<u16>,
+}
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+impl Running {
+    /// One of the ports this process was started on, in the order the caller
+    /// named them.
+    fn port(&self, index: usize) -> u16 {
+        self.ports[index]
+    }
+
+    /// The address of one of those ports.
+    fn addr(&self, index: usize) -> SocketAddr {
+        socket(self.ports[index])
     }
 }
 
-/// A port nothing else holds: bind the ephemeral one, read it, release it. A
-/// process that beats the test to the port makes the child fail to bind, which
-/// the readiness loop turns into its own panic.
-fn free_port() -> u16 {
-    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("the port").port();
-    drop(listener);
-    port
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// One request over a blocking connection, answered and closed.
@@ -554,11 +563,9 @@ const AUTHORIZED: &str = "<AuthorizationRequest><ID>ferroan</ID></AuthorizationR
 #[test]
 fn the_process_opens_each_listener_the_list_names_and_logs_it() {
     let dir = TempDir::new("two-listeners");
-    let private = free_port();
-    let public = free_port();
-    assert_ne!(private, public, "two listeners need two ports");
-    fs::write(
-        dir.path("OpenSim.Server.GridServer.ini"),
+    let running = start_listeners(&dir, Log::Stdout, 2, |ports| {
+        let private = ports[0];
+        let public = ports[1];
         format!(
             "[Network]\nport = {private}\nbind_ip_address = \"127.0.0.1\"\n\n\
              [GridInfoService]\nlogin = http://127.0.0.1:{public}/\n\
@@ -570,43 +577,11 @@ fn the_process_opens_each_listener_the_list_names_and_logs_it() {
              GridInfoConnector = {public}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n\
              HeloConnector = {private}/OpenSim.Server.Handlers.dll:HeloServiceInConnector\n\
              AuthorizationConnector = {public}/OpenSim.Server.Handlers.dll:AuthorizationServerConnector\n"
-        ),
-    )
-    .expect("the ini");
-    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
-        .current_dir(&dir.0)
-        .env_remove("LOGDIR")
-        .stdout(Stdio::from(
-            fs::File::create(dir.path("stdout")).expect("the log file"),
-        ))
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the process");
-    let mut running = Running(child);
-
-    for (port, name) in [(private, "private"), (public, "public")] {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if BlockingStream::connect(socket(port)).is_ok() {
-                break;
-            }
-            match running.0.try_wait() {
-                Ok(Some(status)) => {
-                    let log = fs::read_to_string(dir.path("stdout")).unwrap_or_default();
-                    panic!(
-                        "the process exited before opening the {name} listener ({status}): {log}"
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => panic!("the process could not be waited on: {error}"),
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the process never opened the {name} listener on {port}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
+        )
+    });
+    let private = running.port(0);
+    let public = running.port(1);
+    assert_ne!(private, public, "two listeners need two ports");
 
     // Each route answers on the port its entry names.
     assert_eq!(get(socket(public), "/get_grid_info").0, 200);
@@ -700,14 +675,10 @@ fn the_process_opens_each_listener_the_list_names_and_logs_it() {
 #[test]
 fn the_process_serves_the_map_connectors_on_the_listeners_their_entries_name() {
     let dir = TempDir::new("map-listeners");
-    let network = free_port();
-    let map_add = free_port();
-    let map_get = free_port();
-    assert_ne!(network, map_add, "two listeners need two ports");
-    assert_ne!(network, map_get, "two listeners need two ports");
-    assert_ne!(map_add, map_get, "two listeners need two ports");
-    fs::write(
-        dir.path("OpenSim.Server.GridServer.ini"),
+    let running = start_listeners(&dir, Log::Stdout, 3, |ports| {
+        let network = ports[0];
+        let map_add = ports[1];
+        let map_get = ports[2];
         format!(
             "[Network]\nport = {network}\nbind_ip_address = \"127.0.0.1\"\n\n\
              [MapImageService]\n\
@@ -716,47 +687,14 @@ fn the_process_serves_the_map_connectors_on_the_listeners_their_entries_name() {
              [ServiceList]\n\
              MapAddConnector = {map_add}/OpenSim.Server.Handlers.dll:MapAddServiceConnector\n\
              MapGetConnector = {map_get}/OpenSim.Server.Handlers.dll:MapGetServiceConnector\n"
-        ),
-    )
-    .expect("the ini");
-    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
-        .current_dir(&dir.0)
-        .env_remove("LOGDIR")
-        .stdout(Stdio::from(
-            fs::File::create(dir.path("stdout")).expect("the log file"),
-        ))
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the process");
-    let mut running = Running(child);
-
-    for (port, name) in [
-        (network, "network"),
-        (map_add, "map add"),
-        (map_get, "map get"),
-    ] {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if BlockingStream::connect(socket(port)).is_ok() {
-                break;
-            }
-            match running.0.try_wait() {
-                Ok(Some(status)) => {
-                    let log = fs::read_to_string(dir.path("stdout")).unwrap_or_default();
-                    panic!(
-                        "the process exited before opening the {name} listener ({status}): {log}"
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => panic!("the process could not be waited on: {error}"),
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the process never opened the {name} listener on {port}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
+        )
+    });
+    let network = running.port(0);
+    let map_add = running.port(1);
+    let map_get = running.port(2);
+    assert_ne!(network, map_add, "two listeners need two ports");
+    assert_ne!(network, map_get, "two listeners need two ports");
+    assert_ne!(map_add, map_get, "two listeners need two ports");
 
     // The tile path answers on the listener the get entry names: the tile file
     // is not on disk, so the recorded missing-file answer — the water tile, a
@@ -855,11 +793,9 @@ const CONSOLE_SESSION: &str = "USER=test-console&PASS=test-pass";
 #[test]
 fn the_console_answers_on_the_listener_console_port_names() {
     let dir = TempDir::new("console-port");
-    let network = free_port();
-    let console = free_port();
-    assert_ne!(network, console, "two listeners need two ports");
-    fs::write(
-        dir.path("OpenSim.Server.GridServer.ini"),
+    let running = start_listeners(&dir, Log::Stdout, 2, |ports| {
+        let network = ports[0];
+        let console = ports[1];
         format!(
             "[Network]\nport = {network}\nbind_ip_address = \"127.0.0.1\"\n\
              ConsolePort = {console}\nConsoleUser = test-console\n\
@@ -868,43 +804,11 @@ fn the_console_answers_on_the_listener_console_port_names() {
              gridname = Ferroan Test Grid\ngridnick = ferroan\n\n\
              [ServiceList]\n\
              GridInfoConnector = {network}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector\n"
-        ),
-    )
-    .expect("the ini");
-    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
-        .current_dir(&dir.0)
-        .env_remove("LOGDIR")
-        .stdout(Stdio::from(
-            fs::File::create(dir.path("stdout")).expect("the log file"),
-        ))
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the process");
-    let mut running = Running(child);
-
-    for (port, name) in [(network, "network"), (console, "console")] {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if BlockingStream::connect(socket(port)).is_ok() {
-                break;
-            }
-            match running.0.try_wait() {
-                Ok(Some(status)) => {
-                    let log = fs::read_to_string(dir.path("stdout")).unwrap_or_default();
-                    panic!(
-                        "the process exited before opening the {name} listener ({status}): {log}"
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => panic!("the process could not be waited on: {error}"),
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the process never opened the {name} listener on {port}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
+        )
+    });
+    let network = running.port(0);
+    let console = running.port(1);
+    assert_ne!(network, console, "two listeners need two ports");
 
     // The console opens a session on the listener `ConsolePort` names, as
     // `RemoteConsole.cs`'s start answers a matching user and pass.
@@ -967,41 +871,146 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Write the ini, start the process on it and wait for the listener. The
-/// listener binds once every store has opened, so a child that died before
-/// then refused its own startup and the stderr is the refusal.
-fn start_and_wait(dir: &TempDir, ini: &str, port: u16) -> Running {
-    fs::write(dir.path("OpenSim.Server.GridServer.ini"), ini).expect("the ini");
-    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
-        .current_dir(&dir.0)
-        .env_remove("LOGDIR")
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(
-            fs::File::create(dir.path("robust.stderr")).expect("the stderr file"),
-        ))
-        .spawn()
-        .expect("the process");
-    let mut running = Running(child);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if BlockingStream::connect(socket(port)).is_ok() {
-            break;
+/// The ini every test in this file writes, in the directory the test made.
+const INI: &str = "OpenSim.Server.GridServer.ini";
+
+/// How long one listener is waited for before the start is called a failure.
+const LISTENER_WAIT: Duration = Duration::from_secs(60);
+
+/// How many times a start is attempted before the child's own output is the
+/// failure. A start fails when the child refuses its startup, and a port this
+/// process has not handed to another of its tests can refuse only because a
+/// process outside this one took it between the handout and the bind; a fresh
+/// draw answers that, and five is enough that a runner holding a port for
+/// minutes does not become five minutes of retries.
+const START_ATTEMPTS: usize = 5;
+
+/// Where a started process's output goes while it runs, and the file the
+/// failure message reads it back from.
+#[derive(Clone, Copy)]
+enum Log {
+    /// The process's stdout: the one line per listener the tests read, and so
+    /// far as a start that failed got.
+    Stdout,
+    /// The process's stderr: the refusal a child that would not start writes,
+    /// because the listener binds once every store has opened.
+    Stderr,
+}
+
+impl Log {
+    /// The file this stream is written to, inside the test's directory.
+    fn file(self) -> &'static str {
+        match self {
+            Log::Stdout => "stdout",
+            Log::Stderr => "robust.stderr",
         }
-        match running.0.try_wait() {
-            Ok(Some(status)) => {
-                let stderr = fs::read_to_string(dir.path("robust.stderr")).unwrap_or_default();
-                panic!("the process exited before serving ({status}): {stderr}");
-            }
-            Ok(None) => {}
-            Err(error) => panic!("the process could not be waited on: {error}"),
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the process never opened the port {port}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
     }
-    running
+}
+
+/// Write the ini `build` makes from a fresh set of ports, start the process on
+/// it and wait until every port answers from this child.
+///
+/// `build` is called with the ports in the order the caller names them and
+/// `count` is that order's length, so a retry draws a fresh set and rebuilds
+/// the ini from it, and the text a test writes is the same on every attempt.
+/// The ports come from [`free_port`], so no two tests of this binary are
+/// handed the same number and the tests still run in parallel.
+///
+/// The wait is for two things and not one. The port has to answer, and the
+/// child has to still be running when it does: `main` binds every listener
+/// before it serves any, and a listener it cannot bind returns an error that
+/// ends the process, so a child alive at its own port is the process that bound
+/// it. A wait on the port alone is satisfied by any process holding it, and
+/// that is how one test's request came to be answered 404 — the pin's
+/// unknown-path answer — by another test's listener, after the two had been
+/// handed the same port.
+fn start_listeners(
+    dir: &TempDir,
+    log: Log,
+    count: usize,
+    build: impl Fn(&[u16]) -> String,
+) -> Running {
+    let mut refusal = String::new();
+    for _ in 1..=START_ATTEMPTS {
+        let ports: Vec<u16> = (0..count).map(|_| free_port()).collect();
+        fs::write(dir.path(INI), build(&ports)).expect("the ini");
+        let output = fs::File::create(dir.path(log.file())).expect("the log file");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"));
+        command.current_dir(&dir.0).env_remove("LOGDIR");
+        match log {
+            Log::Stdout => command.stdout(Stdio::from(output)).stderr(Stdio::null()),
+            Log::Stderr => command.stdout(Stdio::null()).stderr(Stdio::from(output)),
+        };
+        let child = command.spawn().expect("the process");
+        let mut running = Running { child, ports };
+        match wait_for_listeners(dir, &mut running, log) {
+            Ok(()) => return running,
+            Err(text) => {
+                // The child refused a listener and is on its way out. Kill it
+                // before the next attempt writes over the output it is read
+                // from, then draw a fresh set and start again.
+                drop(running);
+                refusal = text;
+            }
+        }
+    }
+    panic!("{refusal}");
+}
+
+/// Wait for every port the child was started on to answer, and for the child
+/// to still be running when the last one does.
+///
+/// The error is what a start gives up on: the child's exit and the output it
+/// wrote before it went, which is the refusal a child that could not bind a
+/// listener leaves behind.
+fn wait_for_listeners(dir: &TempDir, running: &mut Running, log: Log) -> Result<(), String> {
+    for index in 0..running.ports.len() {
+        let port = running.ports[index];
+        let deadline = Instant::now() + LISTENER_WAIT;
+        loop {
+            let status = running
+                .child
+                .try_wait()
+                .map_err(|error| format!("the process could not be waited on: {error}"))?;
+            if let Some(status) = status {
+                return Err(exited(
+                    dir,
+                    log,
+                    status,
+                    &format!("opening the listener on {port}"),
+                ));
+            }
+            if BlockingStream::connect(socket(port)).is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the process never opened the port {port}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    // Every port answers. The child has to still be the process that bound
+    // them: it binds every listener before it serves any, so one that could not
+    // bind a listener is on its way out, and a port answering may be another
+    // process's rather than its.
+    match running.child.try_wait() {
+        Ok(Some(status)) => Err(exited(
+            dir,
+            log,
+            status,
+            "keeping the listeners it had opened",
+        )),
+        Ok(None) => Ok(()),
+        Err(error) => Err(format!("the process could not be waited on: {error}")),
+    }
+}
+
+/// A child that is no longer running: its exit and the output it wrote before
+/// it went, read back from the file its stream was pointed at.
+fn exited(dir: &TempDir, log: Log, status: ExitStatus, what: &str) -> String {
+    let output = fs::read_to_string(dir.path(log.file())).unwrap_or_default();
+    format!("the process exited before {what} ({status}): {output}")
 }
 
 /// The account handler's fixed reply to a body without a `METHOD`, which the
@@ -1038,34 +1047,35 @@ const ACCOUNT_FAILURE: &[u8] =
 #[test]
 fn the_account_plugins_open_the_stores_when_the_list_leaves_the_connectors_out() {
     let dir = TempDir::new("account-plugins");
-    let port = free_port();
     for store in ["UserAccount.db", "Avatar.db", "XInventoryStore.db"] {
         fs::copy(fixture(store), dir.path(store)).expect("the fixture copy");
     }
-    let ini = format!(
-        "[Network]\nport = {port}\nbind_ip_address = \"127.0.0.1\"\n\n\
-         [UserAccountService]\n\
-         LocalServiceModule = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
-         InventoryService = OpenSim.Services.InventoryService.dll:XInventoryService\n\
-         AvatarService = OpenSim.Services.AvatarService.dll:AvatarService\n\
-         StorageProvider = OpenSim.Data.SQLite.dll\n\
-         ConnectionString = \"Data Source={account};Version=3;\"\n\n\
-         [AvatarService]\n\
-         LocalServiceModule = OpenSim.Services.AvatarService.dll:AvatarService\n\
-         StorageProvider = OpenSim.Data.SQLite.dll\n\
-         ConnectionString = \"Data Source={avatar};Version=3;\"\n\n\
-         [InventoryService]\n\
-         LocalServiceModule = OpenSim.Services.InventoryService.dll:XInventoryService\n\
-         StorageProvider = OpenSim.Data.SQLite.dll\n\
-         ConnectionString = \"Data Source={inventory};Version=3;\"\n\n\
-         [ServiceList]\n\
-         UserAccountServiceConnector = {port}/OpenSim.Server.Handlers.dll:UserAccountServiceConnector\n",
-        account = dir.path("UserAccount.db").display(),
-        avatar = dir.path("Avatar.db").display(),
-        inventory = dir.path("XInventoryStore.db").display(),
-    );
-    let running = start_and_wait(&dir, &ini, port);
-    let addr = socket(port);
+    let running = start_listeners(&dir, Log::Stderr, 1, |ports| {
+        let port = ports[0];
+        format!(
+            "[Network]\nport = {port}\nbind_ip_address = \"127.0.0.1\"\n\n\
+             [UserAccountService]\n\
+             LocalServiceModule = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
+             InventoryService = OpenSim.Services.InventoryService.dll:XInventoryService\n\
+             AvatarService = OpenSim.Services.AvatarService.dll:AvatarService\n\
+             StorageProvider = OpenSim.Data.SQLite.dll\n\
+             ConnectionString = \"Data Source={account};Version=3;\"\n\n\
+             [AvatarService]\n\
+             LocalServiceModule = OpenSim.Services.AvatarService.dll:AvatarService\n\
+             StorageProvider = OpenSim.Data.SQLite.dll\n\
+             ConnectionString = \"Data Source={avatar};Version=3;\"\n\n\
+             [InventoryService]\n\
+             LocalServiceModule = OpenSim.Services.InventoryService.dll:XInventoryService\n\
+             StorageProvider = OpenSim.Data.SQLite.dll\n\
+             ConnectionString = \"Data Source={inventory};Version=3;\"\n\n\
+             [ServiceList]\n\
+             UserAccountServiceConnector = {port}/OpenSim.Server.Handlers.dll:UserAccountServiceConnector\n",
+            account = dir.path("UserAccount.db").display(),
+            avatar = dir.path("Avatar.db").display(),
+            inventory = dir.path("XInventoryStore.db").display(),
+        )
+    });
+    let addr = running.addr(0);
 
     let (status, content_type, body) = request(addr, "POST", "/accounts", b"");
     assert_eq!(status, 200, "the account route on its own listener");
@@ -1097,29 +1107,30 @@ fn the_account_plugins_open_the_stores_when_the_list_leaves_the_connectors_out()
 #[test]
 fn the_appearance_read_opens_its_stores_when_the_list_leaves_the_connectors_out() {
     let dir = TempDir::new("appearance-read");
-    let port = free_port();
     for store in ["Avatar.db", "AssetStore.db"] {
         fs::copy(fixture(store), dir.path(store)).expect("the fixture copy");
     }
-    let ini = format!(
-        "[Network]\nport = {port}\nbind_ip_address = \"127.0.0.1\"\n\n\
-         [AppearanceService]\n\
-         LocalServiceModule = OpenSim.Services.AvatarService.dll:AppearanceService\n\n\
-         [AvatarService]\n\
-         LocalServiceModule = OpenSim.Services.AvatarService.dll:AvatarService\n\
-         StorageProvider = OpenSim.Data.SQLite.dll\n\
-         ConnectionString = \"Data Source={avatar};Version=3;\"\n\n\
-         [AssetService]\n\
-         LocalServiceModule = OpenSim.Services.AssetService.dll:AssetService\n\
-         StorageProvider = OpenSim.Data.SQLite.dll\n\
-         ConnectionString = \"Data Source={assets};Version=3;\"\n\n\
-         [ServiceList]\n\
-         AppearanceServiceConnector = {port}/OpenSim.Server.Handlers.dll:AppearanceServerConnector\n",
-        avatar = dir.path("Avatar.db").display(),
-        assets = dir.path("AssetStore.db").display(),
-    );
-    let running = start_and_wait(&dir, &ini, port);
-    let addr = socket(port);
+    let running = start_listeners(&dir, Log::Stderr, 1, |ports| {
+        let port = ports[0];
+        format!(
+            "[Network]\nport = {port}\nbind_ip_address = \"127.0.0.1\"\n\n\
+             [AppearanceService]\n\
+             LocalServiceModule = OpenSim.Services.AvatarService.dll:AppearanceService\n\n\
+             [AvatarService]\n\
+             LocalServiceModule = OpenSim.Services.AvatarService.dll:AvatarService\n\
+             StorageProvider = OpenSim.Data.SQLite.dll\n\
+             ConnectionString = \"Data Source={avatar};Version=3;\"\n\n\
+             [AssetService]\n\
+             LocalServiceModule = OpenSim.Services.AssetService.dll:AssetService\n\
+             StorageProvider = OpenSim.Data.SQLite.dll\n\
+             ConnectionString = \"Data Source={assets};Version=3;\"\n\n\
+             [ServiceList]\n\
+             AppearanceServiceConnector = {port}/OpenSim.Server.Handlers.dll:AppearanceServerConnector\n",
+            avatar = dir.path("Avatar.db").display(),
+            assets = dir.path("AssetStore.db").display(),
+        )
+    });
+    let addr = running.addr(0);
 
     let (status, content_type, body) = get(
         addr,
