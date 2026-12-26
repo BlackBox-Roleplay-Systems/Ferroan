@@ -1503,6 +1503,25 @@ pub struct ScenePrim {
     /// scene masks the byte with 0x0E when it stores it
     /// (`JoltPrim.cs` 2153).
     pub rotation_axis_locks: u8,
+    /// `BodyDesc.WantsContactEvents` (`JoltPrim.cs` 576, Pin9), which the pin
+    /// fills from `_subscribedMs > 0` and re-applies after a body recreate
+    /// (880): the flag the Persist gate reads, so a pair that keeps touching is
+    /// reported while either body wants events and is not otherwise.
+    ///
+    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (`SceneObjectPart.cs`
+    /// 5415–5449, Pin9) subscribes a part when `hassound || CombinedEvents != 0`
+    /// and unsubscribes it otherwise, `hassound` being
+    /// `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
+    /// PrimFlags.Physics) != 0`. Ferroan carries the `hassound` half and none of
+    /// the `CombinedEvents` half: it has no per-group aggregated event mask this
+    /// turn, so the scene cannot ask whether a script holds a collision handler,
+    /// and the flag a placed part carries is the sound's alone. Q842b (P4.20d2)
+    /// owns the mask, because that is the row whose delivery a script reads.
+    ///
+    /// The flag is the part's own, and a welded linkset's child carries its own:
+    /// the pin subscribes per part (`SceneObjectPart` of the child) and the
+    /// dispatch tells the struck part.
+    pub wants_contact_events: bool,
 }
 
 impl ScenePrim {
@@ -2500,17 +2519,15 @@ pub enum SceneContactPhase {
 /// (P3.14c2) fills them on the three character reports, whose side A is the
 /// avatar and carries no body.
 ///
-/// **They read zero on a body-vs-body report.** The pin's `BuildContact`
-/// (1688–1705) fills all four on every report, from `_joltToRecord` and
-/// `ResolveStruckPart` (1599–1603); this port's ring resolves a body's scene
-/// handle at the drain and carries no body-to-user-data map, so the body path
-/// stores nothing here and `a`/`b` alone name its sides. Filling them needs the
-/// manifold's two sub-shape ids and a struck-part resolution the body callback
-/// does not make today; P3.15e (Q153e), which wires the dispatch layer to this
-/// ring, reads them and records what the zero costs: a body-vs-body report names
-/// no struck part, so [`SceneContactReport::dispatch_form`] carries child id 0
-/// for one and the dispatch's prim branch tells nobody. The zero and side B's
-/// drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
+/// **A solver report carries all four, resolved at the push.** The pin's
+/// `BuildContact` (1688–1705) fills them on every report, from `_joltToRecord`
+/// and `ResolveStruckPart` (1599–1603); Q842a (P4.20d1) lands that here, with
+/// [`struck_words`] as the resolution and the manifold's two sub-shape ids as
+/// its input, so a body-vs-body report names the struck part on each side and
+/// the land as 0. What is still resolved at the drain is one side of one report
+/// kind: a character's side B, whose callback is handed a body id and not a
+/// live body. That window and the one it closed:
+/// [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneContactReport {
     /// The scene handle of `body1`, or 0.
@@ -2528,22 +2545,27 @@ pub struct SceneContactReport {
     /// The summed per-point normal impulses, at least zero.
     pub impulse: f32,
     /// `UserDataA`: side A's local id. On a character report that is the
-    /// avatar's own (`ch.UserData`, 3206); on a body-vs-body report it is zero,
-    /// as the doc above records.
+    /// avatar's own (`ch.UserData`, 3206); on a solver report it is the body's
+    /// own, read back from Jolt, and 0 for the terrain, whose record carries
+    /// `UserData = 0u` (`JoltPhysicsBackend.cs` 4590, Pin9).
     pub user_a: u32,
     /// `ChildUserDataA`: the struck part on side A. A character has no
     /// sub-shapes, so the pin gives it the avatar's own id (3208) and this
-    /// port does the same; zero on a body-vs-body report.
+    /// port does the same. On a solver report it is `ResolveStruckPart`
+    /// (1677): the compound child the manifold's `SubShapeID1` names, or the
+    /// body's own id where it has none.
     pub child_user_a: u32,
-    /// `UserDataB`: side B's local id. Resolved at the drain for a body side B
-    /// (zero when the scene no longer holds it, as `BodyId.Invalid` is), read
-    /// from the other controller on an avatar-vs-avatar report (3730), and zero
-    /// on a body-vs-body report.
+    /// `UserDataB`: side B's local id. Resolved at the drain for a character
+    /// report's body side B (zero when the scene no longer holds it, as
+    /// `BodyId.Invalid` is), read from the other controller on an
+    /// avatar-vs-avatar report (3730), and read back from Jolt on a solver
+    /// report, where the terrain answers 0.
     pub user_b: u32,
     /// `ChildUserDataB`: the struck part on side B — `ResolveStruckPart`
-    /// (3209), the linkset child the avatar touched, or the body's own id when
-    /// it has no child there. Resolved at the drain for a body side B and read
-    /// from the other controller on an avatar-vs-avatar report (3732).
+    /// (3209 and 1678), the linkset child the avatar or the manifold touched,
+    /// or the body's own id when it has no child there. Resolved at the drain
+    /// for a character report's body side B and read from the other controller
+    /// on an avatar-vs-avatar report (3732).
     pub child_user_b: u32,
 }
 
@@ -2580,11 +2602,13 @@ impl SceneContactReport {
     /// the impulse this port stores is the estimator's sum and reaches no
     /// reader here.
     ///
-    /// A body-vs-body report carries no user word (see the type's doc), so this
-    /// gives child id 0 on both sides and the dispatch resolves neither to a
-    /// prim. That is the [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
-    /// divergence read at the dispatch, and it costs the prim branch of
-    /// `DispatchContacts` only: an avatar's own report names both of its sides.
+    /// A solver report carries its four words (see the type's doc), so this
+    /// gives the dispatch the struck part on each side and the dispatch's prim
+    /// branch resolves both: a prim is named by its own local id, a linkset
+    /// child by the child's, and the land by 0. Before Q842a (P4.20d1) this gave
+    /// child id 0 on both sides of a body-vs-body report and the prim branch
+    /// told nobody, which is the [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
+    /// divergence read at the dispatch.
     #[must_use]
     pub(crate) fn dispatch_form(&self) -> crate::ContactReport {
         crate::ContactReport {
@@ -2620,10 +2644,19 @@ pub(crate) const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usi
 /// resolves the scene handles and, for a character report whose side B is a
 /// body, that body's user data and struck part.
 ///
-/// `sub_shape` is side B's sub-shape id, kept because `ResolveStruckPart`
-/// (1599–1603) reads it and the callback that raises an `End`
-/// (`OnContactRemoved`, 3152–3153) is handed one. The body path stores zero:
-/// it resolves no struck part, as [`SceneContactReport`] records.
+/// The four user words are the struck part and the body's own id on each side,
+/// and a solver report carries all four resolved at the push: `PushContact`
+/// (`JoltPhysicsBackend.cs` 1675–1679, Pin9) reads the manifold's two sub-shape
+/// ids and resolves each side with `ResolveStruckPart` (1599–1603) before it
+/// pushes, and [`struck_words`] is that resolution. A character report cannot:
+/// its callback is handed a body id and not a live body, and only the scene
+/// knows whether the handle table still holds it, so that side stays for the
+/// drain.
+///
+/// `sub_shape` is side B's sub-shape id, kept for that character report
+/// because `ResolveStruckPart` reads it and the callback that raises an `End`
+/// (`OnContactRemoved`, 3152–3153) is handed one. A solver report stores zero
+/// here: it has already resolved both sides.
 struct StoredReport {
     a: u32,
     b: u32,
@@ -3278,7 +3311,10 @@ impl RegionScene {
         // the pin's cook throws out of `SetTerrain` before the lift.
         self.re_ground_on_terrain_change();
         swapped?;
-        self.carry_wants(self.terrain_body);
+        // `SetTerrain`'s record carries false (`JoltPhysicsBackend.cs` 4591,
+        // Pin9): the heightmap is never a subscribed prim, and a character
+        // standing on it opens the Persist gate through its own disjunct.
+        self.carry_wants(self.terrain_body, false);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -3897,6 +3933,12 @@ impl RegionScene {
                     };
                     let mut velocity = zero_vec();
                     JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+                    // The four user words (3565–3566, Pin9): the pin resolves a
+                    // struck part on each side of the sweep's own begin too, so
+                    // a detector a welded linkset's child crossed names the
+                    // child and not the root.
+                    let (user_a, child_user_a) = struck_words(law, id, hit.sub1);
+                    let (user_b, child_user_b) = struck_words(law, sensor, hit.sub2);
                     law.push_report(StoredReport {
                         a: id,
                         b: sensor,
@@ -3908,12 +3950,10 @@ impl RegionScene {
                             native_vec([-normal[0], -normal[1], -normal[2]]),
                         ),
                         impulse: 0.0,
-                        // The body path stores no user data: `SceneContactReport`
-                        // records why, and Q814's scope is the avatar side.
-                        user_a: 0,
-                        child_user_a: 0,
-                        user_b: 0,
-                        child_user_b: 0,
+                        user_a,
+                        child_user_a,
+                        user_b,
+                        child_user_b,
                         sub_shape: 0,
                     });
                 }
@@ -4674,7 +4714,16 @@ impl RegionScene {
             return;
         };
         self.register_handle(id);
-        self.carry_wants(id);
+        // A welded linkset is one body owned by its root, so the record
+        // carries the root's flag, as the pin's `CreateBodyInternal` reads the
+        // root prim's `_subscribedMs` (`JoltPrim.cs` 576, Pin9). The weld part
+        // is a descriptor, not the placed prim, so the flag is read off the
+        // entry the rebuild is about to replace.
+        let root_wants = self
+            .prims
+            .get(&root)
+            .is_some_and(|held| held.prim.wants_contact_events);
+        self.carry_wants(id, root_wants);
         self.note_sensor_created(root_part.layer);
         if !compound.is_null()
             && let Some(law) = self.sink.law()
@@ -5109,7 +5158,7 @@ impl RegionScene {
             }
         };
         self.register_handle(id);
-        self.carry_wants(id);
+        self.carry_wants(id, prim.wants_contact_events);
         self.note_sensor_created(layer);
         self.note(format!(
             "CreateBody prim user={:X} pos={} layer={layer} kinematic={} dynamic={}",
@@ -6968,7 +7017,7 @@ impl RegionScene {
                         JPH_Shape_Destroy(old_shape);
                     }
                     self.register_handle(id);
-                    self.carry_wants(id);
+                    self.carry_wants(id, stored_prim.wants_contact_events);
                     // The count the new body joins, in the same place
                     // `rebuild`'s create puts it: a volume detector that
                     // toggles keeps the sweep's gate open, and a part that is
@@ -7424,7 +7473,7 @@ impl RegionScene {
         turned: [f32; 4],
         kinematic: bool,
     ) -> Option<()> {
-        let (old_id, shape, sensor, axis, friction, restitution) = {
+        let (old_id, shape, sensor, axis, friction, restitution, wants) = {
             let held = self.prims.get(&local)?;
             let (friction, restitution) = held.prim.material();
             (
@@ -7434,6 +7483,7 @@ impl RegionScene {
                 held.axis,
                 friction,
                 restitution,
+                held.prim.wants_contact_events,
             )
         };
         // `BodyOrientationOf(_orientation)` (`CreateBodyInternal` 572): the
@@ -7480,7 +7530,7 @@ impl RegionScene {
             match add_posed_static(self.bodies, shape, &pose) {
                 Ok(id) => {
                     self.register_handle(id);
-                    self.carry_wants(id);
+                    self.carry_wants(id, wants);
                     self.note_sensor_created(layer);
                     if let Some(held) = self.prims.get_mut(&local) {
                         held.id = id;
@@ -8087,7 +8137,7 @@ impl RegionScene {
         // counter and `BodyHadContact` (2975-2984) reads false forever on a
         // part the pin reads true for. docs/found/Q162.md carries the gap, the
         // measurement and the witness.
-        self.carry_wants(id);
+        self.carry_wants(id, placed.wants_contact_events);
         self.mark_dirty(root, Vec::new());
         self.note(format!(
             "Delink child={local:X} root={root:X} vel={} ang={}",
@@ -8470,7 +8520,9 @@ impl RegionScene {
             result?
         };
         self.register_handle(id);
-        self.carry_wants(id);
+        // A test-held box is not a placed part, so its record carries no
+        // subscription, as an unsubscribed prim's does.
+        self.carry_wants(id, false);
         self.more_bodies.push(HeldBody {
             id,
             dynamic,
@@ -10836,15 +10888,18 @@ impl RegionScene {
     /// The create-time carry of the body's contact record: C#'s `AddBody`
     /// writes the descriptor's `WantsContactEvents` into the record
     /// (`JoltPhysicsBackend.cs` 2157, 2168, Pin9), and `SetTerrain` creates
-    /// the terrain's record the same way with false (4591). The value comes
-    /// from the module's collision-subscription count (`JoltPrim.cs` 576),
-    /// a later row; every create here carries false, as an unsubscribed
-    /// prim's record carries false in C#. Q162 (P3.20c) carries the rest of
-    /// the record beside it: the stamp `BodyHadContact` (2975–2984) reads
-    /// starts at no touch, no sleep and asleep until the first drain.
-    fn carry_wants(&self, body: u32) {
+    /// the terrain's record the same way with false (4591). The value is the
+    /// descriptor's, which `JoltPrim.cs` 576 fills from `_subscribedMs > 0`
+    /// and re-applies after a recreate (880): Q842a (P4.20d1) carries the
+    /// part's own [`ScenePrim::wants_contact_events`] here, so a physical
+    /// part's record watches from the create and the Persist gate forwards a
+    /// continuing pair. The terrain and the test-held boxes carry false, as
+    /// their records do in C#. Q162 (P3.20c) carries the rest of the record
+    /// beside it: the stamp `BodyHadContact` (2975–2984) reads starts at no
+    /// touch, no sleep and asleep until the first drain.
+    fn carry_wants(&self, body: u32, wants: bool) {
         if let Some(law) = self.sink.law() {
-            law.set_wants(body, false);
+            law.set_wants(body, wants);
             law.carry_stamp(body);
         }
     }
@@ -13832,12 +13887,16 @@ unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
 
 /// One hit the sweep's path cast kept (`_sensorCastHits`,
 /// `JoltPhysicsBackend.cs` 3477, Pin9): the struck body's id, the contact
-/// point on it, and the penetration axis. The struck-part children the C#
-/// report carries belong to the linkset rows, as in [`push_scene_report`].
+/// point on it, the penetration axis, and the cast's two sub-shape ids. Q842a
+/// (P4.20d1) keeps the two ids because the pin's sweep report resolves a struck
+/// part on each side from them (3565–3566): `SubShapeID1` names the part of the
+/// swept body the path crossed and `SubShapeID2` the part of the detector.
 struct SweepCastHit {
     body: u32,
     point: [f32; 3],
     axis: [f32; 3],
+    sub1: u32,
+    sub2: u32,
 }
 
 /// The path cast's collector: the hits it keeps, and how many past
@@ -13886,6 +13945,8 @@ unsafe extern "C" fn on_sweep_cast_hit(context: *mut c_void, result: *const JPH_
                 (*result).penetrationAxis.y,
                 (*result).penetrationAxis.z,
             ],
+            sub1: (*result).subShapeID1,
+            sub2: (*result).subShapeID2,
         });
     }
 }
@@ -13921,13 +13982,17 @@ unsafe extern "C" fn on_sweep_end(context: *mut c_void, result: *const JPH_Colli
 
 /// `PushContact`'s report path for the region scene (`JoltPhysicsBackend.cs`
 /// 1607–1683, Pin9): the sensor-pair mark while the sweep is active, the
-/// Persist gate, the point on body 1 at manifold index 0, the manifold normal,
-/// the relative speed and the impulse estimate, then the ring.
+/// `BodyHadContact` stamps, the Persist gate, the point on body 1 at manifold
+/// index 0, the manifold normal, the relative speed, the impulse estimate and
+/// the four user words, then the ring.
 ///
-/// The `BodyHadContact` stamps (1618–1626) are backend scene state a later row
-/// ports, and the struck-part children (1678–1682) belong to the linkset rows.
 /// The gate and the estimator switch read the same wants flags
-/// `SetBodyWantsContactEvents` and the create-time descriptor write.
+/// `SetBodyWantsContactEvents` and the create-time descriptor write. Q842a
+/// (P4.20d1) lands the four user words the pin's `BuildContact` (1688–1705)
+/// fills on every report, which is what lets the dispatch name a prim and the
+/// land; before it the body path stored zero on all four and
+/// [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
+/// recorded that as the ring's first divergence.
 ///
 /// # Safety
 /// The arguments are joltc's for one added or persisted call, all non-null
@@ -14014,6 +14079,15 @@ unsafe fn push_scene_report(
     } else {
         0.0
     };
+    // The four user words (1675–1679, Pin9): each side's struck part, which is
+    // the compound child the manifold's sub-shape id names, or the body's own
+    // local id where it has none. The terrain's body carries local id 0, so a
+    // prim resting on the land names the ground as 0 here and the dispatch
+    // reads it as land.
+    let (user_a, child_user_a) =
+        struck_words(law, id1, JPH_ContactManifold_GetSubShapeID1(manifold));
+    let (user_b, child_user_b) =
+        struck_words(law, id2, JPH_ContactManifold_GetSubShapeID2(manifold));
     law.push_report(StoredReport {
         a: id1,
         b: id2,
@@ -14022,14 +14096,51 @@ unsafe fn push_scene_report(
         normal: [normal.x, normal.y, normal.z],
         relative_speed,
         impulse,
-        // The body path stores no user data: `SceneContactReport` records why,
-        // and Q814's scope is the avatar side.
-        user_a: 0,
-        child_user_a: 0,
-        user_b: 0,
-        child_user_b: 0,
+        user_a,
+        child_user_a,
+        user_b,
+        child_user_b,
         sub_shape: 0,
     });
+}
+
+/// `ResolveStruckPart` (`JoltPhysicsBackend.cs` 1599–1603, Pin9) for one side
+/// of a solver contact: the struck child's local id where the body has one, and
+/// the body's own local id otherwise.
+///
+/// The body's own id is the one its create wrote
+/// (`JPH_BodyCreationSettings_SetUserData`) and Jolt echoes back on the body
+/// this callback was handed. It is read through the no-lock interface pointer
+/// for the reason [`bounce_restitution`] reads the motion type and the gravity
+/// factor from the same one: `Update2` holds the step locks, both bodies are
+/// pinned for this callback, and no body can be removed or replaced underneath
+/// the read. The pin reads its own record's cached `UserData` field and answers
+/// 0 for a body the reverse map has lost (1696–1697); a body Jolt hands a
+/// contact callback is live by construction, so there is no record for it to be
+/// missing from and no arm here answers 0 for one.
+///
+/// A body that is not welded has no entry in the parts table, which answers 0
+/// for the child (`ResolveChildUserData`, 2273–2284), and so names itself. The
+/// terrain is one: its body carries user data 0 and no children, so both of its
+/// words read 0 and the pair it raises names the land.
+fn struck_words(law: &ContactLaw, id: u32, sub_shape: u32) -> (u32, u32) {
+    // SAFETY:
+    // Ownership: the call copies one value out of the body interface and takes
+    // no ownership of it or of the body.
+    // Lifetime: the interface belongs to the physics system, which outlives
+    // this law's sink; the sink is destroyed with the scene that owns it.
+    // Threading: the physics thread writes the parts table outside `Update2`
+    // and the job workers read it inside, as [`ContactLaw::child_user_data`]
+    // records. The interface pointer is published once at create and never
+    // replaced while a scene lives, so a worker's read is of the live system.
+    // Bounds: one body id of this one system, and one sub-shape index the parts
+    // table looks up, answering 0 for a body it does not hold.
+    let own = u32::try_from(unsafe {
+        JPH_BodyInterface_GetUserData(law.bodies_no_lock.load(Ordering::Relaxed), id)
+    })
+    .unwrap_or(0);
+    let child = law.child_user_data(id, sub_shape);
+    (own, if child != 0 { child } else { own })
 }
 
 /// `JoltPhysicsSharp.Jolt.EstimateCollisionResponse` plus the sum and the
@@ -19754,6 +19865,7 @@ mod tests {
             friction: hex_f32(fixture_word(recording, "friction")),
             restitution: hex_f32(fixture_word(recording, "restitution")),
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -20494,6 +20606,7 @@ mod tests {
                     friction,
                     restitution,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 }],
             );
             assert_eq!(placed, 1);
@@ -22314,6 +22427,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -22649,6 +22763,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 })
                 .collect();
             assert_eq!(
@@ -23356,6 +23471,7 @@ mod tests {
                     // The locks arrive through the control after the place,
                     // the way the harness's Setup writes them.
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 })
                 .collect();
             assert_eq!(
@@ -24994,6 +25110,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let calls = Arc::new(AtomicU64::new(0));
             // The remove path: a placed root's body carries a provider;
@@ -25161,6 +25278,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let calls = Arc::new(AtomicU64::new(0));
             assert_eq!(scene.sync_prims(&[], &[prim(7304)]), 1);
@@ -25407,6 +25525,7 @@ mod tests {
             friction: hex_f32(fixture_word(recording, "friction")),
             restitution: hex_f32(fixture_word(recording, "restitution")),
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -25696,6 +25815,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
@@ -25785,6 +25905,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.0,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }),
                 )
             };
@@ -25911,6 +26032,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
             assert_eq!(scene.sync_prims(&[], &[prim(5151, 5150)]), 1);
@@ -25987,6 +26109,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
             // A local script force; the walk attaches the provider on the step.
@@ -26064,6 +26187,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             // Let the body fall, land and fall asleep: the rest recording's
@@ -26177,6 +26301,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             // A large local force: the walk's attach is refused (the list is
@@ -26376,6 +26501,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(
@@ -26932,6 +27058,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let identity = [0.0, 0.0, 0.0, 1.0];
             // 5584 carries the prim a quarter turn about Z: its `toBody` is
@@ -28002,6 +28129,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         let box_shape = |half: [f32; 3]| crate::AnalyticShape::Box { half };
         // The recording's detector scene: the wall 2 m beyond the first thin
@@ -28459,6 +28587,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             scene.sync_prims(&[], std::slice::from_ref(&prim)),
@@ -28599,6 +28728,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(&[], &[slab(9)]),
@@ -28668,6 +28798,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
             assert_eq!(
                 scene.sync_prims(&[], &[floating(20, 20, true, [0.5; 3], 128.0)]),
@@ -28762,6 +28893,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sensor_body_count(),
@@ -28867,6 +28999,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }]
                 ),
                 1
@@ -30783,6 +30916,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // The terrain and the box creator carry their records too.
             scene.set_height_map(&level_map(25.0))?;
@@ -30883,6 +31017,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let body = scene.prims[&9401].id;
@@ -31247,6 +31382,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }]
                 )
                 .expect("sync"),
@@ -31671,6 +31807,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }],
                 );
                 assert_eq!(placed, 1);
@@ -31834,6 +31971,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             }
         }
 
@@ -32076,6 +32214,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let mut seen = Vec::new();
             for (remove, place) in [(vec![], 7301), (vec![7301], 7302), (vec![], 7302)] {
@@ -32134,6 +32273,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let placed = scene.sync_prims(
                 &[],
@@ -32315,6 +32455,7 @@ mod tests {
                             friction: 0.6,
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -32919,6 +33060,7 @@ mod tests {
                             friction: 0.6,
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -33171,6 +33313,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -33307,6 +33450,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -33411,6 +33555,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -34175,6 +34320,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 }
             })
             .collect()
@@ -34677,6 +34823,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     })
                     .collect();
                 let placed = scene.sync_prims(&[], &batch);
@@ -35208,6 +35355,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         // The recording's two densities: a one-metre cube at 1000 is 10 kg and
         // one at 500 is 5 kg, two metres apart in the recording's arrangement.
@@ -35293,6 +35441,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -35392,6 +35541,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -35517,6 +35667,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -35713,6 +35864,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         // The recording's two densities: a one-metre cube at 1000 is 10 kg and
         // one at 500 is 5 kg.
@@ -35811,6 +35963,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         let read = |local: u32| {
             physics
@@ -35943,6 +36096,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -36574,6 +36728,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -36605,6 +36760,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             })
             .collect()
     }
@@ -41642,6 +41798,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }]
                 )
                 .expect("sync"),
@@ -41692,6 +41849,7 @@ mod tests {
                             friction: 0.6,
                             restitution: 0.5,
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         }]
                     )
                     .expect("sync"),
@@ -41812,6 +41970,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }],
                 )
                 .expect("sync");
@@ -41849,6 +42008,7 @@ mod tests {
                             friction: 0.6,
                             restitution: 0.5,
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         }],
                     )
                     .expect("sync");
@@ -42551,6 +42711,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -43093,6 +43254,7 @@ mod tests {
             friction: ground_friction,
             restitution: ground_restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         let start_backend_case = |index: usize, obstacle: bool| -> (crate::Physics, u32) {
             let (name, case) = &cases[index];
@@ -43116,6 +43278,7 @@ mod tests {
                     friction: obstacle_friction,
                     restitution: obstacle_restitution,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 });
             }
             assert_eq!(
@@ -44450,6 +44613,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -44629,6 +44793,7 @@ mod tests {
                     friction: real("friction"),
                     restitution: real("restitution"),
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 });
             } else if let Some(rest) = line.strip_prefix("ray ") {
                 let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -44996,6 +45161,7 @@ mod tests {
                             friction: real("friction"),
                             restitution: real("restitution"),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     ));
                 }
@@ -45652,6 +45818,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part([1.0; 3])]), 1);
             // A legal size and then the non-finite axis the guard refuses.
@@ -45722,6 +45889,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 // A half-metre dynamic box, its bottom exactly on the terrain
                 // as the resize recording places its parts, 1.5 m east of the
@@ -45748,6 +45916,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 assert_eq!(scene.sync_prims(&[], &[platform([1.0; 3]), witness]), 2);
                 // The box settles and falls asleep, as a body at rest does;
@@ -45866,6 +46035,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let dynamics = || crate::PrimDynamics {
                 density: 1000.0,
@@ -45963,6 +46133,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let dynamics = || crate::PrimDynamics {
                 density: 1000.0,
@@ -46091,6 +46262,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -46236,6 +46408,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -47046,6 +47219,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -47179,6 +47353,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -47206,6 +47381,7 @@ mod tests {
                             friction: 0.6,
                             restitution: 0.5,
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                         cut_box([2.0; 3]),
                     ],
@@ -47487,6 +47663,7 @@ mod tests {
                             friction: f32::from_bits(hex(line[field(line, "friction")])),
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -48133,6 +48310,7 @@ mod tests {
                         friction: real("friction"),
                         restitution: real("restitution"),
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     },
                     name: tokens[at("kind")].to_owned(),
                     build_success: false,
@@ -48584,6 +48762,7 @@ mod tests {
                     friction: real("friction"),
                     restitution: real("restitution"),
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 });
                 // The material each part's dynamic body reads, as the
                 // recording read it back from the actor (`JoltPrim.cs` 1292,
@@ -49078,6 +49257,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -49492,6 +49672,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -49583,6 +49764,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part(7511, 7511)]), 1);
             assert_eq!(
@@ -49699,6 +49881,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1);
             let before = scene.prim_read(7601).expect("the part reads");
@@ -49801,6 +49984,7 @@ mod tests {
             friction: BOX_FRICTION,
             restitution: BOX_RESTITUTION,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
     }
@@ -50638,6 +50822,7 @@ mod tests {
                     friction: BOX_FRICTION,
                     restitution: BOX_RESTITUTION,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 }),
             )
         }
@@ -50845,6 +51030,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&child)), 1);
             scene.drain_dirty_links();
@@ -50928,6 +51114,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1);
             assert_eq!(
@@ -51126,6 +51313,7 @@ mod tests {
                     friction: BOX_FRICTION,
                     restitution: 0.0,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
             assert_eq!(
                 scene.sync_prims(
@@ -51288,6 +51476,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1, "the cylinder places");
             let close = |a: [f32; 4], b: [f32; 4], what: &str| {
@@ -51409,6 +51598,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
             // A script's spin on the dynamic body: pushed through, as the
@@ -51502,6 +51692,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[still]), 1, "the static box places");
             assert!(
@@ -51587,6 +51778,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
             // The flag is not the body: the placed body is dynamic and steps.
@@ -51914,6 +52106,7 @@ mod tests {
                             friction: f32::from_bits(hex(line[field(line, "friction")])),
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -52596,6 +52789,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -53601,6 +53795,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // A non-physical part is placed on the static layer, as the frame
             // places it (`place_prim`'s `JoltPrim.BodyLayer`), and a script's
@@ -53715,6 +53910,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(&[], &[prim([64.5, 64.5, 40.0])]),
@@ -54761,6 +54957,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let mut placed = Vec::with_capacity(8);
             placed.push(part(700, [128.0, 128.0, 20.0]));
@@ -54882,6 +55079,7 @@ mod tests {
                         friction: run.friction,
                         restitution: run.restitution,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     })
                 ),
                 1,
@@ -55175,6 +55373,7 @@ mod tests {
             // The harness's box carries no axis lock, so the stored byte is
             // zero (Q125's `axisSelect`, `JoltPrim.cs` 2153).
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -56899,6 +57098,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -58303,6 +58503,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -59612,6 +59813,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -61045,6 +61247,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -63140,6 +63343,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -64728,6 +64932,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -66044,6 +66249,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -67449,6 +67655,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let before = scene.prim_read(9201).expect("the read").gravity_factor;
@@ -67562,6 +67769,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 assert_eq!(scene.sync_prims(&[], &[prim]), 1);
                 let placed = scene.body_allow_sleeping(9201).expect("the allowance");
@@ -67637,6 +67845,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             // The balloon type registers (code 5, `VEHICLE_TYPE_BALLOON`) and
@@ -67734,6 +67943,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let static_prim = ScenePrim {
@@ -67753,6 +67963,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[static_prim]), 1);
             let car_prim = ScenePrim {
@@ -67776,6 +67987,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[car_prim]), 1);
             let before_factor = scene.prim_read(9203).expect("the read").gravity_factor;
@@ -67919,6 +68131,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let placed_allowance = scene.body_allow_sleeping(9206).expect("the allowance");
@@ -68024,6 +68237,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(
@@ -68115,6 +68329,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             // Let the body fall, land and fall asleep: the script-force test's
@@ -68212,6 +68427,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 assert_eq!(scene.sync_prims(&[], &[prim]), 1);
                 let read = |scene: &mut RegionScene| scene.body_friction(9202).expect("the read");
@@ -68351,6 +68567,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // The ordinary part the second car touches: a dynamic box just
             // inside it at the same centre, so the pair is a contact and not
@@ -68503,6 +68720,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let placed = scene.prims[&9401].id;
@@ -68645,6 +68863,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // A static platform 0.75 m over the terrain and a dynamic car
             // overlapping its top face, so the car's only support is the
@@ -69461,6 +69680,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -69763,6 +69983,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -70361,6 +70582,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics

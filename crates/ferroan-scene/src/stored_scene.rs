@@ -602,6 +602,18 @@ fn scene_prim(
         } else {
             0
         },
+        // `hassound`, the half of `UpdatePhysicsSubscribedEvents`' subscribe
+        // rule Ferroan can carry (`SceneObjectPart.cs` 5423, Pin9):
+        // `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
+        // PrimFlags.Physics) != 0`. `VolumeDetectActive` is
+        // [`crate::prim_flags::volume_on`], which the `sensor` field above
+        // already ORs, and `m_flags` is this part's own flags column, which
+        // `update_prim_flags` writes on every part of the group. The other
+        // half, `CombinedEvents != 0`, needs a per-group aggregated event
+        // mask this region does not hold; Q842b (P4.20d2) owns it.
+        wants_contact_events: part.collision_sound_type >= 0
+            && part.flags & crate::prim_flags::PHYSICS != 0
+            && !crate::prim_flags::volume_on(part),
     })
 }
 
