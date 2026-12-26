@@ -374,6 +374,15 @@ mod scene_environment_door;
 // reached from the child by full path and the three clock helpers it reads are
 // `ferroan_scripting`'s, imported there.
 mod scene_sun_moon_day;
+// Q547: the four apparent-time names' frame half, in its own file per the
+// same rule, beside Q461's — the second row to read the region's installed
+// environment module from a scene call, and the first to read
+// `GetRegionDayFractionTime`, the getter Q803's note records as unseamable.
+// `frame.rs` carries the `mod` line and the four dispatch arms below, and adds
+// no import: the module's types are reached from the child by full path and the
+// two bodies and the one clock helper it reads are `ferroan_scripting`'s,
+// imported there.
+mod scene_apparent_time;
 // Q462: the three environment names' frame half, in its own file per the
 // row's busy-file rule, beside Q461's and reading the same door Q803 exposed —
 // the first row to *write* through it, where Q461's fifteen names only read.
@@ -651,6 +660,20 @@ mod scene_targets;
 // enums, the six dispatch arms and the three literals below are the whole of
 // its edit here, as Q466's and Q483's rows did.
 mod scene_move_hover_buoyancy;
+// Q734's admin heightmap row: the gate a decoded channel answers through,
+// the one-slot queue the gate leaves, and the apply the run loop's drain
+// calls. New code of this row lands there and not in this file, which is
+// busy; the declarations, the dispatch arms and the doors below are the only
+// edits it carries, as the Q153c shape above asks.
+mod scene_admin_heightmap;
+pub use scene_admin_heightmap::{HeightmapInstall, HeightmapInstallRefusal};
+// Q734's admin scene-XML row: the load and save walks over the document
+// `RemoteAdminPlugin`'s XML methods carry, in the pin's two formats. New code
+// of this row lands there and not in this file, which is busy; the
+// declarations, the dispatch arms and the doors below are the only edits it
+// carries, as the same shape asks.
+mod scene_admin_xml;
+pub use scene_admin_xml::{SceneXmlFormat, SceneXmlLoadRefusal};
 // Q468's push row: `llPushObject`'s rules, its attenuation and its two
 // deliveries, and the worker forward the push replays read. Q468's own
 // module, not a Q795 move: this file carries only the declaration and the
@@ -2551,6 +2574,40 @@ pub(crate) enum Request {
         message: String,
         reply: oneshot::Sender<usize>,
     },
+    /// `XmlRpcSaveHeightmapMethod`'s source (Q734,
+    /// `RemoteAdminPlugin.cs` 520–557 → `TerrainModule.SaveToFile` 406–427):
+    /// the region's live heightmap the save walks, or `None` when the store
+    /// holds no `terrain` row — the pin's module always holds a channel after
+    /// `AddRegion`, Ferroan's region need not.
+    AdminHeightmapSnapshot {
+        reply: oneshot::Sender<Option<Heightmap>>,
+    },
+    /// `XmlRpcLoadHeightmapMethod`'s install (Q734,
+    /// `RemoteAdminPlugin.cs` 483–517 → `TerrainModule.LoadFromFile` 355–400
+    /// and `LoadFromStream` 440–478): the decoded channel the body fetched
+    /// and decoded through [`crate::terrain_formats`]; the frame gates it and
+    /// queues it, and [`run`]'s drain applies it.
+    AdminInstallHeightmap {
+        install: HeightmapInstall,
+        reply: oneshot::Sender<Result<(), HeightmapInstallRefusal>>,
+    },
+    /// `XmlRpcLoadXMLMethod`'s walk (Q734, `RemoteAdminPlugin.cs`
+    /// 1829–1881 → `SceneXmlLoader.LoadPrimsFromXml` 40–79 and its Xml2
+    /// reader 261–289): the document the body fetched, in the format
+    /// `xml_version` names.
+    AdminLoadXml {
+        document: Vec<u8>,
+        format: SceneXmlFormat,
+        reply: oneshot::Sender<Result<(), SceneXmlLoadRefusal>>,
+    },
+    /// `XmlRpcSaveXMLMethod`'s walk (Q734, `RemoteAdminPlugin.cs`
+    /// 1883–1932 → `SceneXmlLoader.SavePrimsToXml` 82–101 and
+    /// `SavePrimListToXml2` 188–221): the scene's document in the format
+    /// `xml_version` names.
+    AdminSaveXml {
+        format: SceneXmlFormat,
+        reply: oneshot::Sender<String>,
+    },
     /// Tests only: admit `agent` as the wearer of the group whose member is
     /// `local_id`, at `point` — `Scene::add_attachment`'s two halves (the
     /// group-side registry `is_attachment` reads and the presence's list
@@ -2622,6 +2679,16 @@ pub(crate) enum Request {
     AllowLandResell {
         allow: Option<bool>,
         reply: oneshot::Sender<bool>,
+    },
+    /// Where an arriving avatar's character is created (Q829): the arrival
+    /// centre over the map the frame holds now, answered to the region so the
+    /// `GridUser` row it writes at the arrival carries the centre and not the
+    /// seat `terrain_login` lifted to. The pin creates the actor in
+    /// `JoltScene.CreateAvatar` and `ActivityDetector` samples
+    /// `AbsolutePosition` after it, so the two agree on all three axes.
+    ArrivalCentre {
+        position: [f32; 3],
+        reply: oneshot::Sender<[f32; 3]>,
     },
     /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
     /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
@@ -5348,6 +5415,58 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `XmlRpcSaveHeightmapMethod`'s source (Q734,
+    /// `RemoteAdminPlugin.cs` 520–557 → `TerrainModule.SaveToFile` 406–427):
+    /// the region's live heightmap for the admin save, or `None` when the
+    /// store holds no `terrain` row. A stopped frame refuses the question.
+    pub fn admin_heightmap_snapshot(&self) -> Result<Pending<Option<Heightmap>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminHeightmapSnapshot { reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcLoadHeightmapMethod`'s install (Q734,
+    /// `RemoteAdminPlugin.cs` 483–517): the decoded channel the body carries,
+    /// gated against the live map and queued for [`run`]'s drain. The answer
+    /// is the gate's verdict alone; the install waits for the drain. A
+    /// stopped frame refuses the question.
+    pub fn admin_install_heightmap(
+        &self,
+        install: HeightmapInstall,
+    ) -> Result<Pending<Result<(), HeightmapInstallRefusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminInstallHeightmap { install, reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcLoadXMLMethod`'s walk (Q734,
+    /// `RemoteAdminPlugin.cs` 1829–1881): the document the body fetched, in
+    /// the format `xml_version` names. The answer is the load's refusal, if
+    /// any; the groups the walk refused are logged, not answered. A stopped
+    /// frame refuses the question.
+    pub fn admin_load_xml(
+        &self,
+        document: Vec<u8>,
+        format: SceneXmlFormat,
+    ) -> Result<Pending<Result<(), SceneXmlLoadRefusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminLoadXml {
+            document,
+            format,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcSaveXMLMethod`'s walk (Q734,
+    /// `RemoteAdminPlugin.cs` 1883–1932): the scene's document in the format
+    /// `xml_version` names. A stopped frame refuses the question.
+    pub fn admin_save_xml(&self, format: SceneXmlFormat) -> Result<Pending<String>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminSaveXml { format, reply })?;
+        Ok(answer)
+    }
+
     /// Every presence the frame holds, as [`PresenceRow`] (Q693, P5.76): the
     /// pin's `Scene.GetScenePresences()`, root and child together and in the
     /// pin's own member set. The remote admin's agent list and its teleport
@@ -7852,6 +7971,26 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The centre the frame creates an arriving character at (Q829): over the
+    /// integer terrain cell the character door reads and not the interpolated
+    /// [`Self::ground`] height, the arithmetic `work_for` runs for the
+    /// descriptor it posts. An error when the region has no map, as
+    /// [`Self::ground`] is.
+    ///
+    /// A region the stand-in owns is answered the pose it asked about and not a
+    /// centre, because the pin applies `ArrivalCentreZ` only inside the Jolt
+    /// module's `CreateAvatar` (`JoltScene.cs` 1164-1221 at Pin10) and every
+    /// other backend takes the position as given. The region needs no branch on
+    /// the owner: it asks, and the answer is the number its record keeps.
+    pub fn arrival_centre(&self, position: [f32; 3]) -> Result<Pending<[f32; 3]>, TerrainError> {
+        if !self.has_map {
+            return Err(TerrainError::NoMap);
+        }
+        let (reply, answer) = pending();
+        self.request(Request::ArrivalCentre { position, reply })?;
+        Ok(answer)
+    }
+
     pub fn layers(&self) -> Result<Pending<Vec<TerrainLayer>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Layers { reply })?;
@@ -10248,6 +10387,24 @@ fn answer(
         Request::AdminDialog { message, reply } => {
             let _ = reply.send(scene.admin_dialog(&message));
         }
+        Request::AdminHeightmapSnapshot { reply } => {
+            // The save walks a clone (Q734): the loop's map is the region's
+            // own, and `answer` holds it for the rest of the iteration (D39).
+            let _ = reply.send(map.cloned());
+        }
+        Request::AdminInstallHeightmap { install, reply } => {
+            let _ = reply.send(scene.admin_install_heightmap(install, map));
+        }
+        Request::AdminLoadXml {
+            document,
+            format,
+            reply,
+        } => {
+            let _ = reply.send(scene.admin_load_xml(&document, format));
+        }
+        Request::AdminSaveXml { format, reply } => {
+            let _ = reply.send(scene.admin_save_xml(format));
+        }
         #[cfg(test)]
         Request::AdmitAttachment {
             agent,
@@ -10328,6 +10485,17 @@ fn answer(
             }
             let _ = reply.send(scene.allow_land_resell);
         }
+        Request::ArrivalCentre { position, reply } => {
+            // Q829: the owner decides, through the one function both doors read.
+            // A region the stand-in owns answers the pose it was asked about,
+            // which is the seat `terrain_login` lifted to and the number its
+            // record keeps, so the row, the packet and the step are one number.
+            let _ = reply.send(character::arrival_centre_lifted(
+                scene.pose_owner,
+                map,
+                position,
+            ));
+        }
         Request::ArrivalOverlay {
             agent,
             position,
@@ -10392,7 +10560,31 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
-            let pose = avatar.pose;
+            let mut pose = avatar.pose;
+            // The answer is `AbsolutePosition`: the pin logs it while
+            // `PhysicsActor` is still null and so logs `StartPos`, hands that
+            // to `MakeRootAgent`, and then re-reads it for
+            // `MoveAgentIntoRegion`, by which time the getter has written
+            // `m_pos = PhysicsActor.Position` and returned it
+            // (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so
+            // on a region whose character is Jolt's the packet carries the
+            // centre `CreateAvatar` spawns the actor at, which is the number the
+            // create loop derives from the pose the frame keeps. A region that
+            // seats the avatar before it serves the login holds that seat here,
+            // and the packet has to carry the centre or the wire and `GridUser`
+            // report two numbers (Q829). The record keeps its own pose and the
+            // next drain writes the actor onto it, as the getter writes the
+            // actor onto `m_pos` at that same re-read.
+            //
+            // The gate is the pose owner and not the heightmap, and it is the
+            // same one the region's own ask goes through: `ArrivalCentreZ` has
+            // one production caller, inside the Jolt module's `CreateAvatar`, so
+            // a region the stand-in owns answers the seat its record keeps and
+            // the packet, the row and the step stay one number. Lifting on the
+            // map alone put the centre in this packet while chat read the seat
+            // out of the record, which is what the merge queue's chat leg
+            // refused.
+            pose.position = character::arrival_centre_lifted(scene.pose_owner, map, pose.position);
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
@@ -22472,6 +22664,21 @@ impl Scene {
                 })
             }
             SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
+            // Q547's four apparent-time names: the two bodies of P4.G23.2 over
+            // the region's day fraction, each pair the same two lines, and the
+            // handlers are this row's own module,
+            // `frame/scene_apparent_time.rs`, and no body of one lives here. The
+            // row's edit to this file is this comment, the four arms, the `mod`
+            // line above and the `mod tests` line beside it. The markers carry no
+            // `gate=` key: every body opens with the bare `OsslCheck()`, the
+            // master switch alone, which is the test the generator's gated `ossl`
+            // arm runs (Q530's shape) and no threat level follows it.
+            SCENE_GET_APPARENT_TIME => self.scene_get_apparent_time(),
+            SCENE_GET_APPARENT_TIME_STRING => self.scene_get_apparent_time_string(call),
+            SCENE_GET_APPARENT_REGION_TIME => self.scene_get_apparent_region_time(),
+            SCENE_GET_APPARENT_REGION_TIME_STRING => {
+                self.scene_get_apparent_region_time_string(call)
+            }
             // Q494's ten detected pose and touch-surface reads: the answers
             // are the running event's detect array, published by the script
             // thread, and not the scene's — the group's own note below says
@@ -36620,6 +36827,7 @@ mod tests {
     mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
+    mod apparent_time_replay;
     mod attach;
     mod attach_gates;
     mod attach_replay;
@@ -36744,6 +36952,7 @@ mod tests {
     mod return_objects_replay;
     mod save_appearance_replay;
     mod scale_replay;
+    mod scene_admin;
     mod script_accounting_replay;
     mod script_rez_queue;
     mod set_home;
@@ -37009,6 +37218,7 @@ mod tests {
             next_modify_terrain: None,
             baked: None,
             pending_height_mutation: None,
+            pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
@@ -61627,6 +61837,7 @@ mod tests {
             next_modify_terrain: None,
             baked: None,
             pending_height_mutation: None,
+            pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
