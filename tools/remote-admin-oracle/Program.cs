@@ -3414,8 +3414,8 @@ static class Program
     /// its two guards write (1266, 1300, 234-235, 248, 255) and nothing else.
     ///
     /// A failure line's trace half is cut by <see cref="RadminLine"/>, as Q688
-    /// recorded it, and Q839 extended the cut to the region and create-region
-    /// recordings, which held the trace in their logs until then.
+    /// recorded it, and Q839 extended the cut to every recording that holds a
+    /// failure line, which is why none of them records a frame now.
     /// </summary>
     static JsonArray RadminLines(
         CapturingLoggerFactory logs, string method, string? error)
