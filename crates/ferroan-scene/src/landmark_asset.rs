@@ -167,8 +167,9 @@ pub enum LandmarkDecode {
     /// `throw new FormatException("landmark has no valid region_id")` (109-110).
     NoRegionId,
     /// `throw new FormatException("landmark has no valid local_pos")` (111-112).
-    /// The second refusal the pin reaches, so a document missing both reports
-    /// this one and not the first.
+    /// The second refusal in the pin's order and the decode's: region is the
+    /// check both reach first (109-110), so a document missing both reports
+    /// [`NoRegionId`], as the table below asserts.
     NoLocalPos,
 }
 
