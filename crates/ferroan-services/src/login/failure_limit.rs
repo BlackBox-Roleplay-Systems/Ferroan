@@ -210,7 +210,11 @@ impl FailureClock for SystemFailureClock {
 
 /// Where a [`ManualFailureClock`] starts. Not zero: a row's `started` field
 /// reads `0` as "no failure counted", so a clock that could read `0` would make
-/// an empty row and a row written at the origin indistinguishable.
+/// an empty row and a row written at the origin indistinguishable. This seed is
+/// not the whole guarantee — `FailureGate::now` lifts every reading off zero,
+/// which is what covers `SystemFailureClock`'s own first reading — but it keeps
+/// a test's clock from reading zero for a reason unrelated to whatever the test
+/// is asking.
 const MANUAL_CLOCK_ORIGIN: u64 = 1;
 
 /// [`FailureClock`] a test sets and advances. The whole limit is written
@@ -432,6 +436,24 @@ impl FailureGate {
         &self.settings
     }
 
+    /// The clock's reading, lifted off zero.
+    ///
+    /// `Row::started` and `Row::paused_until` both read `0` as "nothing counted
+    /// here", so a reading of `0` is not a moment like any other: a row written
+    /// at it is stale the instant it is written, and the failure that wrote it
+    /// is thrown away by the next one. `SystemFailureClock` really does read `0`
+    /// once — its origin is taken and measured in the same call, and the first
+    /// elapsed is nanoseconds — so the guarantee `MANUAL_CLOCK_ORIGIN` exists
+    /// for has to come from here rather than from either clock.
+    ///
+    /// Raising the reading by a millisecond costs nothing: the clock is only
+    /// ever read for differences, every expiry and every pause is computed from
+    /// one reading minus another, and a shift of the whole clock moves both
+    /// sides of every subtraction alike.
+    fn now(&self) -> u64 {
+        self.clock.millis().max(1)
+    }
+
     /// Whether the limit runs at all.
     pub fn enabled(&self) -> bool {
         self.settings.enabled
@@ -468,7 +490,7 @@ impl FailureGate {
         if !self.settings.enabled {
             return Verdict::Allowed;
         }
-        let now = self.clock.millis();
+        let now = self.now();
         let address = Self::address_key(address);
         let account: AccountKey = (address, first.to_string(), last.to_string());
         let guard = self
@@ -507,7 +529,7 @@ impl FailureGate {
         if !self.settings.enabled {
             return None;
         }
-        let now = self.clock.millis();
+        let now = self.now();
         let keyed = Self::address_key(address);
         let account: AccountKey = (keyed, first.to_string(), last.to_string());
         let mut guard = self
@@ -650,6 +672,34 @@ mod tests {
         let mut config = Config::default();
         config.set(SECTION, LIMIT_KEY, "10 ");
         assert_eq!(FailureLimitSettings::read(&config).unwrap().limit, 10);
+    }
+
+    /// A clock that reads zero, which the system clock really does read once per
+    /// process: its origin is taken and measured in the same call, so the first
+    /// elapsed is nanoseconds and `millis` truncates it to `0`.
+    ///
+    /// `0` is not a moment like any other here — a row reads `started == 0` as
+    /// "no failure counted" — so a failure written at it is stale the instant it
+    /// is written and the next one throws it away. The count would never rise
+    /// past one and the limit would never be reached: the first wrong password of
+    /// every process would go free. `FailureGate::now` lifts every reading off
+    /// zero, so it does not.
+    #[test]
+    fn a_clock_reading_zero_still_counts_the_first_wrong_password() {
+        let clock = Arc::new(ManualFailureClock::new(0));
+        let settings = FailureLimitSettings::checked(true, 2, 60_000, 30_000).unwrap();
+        let gate = FailureGate::with_clock(settings, clock.clone());
+        assert_eq!(gate.check(ADDRESS, "Ada", "Lovelace"), Verdict::Allowed);
+        // The first wrong password lands on the reading of zero.
+        gate.failure(ADDRESS, "Ada", "Lovelace");
+        clock.advance(1);
+        assert_eq!(gate.check(ADDRESS, "Ada", "Lovelace"), Verdict::Allowed);
+        // The second is the limit, so the first one was counted after all.
+        gate.failure(ADDRESS, "Ada", "Lovelace");
+        assert!(
+            paused(&gate.check(ADDRESS, "Ada", "Lovelace")),
+            "a clock reading zero discarded the first wrong password"
+        );
     }
 
     #[test]
