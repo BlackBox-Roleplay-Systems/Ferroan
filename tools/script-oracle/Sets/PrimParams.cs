@@ -261,11 +261,18 @@ internal static partial class Program
         ("type_sculpt_key", "WR([9, 7, \"50200000-0000-4000-8000-000000000001\", 1], [9])"),
         ("type_sculpt_type5", "WR([9, 7, \"50200000-0000-4000-8000-000000000001\", 5], [9])"),
         ("type_sculpt_unknown_name", "WR([9, 7, \"PPNoSuchTexture\", 1], [9])"),
-        ("slice_after_box", "WSliceBox(<0.2,0.8>)"),
-        ("slice_after_cylinder", "WSliceCyl(<0.3,0.9>)"),
-        ("slice_after_sphere", "WSliceSphere(<0.3,0.9>)"),
-        ("slice_after_sculpt", "WSliceSculpt(<0.1,0.5>)"),
-        ("slice_tight", "WSliceBox(<0.5,0.505>)"),
+        // The slice cases spell their cut with three components, not two: the
+        // pin's `case PRIM_SLICE` casts to `Vector3` (8298-8300) and `PrimSetSlice`
+        // reads only `.X` and `.Y` (7665-7669), so the third is ignored on the
+        // write and the read answers 0 for it (7675-7685). A two-component
+        // literal does not reach either: the Phlox front end will not parse one
+        // as a function argument, and the run died at compile with five
+        // "extraneous input '>'" errors on these five lines.
+        ("slice_after_box", "WSliceBox(<0.2,0.8,0.0>)"),
+        ("slice_after_cylinder", "WSliceCyl(<0.3,0.9,0.0>)"),
+        ("slice_after_sphere", "WSliceSphere(<0.3,0.9,0.0>)"),
+        ("slice_after_sculpt", "WSliceSculpt(<0.1,0.5,0.0>)"),
+        ("slice_tight", "WSliceBox(<0.5,0.505,0.0>)"),
         ("material_seven", "WMaterial(7)"),
         ("material_text", "WMaterialText(\"3\")"),
         ("material_refused", "WMaterial(8)"),
