@@ -1482,29 +1482,6 @@ pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
     unsafe { ferroan_executor_region_handler_active(session.raw) != 0 }
 }
 
-/// The session's live VM memory counter (Q509b): the engine's
-/// `Script::getUsedMemory`, the figure `llGetUsedMemory` answers and the one
-/// the pin's `MemInfo.MemoryUsed` stands in for (`MemoryInfo.cs` 29 at Pin10
-/// `7dbaf74dd6`). The script thread reads it at the event boundary — the
-/// sample the pin's `StartEvent` takes before it runs the event
-/// (`PhloxExecutionScheduler.cs` 3143) — and folds it into the session's
-/// profiler peak.
-pub(crate) fn session_used_memory(session: &RegionSession) -> i32 {
-    // SAFETY:
-    // Ownership: `session.raw` is the handle `region_open` returned and this
-    // value still owns; the call neither frees it nor keeps it. The answer is
-    // one integer the engine computed from the script it owns.
-    // Lifetime: no borrow of the session outlives the call, and the answer
-    // borrows nothing.
-    // Threading: the script thread is the caller and owns the session; the
-    // type is not `Send`, so no other thread calls through this handle while
-    // a drive runs. The engine's counter is the session's own and the read
-    // happens between drives, never inside one.
-    // Bounds: the call takes that one pointer and returns one `int32_t`; no
-    // buffer crosses the boundary.
-    unsafe { ferroan_executor_session_used_memory(session.raw) }
-}
-
 /// Whether the session's script declares a `touch` handler, the pin's
 /// `HandlesTouch` (`PhloxExecutionScheduler.cs` 1630-1631, which asks the
 /// engine's `FindEvent(TOUCH)` for the same handler set). The touch event is
@@ -6295,7 +6272,6 @@ unsafe extern "C" {
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
-    fn ferroan_executor_session_used_memory(region: *const FerroanRegion) -> c_int;
     fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
     fn ferroan_executor_region_inject_unmarked_sleep(
         region: *mut FerroanRegion,
@@ -6850,6 +6826,43 @@ pub unsafe extern "C" fn ferroan_get_sp_max_memory(used: c_int) -> c_int {
         return 0;
     };
     runtime.memory_peak(session, used).unwrap_or(0)
+}
+
+/// The engine's event-boundary sample, the third of the pin's three sample
+/// points (Q509b): [`SharedRuntime::sample_memory_peak`] at the instant a new
+/// handler starts. The pin folds in `StartEvent`, immediately before it runs
+/// the event's handler — the call commented `// Event boundary` at
+/// `PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6` — and `StartEvent`'s
+/// one call site is the event queue's pop for a script whose run state is
+/// `Waiting` (1847-1858), so the pin folds for a delivered event, and folds
+/// nowhere on the wake of a sleeping handler and nowhere for the start burst a
+/// load posts before the script first runs, which two drains deliver (1545,
+/// 2204). The drive calls this at a handler start of a drive whose work is a
+/// posted event, and not at a resume and not in an open drive.
+///
+/// The drive is the only place that can take the reading: a sample taken when
+/// Rust enters a drive is one reading per drive, and one drive starts several
+/// handlers (`drive_region_start` runs `kRegionStartSlices` of them), so the
+/// later handlers would read a heap the earlier ones left, and a resume would
+/// read a high the pin never folds. The engine calls this with its own counter
+/// at the boundary, which is the same counter `llGetUsedMemory` answers.
+///
+/// An entry with no drive context folds nothing: the asset run and a document
+/// entry start no region handler, and the pin's `StartEvent` runs for a
+/// delivered event only.
+///
+/// # Safety
+///
+/// As [`ferroan_script_profiler`]: the script thread inside a drive, both
+/// thread locals the script thread's own, a plain integer across the boundary
+/// and nothing kept. The counter is the session the drive is running's, read
+/// between that drive's slices and never from another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_sample_memory_peak(used: c_int) {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        return;
+    };
+    runtime.sample_memory_peak(session, used);
 }
 
 /// The shout text a killed `iwStringCodec` call parked (Q350), written

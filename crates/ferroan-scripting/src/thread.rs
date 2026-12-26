@@ -2937,19 +2937,18 @@ fn drive_held(
             .len()
             .saturating_sub(usize::from(held.posted.front().is_some())),
     );
-    // The pin samples the memory peak at the event boundary — the call
-    // commented `// Event boundary` in `PhloxExecutionScheduler.StartEvent`,
-    // `PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6` — and folds the
-    // reading into the peak only while the script is profiling
-    // (`RuntimeState.SampleMemoryPeak`, `RuntimeState.cs` 146-151). This is
-    // one of the two drives that have a session to read before they run; the
-    // other is the delivery below. The region start's own open runs take no
-    // sample: a fresh mark carries profiling off, so the fold there writes
-    // nothing whatever the reading is (Q509b).
-    runtime.sample_memory_peak(
-        SessionId::Item(item),
-        executor::session_used_memory(&held.session),
-    );
+    // Q509b's event-boundary sample is not taken here. The pin folds it in
+    // `StartEvent`, immediately before it runs the handler
+    // (`PhloxExecutionScheduler.cs` 3138-3144 at Pin10 `7dbaf74dd6`, the call
+    // commented `// Event boundary` at 3143), and `StartEvent`'s one call site
+    // is the event queue's pop for a script whose run state is Waiting
+    // (1847-1858). This drive runs `drive_region_start`, which resumes a
+    // handler without starting one and starts the load's burst off the
+    // engine's own pending bits, which the pin's two drains deliver
+    // unsampled (1545, 2204). One reading per drive would fold both: a sleep's
+    // wake the pin leaves alone, and a burst the pin drains. The engine takes
+    // the sample at a handler start inside the drive, for a drive whose work
+    // is a posted event, and crosses it here (`ferroan_sample_memory_peak`).
     let drive_started = Instant::now();
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
@@ -3472,13 +3471,11 @@ fn run_delivery(
     // The drive runs under the session's scene-call context (Q432c), as
     // `drive_held`'s does: a scene call the delivered handler makes is
     // answered by the region frame's bridge for this session's part.
-    // The pin's event-boundary memory sample, as `drive_held` takes it
-    // (Q509b): the delivered event's handler has not run yet, so the reading
-    // is the one the pin's `StartEvent` folds before `DoEvent`.
-    runtime.sample_memory_peak(
-        SessionId::Item(item),
-        executor::session_used_memory(&held.session),
-    );
+    // Q509b's event-boundary sample is taken inside the drive, at the handler
+    // start, as `drive_held`'s comment records: the delivered event's handler
+    // has not run yet when the engine folds the reading. `region_post` makes
+    // the posted event this drive's work, so this delivery folds, as the pin's
+    // `StartEvent` folds for the pop that reaches it.
     let drive_started = Instant::now();
     let posted = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));

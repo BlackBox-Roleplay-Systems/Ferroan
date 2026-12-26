@@ -8,9 +8,9 @@
 // state.
 //
 // Ported to Rust for Ferroan from
-//   Source/InWorldz.Phlox/VM/RuntimeState.cs 284-302 (StartTimeOnSimulator,
-//     OtherRuntime and TotalRuntime), 403 (the constructor's Reset call) and
-//     565-569 (ResetRuntime)
+//   Source/InWorldz.Phlox/VM/RuntimeState.cs 139-151 (ProfilingMemory,
+//     PeakMemoryUsed, SampleMemoryPeak), 284-302 (StartTimeOnSimulator,
+//     OtherRuntime, TotalRuntime), 403 (Reset) and 565-569 (ResetRuntime)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -575,14 +575,14 @@ impl SharedRuntime {
     /// the pin's three sample points (Q509b). The pin folds in three places
     /// and nowhere else: at the event boundary — the call commented
     /// `// Event boundary` in `PhloxExecutionScheduler.StartEvent`
-    /// (`PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6`), which runs
-    /// before the event's handler — and inside the two calls,
-    /// `llScriptProfiler` and `llGetSPMaxMemory`. Sampling at every scene
-    /// call would read higher, the shape Q772's code-10001 family already
-    /// diverges on, so [`SharedRuntime::note_memory`] deliberately does not
-    /// fold. An id with no mark folds nothing: a session the thread published
-    /// no mark for has no peak to keep, as the pin's null `ScriptState`
-    /// answers nothing.
+    /// (`PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6`), whose one
+    /// call site is the queue's pop for a `Waiting` script (1847-1858): it
+    /// runs before a delivered handler, and before none it resumes, none the
+    /// two drains deliver (1545, 2204). Inside the two calls,
+    /// `llScriptProfiler` and `llGetSPMaxMemory`. Sampling at every scene call
+    /// would read higher, the shape Q772's code-10001 family already diverges
+    /// on, so [`SharedRuntime::note_memory`] does not fold. An id with no mark
+    /// folds nothing, as the pin's null `ScriptState` answers nothing.
     pub fn sample_memory_peak(&self, id: SessionId, used: i32) {
         let mut marks = self.lock_marks();
         if let Some(mark) = marks.get_mut(&id) {
