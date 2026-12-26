@@ -616,6 +616,12 @@ mod scene_object_owner;
 // set.
 mod scene_ossl_health;
 mod scene_position;
+// Q503's own module, not a Q795 move, for the same reason `scene_camera_constants`
+// below is: the row adds no banner group to this file, so the face, material and
+// override rules it widens the two prim-params switches with live in their own
+// `impl Scene` from the start and this file carries only the declaration and the
+// two arm groups.
+mod scene_prim_params_faces;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
@@ -29025,11 +29031,14 @@ impl Scene {
     //
     // The rules these handlers act on are the row's eight — PRIM_POSITION,
     // PRIM_SIZE, PRIM_ROTATION, PRIM_TEXT, PRIM_NAME, PRIM_DESC,
-    // PRIM_ROT_LOCAL and PRIM_POS_LOCAL — plus the routing. The pin's reader
-    // and setter answer many more (colour, texture, shape, the material
-    // rules and the rest); the walk skips those whole here, the way it skips
-    // every rule the pin's own table does not define, and the recording
-    // carries none of them. A later row widens the two switches.
+    // PRIM_ROT_LOCAL and PRIM_POS_LOCAL — plus the routing, and Q503's fifteen
+    // face, material and override rules, which the two switches in
+    // `scene_prim_params_faces` name. The pin's reader and setter answer more
+    // again (shape, physics, sit and the behaviour rules, the rows after
+    // P4.G12.7d); the walk skips those whole here, the way it skips every rule
+    // the pin's own table does not define, and the recording carries none of
+    // them. Each row widens the two switches and adds nothing to this file
+    // beyond its arms, so two rows landing together merge there.
 
     /// The setter walk over the caller's selection, and the answer the pin's
     /// setter bodies answer: nothing for a walk that ran to its end, and the
@@ -29045,11 +29054,21 @@ impl Scene {
     /// a pin stop leaves them (Q501's review round, docs/found/Q501.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
+        // Q503's three name-resolving rules — PRIM_TEXTURE's write,
+        // PRIM_RENDER_MATERIAL and the four `PRIM_GLTF_*` rules — read the
+        // script's own prim's task inventory, as the pin's `m_host.TaskInventory`
+        // is, and the walk resolves it once for the whole call rather than once
+        // per rule: `script_part` clones a part with its inventory, and one call
+        // may run many rules over many prims. A gone host resolves no name, which
+        // answers nothing for exactly those rules and changes nothing for the rest,
+        // which take no name (Q505's `scene_set_link_texture` resolves the same way
+        // for the same reason).
+        let host_part = self.objects.script_part(host);
         let end = crate::prim_params::set_walk(
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, code, values| self.prim_param_write(part, code, values),
+            &mut |part, code, values| self.prim_param_write(host_part.as_ref(), part, code, values),
         );
         match end {
             crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
@@ -29084,11 +29103,18 @@ impl Scene {
     /// reader does not answer builds no entry for the byte charge to trip
     /// on, so the cap is what bounds the reads the frame thread runs.
     fn prim_params_get(&self, host: u32, parts: &[u32], list: &[ListValue]) -> SceneAnswer {
+        // Resolved once for the whole call, as the setter does, and for one rule
+        // only: PRIM_TEXTURE's read is the one read in Q503's row whose two prims
+        // are apart, because `ConditionalTextureNameOrUUID` (9074) passes no
+        // `namesFrom` and so reads the name from `m_host` while the key still comes
+        // from the read part's own owner mask. Every read of the render material and
+        // of the four overrides names the read part alone, so they need no host.
+        let host_part = self.objects.script_part(host);
         match crate::prim_params::get_walk(
             list,
             parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, slice, out| self.prim_param_read(part, slice, out),
+            &mut |part, slice, out| self.prim_param_read(host_part.as_ref(), part, slice, out),
         ) {
             crate::prim_params::GetWalkEnd::Done(out) => SceneAnswer::Value(SceneValue::List(out)),
             // This arm stays silent on purpose: the charge that stopped the
@@ -29210,11 +29236,23 @@ impl Scene {
     /// One setter rule on one prim: the cases of the pin's `SetPrimRule`
     /// (7871) that Q501 ports — PRIM_SIZE 7983, PRIM_ROT_LOCAL 7996,
     /// PRIM_POSITION and PRIM_POS_LOCAL 8005, PRIM_ROTATION 8034, PRIM_TEXT
-    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496. A rule the switch does not
-    /// name is the pin's unimplemented rule: the walk skips it whole, and the
-    /// pin's `LogUnimplementedPrimRule` (7859-7865) writes its one line to
-    /// the server log, which no recording sees and Ferroan does not carry.
-    fn prim_param_write(&self, local_id: u32, code: i32, values: &[ListValue]) {
+    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496 — and Q503's face, material and
+    /// override cases at 8162, 8178, 8198, 8242, 19897 and `PrimSetGltf`
+    /// 19910, whose bodies are in `scene_prim_params_faces` and
+    /// `prim_params_faces`. `host` is the script's own prim, resolved once per
+    /// call by `prim_params_set` and read by the three rules that resolve a name
+    /// against its task inventory; `None` is the pin's null `m_host`, and those
+    /// three rules alone ask for it. A rule the switch does not name is the
+    /// pin's unimplemented rule: the walk skips it whole, and the pin's
+    /// `LogUnimplementedPrimRule` (7859-7865) writes its one line to the
+    /// server log, which no recording sees and Ferroan does not carry.
+    fn prim_param_write(
+        &self,
+        host: Option<&ObjectPart>,
+        local_id: u32,
+        code: i32,
+        values: &[ListValue],
+    ) {
         use crate::prim_params::{
             PRIM_DESC, PRIM_NAME, PRIM_POS_LOCAL, PRIM_POSITION, PRIM_ROT_LOCAL, PRIM_ROTATION,
             PRIM_SIZE, PRIM_TEXT,
@@ -29438,6 +29476,42 @@ impl Scene {
                 };
                 self.objects.set_text(local_id, None, Some(desc));
             }
+            // ── Q503's face, material and override rules ────────────────────
+            //
+            // The pin's cases at 8162 PRIM_ALPHA_MODE, 8178 PRIM_NORMAL, 8198
+            // PRIM_SPECULAR, 8242 IW_PRIM_ALPHA, 19897 PRIM_RENDER_MATERIAL and
+            // `PrimSetGltf` 19910 for the four `PRIM_GLTF_*` rules. The bodies are
+            // in `scene_prim_params_faces`, so this file carries the dispatch and
+            // nothing else; the paths are spelled out rather than added to the
+            // `use` above so the group merges against whatever another row adds to
+            // that list at the same time.
+            //
+            // PRIM_ALPHA_MODE, PRIM_NORMAL and PRIM_SPECULAR name the pin's own
+            // no-module return (`PrimEditFaceMaterials` 7363-7400 returns at its
+            // first line without a region `IMaterialsModule`) rather than staying
+            // out of the switch: a rule the pin defines and Ferroan cannot write is
+            // not the same as a rule the pin's table does not define, and the row
+            // asks that nothing here silently do nothing. Their read half is
+            // portable and is answered in the getter.
+            crate::prim_params::IW_PRIM_ALPHA => self.prim_face_alpha_set(local_id, values),
+            crate::prim_params::PRIM_ALPHA_MODE
+            | crate::prim_params::PRIM_NORMAL
+            | crate::prim_params::PRIM_SPECULAR => self.prim_face_material_unsupported(),
+            crate::prim_params::PRIM_BUMP_SHINY => self.prim_face_bump_shiny_set(local_id, values),
+            crate::prim_params::PRIM_COLOR => self.prim_face_colour_set(local_id, values),
+            crate::prim_params::PRIM_FULLBRIGHT => self.prim_face_fullbright_set(local_id, values),
+            crate::prim_params::PRIM_GLOW => self.prim_face_glow_set(local_id, values),
+            crate::prim_params::PRIM_GLTF_BASE_COLOR
+            | crate::prim_params::PRIM_GLTF_EMISSIVE
+            | crate::prim_params::PRIM_GLTF_METALLIC_ROUGHNESS
+            | crate::prim_params::PRIM_GLTF_NORMAL => {
+                self.prim_gltf_set(host, local_id, code, values)
+            }
+            crate::prim_params::PRIM_RENDER_MATERIAL => {
+                self.prim_render_material_set(host, local_id, values)
+            }
+            crate::prim_params::PRIM_TEXGEN => self.prim_face_texgen_set(local_id, values),
+            crate::prim_params::PRIM_TEXTURE => self.prim_face_texture_set(host, local_id, values),
             _ => {}
         }
     }
@@ -29504,8 +29578,8 @@ impl Scene {
 
     /// The per-part getter reader: one rule's slice and the answers the
     /// slice's rules give for the part — the pin's `GetPrimParams(part,
-    /// parms)` (9034-9406) over the rules Q501 reads. The rule code is the
-    /// reader's own lenient conversion (9044's `Convert.ToInt32`,
+    /// parms)` (9034-9406) over the rules Q501 and Q503 read. The rule code is
+    /// the reader's own lenient conversion (9044's `Convert.ToInt32`,
     /// [`crate::prim_params::get_code`]), which the outer walk's exact
     /// `is int` pattern is not; a rule the switch does not name consumes its
     /// getter value counts and contributes nothing (9400-9402), as the pin's
@@ -29514,8 +29588,16 @@ impl Scene {
     /// own: the pose through `part_pose` — the same resolution Q497's
     /// handlers read — the labels and the text through `view` with the
     /// admitted-part overlays applied, the read `scene_get_object_details`
-    /// takes for the same two fields.
-    fn prim_param_read(&self, local_id: u32, slice: &[ListValue], out: &mut Vec<ListValue>) {
+    /// takes for the same two fields. `host` is the script's own prim,
+    /// resolved once per call by `prim_params_get`, and Q503's PRIM_TEXTURE
+    /// read alone asks for it.
+    fn prim_param_read(
+        &self,
+        host: Option<&ObjectPart>,
+        local_id: u32,
+        slice: &[ListValue],
+        out: &mut Vec<ListValue>,
+    ) {
         let pose = self.objects.part_pose(local_id);
         let scale = self.objects.part_scale(local_id);
         let part = self
@@ -29600,6 +29682,73 @@ impl Scene {
                         out.push(ListValue::Vector([r, g, b]));
                         out.push(ListValue::Float(a));
                     }
+                }
+                // ── Q503's face, material and override reads ────────────────
+                //
+                // The pin's cases at 9053 PRIM_COLOR, 9066 PRIM_TEXTURE, 9082
+                // PRIM_GLOW, 9091 PRIM_FULLBRIGHT, 9100 PRIM_BUMP_SHINY, 9112
+                // PRIM_TEXGEN with the three material rules sharing its
+                // selection, 9137 IW_PRIM_ALPHA and 9388 PRIM_RENDER_MATERIAL
+                // with the four `PRIM_GLTF_*` rules. Every one of them reads its
+                // face with the reader's own lenient conversion where the pin
+                // uses `Convert.ToInt32` and with `is int` where the pin does,
+                // which is the difference [`crate::prim_params_faces`] 's two
+                // readers carry. Every one of them answers **one face's worth of
+                // values per face the selection names**, and the worth is not one
+                // entry: glow, fullbright, texgen and the render material one
+                // (9087, 9096, 9130, 19990), colour, bump and shiny and alpha
+                // mode two (9060-9061, 9106-9107, 7435-7436), texture, normal
+                // and the gltf normal four (9074-9077, 7418-7421, 19999-20008),
+                // the emissive five, the metallic-roughness six, specular seven
+                // (7425-7432) and base colour nine (20012-20017 over
+                // 19999-20008). `IW_PRIM_ALPHA` is the one arm that is not per
+                // face at all: 9142 adds a single float for the whole rule, and
+                // on `ALL_SIDES` that float is the sum over the faces. Each arm
+                // consumes the face element it read, as the `PRIM_LINK_TARGET`
+                // arm above consumes its link: a face the slice does not hold
+                // answers nothing and leaves the rule at the pin's
+                // `idx >= data.Length` break.
+                crate::prim_params::IW_PRIM_ALPHA => {
+                    self.prim_face_alpha_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_ALPHA_MODE
+                | crate::prim_params::PRIM_NORMAL
+                | crate::prim_params::PRIM_SPECULAR => {
+                    self.prim_face_material_get(local_id, code, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_BUMP_SHINY => {
+                    self.prim_face_bump_shiny_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_COLOR => {
+                    self.prim_face_colour_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_FULLBRIGHT => {
+                    self.prim_face_fullbright_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_GLOW => {
+                    self.prim_face_glow_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_GLTF_BASE_COLOR
+                | crate::prim_params::PRIM_GLTF_EMISSIVE
+                | crate::prim_params::PRIM_GLTF_METALLIC_ROUGHNESS
+                | crate::prim_params::PRIM_GLTF_NORMAL
+                | crate::prim_params::PRIM_RENDER_MATERIAL => {
+                    self.prim_gltf_get(local_id, code, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_TEXGEN => {
+                    self.prim_face_texgen_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_TEXTURE => {
+                    self.prim_face_texture_get(host, local_id, &slice[idx..], out);
+                    idx += 1;
                 }
                 _ => {
                     // 9400-9402: the unknown rule consumes its getter value
@@ -37121,6 +37270,7 @@ mod tests {
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
+    mod prim_params_faces_replay;
     mod prim_params_replay;
     mod probes;
     mod push_replay;
