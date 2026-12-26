@@ -25,24 +25,47 @@
 //!   `_tempBlocked[clientstring]` (43, 153) is bumped before the handler runs
 //!   (`XmlRpcBasicDOSProtector.cs` 57 against 58) — and keys them by the
 //!   address string alone (`XmlRpcBasicDOSProtector.cs` 66–80,
-//!   `GetClientString`). This counts **wrong passwords** and keys them per
-//!   address *and* per account, so a family sharing one address does not lock
-//!   each other out, and no account is locked on its own, so nobody can lock
-//!   another person out by guessing their name from a machine that is not
-//!   theirs.
+//!   `GetClientString`). This counts **the answers the pin gives for a name it
+//!   could not admit on its credentials** — see below for which ones — and keys
+//!   them per address *and* per account, so a family sharing one address does
+//!   not lock each other out, and no account is locked on its own, so nobody
+//!   can lock another person out by guessing their name from a machine that is
+//!   not theirs.
 //! - Its `_tempBlocked` and `_deeperInspection` dictionaries (42–43) are
 //!   unbounded and a `_forgetTimer` (45, 57–93) clears them on a schedule.
 //!   These two tables are bounded and expire by time (`login.failure-keys`).
 //! - `GetClientString` takes `request.Params[3]` **raw and unparsed** (71–73)
 //!   when `AllowXForwardedFor` is set (69), so any caller can name any address
 //!   and be counted as it. The forwarded address counts here only when
-//!   `HasProxy` is true — the flag the connector already reads (90) — and an
-//!   IPv6 address is narrowed to its /64, so rotating inside one prefix buys
-//!   nothing.
+//!   `HasProxy` is true — the flag the connector already reads (90) — an IPv6
+//!   address is narrowed to its /64, so rotating inside one prefix buys
+//!   nothing, and an address that carries an IPv4 half (`::ffff:a.b.c.d`, which
+//!   `client_ip_from_xff` parses) is counted as the IPv4 address it carries
+//!   rather than as the single key the narrowing would have merged them into.
 //!
 //! The inert keys keep their meaning and nothing here reads them: they count
 //! requests, and reusing them for failures would change what an operator's
 //! existing file means on a grid that runs both servers.
+//!
+//! What is counted is every answer the pin gives as `UserProblem` for a name
+//! that could not be admitted on its credentials: the wrong password the
+//! authentication service answers for (`LLLoginService.cs` 489–495), the
+//! missing account (442–448), the services god agent (458–462) and the scope
+//! mismatch (477). Counting only the password would let the pause text say
+//! whether an account exists, which is the one thing the reply must not do, so
+//! the limit is the place where a paused name and an unknown name part — and
+//! they must not part. A store failure is not one of them: the pin's own catch
+//! answers a different exception path and an outage must not pause a grid.
+//!
+//! An attempt that passed the gate holds a place in the tables until it is
+//! answered, so logins that arrive together cannot all be told to go on before
+//! any of them is counted: with a limit of ten, ten wrong passwords are the
+//! most ever tried for one name, however the ten and the forty that follow
+//! interleave. The place goes back when the password was right or the service
+//! was away, and a wrong password's count takes its place, so the two together
+//! never exceed the limit. After a pause ends the count starts again from zero,
+//! which is what the operator's text says and what
+//! [`FailureGate::reserve`] reads the tables by.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -59,7 +82,7 @@ use super::open::{LoginError, SECTION, nini_bool, nini_int};
 /// `LoginFailureLimitEnabled`: whether the limit runs at all. Default true, so
 /// a grid that configures nothing is protected.
 pub const ENABLED_KEY: &str = "LoginFailureLimitEnabled";
-/// `LoginFailureLimit`: wrong passwords one address may make against one
+/// `LoginFailureLimit`: the counted answers one address may make against one
 /// account inside the window. Default [`DEFAULT_LIMIT`].
 pub const LIMIT_KEY: &str = "LoginFailureLimit";
 /// `LoginFailureWindowMS`: the window the count runs over, in milliseconds.
@@ -69,7 +92,7 @@ pub const WINDOW_KEY: &str = "LoginFailureWindowMS";
 /// [`DEFAULT_PAUSE_MS`].
 pub const PAUSE_KEY: &str = "LoginFailurePauseMS";
 
-/// The four defaults: ten wrong passwords in ten minutes, and a pause of five
+/// The four defaults: ten counted answers in ten minutes, and a pause of five
 /// minutes. A person who mistypes a few times never meets them; someone
 /// guessing does, quickly.
 pub const DEFAULT_LIMIT: i32 = 10;
@@ -269,21 +292,40 @@ pub enum Verdict {
     Paused { retry_after: Duration },
 }
 
-/// One wrong password, and what the tables made of it.
+/// What one table holds for one address and account: the answers counted
+/// against it and the attempts in flight on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Row {
-    /// Wrong passwords counted inside the current window.
+    /// Counted answers inside the current window.
     count: u32,
     /// Millis the current window began, or `0` when none is counted.
     started: u64,
     /// Millis the pause ends, or `0` when none runs.
     paused_until: u64,
+    /// Attempts the gate let through that have not been answered yet.
+    ///
+    /// A login that passed the gate holds one of these until it is done with
+    /// it, whether the password turned out to be wrong or a store was away, so
+    /// logins that arrive together cannot all be told to go on before any of
+    /// them is counted. It is not a failure and [`Self::count`] does not include
+    /// it; the two are read together when an attempt is granted
+    /// ([`FailureGate::reserve`]), and a counted answer moves one into the
+    /// other without changing their sum.
+    reserved: u32,
 }
 
 impl Row {
     /// Whether the row can no longer change an answer and may go: a pause that
     /// has ended, a window whose failures have aged out, or nothing at all.
+    ///
+    /// A row an attempt is held under is not stale whatever its pause and its
+    /// window say. The attempt is in flight and will write this row, and a row
+    /// that went out from under it would take the reservation with it and hand
+    /// it back to a row of its own making — which is the count the pause wrote.
     fn stale(&self, now: u64, window: Duration) -> bool {
+        if self.reserved != 0 {
+            return false;
+        }
         if self.paused_until != 0 {
             return now >= self.paused_until;
         }
@@ -388,7 +430,51 @@ fn make_room<K: Ord + std::hash::Hash + Eq>(map: &mut HashMap<K, Row>, now: u64,
     );
 }
 
-/// One wrong password under `key`, and the millis its pause ends at if this one
+/// An attempt the gate let through, held until the admission is done with it.
+///
+/// The reservation is given back when the guard goes, which covers every way
+/// out of the admission: the password was wrong and is now counted, the password
+/// was right, a store was away, or the pin's own client rules refused the
+/// request. Nothing on those paths has to remember which happened and no path
+/// can forget to give the reservation back.
+#[derive(Debug)]
+pub struct Attempt<'a> {
+    gate: &'a FailureGate,
+    /// `Some` while a reservation is held. `None` when the switch is off, so
+    /// there is nothing to give back.
+    held: Option<(IpAddr, AccountKey)>,
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if let Some((address, account)) = self.held.take() {
+            self.gate.release(address, account);
+        }
+    }
+}
+
+/// Takes one reservation off a row, and takes the row out when nothing is left
+/// on it.
+///
+/// A row that is already gone — evicted while the attempt was in flight, which
+/// the ranking under a flood can do — has nothing to give back. The attempt's
+/// own outcome is written by [`fail`] into a row of its own making, so the
+/// reservation is best effort where the table is full and the count is the
+/// bound, which is the cost the eviction policy already carries for counts.
+fn give_back<K: Ord + std::hash::Hash + Eq>(map: &mut HashMap<K, Row>, key: K) {
+    let empty = match map.get_mut(&key) {
+        Some(row) => {
+            row.reserved = row.reserved.saturating_sub(1);
+            row.count == 0 && row.started == 0 && row.paused_until == 0 && row.reserved == 0
+        }
+        None => false,
+    };
+    if empty {
+        map.remove(&key);
+    }
+}
+
+/// One counted answer under `key`, and the millis its pause ends at if this one
 /// started it.
 fn fail<K: Ord + std::hash::Hash + Eq>(
     map: &mut HashMap<K, Row>,
@@ -483,24 +569,35 @@ impl FailureGate {
         self.settings.enabled
     }
 
-    /// The address an entry is keyed by: the connection's own, with an IPv6
-    /// address narrowed to its /64.
+    /// The address an entry is keyed by: the connection's own, an address that
+    /// carries an IPv4 half unwrapped to it, and a plain IPv6 address narrowed
+    /// to its /64.
     ///
     /// The narrowing is what stops a visitor holding one prefix from starting a
     /// fresh count per address, which is the whole of an IPv6 flood. IPv4 is
     /// used as it came: a /64 there would be a /32 and would put a whole
     /// carrier's customers under one count.
+    ///
+    /// An address that carries an IPv4 half is unwrapped *before* the narrowing
+    /// and not after. `::ffff:a.b.c.d` — which `client_ip_from_xff` parses and
+    /// a `HasProxy` proxy may well write — carries its IPv4 half in the last
+    /// eight bytes, the very bytes the narrowing zeroes, so narrowing it without
+    /// unwrapping it first merges every mapped address into the single key `::`
+    /// and a proxy that wrote that spelling for its clients would pause all of
+    /// them together. `to_ipv4` also takes the deprecated `::a.b.c.d` form,
+    /// which carries a half in the same bytes and would collapse the same way.
     pub fn address_key(address: IpAddr) -> IpAddr {
-        match address {
-            IpAddr::V6(v6) => {
-                let mut octets = v6.octets();
-                for octet in &mut octets[8..] {
-                    *octet = 0;
-                }
-                IpAddr::V6(Ipv6Addr::from(octets))
+        if let IpAddr::V6(v6) = address {
+            if let Some(v4) = v6.to_ipv4() {
+                return IpAddr::V4(v4);
             }
-            other => other,
+            let mut octets = v6.octets();
+            for octet in &mut octets[8..] {
+                *octet = 0;
+            }
+            return IpAddr::V6(Ipv6Addr::from(octets));
         }
+        address
     }
 
     /// Whether a pause covers this address and account. Called before any store
@@ -510,6 +607,11 @@ impl FailureGate {
     ///
     /// Writes nothing and logs nothing: the line is written when the pause
     /// *starts* ([`Self::failure`]), not once per attempt.
+    ///
+    /// The admission does not call this: it calls [`Self::reserve`], which is
+    /// this question and the reservation of a place for the attempt in one pass
+    /// over the tables under one lock. This stays the pure query, and is what
+    /// the gate's own tests read the tables through.
     pub fn check(&self, address: IpAddr, first: &str, last: &str) -> Verdict {
         if !self.settings.enabled {
             return Verdict::Allowed;
@@ -540,15 +642,129 @@ impl FailureGate {
         }
     }
 
-    /// One wrong password. The pause this one starts, if any, is logged here —
+    /// Whether this address and account may go on to the password, and the
+    /// attempt held while it does.
+    ///
+    /// This is [`Self::check`] and the reservation in one pass over the tables,
+    /// under one lock and with no await inside it, which is what keeps logins
+    /// that arrive together from all passing the check before any of them is
+    /// counted. The grant is the confirmed failures and the attempts already in
+    /// flight read together: `count + reserved` stays under both bounds. A wrong
+    /// password moves one into the other and leaves their sum alone, and an
+    /// attempt that is given back takes one off it.
+    ///
+    /// `Err` is how long the caller answers with a pause, and it carries two
+    /// cases that are answered alike. A pause that runs returns its own
+    /// remainder. The bound reached with no pause stored returns
+    /// [`FailureLimitSettings::pause`], and storing no pause is the point: an
+    /// attempt that turns out to be correct must not be able to pause a name,
+    /// and a refusal that stored one would answer every later try with a pause
+    /// the table never earned. The text therefore over-states how long the
+    /// bound lasts when what filled it was other attempts in flight, which clear
+    /// as those admissions finish.
+    ///
+    /// A row whose pause has ended or whose window has run is read as nothing
+    /// counted here, which is the rule [`Self::failure`] already runs: the count
+    /// starts again from zero. Reading it here rather than only there is what
+    /// stops a pause from renewing itself forever, because the row still holds
+    /// the limit's count when the pause ends and granting on that count would
+    /// answer every later try with a fresh pause.
+    pub fn reserve(
+        &self,
+        address: IpAddr,
+        first: &str,
+        last: &str,
+    ) -> Result<Attempt<'_>, Duration> {
+        if !self.settings.enabled {
+            return Ok(Attempt {
+                gate: self,
+                held: None,
+            });
+        }
+        let now = self.now();
+        let window = self.settings.window;
+        let keyed = Self::address_key(address);
+        let account: AccountKey = (keyed, name_key(first), name_key(last));
+        let mut guard = self
+            .tables
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let until = [
+            guard.by_account.get(&account),
+            guard.by_address.get(&keyed),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|row| row.paused_until > now)
+        .map(|row| row.paused_until)
+        .max()
+        .unwrap_or_default();
+        if until != 0 {
+            return Err(Duration::from_millis(until - now));
+        }
+        let counted = |row: Option<&Row>| {
+            row.filter(|row| !row.stale(now, window))
+                .copied()
+                .unwrap_or_default()
+        };
+        let held_account = counted(guard.by_account.get(&account));
+        let held_address = counted(guard.by_address.get(&keyed));
+        if held_account
+            .count
+            .saturating_add(held_account.reserved)
+            >= self.settings.limit
+            || held_address
+                .count
+                .saturating_add(held_address.reserved)
+                >= self.settings.address_limit
+        {
+            return Err(self.settings.pause);
+        }
+        if !guard.by_account.contains_key(&account) {
+            make_room(&mut guard.by_account, now, window);
+        }
+        if !guard.by_address.contains_key(&keyed) {
+            make_room(&mut guard.by_address, now, window);
+        }
+        // The row an attempt is held on is the row the count would have started
+        // from, so a stale one is replaced by an empty one here exactly where
+        // [`fail`] replaces it there.
+        let row = guard.by_account.entry(account).or_default();
+        *row = held_account;
+        row.reserved = row.reserved.saturating_add(1);
+        let row = guard.by_address.entry(keyed).or_default();
+        *row = held_address;
+        row.reserved = row.reserved.saturating_add(1);
+        Ok(Attempt {
+            gate: self,
+            held: Some((keyed, account)),
+        })
+    }
+
+    /// Gives one attempt's reservation back. Called only from [`Attempt`]'s
+    /// `Drop`, so no caller has to remember to.
+    fn release(&self, address: IpAddr, account: AccountKey) {
+        let mut guard = self
+            .tables
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        give_back(&mut guard.by_account, account);
+        give_back(&mut guard.by_address, address);
+    }
+
+    /// One counted answer. The pause this one starts, if any, is logged here —
     /// one line per pause, naming the address and the two names, and never a
     /// password or its hash — and the longest of the two tables' pauses is
     /// returned, so the caller can write the same number the table holds.
     ///
-    /// Called only where the pin answers a wrong password: the empty or
-    /// unparsable token the authentication service answers for a password that
-    /// did not match. A store failure is not a wrong password and does not come
-    /// here.
+    /// Called at every answer the pin gives for a name it could not admit on its
+    /// credentials: the wrong password, the empty or unparsable token the
+    /// authentication service answers for one that did not match, the missing
+    /// account, the services god agent and the scope mismatch, and on
+    /// `set_login_level` its missing account and its level under 200. Counting
+    /// only the password would let the pause text say whether an account exists.
+    /// A store failure is not one of them and does not come here: an outage must
+    /// not pause a grid.
     pub fn failure(&self, address: IpAddr, first: &str, last: &str) -> Option<Duration> {
         if !self.settings.enabled {
             return None;
@@ -583,7 +799,7 @@ impl FailureGate {
         }
         let retry_after = Duration::from_millis(until - now);
         tracing::warn!(
-            "[LOGIN FAILURE LIMIT]: pausing {first} {last} from {address} for about {} more minute(s) after repeated wrong passwords",
+            "[LOGIN FAILURE LIMIT]: pausing {first} {last} from {address} for about {} more minute(s) after repeated failed attempts",
             minutes_rested(retry_after)
         );
         Some(retry_after)
@@ -592,6 +808,11 @@ impl FailureGate {
     /// A correct password: the counter of this address and account goes, and
     /// the address-wide one stays, because a person who mistyped once and then
     /// logged in has cleared their own name and not the address's history.
+    ///
+    /// The row is emptied in place and not taken out: another attempt of the
+    /// same name may still be in flight under a reservation on it, and a row
+    /// removed from under that attempt would have its reservation given back to
+    /// a row of its own making — which is the count this line has just cleared.
     pub fn success(&self, address: IpAddr, first: &str, last: &str) {
         if !self.settings.enabled {
             return;
@@ -602,7 +823,11 @@ impl FailureGate {
             .tables
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        guard.by_account.remove(&account);
+        if let Some(row) = guard.by_account.get_mut(&account) {
+            row.count = 0;
+            row.started = 0;
+            row.paused_until = 0;
+        }
     }
 }
 
@@ -862,6 +1087,132 @@ mod tests {
         wrong(&gate, &clock, same_prefix, "Ada", "Lovelace");
         assert!(paused(&gate.check(same_prefix, "Ada", "Lovelace")));
         assert_eq!(gate.check(next_prefix, "Ada", "Lovelace"), Verdict::Allowed);
+    }
+
+    #[test]
+    fn an_ipv4_mapped_address_is_counted_as_the_address_it_carries() {
+        // The /64 narrowing zeroes the last eight bytes of every IPv6 address,
+        // and an IPv4-mapped address carries its IPv4 half in exactly those
+        // bytes, so narrowing every one of them merged them all into a single
+        // key: a proxy that wrote `::ffff:a.b.c.d` for its clients would pause
+        // every such client together. The mapped form is the IPv4 address it
+        // carries, and the deprecated `::a.b.c.d` form carries one too.
+        let mapped: IpAddr = "::ffff:198.51.100.7".parse().unwrap();
+        let plain: IpAddr = "198.51.100.7".parse().unwrap();
+        let other: IpAddr = "::ffff:198.51.100.8".parse().unwrap();
+        let compatible: IpAddr = "::198.51.100.7".parse().unwrap();
+        assert_eq!(FailureGate::address_key(mapped), plain);
+        assert_eq!(FailureGate::address_key(compatible), plain);
+        assert_ne!(FailureGate::address_key(mapped), FailureGate::address_key(other));
+        // A real IPv6 address keeps its /64, so the narrowing is unchanged where
+        // there is no IPv4 half to carry.
+        let v6: IpAddr = "2001:db8:1234:5678::1".parse().unwrap();
+        let narrowed: IpAddr = "2001:db8:1234:5678::".parse().unwrap();
+        assert_eq!(FailureGate::address_key(v6), narrowed);
+
+        // One client in both forms is one client: its second wrong password is
+        // the limit, whichever spelling the second one came in.
+        let (both, both_clock) = gate(2, 60_000, 30_000);
+        wrong(&both, &both_clock, mapped, "Ada", "Lovelace");
+        wrong(&both, &both_clock, plain, "Ada", "Lovelace");
+        assert!(paused(&both.check(plain, "Ada", "Lovelace")));
+        assert!(paused(&both.check(mapped, "Ada", "Lovelace")));
+
+        // Two clients in that form are two clients: neither shares the other's
+        // count, so its own first wrong password is not the limit.
+        let (two_gate, two_clock) = gate(2, 60_000, 30_000);
+        wrong(&two_gate, &two_clock, mapped, "Ada", "Lovelace");
+        wrong(&two_gate, &two_clock, other, "Ada", "Lovelace");
+        assert_eq!(
+            two_gate.check(other, "Ada", "Lovelace"),
+            Verdict::Allowed,
+            "the two mapped addresses shared one count"
+        );
+    }
+
+    #[test]
+    fn an_attempt_holds_its_place_until_it_is_answered() {
+        // The manager's second decision, at the gate and with the clock held
+        // still: ten attempts in flight fill a limit of ten, the eleventh is
+        // answered with the pause the settings name and not with one the table
+        // never earned, and a place given back — by a wrong password's count or
+        // by an attempt that ended with no failure at all — opens the bound
+        // again. What this witnesses is the reservation and not the window.
+        let (gate, _clock) = gate(10, 600_000, 300_000);
+        let mut held: Vec<_> = (0..10)
+            .map(|_| gate.reserve(ADDRESS, "Ada", "Lovelace").expect("the place"))
+            .collect();
+        assert_eq!(
+            gate.reserve(ADDRESS, "Ada", "Lovelace")
+                .expect_err("the bound"),
+            gate.settings().pause,
+            "an eleventh attempt was granted under a limit of ten"
+        );
+        // A wrong password moves the attempt's place into the count, so the sum
+        // stays at ten and the refusal stands.
+        drop(held.pop());
+        assert!(gate.failure(ADDRESS, "Ada", "Lovelace").is_none());
+        assert_eq!(
+            gate.reserve(ADDRESS, "Ada", "Lovelace")
+                .expect_err("the bound"),
+            gate.settings().pause,
+            "a counted failure did not keep its place"
+        );
+        // An attempt ended with no failure — the password was right, or a store
+        // was away — hands the place back untouched.
+        drop(held.pop());
+        assert!(gate.reserve(ADDRESS, "Ada", "Lovelace").is_ok());
+    }
+
+    #[test]
+    fn a_right_password_does_not_steal_another_attempts_place() {
+        // A right password clears the count of its name. It must not take the
+        // row out from under an attempt of the same name that is still in
+        // flight, or that attempt's place is given back to a row of its own
+        // making and a fourth attempt is granted under a limit of three.
+        let (gate, _clock) = gate(3, 600_000, 300_000);
+        let first = gate.reserve(ADDRESS, "Ada", "Lovelace").expect("the place");
+        let second = gate.reserve(ADDRESS, "Ada", "Lovelace").expect("the place");
+        gate.success(ADDRESS, "Ada", "Lovelace");
+        drop(first);
+        let third = gate.reserve(ADDRESS, "Ada", "Lovelace").expect("the place");
+        let fourth = gate.reserve(ADDRESS, "Ada", "Lovelace").expect("the place");
+        assert_eq!(
+            gate.reserve(ADDRESS, "Ada", "Lovelace")
+                .expect_err("the bound"),
+            gate.settings().pause,
+            "four attempts were in flight under a limit of three"
+        );
+        drop(second);
+        drop(third);
+        drop(fourth);
+    }
+
+    #[test]
+    fn the_address_wide_bound_is_held_by_attempts_in_flight_too() {
+        // The bound that catches a walk down a name list is three times the
+        // limit, and the attempts in flight hold it as well as the failures
+        // counted: thirty distinct names asking at once leave no place for a
+        // thirty-first.
+        let (gate, _clock) = gate(10, 600_000, 300_000);
+        let bound = gate.settings().address_limit as usize;
+        let mut held: Vec<_> = (0..bound)
+            .map(|index| {
+                gate.reserve(ADDRESS, &format!("Name{index}"), "Lovelace")
+                    .expect("the place")
+            })
+            .collect();
+        assert_eq!(
+            gate.reserve(ADDRESS, "NameWalk", "Lovelace")
+                .expect_err("the bound"),
+            gate.settings().pause,
+            "the address-wide bound of {bound} let a further attempt through"
+        );
+        drop(held.pop());
+        assert!(
+            gate.reserve(ADDRESS, "NameWalk", "Lovelace").is_ok(),
+            "a place given back did not open the address-wide bound"
+        );
     }
 
     #[test]
