@@ -372,9 +372,13 @@ impl Scene {
     /// else — `llSetForce(force, local); llSetTorque(torque, local);`
     /// (`LSLSystemAPI.cs` 2311-2312) — so this runs the same two handlers in the
     /// same order over one `args=vvi` pair rather than merging their guards.
-    /// The order is observable: a wearer group takes the constant force from the
-    /// first and no torque from the second, and a group that is not physical
-    /// takes neither, each by its own guard.
+    /// The order is observable: a wearer group takes no constant force from the
+    /// first, whose wearer branch answers before the store, and does take the
+    /// torque from the second, which has no wearer branch; a group that is not
+    /// physical takes neither, each by its own guard. The pin answers a worn
+    /// group the other way round — its force reaches the presence (2271-2275) and
+    /// its torque stops at the missing actor (2301-2302) — which
+    /// [docs/found/Q464.md](../../../../docs/found/Q464.md) 4.1 and 5.1 record.
     pub(super) fn scene_set_force_and_torque(
         &mut self,
         call: &SceneCall,
