@@ -111,9 +111,9 @@ use ferroan_protocol::msgs::{
     MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
     ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
     ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
-    ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
+    ObjectShape, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
+    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
     ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
@@ -720,6 +720,21 @@ pub enum SceneCall {
         group_id: Uuid,
         offset: [f32; 3],
         flags: u32,
+        local_ids: Vec<u32>,
+    },
+    /// `ObjectOwner` (100, Q757): the header's `OwnerID` and `GroupID` and
+    /// every `ObjectData.ObjectLocalID`, in packet order with duplicates kept.
+    /// `HandleObjectOwner` (`LLClientView.cs` 11536–11547) collects the list
+    /// the same way and hands the three to `Scene.ObjectOwner`, which
+    /// `Scene.cs` 3660 subscribes; that body deduplicates the linksets,
+    /// refuses a caller who is not a god and names an owner, and then walks
+    /// the raw list once more for the asker's properties. `HeaderData.Override`
+    /// rides the packet and no handler reads it, so it is not carried. The
+    /// list rides the format's u8 count, so one post copies at most 255 ids.
+    /// One post, no answer: the pin's handler returns void.
+    ObjectOwner {
+        owner_id: Uuid,
+        group_id: Uuid,
         local_ids: Vec<u32>,
     },
     /// `EconomyDataRequest`. The frame queues the money module's
@@ -4282,6 +4297,33 @@ impl State {
                         group_id: request.agent_data.group_id,
                         offset: [offset.x, offset.y, offset.z],
                         flags: request.shared_data.duplicate_flags,
+                        local_ids,
+                    },
+                );
+            }
+        } else if packet.id == ObjectOwner::ID {
+            // HandleObjectOwner (`LLClientView.cs` 11536–11547) reads the
+            // header's `OwnerID` and `GroupID` and collects every
+            // `ObjectData.ObjectLocalID`. Unlike `HandleParcelDeedToGroup`
+            // (12128–12129) it returns on no groups module, so the arm posts
+            // whenever the scene is installed; its registration at 8660 carries
+            // the table's `doasync` flag, as `UseCircuitCode`'s does, and the
+            // pin runs it on the client's async job queue. It checks no
+            // AgentData id: NeedValidateIDs already did. The list rides the
+            // format's u8 count, so the post copies at most 255 ids and keeps
+            // the packet's duplicates, which the frame's second walk sends
+            // twice as the pin does.
+            if let Ok(request) = packet.decode::<ObjectOwner>() {
+                let local_ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectOwner {
+                        owner_id: request.header_data.owner_id,
+                        group_id: request.header_data.group_id,
                         local_ids,
                     },
                 );
@@ -8403,6 +8445,7 @@ mod tests {
                 | SceneCall::SitRequest { .. }
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
+                | SceneCall::ObjectOwner { .. }
                 | SceneCall::ParcelBuy(_)
                 | SceneCall::SetRegionInfo(_)
                 | SceneCall::SetTerrainTextures(_)
