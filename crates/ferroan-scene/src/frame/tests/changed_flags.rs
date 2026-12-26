@@ -321,3 +321,30 @@ fn a_render_material_write_raises_changed_material() {
         "a render-material write did not raise MATERIAL and only MATERIAL"
     );
 }
+
+/// `llSetRenderMaterial` raises the same `Changed.MATERIAL` (4096) through the
+/// other of the two doors the single part's override is written by
+/// (`LSLSystemAPI.cs` 19773-19780). Both doors land in the body that answers
+/// the pin's `SetPartRenderMaterial`, and its raiser sits behind the write that
+/// changed something (`LSL_Api.cs` 21900-21901), so a face that already carries
+/// the material says nothing here as there.
+///
+/// The body's other caller, `llRenderMaterial`, is not driven here and cannot
+/// be: the pinned engine's `builtins.txt` does not declare it, so a Ferroan
+/// script that calls it does not compile (docs/found/Q505.md).
+#[test]
+fn a_single_part_render_material_write_raises_changed_material() {
+    let script = section(
+        "        llSetRenderMaterial(\"08480003-0000-0000-0000-000000000000\", ALL_SIDES);\n",
+    );
+    let got = messages(&run_section(&script, SAYS_PER_SECTION));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 4096".to_owned()
+        ],
+        "a single-part render-material write did not raise MATERIAL and only MATERIAL"
+    );
+}
