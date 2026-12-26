@@ -167,27 +167,42 @@ pub struct DeedContext<'a> {
 ///
 /// `target` is the packet's `GroupID`. The gate asks for the group the object
 /// is *already* in (1206–1208), so a deed can only ever name the group the
-/// linkset shares with; the caller's zero test is 1203's
-/// `targetGroupID.IsZero()`.
+/// linkset shares with; the caller's zero test is asked twice, once by the
+/// facade at `Scene.Permissions.cs` 1022 and once by the module at 1203, and
+/// the first of the two runs before either mode arm.
 pub fn can_deed_object(
     ctx: &DeedContext<'_>,
     root: &ObjectPart,
     masks: &LinksetPermissions,
     target: Uuid,
 ) -> bool {
-    // 1201 runs before every rule below, and the handler-less facade answers
-    // true before it reaches the module at all (Scene.Permissions.cs 1032).
+    // `Scene.Permissions.cs` 1022–1023, the facade's own refusals: they sit
+    // inside `if (handler is not null)` and run *before* the handler loop, so
+    // they bind a region that has a module in either mode and `PermissionsModule.cs`
+    // 1201's bypass return is only reached after them. A nil target or an asker
+    // with no presence is therefore refused under bypass exactly as under
+    // enforce, and the packet's own `GroupID` zero cannot reach [`plan_deed`] to
+    // rewrite the owner with nil. The handler-less facade — no
+    // `DefaultPermissionsModule`, which is `NoModule` — never runs them and
+    // answers true at 1032.
+    //
+    // `client is null` is the same reading as `!ctx.present` here: the frame
+    // resolves a presence for the packet's agent, so an agent with no presence
+    // has no `client.SceneAgent` either. `sog is null` cannot happen — the
+    // caller's lookup answers a root it holds before the gate is reached.
+    if ctx.mode != PermissionMode::NoModule && (target.is_nil() || !ctx.present) {
+        return false;
+    }
+    // 1201 runs before every rule below it.
     match ctx.mode {
         PermissionMode::NoModule => return true,
         PermissionMode::Bypass => return ctx.bypass_value,
         PermissionMode::Enforce => {}
     }
-    // 1203–1204: the object, the presence and the target. The group's own
-    // `IsDeleted` is Ferroan's gone or hidden linkset, which the caller's
-    // lookup answers before it gets here.
-    if target.is_nil() || !ctx.present {
-        return false;
-    }
+    // 1203–1204: what is left of the module's own list is the group's
+    // `IsDeleted` and the presence's `IsDeleted`. The group's is Ferroan's gone
+    // or hidden linkset, which the caller's lookup answers before it gets here,
+    // and the presence's the frame's own state.
     // 1206–1208, "object has group already?": the deed may only go to the
     // group the object already names.
     if root.group_id != target {
@@ -495,9 +510,10 @@ mod tests {
     }
 
     /// 1206–1208, "object has group already?": the gate refuses a target the
-    /// linkset does not already name, and a zero target never reaches it
-    /// (1203 answers first). A god is not exempt — the test is above `sp.IsGod`
-    /// at 1214.
+    /// linkset does not already name, and a zero target never reaches it — the
+    /// facade refuses it at `Scene.Permissions.cs` 1022 and the module would
+    /// again at 1203. A god is not exempt — the test is above `sp.IsGod` at
+    /// 1214.
     #[test]
     fn the_deed_gate_refuses_a_group_the_object_does_not_name() {
         let asker = Uuid::from_u128(1);
@@ -643,7 +659,17 @@ mod tests {
     /// empty and `Scene.Permissions.CanDeedObject` falls through to `return
     /// true` (1032), so a stranger deeds anything to any group the object
     /// already names; under bypass the module answers `m_bypassPermissionsValue`
-    /// before every rule, so a false value refuses even the target check.
+    /// before every rule of its own, so a false value refuses and a true value
+    /// admits.
+    ///
+    /// The presence is live and the target is a group the object does not name,
+    /// which is the shape 1201 is reached in and the one bypass widens:
+    /// 1206–1208's group compare sits inside the module, after the bypass
+    /// return, so a deeding agent under bypass reaches the group the packet
+    /// named whatever the linkset already carries, where the enforced gate
+    /// refuses. The facade's two refusals are not part of this widening and are
+    /// witnessed by
+    /// [`the_facade_refuses_a_nil_target_or_an_absent_presence`].
     #[test]
     fn the_mode_arms_run_ahead_of_every_rule() {
         let asker = Uuid::from_u128(1);
@@ -655,11 +681,12 @@ mod tests {
             mode: PermissionMode::Enforce,
             bypass_value: false,
             is_god: false,
-            present: false,
+            present: true,
             memberships: &no_memberships,
         };
-        // The presence is missing and the target is a stranger's group, so the
-        // enforced gate refuses on 1203 and on 1207.
+        // The target is a stranger's group, so the enforced gate refuses on
+        // 1207 before it asks who owns the object or whether the caller holds
+        // the group.
         assert!(!can_deed_object(&base, &root, &masks, group));
         assert!(
             can_deed_object(
@@ -698,6 +725,85 @@ mod tests {
             ),
             "and true when the console has not forced it false"
         );
+    }
+
+    /// `Scene.Permissions.cs` 1022–1023, the facade's refusals, and the one mode
+    /// arm they do not bind. They sit inside `if (handler is not null)` and run
+    /// before the handler loop, so a region that has a module — bypass or
+    /// enforce — refuses a nil target and an asker with no presence, and
+    /// `PermissionsModule.cs` 1201's `m_bypassPermissionsValue` is never reached
+    /// for either. The handler-less facade runs none of them and answers true at
+    /// 1032, which is what `NoModule` holds.
+    ///
+    /// The nil target is the packet's own `GroupID` zero, which a connected
+    /// viewer can send at a live object it has no business moving. Admitting it
+    /// reaches [`plan_deed`] with a nil group, which rewrites the owner, the
+    /// next-owner fold and the contents' owner to nil; the pin leaves the object
+    /// where it is and still answers the asker's properties.
+    #[test]
+    fn the_facade_refuses_a_nil_target_or_an_absent_presence() {
+        let asker = Uuid::from_u128(1);
+        let group = Uuid::from_u128(2);
+        // A linkset its asker owns and shares with the target group, holding
+        // `DeedObject` there, so every rule below the facade's admits it. The
+        // control is what makes the refusals below the facade's and not the
+        // fixture's.
+        let root = part(asker, group);
+        let masks = masks_of(&root);
+        let live = DeedContext {
+            agent: asker,
+            mode: PermissionMode::Enforce,
+            bypass_value: true,
+            is_god: false,
+            present: true,
+            memberships: &member_of(group, powers::DEED_OBJECT),
+        };
+        assert!(can_deed_object(&live, &root, &masks, group));
+
+        // 1022's `targetGroupID.IsZero()`, under both modes that have a module.
+        let bypass = DeedContext {
+            mode: PermissionMode::Bypass,
+            ..live
+        };
+        assert!(
+            !can_deed_object(&bypass, &root, &masks, Uuid::nil()),
+            "1201's bypass return runs after 1022, not before it"
+        );
+        assert!(!can_deed_object(&live, &root, &masks, Uuid::nil()));
+        // A god mark does not lift it: 1022 runs ahead of 1214 as well as of
+        // 1201.
+        let god = DeedContext {
+            is_god: true,
+            ..bypass
+        };
+        assert!(!can_deed_object(&god, &root, &masks, Uuid::nil()));
+
+        // 1022's `client.SceneAgent is null`: an asker with no presence, the
+        // target live and the object otherwise deedable.
+        let absent = DeedContext {
+            present: false,
+            ..bypass
+        };
+        assert!(!can_deed_object(&absent, &root, &masks, group));
+        assert!(!can_deed_object(&absent, &root, &masks, Uuid::nil()));
+        assert!(!can_deed_object(
+            &DeedContext {
+                present: false,
+                ..live
+            },
+            &root,
+            &masks,
+            group
+        ));
+
+        // The handler-less facade runs none of them (1032), a nil target and an
+        // absent presence alike.
+        let handlerless = DeedContext {
+            mode: PermissionMode::NoModule,
+            ..absent
+        };
+        assert!(can_deed_object(&handlerless, &root, &masks, Uuid::nil()));
+        assert!(can_deed_object(&handlerless, &root, &masks, group));
     }
 
     /// `SetOwnerId` (3190–3206) on a linkset of two parts, one of which already

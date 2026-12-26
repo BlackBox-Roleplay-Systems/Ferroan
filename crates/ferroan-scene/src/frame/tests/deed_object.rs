@@ -628,3 +628,73 @@ fn an_administrator_with_no_god_mark_still_takes_the_god_branch() {
     );
     assert_eq!(marked(&scene), vec![200], "the new owner is marked");
 }
+
+/// The region under `[Permissions] serverside_object_permissions = false`,
+/// which installs [`PermissionMode::Bypass`] (`crates/ferroan-region/src/main.rs`
+/// 463–468 over `config.rs` 2214–2218), and the facade's refusals still in
+/// front of it.
+///
+/// `Scene.Permissions.cs` 1022–1023 sits inside `if (handler is not null)` and
+/// ahead of the handler loop, so `PermissionsModule.cs` 1201's bypass return is
+/// reached only by a caller with a presence and a target that is not zero. Both
+/// are packet-shaped: the circuit reads `OwnerID` and `GroupID` straight out of
+/// the header (`LLClientView.cs` 11536–11547), so a connected viewer can name no
+/// owner and no group, and an agent the region holds no presence for can post
+/// through its own session. Admitting either reaches
+/// [`crate::object_owner::plan_deed`] with a nil group, which would rewrite the
+/// owner, the next-owner fold and the contents' owner to nil; the pin leaves the
+/// object where it is and the second walk at 3646–3652 still answers.
+///
+/// The third post is the control: the same mode, the same object and the same
+/// asker with a live target deed, so the two refusals above are 1022's and not a
+/// bypass region refusing everything.
+#[test]
+fn a_bypass_region_refuses_a_nil_group_deed_and_an_absent_asker() {
+    // An agent the region holds no presence for, so `client.SceneAgent is null`
+    // (1022) and the module's 1203 `sp is null` both answer before either mode
+    // arm's rules can.
+    let stranger = Uuid::from_u128(41);
+    let mut scene = region(MEMBER, GROUP, 1, true, u32::MAX);
+    scene.permission_mode = PermissionMode::Bypass;
+    // `powers::DEED_OBJECT` in the object's own group, and `region` owns the
+    // linkset to `MEMBER`: every rule below the facade's would admit this
+    // asker, so nothing but 1022 stands between the two posts below and a write.
+    let feed = viewer(&mut scene, MEMBER, GROUP, powers::DEED_OBJECT);
+    let before = part_of(&scene, 200);
+    let (_, old_crc) = before;
+
+    // 1022's `client.SceneAgent is null`. The asker has no feed, so the second
+    // walk answers nobody and queues nothing.
+    post(&mut scene, stranger, Uuid::nil(), GROUP, vec![200]);
+    let (part, crc) = part_of(&scene, 200);
+    assert_eq!(part.owner_id, MEMBER, "3624 did not run for an absent asker");
+    assert_eq!(crc, old_crc, "3635 did not run");
+    assert!(marked(&scene).is_empty(), "the refusal wrote nothing");
+
+    // 1022's `targetGroupID.IsZero()`: the packet names no owner, so the deed
+    // branch runs, and names no group.
+    post(&mut scene, MEMBER, Uuid::nil(), Uuid::nil(), vec![200]);
+    let (part, crc) = part_of(&scene, 200);
+    // A nil target admitted here would put the group into these three words.
+    assert_eq!(part.owner_id, MEMBER, "3624 did not rewrite the owner to nil");
+    assert_eq!(part.group_id, GROUP, "the linkset keeps the group it names");
+    assert_eq!(part.items[0].owner_id, MEMBER, "3640 did not move the row");
+    assert_eq!(part.inventory_serial, None, "259 did not run");
+    assert_eq!(crc, old_crc, "3635 did not run");
+    assert!(full_updates(&feed).is_empty(), "no group was scheduled");
+    // The refusal is the pin's `continue` (3622), not its `return`: the second
+    // walk still answers the asker over the raw list.
+    assert_eq!(properties(&feed), vec![200], "3646–3652 ran anyway");
+    assert!(marked(&scene).is_empty(), "the gate's continue skipped the store");
+
+    // The control: bypass admits the same asker's deed to the group the object
+    // already names, one wire-CRC step (3635) and no `SetGroup` (4224).
+    post(&mut scene, MEMBER, Uuid::nil(), GROUP, vec![200]);
+    let (part, crc) = part_of(&scene, 200);
+    assert_eq!(part.owner_id, GROUP, "3624 deeded under bypass");
+    assert_eq!(part.group_id, GROUP, "the deed branch writes no group");
+    assert_eq!(part.items[0].owner_id, GROUP, "3640 moved the row");
+    assert_eq!(crc.wrapping_sub(old_crc), 1, "3635 stepped once");
+    assert_eq!(properties(&feed), vec![200], "3651 answered the asker");
+    assert_eq!(marked(&scene), vec![200], "one group, one mark");
+}
