@@ -184,6 +184,8 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         ferroan_region::region_stop::STOP_BOUND,
     )));
     let mut environment_store_drive = None;
+    let mut estate_fanout_drive = None;
+    let mut estate_fanout_jobs = None;
     let (mut region_write_drive, mut estate_write_drive) = stage_estate(
         &config,
         &mut simulation,
@@ -197,6 +199,8 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         region_info_inbox,
         region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
+        &mut estate_fanout_jobs,
     )
     .await?;
     let (
@@ -252,6 +256,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
         &mut estate_write_drive,
         &mut give_drive,
         &mut remote_load_drive,
@@ -280,6 +285,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut shutdown,
         &mut http,
         estate_handler,
+        estate_fanout_jobs,
         restart,
         end,
     )
@@ -305,6 +311,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
         &mut estate_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
@@ -1740,7 +1747,11 @@ async fn stage_workers(
 /// The estate rows and the frame's installs: the parcel
 /// administrator, the region values, the region-info model, the
 /// terrain row, the handshake builder, the write worker, the
-/// environment worker and the water height.
+/// environment worker, the estate fan-out worker (Q719) and the
+/// water height. The fan-out worker needs no frame — the verdict
+/// carries everything it walks — so it starts from the store this
+/// stage already reads, and hands its drive and queue back through
+/// the two out-parameters for `serve` to carry on.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_estate(
@@ -1756,6 +1767,8 @@ async fn stage_estate(
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_jobs: &mut Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
 ) -> Result<
     (
         Option<tokio::task::JoinHandle<()>>,
@@ -1779,6 +1792,38 @@ async fn stage_estate(
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!("ferroan-region: estate tables were not read: {error}");
+                }
+            }
+            // The fan-out worker's own pool (Q719): the estate access above is
+            // the frame's install and not a pool the walk can hold, so this
+            // opens the store the way `build_create_context` does for the
+            // create row — a second connection, held for the process. The
+            // worker needs no frame: the verdict carries everything it walks,
+            // so it starts here, before the frame's installs, and no job can
+            // be admitted until the circuits serve after every stage below.
+            // Without a pool the queue stays `None` and a delta with the
+            // do-other-estates bits changes this estate alone.
+            match ferroan_scene::open_create_pool(connection, kind).await {
+                Ok(Some(pool)) => {
+                    let (jobs, inbox) = mpsc::channel(ferroan_region::estate_fanout::FANOUT_QUEUE);
+                    *estate_fanout_drive = Some(
+                        ferroan_region::estate_fanout::spawn_fanout_worker(pool, inbox),
+                    );
+                    *estate_fanout_jobs = Some(jobs);
+                }
+                Ok(None) => {
+                    tracing::warn!(
+                        "ferroan-region: the configured estate store is a SQLite file \
+                         that is not on disk ({connection}); estate deltas with the \
+                         do-other-estates bits will change only this estate"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate store was not opened for the fan-out \
+                         worker: {error}; estate deltas with the do-other-estates bits \
+                         will change only this estate"
+                    );
                 }
             }
         }
@@ -2284,6 +2329,7 @@ async fn stage_register(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2413,6 +2459,13 @@ async fn stage_register(
         // wrote — the one window, which the pin has none of, in which the
         // module and the row can disagree.
         if let Some(task) = environment_store_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // An estate fan-out walk in flight dies here with its worker (Q719):
+        // an estate's read or write is abandoned, the queued jobs' pending
+        // verdicts drop, and the owner's other estates keep the rows they had.
+        if let Some(task) = estate_fanout_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -2605,6 +2658,7 @@ async fn stage_circuits(
     shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
     restart: tokio::sync::watch::Receiver<bool>,
     end: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(Result<(), RunError>, Option<Arc<TerrainFrame>>, bool), RunError> {
@@ -2623,6 +2677,7 @@ async fn stage_circuits(
         region_info_jobs.clone(),
         caps.clone(),
         estate_handler,
+        estate_fanout,
     ));
     let mut circuits_consumed = false;
     let mut restart_requested = false;
@@ -2749,6 +2804,7 @@ async fn stage_shutdown(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2865,6 +2921,16 @@ async fn stage_shutdown(
     // the row behind it is the store's to write and this is the one window,
     // which the pin has no, in which the two can disagree.
     if let Some(task) = environment_store_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The estate fan-out worker goes with it (Q719): a walk in flight — an
+    // estate's read or write — is abandoned the way the environment worker's
+    // is, and the queued jobs' pending verdicts drop, which the frame's arms
+    // answer with nothing. The pin has no shutdown walk either: its delta
+    // worker dies with the process mid-batch, and the estates the flush had
+    // not reached stay as they were.
+    if let Some(task) = estate_fanout_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

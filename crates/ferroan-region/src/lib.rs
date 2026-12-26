@@ -22,6 +22,7 @@ pub mod estate;
 pub mod estate_access;
 pub mod estate_change_info;
 pub mod estate_console;
+pub mod estate_fanout;
 pub mod estate_messages;
 pub mod estate_write;
 pub mod experience;
