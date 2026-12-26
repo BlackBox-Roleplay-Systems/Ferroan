@@ -1,16 +1,17 @@
 # Attachments oracle
 
-Runs the pin's own types over the Q571b rows, and over a real test scene for the
-Q571d detach rows, the Q571c attach rows and the Q571h exits, and writes the
-evidence under `fixtures/attachments`: which
+Runs the pin's own types over the Q571b rows, and over real test scenes for the
+Q571d detach rows, the Q571c attach rows, the Q571h exits and the Q571i crossing
+rows, and writes the evidence under `fixtures/attachments`: which
 `[Attachments]` section enables the module and what the gate's input reads, the
 report formats `GetAttachmentsReport` (`AttachmentsModule.cs` 223–251) writes,
 every verdict the four console commands give over a fixture scene, the
 detach outcomes and save-queue close outcomes the pinned `AttachmentsModule`
 and `AvatarFactoryModule` write, the attach outcomes the pinned module's own
-private handler writes, and the six exit outcomes the pinned
-`AttachmentsModule`, `ScenePresence.HasMovedAway` and `Scene.RemoveClient`
-write. The stack is .NET 10 (no patch recorded,
+private handler writes, the six exit outcomes the pinned `AttachmentsModule`,
+`ScenePresence.HasMovedAway` and `Scene.RemoveClient` write, and the crossing
+outcomes the pinned `CopyAttachments` and the pin's own entity-transfer landing
+chain write in both directions. The stack is .NET 10 (no patch recorded,
 see below), Nini 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every
 file record the pin, the packages, the recording host's culture and the cited
 sources. See [the fixture README](../../fixtures/attachments/README.md).
@@ -27,9 +28,10 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask attachments-oracle generate
 `fixtures/attachments/report.txt` and its `report-digest.txt`,
 `fixtures/attachments/commands.txt` and its `commands-digest.txt`,
 `fixtures/attachments/detach.txt` and its `detach-digest.txt`,
-`fixtures/attachments/attach.txt` and its `attach-digest.txt`, and
-`fixtures/attachments/exit.txt` and its `exit-digest.txt`; `verify`
-regenerates all six into memory, compares each byte for byte, names the
+`fixtures/attachments/attach.txt` and its `attach-digest.txt`,
+`fixtures/attachments/exit.txt` and its `exit-digest.txt`, and
+`fixtures/attachments/crossing.txt` and its `crossing-digest.txt`; `verify`
+regenerates all seven into memory, compares each byte for byte, names the
 first differing line, and then checks each digest. The run is reproducible:
 two runs over the same pin write identical bytes. The first three fixtures
 record the recording host's culture — the report's float rows are the culture's
@@ -40,11 +42,11 @@ reasoning [the npc oracle's](../npc-oracle/README.md) fixtures carry. The
 detach round does consult a clock — the save queue's deadline and the
 `Rezzed` stamp — and records neither as an absolute time: the deadline as a
 whole number of seconds from the instant before the call, and `Rezzed` against
-a fixed past instant the harness writes before the call. The attach round and
-the exit round consult no clock at all: the save queue is read as present or
-absent and not as a deadline. All three rounds' floats are
+a fixed past instant the harness writes before the call. The attach round, the
+exit round and the crossing round consult no clock at all: the save queue is
+read as present or absent and not as a deadline. All four rounds' floats are
 invariant `R` rather than the host culture's, so the `env culture` line
-documents the other three rounds and not these three. The exit round adds one
+documents the other three rounds and not these four. The exit round adds one
 naming rule of its own: the stored asset's xml is recorded by its group element
 and its part count and not by its byte length, because the scene serialises
 every part under the local id its allocation counter handed out
@@ -356,6 +358,37 @@ its part count, because `SceneObjectSerializer` names every part under the local
 id the scene's counter handed out (`Scene.cs` 870) and that counter moves between
 two runs of one rig.
 
+The **crossing round** (Q571i) runs the pin's own `CopyAttachments` in both
+directions over two real test scenes on the detach round's stack: the sender
+(315–345) over the `AgentData` `ScenePresence.CopyTo` (5204) fills and calls it
+with at 5269, and the receiver (347–397) through the landing chain
+`IncomingAttechments` (`Scene.cs` 3217–3230), `HandleIncomingAttachments`
+(3147–3172), `AddSceneObject` and `AttachObject`, with
+`DeleteAttachmentsFromScene` (576–593) ahead. The destination rig carries the
+pin's own `EntityTransferModule` under its config key, because
+`IncomingAttechments` does not null-check `Scene.EntityTransferModule` and the
+property is only assigned from `SetModuleInterfaces` (`Scene.cs` 1704); a
+stand-in `IScriptModule` is registered on the source scene the way the pin's
+own `ForeignObjectExperienceLinkTests` register stand-ins
+(`RegisterModuleInterface`, `SceneBase.cs` 407), so `GetStateSnapshot` sees a
+state and the wire's `state` key carries one; the destination holds no engine,
+so `SetState`'s no-engine return (540–556) is what the recording witnesses and
+`dest-engines` measures it. The two owner-filter cases fabricate their batch
+the way `ForeignObjectExperienceLinkTests` 283–293 does — the sender only ever
+copies the wearer's own dress — with the sender's own three clone writes
+(327–331), and still run it through `Pack`, JSON and `Unpack`, so every
+receiver case consumes wire bytes. The undecodable case corrupts the first
+entry's `sog` in the parsed wire and lets `Unpack` meet it: the pin throws the
+whole batch at its caller — a `NullReferenceException` at this pin — where a
+port refuses that one object alone, and the fixture records both sides'
+outcomes. The rig drains the destination's save queue before it wears the old
+dress and keeps the factory's update timer disarmed, so every queue
+observation stays synchronous. Two harness fixes the round needed: the
+stand-in `IScriptModule` fills its out slots before answering, because the
+generated proxy unboxes them and `HasScript`'s out `bool` threw a null
+reference; and the `Modules` config section is added once and holds both keys,
+because `AddConfig` throws on a name it already holds.
+
 ## Variants and cases
 
 Sixteen config blocks: fourteen synthetic variants and the two shipped runs.
@@ -449,3 +482,15 @@ description, asset type, inv type and whether an asset was set; and the three
 inventory-service calls `GetItem`, `Store` and `UpdateItem` with their counts
 and their arguments, the stored asset's xml named by its group element and its
 part count.
+
+Seven crossing cases in two directions, over two scenes on the detach round's
+stack. The two sender cases — the wearer undressed, and the wearer with two
+groups, one scripted with a state and one plain — record what the sender puts
+on the `AgentData` and what `Pack` then writes: the pack and wire key lists,
+the `attach_objects` slot, each entry's keys, markers, lengths and round trip.
+The five receiver cases — a clean batch, a batch that replaces an old dress, a
+batch carrying another owner's group, one carrying nothing but that group, and
+one whose first `sog` will not decode — record the destination's start, the
+unpack census, what the update carries, what `Incoming` admitted in order,
+`attachment-count`, and each landed row's owner, presence and detail reads,
+ending with `old-removed` where a case removes an old dress.
