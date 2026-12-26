@@ -2457,6 +2457,7 @@ mod tests {
     use std::sync::Mutex as StdMutex;
 
     use super::super::endpoint::{EndpointResolver, HostLookup, SystemClock};
+    use super::super::failure_limit::Verdict;
     use super::super::service::LoginService;
     use crate::login::startup::{ACCESS_CONTROL_BYTE_CAP, Startup};
     use ferroan_config::Config;
@@ -4648,6 +4649,164 @@ mod tests {
             pin < gate,
             "the pin's line goes first, as the admission's does: {logged:?}"
         );
+    }
+
+    /// Q832 counts the services god agent's refusal the way a wrong password's
+    /// is (the pin's 458–462), and this is that witness: with the limit at one,
+    /// one refusal fills it, the table then holds a pause, and the next attempt
+    /// is answered by the pause before the branch runs again. Deleting the gate
+    /// call at 458–462 leaves this red — the refusal itself is the same either
+    /// way, and only the table says whether the branch counted.
+    #[tokio::test]
+    async fn the_services_god_agent_counts_toward_the_failure_limit() {
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: services_god_agent_id(),
+                scope_id: Uuid::nil(),
+                user_level: 200,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            })
+        });
+        let login = LLLoginService::new(
+            pause_startup(),
+            stores.clone(),
+            sender(),
+            launch_recorder(),
+            None,
+        );
+        let request = login_request();
+        let first = login.admit(&request).await;
+        assert_eq!(first.refusal(), Some(FailedLoginResponse::user_problem()));
+        assert_ne!(
+            login
+                .failure_limit
+                .check(request.viewer_source, "Fixture", "Resident"),
+            Verdict::Allowed,
+            "458–462 counts as the wrong password does"
+        );
+        // The pause answers the second attempt before the store is read again, so
+        // the name is asked once and not twice, and the answer is not the
+        // branch's own.
+        let second = login.admit(&request).await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second.refusal(), Some(FailedLoginResponse::user_problem()));
+    }
+
+    /// The same witness for the pin's 464–479 scope rule, whose `UserProblem`
+    /// the gate counts as the missing account's is.
+    #[tokio::test]
+    async fn a_scope_the_account_is_not_in_counts_toward_the_failure_limit() {
+        let account_scope = Uuid::parse_str("00000000-0000-4000-8000-000000000077").unwrap();
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: account_scope,
+                user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            })
+        });
+        let mut request = login_request();
+        request.scope_id = Uuid::parse_str("00000000-0000-4000-8000-000000000099").unwrap();
+        let login = LLLoginService::new(
+            pause_startup(),
+            stores.clone(),
+            sender(),
+            launch_recorder(),
+            None,
+        );
+        let first = login.admit(&request).await;
+        assert_eq!(first.refusal(), Some(FailedLoginResponse::user_problem()));
+        assert_ne!(
+            login
+                .failure_limit
+                .check(request.viewer_source, "Fixture", "Resident"),
+            Verdict::Allowed,
+            "464–479 counts as the missing account does"
+        );
+        let second = login.admit(&request).await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second.refusal(), Some(FailedLoginResponse::user_problem()));
+    }
+
+    /// The same witness at `set_level` for the pin's 316–319, whose missing
+    /// account the gate counts as its authentication failure is. The two replies
+    /// this method can answer before the store is read are the plain refusal and
+    /// the paused one, so a second answer that is not the first is the pause.
+    #[tokio::test]
+    async fn the_set_level_missing_account_counts_toward_the_failure_limit() {
+        let stores = mock(|m| m.account = None);
+        let mut config = pause_startup();
+        config.allow_remote_set_login_level = true;
+        let login = LLLoginService::new(config, stores.clone(), sender(), launch_recorder(), None);
+        let first = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(
+            first,
+            XmlValue::struct_of(vec![(
+                "success".to_string(),
+                XmlValue::Text("false".to_string())
+            )])
+        );
+        assert_ne!(
+            login
+                .failure_limit
+                .check(client_address().ip(), "Fixture", "Resident"),
+            Verdict::Allowed,
+            "316–319 counts as the bad token does"
+        );
+        let second = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second, first);
+    }
+
+    /// And for the pin's 322–325, the level under 200. The pin answers this one
+    /// `LoginBlockedProblem` on the admission path and is not counted there; on
+    /// `set_level` it is a `UserProblem` and is counted, which is the difference
+    /// the two paths carry.
+    #[tokio::test]
+    async fn the_set_level_low_level_counts_toward_the_failure_limit() {
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: Uuid::nil(),
+                user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            })
+        });
+        let mut config = pause_startup();
+        config.allow_remote_set_login_level = true;
+        let login = LLLoginService::new(config, stores.clone(), sender(), launch_recorder(), None);
+        let first = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(
+            first,
+            XmlValue::struct_of(vec![(
+                "success".to_string(),
+                XmlValue::Text("false".to_string())
+            )])
+        );
+        assert_ne!(
+            login
+                .failure_limit
+                .check(client_address().ip(), "Fixture", "Resident"),
+            Verdict::Allowed,
+            "322–325 counts as the bad token does"
+        );
+        let second = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second, first);
     }
 
     #[tokio::test]
