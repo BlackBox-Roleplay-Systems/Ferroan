@@ -185,13 +185,18 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchFailure> {
 /// transport failure. `docs/found/Q734.md` records the reading.
 ///
 /// One edge the two grammars do not diverge on, and this side had to be told:
-/// .NET reads an ASCII letter before the colon as a DOS drive path and not as a
+/// .NET reads an ASCII letter before the colon as a drive and never as a
 /// scheme, and its well-formedness gate refuses that reading, so a Windows
 /// host's own path reaches `LoadFromFile` (2690) at the pin. Measured on
-/// dotnet 10.0.15 — the gate answers false for `C:\Users\x\body.r32`,
-/// `C:\foo`, `c:/foo`, `z:/foo`, `a://host/x` and `a:foo`, each of which the
-/// `url` crate parses as a one-letter scheme, and true for every multi-letter
-/// scheme tried — so a one-letter scheme is not an absolute URL here either.
+/// dotnet 10.0.15 on a Linux host: the gate answers false for
+/// `C:\Users\example\AppData\Local\Temp\body.r32`, `C:\foo`, `c:/foo`,
+/// `z:/foo`, `a://host/x` and `a:foo`, each of which the `url` crate parses
+/// as a one-letter scheme, and true for the two-letter `ab://host/x`,
+/// `abc://host/x` and `ab:foo`. .NET's own reading says why — the one-letter
+/// names come back `scheme="file"` and `IsFile`, the letter taken as a drive,
+/// the two-letter ones `scheme="ab"` — so the rule is the letter's length and
+/// not the DOS shape. None of this was measured on a Windows host, and
+/// `docs/found/Q734.md` carries the reading as open there.
 /// Without it a Windows host's temp path took this side's URL branch and
 /// answered the fetch's transport text where the pin answers a file load. The
 /// gate's other measured divergence, a name carrying a character that must be
@@ -202,7 +207,7 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchFailure> {
 /// not carry.
 pub fn is_absolute_url(text: &str) -> bool {
     match reqwest::Url::parse(text) {
-        // A DOS drive path: .NET reads the letter as a drive, not a scheme.
+        // A one-letter scheme: .NET reads the letter as a drive, not a scheme.
         Ok(url) if url.scheme().len() == 1 => false,
         Ok(_) => true,
         Err(_) => false,
@@ -611,18 +616,19 @@ mod tests {
         );
     }
 
-    /// The pin's gate reads a DOS drive path as a path and not as a URL, so a
-    /// Windows host's own name takes the file branch here as it does there:
-    /// measured false on dotnet 10.0.15 for every one-letter form below, and
-    /// each of those is a name the `url` crate parses as a one-letter scheme —
-    /// which is how a Windows temp path reached this side's fetch and answered
-    /// the transport text where the pin answers a file load. The multi-letter
-    /// rows hold the other side: the gate answers true for them, so narrowing
-    /// the predicate to the two http schemes reddens them.
+    /// The pin's gate reads a one-letter prefix as a drive and not as a
+    /// scheme, so a Windows host's own name takes the file branch here as it
+    /// does there: measured false on dotnet 10.0.15 on a Linux host for every
+    /// one-letter form in the first loop, and each of those is a name the
+    /// `url` crate parses as a one-letter scheme — which is how a Windows
+    /// temp path reached this side's fetch and answered the transport text
+    /// where the pin answers a file load. The second loop holds the other
+    /// side, every name the same probe answered true, so narrowing the
+    /// predicate to the two http schemes reddens it.
     #[test]
     fn a_dos_drive_path_is_a_file_and_not_a_url() {
         for text in [
-            r"C:\Users\runner\AppData\Local\Temp\body.r32",
+            r"C:\Users\example\AppData\Local\Temp\body.r32",
             r"C:\foo",
             "c:/foo",
             "z:/foo",
@@ -638,6 +644,8 @@ mod tests {
             "file:///tmp/terrain.r32",
             "http://host/x.r32",
             "https://host/x.r32",
+            "ab://host/x",
+            "ab:foo",
         ] {
             assert!(is_absolute_url(text), "{text} is an absolute URL");
         }

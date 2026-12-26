@@ -129,8 +129,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use ferroan_diag::{
-    self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY,
-    REMOTE_ADMIN_SCENE_XML_BYTES,
+    self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES,
 };
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
@@ -9031,18 +9030,19 @@ mod p577a_rules {
     /// A Windows host's own path is a file and not a URL, and which branch a
     /// name takes is this side's decision on every host: the pin's gate
     /// (`Uri.IsWellFormedUriString(file, UriKind.Absolute)`, 2679) answers
-    /// false for a DOS drive path — measured on dotnet 10.0.15 for
-    /// `C:\Users\x\body.r32`, `c:/foo`, `a://host/x` and `a:foo` — so
-    /// `LoadFromFile` (2690) runs there. The name below therefore reaches the
-    /// file branch's not-found throw, which names it back, on this host as
-    /// well, and not the URL branch's transport text. A one-letter scheme read
-    /// as a URL is what made a Windows temp path answer the fetch's refusal on
-    /// `windows-latest` where the pin answers a file load; this test is red on
-    /// that reading here too, and it is the witness the host-bound source test
-    /// cannot be on a Linux CI job.
+    /// false for a DOS drive path — measured on dotnet 10.0.15 on a Linux host
+    /// for `C:\Users\example\AppData\Local\Temp\body.r32`, `c:/foo`,
+    /// `a://host/x` and `a:foo` — so `LoadFromFile` (2690) runs there. The
+    /// name below therefore reaches the file branch's not-found throw, which
+    /// names it back, on this host as well, and not the URL branch's transport
+    /// text. A one-letter scheme read as a URL is what made a Windows temp
+    /// path answer the fetch's refusal on `windows-latest`, whose own job log
+    /// carries that text for a real temp path, where the pin answers a file
+    /// load; this test is red on that reading here too, and it is the witness
+    /// the host-bound source test cannot be on a Linux CI job.
     #[tokio::test]
     async fn a_windows_drive_path_takes_the_file_branch_on_every_host() {
-        let file = r"C:\Users\runner\AppData\Local\Temp\ferroan-q734\body.r32";
+        let file = r"C:\Users\example\AppData\Local\Temp\ferroan-q734\body.r32";
         let reply = call(
             &seated(),
             &admin_request(
