@@ -131,7 +131,7 @@ pub(crate) fn unix_now() -> u32 {
     .unwrap_or(u32::MAX)
 }
 
-fn read_xml2(root: &Element, now: u32) -> Option<ObjectGroup> {
+pub(crate) fn read_xml2(root: &Element, now: u32) -> Option<ObjectGroup> {
     let mut part_els = Vec::new();
     gather(root, "SceneObjectPart", &mut part_els);
     if part_els.is_empty() {
