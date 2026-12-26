@@ -3,9 +3,12 @@
 
 //! Q569f (P5.80f) — the frame half of the two environment capabilities: the
 //! three keys `EnvironmentModule`'s two gets resolve to (460-480 and
-//! 682-700), the estate flag that gates two of them (475, 694), and the parcel
+//! 682-700), the estate flag that gates two of them (475, 694), the parcel
 //! clear the delete runs (429-437, through `LandObject.StoreEnvironment`
-//! 2152-2168).
+//! 2152-2168), and the gates the two setters run before the region builds
+//! anything — 517-577 for `SetExtEnvironmentSettings`, 729-753 for
+//! `SetEnvironmentSettings` — plus the store the first setter's parcel arm
+//! reaches at 625.
 //!
 //! What those reads answer at the pin is recorded in
 //! `fixtures/environment-caps/cases.txt`, which `tools/environment-caps-oracle`
@@ -21,8 +24,13 @@
 
 use super::*;
 
-use crate::environment_caps::{EnvironmentCapsDeleteOutcome, EnvironmentCapsParcel};
+use crate::client_flags::PermissionMode;
+use crate::environment_caps::{
+    EnvironmentCapsDeleteOutcome, EnvironmentCapsParcel, EnvironmentCapsParcelStore,
+    EnvironmentCapsQuery, EnvironmentCapsRegionWrite, EnvironmentCapsWrite,
+};
 use crate::parcels::ParcelMap;
+use crate::viewer_environment::ViewerEnvironment;
 
 /// The viewer every read below is made as. Its id is not the fixture's: the rig
 /// records no agent, and the presence test at 460 and 682 is a null test and
@@ -39,6 +47,27 @@ const REGION_TEXT: &str = "11111111-1111-1111-1111-111111111111";
 const WEST: [f32; 3] = [64.0, 64.0, 20.0];
 /// Over the east half of a split region, which the cover has no east half of.
 const OVER_EAST: [f32; 3] = [192.0, 64.0, 20.0];
+/// A viewer who owns nothing, administers nothing and holds no group power —
+/// the agent 571-574 refuses. Not `NEIGHBOUR`: that one stands over the east
+/// half of a split region in the delete's walk, and a second hand-built scene
+/// reusing it would read as two different agents in two different places.
+const STRANGER: Uuid = Uuid::from_u128(0x569d);
+/// The group the write's group-member case seats `VIEWER` in.
+const GROUP: Uuid = Uuid::from_u128(0x9569);
+
+/// 512's `int parcel = -1`: the query the region's parse leaves behind when
+/// neither `parcelid` nor `trackno` was in the request, which is 552's region
+/// arm. `track` is 513's `-1`, the only value a parsed query can carry — 542
+/// has already refused every other.
+const REGION_QUERY: EnvironmentCapsQuery = EnvironmentCapsQuery::Parsed {
+    parcel: -1,
+    track: -1,
+};
+/// The one-parcel cover's local id, which `test_parcel_cover` seeds.
+const PARCEL_QUERY: EnvironmentCapsQuery = EnvironmentCapsQuery::Parsed {
+    parcel: 1,
+    track: -1,
+};
 
 const CASES: &str = include_str!("../../../../../fixtures/environment-caps/cases.txt");
 
@@ -102,7 +131,7 @@ fn cap_of(name: &str, parcel: i32) -> (String, usize) {
 
 /// The parcel `test_parcel_cover` seeded, carrying `cell` at `version`. The
 /// version is set rather than left at the `-1` the `Parcel` initialiser writes
-/// (parcels.rs 228), because 2154's read and 2163's comparison are the two
+/// (parcels.rs 229), because 2154's read and 2163's comparison are the two
 /// halves of what the delete's `moved` means.
 fn cover(cell: Option<&str>, version: i32) -> Arc<ParcelMap> {
     let mut map = crate::parcels::test_parcel_cover(REGION, 0);
@@ -146,6 +175,53 @@ fn split(cells: [Option<&str>; 2]) -> Arc<ParcelMap> {
     }
     map.update_geometry(None);
     Arc::new(map)
+}
+
+/// [`cover`]'s one-parcel cover with the three fields 571-574's
+/// `CanEditParcelProperties` reads set on it. `GenericParcelOwnerPermission`
+/// (`PermissionsModule.cs` 1138-1152) answers true for the owner, for a member
+/// of a group-owned parcel's group holding the power, and for an administrator,
+/// and nothing in a hand-built scene installs an administrator — the map's
+/// default answers false — so `owner` and the group pair are the whole of what
+/// a test can grant. Owner and group do not touch the geometry, so no second
+/// `update_geometry` follows the `replaced`.
+fn owned(
+    cell: Option<&str>,
+    version: i32,
+    owner: Uuid,
+    group: Uuid,
+    group_owned: bool,
+) -> Arc<ParcelMap> {
+    let map = cover(cell, version);
+    let mut parcel = map
+        .by_local_id(1)
+        .expect("the parcel `cover` seeded")
+        .clone();
+    parcel.owner = owner;
+    parcel.group = group;
+    parcel.group_owned = group_owned;
+    Arc::new(
+        map.replaced(parcel.local_id, parcel)
+            .expect("the parcel `cover` seeded"),
+    )
+}
+
+/// The viewer's login membership map takes `group` at `powers`, the state the
+/// region installs at attach and `login_groups` (frame.rs 35138-35143) answers
+/// — the map 571's `CanEditParcelProperties` reads through
+/// `PermissionsModule.IsGroupMember`. Unlike `ban_enforcement.rs`'s helper of
+/// the same name this one carries a power, because 571 asks for one bit and the
+/// witness is that bit: `IsGroupMember` is `(held & power) == power`, so a
+/// membership holding a neighbouring bit does not admit.
+fn member(scene: &mut Scene, agent: Uuid, group: Uuid, powers: u64) {
+    scene
+        .viewers
+        .get_mut(&agent)
+        .expect("the viewer `scene_at` seated")
+        .link
+        .rights
+        .groups
+        .insert(group, powers);
 }
 
 /// A hand-driven scene: the map, the estate flag and the viewers, in the order
@@ -381,7 +457,7 @@ fn the_delete_of_a_version_that_did_not_move_walks_no_viewer() {
 }
 
 /// A parcel that never carried an environment: the fresh `Parcel`
-/// initialiser's `-1` with a null cell (parcels.rs 228), which the store load
+/// initialiser's `-1` with a null cell (parcels.rs 229), which the store load
 /// writes the same way (`SQLiteSimulationData.cs` 2077-2081). Found, stored,
 /// and neither call below it run.
 #[test]
@@ -459,4 +535,484 @@ fn the_delete_walks_only_the_viewers_over_the_parcel() {
     assert_eq!(to(VIEWER), 1, "the root over local id 1 heard the clear");
     assert_eq!(to(NEIGHBOUR), 0, "the root over local id 2 did not");
     assert_eq!(sent.len(), 1, "no other viewer heard it");
+}
+
+/// 517-522 runs ahead of the query block at 524-547 and of the arm at 552-577,
+/// so an absent agent answers `Absent` whatever the query carried and whatever
+/// the estate answer was. The pin sets `Could not locate your avatar` (520) and
+/// `goto Error`s at 521, reaching neither `Failed to decode request` (530, 538)
+/// nor `Insufficient estate permissions` (556). The estate answer is swept both
+/// ways: `true` would have opened the region arm at 554 and `false` would have
+/// refused it there.
+#[test]
+fn the_write_of_an_absent_agent_answers_absent_before_the_query_and_the_estate() {
+    let text = cell("single");
+    let scene = scene_at(Some(cover(Some(text.as_str()), 3)), true, &[]);
+    for query in [
+        EnvironmentCapsQuery::Decode,
+        EnvironmentCapsQuery::Track,
+        REGION_QUERY,
+        PARCEL_QUERY,
+    ] {
+        for estate in [true, false] {
+            let answer = scene.environment_caps_write(VIEWER, query, estate);
+            assert!(
+                matches!(answer, EnvironmentCapsWrite::Absent),
+                "517's null test answers before the query {query:?} and the estate \
+                 answer {estate} were read; got {answer:?}"
+            );
+        }
+    }
+}
+
+/// 524-547: the region parses the query before either arm runs, and both
+/// `Int32.TryParse` failures (528-532 for `parcelid`, 536-540 for `trackno`) and
+/// 542-546's unsupported track are refusals. The estate answer is `true`
+/// throughout, so what answers is the query's own refusal and not 554's.
+#[test]
+fn the_write_of_a_query_the_region_could_not_parse_answers_its_own_refusal() {
+    let text = cell("single");
+    let scene = scene_at(Some(cover(Some(text.as_str()), 3)), true, &[(VIEWER, WEST)]);
+    let decode = scene.environment_caps_write(VIEWER, EnvironmentCapsQuery::Decode, true);
+    assert!(
+        matches!(decode, EnvironmentCapsWrite::Decode),
+        "530's `Failed to decode request`; got {decode:?}"
+    );
+    let track = scene.environment_caps_write(VIEWER, EnvironmentCapsQuery::Track, true);
+    assert!(
+        matches!(track, EnvironmentCapsWrite::Track),
+        "544's `Environment Track not supported`; got {track:?}"
+    );
+}
+
+/// 552-557: `parcel == -1` takes the region arm, and its
+/// `CanIssueEstateCommand(agentID, false)` test is the first thing in it — 554's
+/// false answer refuses with `Insufficient estate permissions, settings has not
+/// been saved.` and `goto Error`s before 559 reads `m_scene.RegionEnvironment`.
+/// The same query with the command admitted opens the arm, and 559-560 leave
+/// `VEnv` seeded from the module's raw slot and `lchannel` null, so
+/// [`EnvironmentCapsWrite::Open`] answers `region: true` with no cell and 512's
+/// `-1` as the local id 617's own test reads as null.
+///
+/// The parcel the map holds carries a cell here and the region arm still answers
+/// `None`: 559 reads the module, not the channel, and the cap layer holds the
+/// module's handle and not this frame's map.
+#[test]
+fn the_region_write_opens_on_the_estate_command_and_carries_no_cell() {
+    let text = cell("single");
+    let scene = scene_at(Some(cover(Some(text.as_str()), 3)), true, &[(VIEWER, WEST)]);
+    let refused = scene.environment_caps_write(VIEWER, REGION_QUERY, false);
+    assert!(
+        matches!(refused, EnvironmentCapsWrite::Estate),
+        "554's false answer; got {refused:?}"
+    );
+
+    match scene.environment_caps_write(VIEWER, REGION_QUERY, true) {
+        EnvironmentCapsWrite::Open {
+            region,
+            local_id,
+            cell: seed,
+        } => {
+            assert!(region, "552's `parcel == -1` arm");
+            assert_eq!(local_id, -1, "512's initialiser, which 617 reads as null");
+            assert!(
+                seed.is_none(),
+                "559 seeds from the module's slot, which the frame does not answer"
+            );
+        }
+        other => panic!("the estate command was admitted, so 554 passes: {other:?}"),
+    }
+}
+
+/// 562-577: the parcel arm. 564 resolves the land object, 571 admits its owner,
+/// and 576 reads `lchannel.LandData.Environment` — the cell the parcel carries —
+/// into `VEnv`, which 587's `VEnv ??= m_DefaultEnv.Clone()` then seeds from. The
+/// local id answered is the query's own and not `-1`, because 617 stores against
+/// it.
+///
+/// The cell is run both ways round between the fixture's two, so the read is
+/// witnessed as *this* parcel's and not as a default or as another parcel's.
+#[test]
+fn the_parcel_write_answers_the_owner_and_the_parcel_s_own_cell() {
+    let single = cell("single");
+    let blend = cell("blend");
+    for (text, contrast) in [(&single, &blend), (&blend, &single)] {
+        let scene = scene_at(
+            Some(owned(Some(text), 3, VIEWER, Uuid::nil(), false)),
+            true,
+            &[(VIEWER, WEST)],
+        );
+        match scene.environment_caps_write(VIEWER, PARCEL_QUERY, true) {
+            EnvironmentCapsWrite::Open {
+                region,
+                local_id,
+                cell: seed,
+            } => {
+                assert!(!region, "562's else arm: the query named a parcel");
+                assert_eq!(local_id, 1, "the local id 564 resolved");
+                let seed = *seed.expect("576 read the cell the parcel carries");
+                assert_eq!(
+                    seed,
+                    ViewerEnvironment::from_osd_string(text).expect("the cell parses"),
+                    "576 reads this parcel's cell"
+                );
+                assert_ne!(
+                    seed,
+                    ViewerEnvironment::from_osd_string(contrast).expect("the other parses"),
+                    "and not the other cell's, so the read is the parcel's own"
+                );
+            }
+            other => panic!("the owner is admitted at 571, so 573 passes: {other:?}"),
+        }
+    }
+}
+
+/// 576's read is **not** gated on `AllowEnvironmentOverride`: 475 and 694 put
+/// that flag on the two gets only, and 564's `GetLandObject` carries nothing in
+/// front of it. So a parcel whose cell [`Scene::environment_caps_read`] would
+/// have refused still answers `Some` here, which is the whole reason
+/// [`EnvironmentCapsWrite::Open`] carries a cell at all — 587 seeds `VEnv` from
+/// it, and a gate here would store the region's default over a parcel the caller
+/// was just allowed to edit at 571. The gate is swept both ways so the
+/// divergence is witnessed and not merely absent, and the get above it is read
+/// on the same scene so the two answers are compared and not restated.
+#[test]
+fn the_parcel_write_carries_the_cell_the_estate_flag_would_have_refused() {
+    let text = cell("single");
+    for allow_override in [true, false] {
+        let scene = scene_at(
+            Some(owned(Some(text.as_str()), 3, VIEWER, Uuid::nil(), false)),
+            allow_override,
+            &[(VIEWER, WEST)],
+        );
+        let gated = scene.environment_caps_read(VIEWER, EnvironmentCapsParcel::Id(1));
+        assert_eq!(
+            gated.parcel_environment.is_some(),
+            allow_override,
+            "475 wraps 477's lookup in the flag, so the get follows it"
+        );
+        match scene.environment_caps_write(VIEWER, PARCEL_QUERY, true) {
+            EnvironmentCapsWrite::Open { cell: seed, .. } => assert!(
+                seed.is_some(),
+                "564 carries no gate, so 576 answers the cell whatever the flag; \
+                 flag {allow_override}, got {seed:?}"
+            ),
+            other => panic!("the owner is admitted at 571: {other:?}"),
+        }
+    }
+
+    // A parcel with no cell of its own answers `None` on the same arm, which is
+    // the state 587's `??=` replaces with `m_DefaultEnv.Clone()`.
+    let bare = scene_at(
+        Some(owned(None, -1, VIEWER, Uuid::nil(), false)),
+        false,
+        &[(VIEWER, WEST)],
+    );
+    match bare.environment_caps_write(VIEWER, PARCEL_QUERY, true) {
+        EnvironmentCapsWrite::Open { cell: seed, .. } => assert!(
+            seed.is_none(),
+            "576 reads the null cell, so 587 seeds from the default"
+        ),
+        other => panic!("the owner is admitted at 571: {other:?}"),
+    }
+}
+
+/// 564-568: `GetLandObject(parcel)` answering null, or its `LandData` null, is
+/// `Could not locate requested parcel`. The frame's map stands in for the land
+/// channel, so a local id past the cover's end and a negative one that is not
+/// 552's `-1` both answer it — the latter also witnessing that 552's test is
+/// `== -1` and not `< 0`, which is the difference between the region arm and
+/// this refusal — and a frame with no map at all is the pin's null channel,
+/// which `EnvironmentModule.cs` 144-149 proves one can be.
+#[test]
+fn the_write_of_a_parcel_the_channel_does_not_hold_answers_parcel() {
+    let text = cell("single");
+    let scene = scene_at(Some(cover(Some(text.as_str()), 3)), true, &[(VIEWER, WEST)]);
+    for local_id in [0, 7, -2] {
+        let query = EnvironmentCapsQuery::Parsed {
+            parcel: local_id,
+            track: -1,
+        };
+        let answer = scene.environment_caps_write(VIEWER, query, true);
+        assert!(
+            matches!(answer, EnvironmentCapsWrite::Parcel),
+            "local id {local_id} is not in the map, so 565 answers; got {answer:?}"
+        );
+    }
+    let bare = scene_at(None, true, &[(VIEWER, WEST)]);
+    let answer = bare.environment_caps_write(VIEWER, PARCEL_QUERY, true);
+    assert!(
+        matches!(answer, EnvironmentCapsWrite::Parcel),
+        "no land channel, so 564 has nothing to answer from; got {answer:?}"
+    );
+}
+
+/// 571-574 under `PermissionMode::Enforce`:
+/// `CanEditParcelProperties(agentID, lchannel, GroupPowers.AllowEnvironment,
+/// true)` over `GenericParcelOwnerPermission` (1138-1152). A stranger on someone
+/// else's parcel — not the owner at 1140, not a member of a group-owned parcel's
+/// group at 1143, and not an administrator at 1149, which no hand-built scene
+/// installs because the map's default answers false — is refused with `No
+/// permission to change parcel environment`. The owner is admitted.
+///
+/// The group case is what witnesses the power's *value*: `IsGroupMember` is
+/// `(held & power) == power` (539), so bit 46 admits and the bits
+/// `LandEjectAndFreeze` (2^32) and `LandDivideJoin` (2^15) occupy do not, and a
+/// membership with no power at all does not either.
+#[test]
+fn the_parcel_write_refuses_a_stranger_and_admits_the_owner_and_bit_46() {
+    let text = cell("single");
+    let scene = scene_at(
+        Some(owned(Some(text.as_str()), 3, STRANGER, Uuid::nil(), false)),
+        true,
+        &[(VIEWER, WEST)],
+    );
+    assert_eq!(
+        scene.permission_mode,
+        PermissionMode::Enforce,
+        "571's rule runs only under Enforce; 1408 answers before it otherwise"
+    );
+    let answer = scene.environment_caps_write(VIEWER, PARCEL_QUERY, true);
+    assert!(
+        matches!(answer, EnvironmentCapsWrite::Right),
+        "573's `No permission to change parcel environment`; got {answer:?}"
+    );
+
+    // 1143-1144: a group-owned parcel admits a member holding the power.
+    for (powers, admitted) in [
+        (crate::parcels::edit::powers::ALLOW_ENVIRONMENT, true),
+        (crate::parcels::edit::powers::LAND_EJECT_AND_FREEZE, false),
+        (crate::parcels::edit::powers::LAND_DIVIDE_JOIN, false),
+        (0, false),
+    ] {
+        let mut scene = scene_at(
+            Some(owned(Some(text.as_str()), 3, STRANGER, GROUP, true)),
+            true,
+            &[(VIEWER, WEST)],
+        );
+        member(&mut scene, VIEWER, GROUP, powers);
+        let answer = scene.environment_caps_write(VIEWER, PARCEL_QUERY, true);
+        assert_eq!(
+            matches!(answer, EnvironmentCapsWrite::Open { region: false, .. }),
+            admitted,
+            "a membership holding {powers} is not bit 46's, so 1143 refuses it; \
+             got {answer:?}"
+        );
+    }
+}
+
+/// 735-753, `SetEnvironmentSettings`'s gates. A viewer standing over a parcel
+/// with no cell of its own is admitted to 754's body: 749's three disjuncts —
+/// the land, its `LandData`, and a `LandData.Environment` — all fail. The
+/// viewer is seated over the west half of a split region and the cell is on the
+/// east, so the answer is not an accident of a one-parcel cover.
+#[test]
+fn the_region_write_opens_for_a_viewer_on_a_parcel_with_no_cell() {
+    let text = cell("single");
+    let scene = scene_at(
+        Some(split([None, Some(text.as_str())])),
+        true,
+        &[(VIEWER, WEST)],
+    );
+    assert_eq!(
+        scene.environment_caps_region_write(VIEWER),
+        EnvironmentCapsRegionWrite::Open,
+        "749 finds no cell under [64, 64]"
+    );
+}
+
+/// 735-740: `GetScenePresence(agentID)` and null is a bare 404 — 738 sets the
+/// status and 739 `return`s, before the error block at 796 and with
+/// `fail_reason` still the empty string 727 initialised. It is the one refusal of
+/// the four with no body at all, and it runs after 729-733's estate gate, which
+/// is the caller's and has already run by the time this door is asked.
+#[test]
+fn the_region_write_of_an_absent_viewer_answers_absent() {
+    let text = cell("single");
+    let scene = scene_at(Some(split([Some(text.as_str()), None])), true, &[]);
+    assert_eq!(
+        scene.environment_caps_region_write(VIEWER),
+        EnvironmentCapsRegionWrite::Absent,
+        "736's null test, whatever the parcel under the seat would have held"
+    );
+}
+
+/// 748-753: `GetLandObject(sp.AbsolutePosition.X, sp.AbsolutePosition.Y)`, and a
+/// parcel under the viewer carrying a cell is `The parcel where you are has own
+/// environment set.` The lookup resolves the presence's own pose, so the answer
+/// follows the parcel and the viewer in turn: the cell moved east and the viewer
+/// did not, and then the viewer moved and the cell did not.
+#[test]
+fn the_region_write_refuses_a_viewer_standing_on_a_parcel_with_a_cell() {
+    let text = cell("single");
+    let west = scene_at(
+        Some(split([Some(text.as_str()), None])),
+        true,
+        &[(VIEWER, WEST)],
+    );
+    assert_eq!(
+        west.environment_caps_region_write(VIEWER),
+        EnvironmentCapsRegionWrite::Cell,
+        "749 finds the cell under [64, 64] and 751 refuses"
+    );
+
+    let east = scene_at(
+        Some(split([None, Some(text.as_str())])),
+        true,
+        &[(VIEWER, WEST)],
+    );
+    assert_eq!(
+        east.environment_caps_region_write(VIEWER),
+        EnvironmentCapsRegionWrite::Open,
+        "the cell is over local id 2 and the viewer still stands west"
+    );
+
+    let moved = scene_at(
+        Some(split([Some(text.as_str()), None])),
+        true,
+        &[(VIEWER, OVER_EAST)],
+    );
+    assert_eq!(
+        moved.environment_caps_region_write(VIEWER),
+        EnvironmentCapsRegionWrite::Open,
+        "748 reads `sp.AbsolutePosition`, which is now over local id 2"
+    );
+}
+
+/// 625 and `LandObject.StoreEnvironment` 2152-2168's value half: the version the
+/// parcel held is incremented at 2160, written into the environment's own
+/// `version` at 2161 before 2162 encodes the cell, compared at 2163, and —
+/// unequal — persisted at 2165 and walked at 2166.
+///
+/// The seed is the fixture's own cell, which records `env_version: 3`, and the
+/// parcel holds `3` too, so the `4` the store answers is a version nothing in the
+/// input held: a store that dropped 2161's write-back would leave the encoded
+/// cell at `3` and the comparison below would fail on it. A second store runs
+/// 2160 again over what the first wrote.
+#[test]
+fn the_store_bumps_the_version_writes_it_into_the_cell_and_runs_the_row_and_the_walk() {
+    let text = cell("single");
+    let mut scene = scene_at(Some(cover(Some(text.as_str()), 3)), true, &[(VIEWER, WEST)]);
+    let records = record_parcels_by_agent(&mut scene);
+    let seed = ViewerEnvironment::from_osd_string(text.as_str()).expect("the fixture's cell");
+    assert_eq!(
+        seed.version, 3,
+        "the cell the rig recorded carries the version"
+    );
+
+    let outcome: EnvironmentCapsParcelStore = scene.environment_caps_store_parcel(1, seed.clone());
+    assert_eq!(
+        outcome,
+        EnvironmentCapsParcelStore {
+            found: true,
+            moved: true,
+        },
+        "2160's `++` over 3 writes a version 2154 did not hold, so 2163 compares \
+         unequal"
+    );
+
+    let parcel = scene
+        .parcels
+        .as_ref()
+        .and_then(|map| map.by_local_id(1))
+        .expect("the stored parcel")
+        .clone();
+    assert_eq!(parcel.environment_version, 4, "2160's `++`");
+    let stored = parcel.environment.expect("2155 assigned the cell");
+    let parsed = ViewerEnvironment::from_osd_string(&stored).expect("the stored cell parses");
+    assert_eq!(
+        parsed.version, 4,
+        "2161's write-back is inside the encoded cell"
+    );
+    // 2161 assigns the object and 2162 encodes it, so the stored text is the
+    // seed's own encoding with the version in it. That is compared as text and
+    // not as a re-parsed object, because `ViewerSky.cs` 335 reads the second
+    // element of `absorption_config` into `abscoefA` again and a cell carrying
+    // sky frames is therefore not a fixed point of its own text form — the
+    // asymmetry `viewer_environment.rs`'s own replay test records, and not one
+    // this row may smooth over.
+    let mut expected = seed.clone();
+    expected.version = 4;
+    assert_eq!(
+        stored,
+        expected.to_osd_string(),
+        "2161 wrote the version into the object and 2162 encoded it"
+    );
+
+    // 2165's persist leaves the queue inside `queue_land_write`, so the witness
+    // is the message off the hold channel and not the list's length, as the
+    // delete's own test records.
+    let queued = take_queued(&mut scene).expect("2165's `UpdateLandObject` queues the store");
+    let land = queued.land.expect("the row the store persists");
+    assert_eq!(land.parcel.local_id, 1, "the one parcel the store names");
+    assert_eq!(land.parcel.environment_version, 4, "2160's version, stored");
+    let row = land.parcel.environment.expect("the row carries the cell");
+    assert_eq!(
+        ViewerEnvironment::from_osd_string(&row)
+            .expect("the row's cell parses")
+            .version,
+        4,
+        "the row and the map hold the same version"
+    );
+    assert!(take_queued(&mut scene).is_none(), "one store, not two");
+    assert_eq!(
+        records.lock().unwrap().len(),
+        1,
+        "2166's walk sent the one viewer standing over the parcel"
+    );
+
+    let again: EnvironmentCapsParcelStore = scene.environment_caps_store_parcel(1, seed);
+    assert_eq!(
+        again,
+        EnvironmentCapsParcelStore {
+            found: true,
+            moved: true,
+        },
+        "a value cell always moves, so 2163 has no false branch here"
+    );
+    let parcel = scene
+        .parcels
+        .as_ref()
+        .and_then(|map| map.by_local_id(1))
+        .expect("the stored parcel")
+        .clone();
+    assert_eq!(parcel.environment_version, 5, "the second `++` runs over 4");
+}
+
+/// 565's test again at the store. The region only reaches 625 after
+/// [`EnvironmentCapsWrite::Open`] answered, so a parcel the map does not hold is
+/// still 565's null — nothing stored, and neither 2165 nor 2166 run — and a frame
+/// with no land channel at all is the same null.
+#[test]
+fn the_store_of_a_parcel_the_channel_does_not_hold_finds_nothing() {
+    let text = cell("single");
+    let mut scene = scene_at(Some(cover(Some(text.as_str()), 3)), true, &[(VIEWER, WEST)]);
+    let records = record_parcels_by_agent(&mut scene);
+    let seed = ViewerEnvironment::from_osd_string(text.as_str()).expect("the fixture's cell");
+    let outcome: EnvironmentCapsParcelStore = scene.environment_caps_store_parcel(7, seed.clone());
+    assert_eq!(
+        outcome,
+        EnvironmentCapsParcelStore {
+            found: false,
+            moved: false,
+        },
+        "local id 7 is not in the map"
+    );
+    assert!(scene.land_queue.pending.is_empty());
+    assert!(records.lock().unwrap().is_empty());
+    let parcel = scene
+        .parcels
+        .as_ref()
+        .and_then(|map| map.by_local_id(1))
+        .expect("the seeded parcel")
+        .clone();
+    assert_eq!(
+        parcel.environment_version, 3,
+        "no land object, so nothing was stored"
+    );
+
+    let mut bare = scene_at(None, true, &[(VIEWER, WEST)]);
+    let outcome = bare.environment_caps_store_parcel(1, seed);
+    assert!(!outcome.found && !outcome.moved);
+    assert!(bare.parcels.is_none(), "nothing was installed");
 }

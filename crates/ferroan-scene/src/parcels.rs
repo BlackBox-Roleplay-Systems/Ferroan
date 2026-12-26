@@ -79,6 +79,7 @@ use ferroan_llsd::Llsd;
 
 use crate::objects::ObjectStoreKind;
 use crate::row_cell::{Cell, CellRow};
+use crate::viewer_environment::ViewerEnvironment;
 use futures_util::TryStreamExt;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
@@ -260,6 +261,64 @@ impl Parcel {
             access: Vec::new(),
             stored_bitmap: None,
         }
+    }
+
+    /// `LandObject.StoreEnvironment` (`LandObject.cs` 2152-2168) on this one
+    /// `LandData`, the two halves of the pin's method sharing it.
+    ///
+    /// 2154 reads the version the parcel is about to be stored under, 2155
+    /// assigns the cell, 2156-2157 assigns `-1` for a null one while 2160-2161
+    /// increment the version and write it back into the environment's own
+    /// `version`, and 2163 compares the two to decide whether `UpdateLandObject`
+    /// (2165) and `SendLandUpdateToAvatarsOverMe` (2166) run.
+    /// [`ParcelMap::clear_environment`] is the null half —
+    /// `DeleteExtEnvironmentSettings` 434's `land.StoreEnvironment(null)` — and
+    /// [`ParcelMap::store_environment`] the value half, `SetExtEnvironmentSettings`
+    /// 625's `lchannel.StoreEnvironment(VEnv)`, so 2163's comparison is written
+    /// here once and neither caller restates the arithmetic it decides on.
+    ///
+    /// The answer is the stored parcel and whether the version moved. The cell
+    /// is stored as the LLSD text the `environment` column holds, which is
+    /// `ViewerEnvironment.ToOSDString` at the pin
+    /// (`SQLiteSimulationData.cs` 2494, the null branch writing the empty string
+    /// at 2489) and [`ViewerEnvironment::to_osd_string`] here. 2161's write-back
+    /// has to run before that encoding, because the version is not a second
+    /// column: this crate's own load reads it back out of the text — the
+    /// `environment_version` parser at the `env_version` key `to_osd` writes —
+    /// and the pin's load reads `VEnv.version` into `LandData.EnvironmentVersion`
+    /// (`SQLiteSimulationData.cs` 2094-2096), so the two agree on what a stored
+    /// cell carries.
+    fn stored_environment(self, environment: Option<&ViewerEnvironment>) -> (Self, bool) {
+        // 2154: `int lastVersion = LandData.EnvironmentVersion`.
+        let last = self.environment_version;
+        let (cell, version) = match environment {
+            // 2155-2157: the null cell, and `-1` with it — the value
+            // [`NO_ENVIRONMENT_VERSION`] names, which the store load writes for a
+            // null or empty column (2077-2089) and a fresh parcel starts at.
+            None => (None, NO_ENVIRONMENT_VERSION),
+            Some(environment) => {
+                // 2160-2161: `++LandData.EnvironmentVersion`, then
+                // `VEnv.version = LandData.EnvironmentVersion`. The pin's `++` is
+                // unchecked — C# `int` arithmetic wraps by default — so this wraps
+                // too and answers a version rather than refusing one: the column
+                // came from outside, 2163 still compares unequal at the wrap, and
+                // a checked add here would invent a failure the pin cannot
+                // produce and no caller could answer.
+                let version = self.environment_version.wrapping_add(1);
+                let mut stored = environment.clone();
+                stored.version = version;
+                (Some(stored.to_osd_string()), version)
+            }
+        };
+        // 2163: `if (lastVersion != LandData.EnvironmentVersion)`.
+        (
+            Self {
+                environment: cell,
+                environment_version: version,
+                ..self
+            },
+            last != version,
+        )
     }
 }
 
@@ -864,15 +923,55 @@ impl ParcelMap {
     /// `None` is the pin's `GetLandObject` answering null, or answering a land
     /// object whose `LandData` is null (431-432): nothing is stored, no walk
     /// runs, and the handler still answers its success body (439-446).
+    ///
+    /// [`Self::store_environment`] is the same method's value half, and both go
+    /// through [`Parcel::stored_environment`] so the version arithmetic and 2163's
+    /// comparison are one piece of it and not two.
     pub fn clear_environment(&self, local_id: i32) -> Option<(ParcelMap, bool)> {
         let parcel = self.by_local_id(local_id)?.clone();
-        let moved = parcel.environment_version != NO_ENVIRONMENT_VERSION;
-        let cleared = Parcel {
-            environment: None,
-            environment_version: NO_ENVIRONMENT_VERSION,
-            ..parcel
-        };
+        let (cleared, moved) = parcel.stored_environment(None);
         let map = self.replaced(local_id, cleared)?;
+        Some((map, moved))
+    }
+
+    /// `LandObject.StoreEnvironment(VEnv)` (2152-2168) for **one** parcel: the
+    /// cell and the version of the parcel `local_id` names, and whether the
+    /// version moved.
+    ///
+    /// [`Self::clear_environment`] is the same method's null half. This is the
+    /// value half `SetExtEnvironmentSettings` (`EnvironmentModule.cs` 625) runs
+    /// on the land object `GetLandObject(parcel)` answered at 564, behind the
+    /// permission gate at 571, and the region's `-1` arm never reaches it: 552
+    /// takes the other arm and 619's `StoreOnRegion` is a database row the frame
+    /// thread cannot write. Both halves go through
+    /// [`Parcel::stored_environment`], so 2160's increment, 2161's write-back
+    /// into the environment's own `version` and 2163's comparison are one
+    /// arithmetic and not two — and a value cell therefore always moves, because
+    /// 2160 writes a version 2154 did not hold, which is why the setter's walk
+    /// runs on every store and the delete's runs only where the parcel had
+    /// something to clear.
+    ///
+    /// The environment is borrowed and cloned into the cell. The pin shares the
+    /// object between the caller and `LandData.Environment` (2155) and 2161
+    /// writes the version into it, and this map stores the encoded text rather
+    /// than the object, so the clone is what carries 2161's write into the row.
+    /// A caller that mutates its own environment after this returns diverges from
+    /// the pin's aliasing and none does — the same note
+    /// [`crate::EnvironmentModule::store_on_region`] carries for 239.
+    ///
+    /// `None` is the pin's `GetLandObject` answering null or answering a land
+    /// object whose `LandData` is null (565), which the gate at 565-568 already
+    /// refused as
+    /// [`EnvironmentCapsWrite::Parcel`](crate::environment_caps::EnvironmentCapsWrite::Parcel);
+    /// nothing is stored and no walk runs.
+    pub fn store_environment(
+        &self,
+        local_id: i32,
+        environment: &ViewerEnvironment,
+    ) -> Option<(ParcelMap, bool)> {
+        let parcel = self.by_local_id(local_id)?.clone();
+        let (stored, moved) = parcel.stored_environment(Some(environment));
+        let map = self.replaced(local_id, stored)?;
         Some((map, moved))
     }
 

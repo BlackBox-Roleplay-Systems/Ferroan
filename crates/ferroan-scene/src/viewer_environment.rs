@@ -200,7 +200,7 @@ impl DayCycle {
             // the row beside it in `docs/LIMITS.md` records why the parse does
             // not refuse at that number. The two indices start empty because
             // the only caller replaces the cycle with a fresh one first
-            // (`ViewerEnvironment::apply_osd`).
+            // (`ViewerEnvironment::apply_osd_folded`).
             let mut water_at: HashMap<&str, usize> = HashMap::new();
             let mut sky_at: HashMap<&str, usize> = HashMap::new();
             for (key, value) in frames {
@@ -500,6 +500,96 @@ impl DayCycle {
         Ok(())
     }
 
+    /// `DayCycle.replaceWaterFromOSD`, 139-162: the water half of a day asset.
+    ///
+    /// 142-143 substitutes `"Water"` for a name that is `null` or whitespace, and
+    /// the substituted name is what keys both the frame (153) and the keyframe
+    /// (158). [`ViewerEnvironment::from_asset_osd`] 435-436 writes the
+    /// **original** argument to `Cycle.Name` and only when it is not blank, so
+    /// this substitution never reaches the cycle's own name.
+    ///
+    /// 144-151 is the pin's `try`/`catch` and is what makes this a `bool` rather
+    /// than a `Result`: [`crate::water::WaterData::from_osd`]
+    /// (`ViewerWater.cs` 91-122) raises on a vector cast its parsers refuse, the
+    /// catch answers `false`, and it answers **before** 152-154 — so a refusal
+    /// leaves `waterframes` and `waterTrack` holding exactly what they held. The
+    /// frame is built on a fresh [`crate::water::WaterData`] and stored only once
+    /// the read answered, which is that.
+    ///
+    /// 152-160 then clears both lists and stores one entry in each, whatever the
+    /// receiver carried. That is why neither needs a count bound: the dictionary
+    /// and the track hold one entry each here, so the count
+    /// [`admit_entries`] guards — `MAX_CELL_ENTRIES`, reported under
+    /// `region.environment-frame-entries` and `region.environment-track-entries` —
+    /// cannot be newly exceeded on this path, and `frame_count()` moves by at
+    /// most one. The bound `store_on_region` applies at 2,048
+    /// (`environment::MAX_ENVIRONMENT_FRAMES`) counts the finished cell and is
+    /// likewise not reached by a method that clears a dictionary to one entry.
+    ///
+    /// The keyframe's `time` is `-1` (157), the sentinel [`Self::apply_wlosd`]
+    /// stores at 108-109 and the one `IsStaticDayCycle` 113-114 tests. This
+    /// method does not recompute that field, and neither does the sky one below;
+    /// it is not modelled at all, for the reason the module docs give.
+    pub fn replace_water_from_osd(&mut self, name: Option<&str>, map: &Llsd) -> bool {
+        let name = match name {
+            Some(text) if !text.trim().is_empty() => text,
+            _ => "Water",
+        };
+        let mut water = crate::water::WaterData::default();
+        if water.from_osd(name, map).is_err() {
+            return false;
+        }
+        self.water_frames.clear();
+        self.water_frames.push((name.to_owned(), water));
+        self.water_track.clear();
+        self.water_track.push(TrackEntry {
+            time: -1.0,
+            frame_name: name.to_owned(),
+        });
+        true
+    }
+
+    /// `DayCycle.replaceSkyFromOSD`, 164-190: the sky half of a day asset, the
+    /// water method's shape with three differences.
+    ///
+    /// 167-168 substitutes `"Sky"`, 177-178 clears `skyframes` and stores the one
+    /// frame, and 180-186 clears `skyTrack0` and pushes the one `-1` keyframe.
+    /// The third difference is 187, `skyTracks = new List<TrackEntry>[3]`: a
+    /// **fresh** array of three, whose elements the C# leaves null and which are
+    /// `[None, None, None]` here. That drops the altitude-slot track lists the
+    /// receiver carried, where [`Self::apply_osd`] 297-323 leaves a slot alone
+    /// unless the document fills it — and it happens *after* the keyframe is
+    /// pushed, so that entry goes to `skyTrack0` and never to a slot.
+    ///
+    /// 113-114's `IsStaticDayCycle` is the one the pin does not recompute here,
+    /// even though the entry 180-186 pushes — exactly one keyframe at `-1f` — is
+    /// what the constructor's test would set it to. It is not modelled at all,
+    /// and this does not recompute it, for the reason the module docs give.
+    ///
+    /// The clear-then-store-one shape needs no count bound, for the reason
+    /// [`Self::replace_water_from_osd`] gives, and 169-176's `try`/`catch`
+    /// answers `false` before 177, so a refused document leaves both lists and
+    /// all three slots as they were.
+    pub fn replace_sky_from_osd(&mut self, name: Option<&str>, map: &Llsd) -> bool {
+        let name = match name {
+            Some(text) if !text.trim().is_empty() => text,
+            _ => "Sky",
+        };
+        let mut sky = crate::sky::SkyData::default();
+        if sky.from_osd(name, map).is_err() {
+            return false;
+        }
+        self.sky_frames.clear();
+        self.sky_frames.push((name.to_owned(), sky));
+        self.sky_track0.clear();
+        self.sky_track0.push(TrackEntry {
+            time: -1.0,
+            frame_name: name.to_owned(),
+        });
+        self.sky_tracks = [None, None, None];
+        true
+    }
+
     /// `ViewerDaycycle.GatherAssets`, 377-388: every water frame's assets,
     /// then every sky frame's, each dictionary in its own order. The frames
     /// here keep that order — the Vecs are the pin's dictionaries' insertion
@@ -585,7 +675,7 @@ impl ViewerEnvironment {
     pub fn from_osd_string(text: &str) -> Option<Self> {
         let body = deserialize_document(text).ok()?;
         let mut environment = Self::new();
-        environment.apply_osd(&body).ok()?;
+        environment.apply_osd_folded(&body).ok()?;
         Some(environment)
     }
 
@@ -601,9 +691,13 @@ impl ViewerEnvironment {
     /// OpenMetaverse's parsers raises there, which the module's `try` catches
     /// (192-197). The marker carries no message because the port's failure
     /// has none to carry; the module's log line records that gap.
+    ///
+    /// The read is `apply_osd_folded` on a fresh cell — the pin's 178 and 187 —
+    /// and [`Self::apply_osd`] is the same primitive folded from an [`Llsd`] for
+    /// a caller that already holds one.
     pub(crate) fn from_osd(body: &Osd) -> Result<Self, ()> {
         let mut environment = Self::new();
-        environment.apply_osd(body).map_err(|_| ())?;
+        environment.apply_osd_folded(body).map_err(|_| ())?;
         Ok(environment)
     }
 
@@ -668,6 +762,79 @@ impl ViewerEnvironment {
         Ok(true)
     }
 
+    /// `ViewerEnvironment.FromAssetOSD`, 407-440: the day-asset read the
+    /// `ExtEnvironment` post answers. `EnvironmentModule.cs` 588-611 is its only
+    /// caller: it fetches the `day_asset` the request named, deserializes it, and
+    /// hands it here with the request's `day_name` when that key is a string
+    /// (603-604) or `null` when it is not or absent (605-606). The module reads
+    /// neither answer — the call at 604 and 606 discards the flag — so what the
+    /// flag gates is 435-436, and the `false` this answers for a body the readers
+    /// refuse is the pin's exception at 426 caught into a 404 at 608-611.
+    ///
+    /// 409-413 is the shape guard: a body that is not a map, and a map with no
+    /// `type`, both answer `false` without touching the cycle. `type` is read with
+    /// `AsString` — the [`as_string`] of the fold below — so a non-string type
+    /// reads as text that matches none of the three and leaves `ok` false, and a
+    /// map or array `type` reads as the empty string, which matches nothing
+    /// either.
+    ///
+    /// The body is folded once through [`osd_from_llsd`] for that `type` read and
+    /// for the `daycycle` branch. The two replace branches hand the caller's own
+    /// [`Llsd`] to the frame reader, which is what 419 and 432 hand
+    /// `WaterData.FromOSD` and `SkyData.FromOSD` unchanged; [`DayCycle::apply_osd`]
+    /// pays an `osd_to_llsd` fold on the way to the same two readers, and the two
+    /// agree on every shape except a [`Llsd::Uri`] in a uuid slot, where the
+    /// folded path answers that text through `crate::sky::osd_uuid` and this one
+    /// answers the nil id.
+    ///
+    /// 418 and 431's `Cycle ??= new DayCycle()` are dead and are not ported: the
+    /// field initializer at 78 is `DayCycle Cycle = new();`, so `Cycle` is never
+    /// null on any path, and `cycle` here is a value and cannot be either. A
+    /// branch for it would model a state the pin cannot reach.
+    ///
+    /// `water` (416-420) and `sky` (429-433) go to the two replace methods on the
+    /// **existing** cycle; `daycycle` (423-428) replaces it with a fresh one and
+    /// reads the same folded entries through `DayCycle::apply_osd`, the read
+    /// [`Self::cycle_from_osd`] 425-426 makes, then answers `ok = true` at 427. A
+    /// document whose frame bodies the readers refuse therefore leaves the fresh
+    /// empty cycle 425 built and `ok` false, because 427 never ran — the pin
+    /// throws out of 426 instead and the module's `catch` answers 404, and this
+    /// signature carries no `Result` to carry it in.
+    ///
+    /// 435-436 writes the **original** `name` argument to `Cycle.Name`, and only
+    /// when it is neither `null` nor whitespace, so the `"Water"` and `"Sky"` the
+    /// two replace methods substituted for a blank name never reach it and a blank
+    /// name leaves the cycle's own name standing. `IsNullOrWhiteSpace` reads the
+    /// pin's whitespace table and `trim().is_empty()` here reads the Unicode
+    /// `White_Space` property; the two agree on every name this caller can pass,
+    /// which is `tmp.AsString()` of a `day_name` string or `null`.
+    ///
+    /// 438's `InvalidateCaches()` is not modelled, for the reason
+    /// [`Self::from_wlosd`] gives.
+    pub fn from_asset_osd(&mut self, name: Option<&str>, osd: &Llsd) -> bool {
+        let body = osd_from_llsd(osd);
+        let Osd::Map(entries) = &body else {
+            return false;
+        };
+        let Some(tmp) = field(entries, "type") else {
+            return false;
+        };
+        let kind = as_string(tmp);
+        let mut ok = false;
+        if kind == "water" {
+            ok = self.cycle.replace_water_from_osd(name, osd);
+        } else if kind == "daycycle" {
+            self.cycle = DayCycle::new();
+            ok = self.cycle.apply_osd(entries).is_ok();
+        } else if kind == "sky" {
+            ok = self.cycle.replace_sky_from_osd(name, osd);
+        }
+        if ok && let Some(text) = name.filter(|text| !text.trim().is_empty()) {
+            self.cycle.name = Some(text.to_owned());
+        }
+        ok
+    }
+
     /// `ViewerEnvironment.ToWLOSD`, 123-129: the legacy WindLight array, with
     /// slot 0 the message and region map the caller supplies and slots 1 to 3
     /// the day cycle's.
@@ -721,6 +888,61 @@ impl ViewerEnvironment {
             ),
         );
         Llsd::Map(map)
+    }
+
+    /// `ViewerEnvironment.Clone`, 542-549: **not** a bitwise copy. 545-547 is
+    /// `ToOSD()`, `new ViewerEnvironment()` and `FromOSD`, and the pin's own
+    /// comment at 544 — `// im lazy need to proper clone later` — is the reason
+    /// it is written that way rather than as a memberwise copy.
+    ///
+    /// The `#[derive(Clone)]` on `ViewerEnvironment` is not this and stays as it
+    /// is: it copies all six fields exactly, and the round trip below does not.
+    /// Four differences, all of them the pin's.
+    ///
+    /// - A keyframe's `time` below zero is written as `0f` by `DayCycle.ToOSD`
+    ///   (`ViewerDaycycle.cs` 330-331, 343-344 and 360-361), so the `-1`
+    ///   sentinel [`Self::apply_wlosd`] stores at 108-109 and the two replace
+    ///   methods store comes back `0`. The write is
+    ///   `negative_track_times_serialize_as_zero`.
+    /// - `track_altitudes` is re-read and re-sorted (356-364 into
+    ///   [`Self::sort_altitudes`]), which also swaps the cycle's sky-track slots
+    ///   beside each altitude swap. A receiver whose `altitudes` are out of order
+    ///   — reachable only by writing the public field, since every read sorts
+    ///   them — comes back sorted here and unsorted from the derived clone.
+    /// - A null [`DayCycle::name`] comes back as the empty string, because
+    ///   [`DayCycle::to_osd`] records the null that way (the choice the Pin10
+    ///   fixture witnesses) and `DayCycle.FromOSD` 222-223 reads the key's
+    ///   presence, not its value.
+    /// - `env_version` is the one field the round trip cannot move: 351-352 takes
+    ///   it from the map 450 just wrote, so the `++version` at 354 never runs and
+    ///   the counter survives. `++version` reaches only a document carrying no
+    ///   `env_version` key, which is not this path.
+    ///
+    /// **The refusal is unreachable, and the fallback is the derived clone.** 547
+    /// raises only where `apply_osd_folded` answers `Err`, and `ToOSD` 442-453
+    /// answers a map every value of which this file's own readers wrote:
+    /// `day_cycle` is a map of frame maps built by
+    /// [`crate::water::WaterData::to_osd`] and [`crate::sky::SkyData::to_osd`],
+    /// each carrying its own `type`, and `tracks` is five arrays of maps carrying
+    /// both keyframe keys (`track_array`). So no arm of 337-364 can raise on it
+    /// and the pin cannot reach 547's exception;
+    /// `the_serialized_form_round_trips_unchanged` measures the empty-frame half
+    /// and `clone_via_osd_carries_the_cell_through_the_round_trip` the
+    /// one-frame half. The signature answers a `ViewerEnvironment` rather than a
+    /// `Result`, so an arm the pin cannot reach is answered with the state the
+    /// caller asked to copy rather than with a fresh cell: were it ever reached,
+    /// the derived clone would drop nothing, where `Self::new()` would drop all
+    /// six fields.
+    pub fn clone_via_osd(&self) -> ViewerEnvironment {
+        let body = self.to_osd();
+        let folded = osd_from_llsd(&body);
+        let mut clone = Self::new();
+        if clone.apply_osd_folded(&folded).is_ok() {
+            return clone;
+        }
+        // Unreachable for the reason the doc gives: `to_osd` answers a map every
+        // value of which `apply_osd_folded` reads.
+        self.clone()
     }
 
     /// `ViewerEnvironment.ToCapBytes`, 468-492: the `ExtEnvironment` get's body,
@@ -783,7 +1005,53 @@ impl ViewerEnvironment {
         self.to_wlosd(message, region)
     }
 
-    fn apply_osd(&mut self, body: &Osd) -> Modelled {
+    /// `ViewerEnvironment.FromOSD`, 331-368, as the in-place mutator the C#
+    /// name says: the receiver keeps every field the document does not carry.
+    /// [`Self::from_osd`] is the same read on a fresh cell — the pin's two steps
+    /// at 178 and 187 — [`Self::from_osd_string`] the same read behind the
+    /// deserialize, and this the third, and the only one a caller that already
+    /// holds an [`Llsd`] can reach.
+    ///
+    /// The argument is folded through [`osd_from_llsd`] first, the fold
+    /// [`Self::from_wlosd`] pays and the one `FromOSDString`'s deserialize
+    /// answers, so all three paths read one document the same way: a date, uri or
+    /// binary inside a frame body reads as undefined here exactly as it does when
+    /// the body arrived as a serialized document. [`Self::from_osd`] takes the
+    /// already-folded [`Osd`] and calls `apply_osd_folded` directly, because
+    /// folding it back through [`osd_to_llsd`] would pay the loss twice for
+    /// nothing.
+    ///
+    /// The `Err` is the pin's throw, for the reason [`Self::from_osd`] gives.
+    /// 367's `InvalidateCaches()` is not modelled — the cell carries no cached
+    /// bytes — as it is not in [`Self::from_wlosd`] or [`Self::cycle_from_osd`].
+    ///
+    /// 343's `Cycle ??= new DayCycle()` is dead and is not ported: the field
+    /// initializer at 78 is `DayCycle Cycle = new();`, so `Cycle` is never null
+    /// on any path, and [`ViewerEnvironment::cycle`] is a value here and cannot
+    /// be either. What 337-341 says instead is the difference this method exists
+    /// for: `Cycle` is replaced with a fresh [`DayCycle`] only when `day_cycle`
+    /// is present **and** is a map, so an absent key leaves the caller's cycle
+    /// standing where the constructor form always starts from the field
+    /// initializers. 366's `IsLegacy = false` writes a field the pin reads
+    /// nowhere and the module docs list among the three not modelled.
+    //
+    // `Result<(), ()>` is the signature the caller outside this crate names, and
+    // the pin has no error value to put in it: `FromOSD` returns `void` and its
+    // one failure is the throw the module catches. `clippy::result_unit_err`
+    // asks for a custom error type, which would be a value the pin does not have,
+    // so the lint is allowed here — the only `pub fn` in this file whose error is
+    // not `FrameError` — and nowhere else.
+    #[allow(clippy::result_unit_err)]
+    pub fn apply_osd(&mut self, body: &Llsd) -> Result<(), ()> {
+        let folded = osd_from_llsd(body);
+        self.apply_osd_folded(&folded).map_err(|_| ())
+    }
+
+    /// `ViewerEnvironment.FromOSD`, 331-368, on the [`Osd`] the cell's own load
+    /// path and [`Self::from_osd_string`] already hold. [`Self::apply_osd`] is
+    /// the same read folded from an [`Llsd`]; the two differ only in that fold,
+    /// and every figure below is the pin's.
+    fn apply_osd_folded(&mut self, body: &Osd) -> Modelled {
         let Osd::Map(map) = body else {
             return Ok(());
         };
@@ -1849,8 +2117,9 @@ mod tests {
                 .expect("the sky frame is stored")
         };
         // The frames live under `day_cycle`, which is the key
-        // `ViewerEnvironment::apply_osd` 566 reads; a frame at the top level is
-        // never reached and stores nothing.
+        // `ViewerEnvironment::apply_osd_folded` reads at
+        // `ViewerEnvironment.cs` 337; a frame at the top level is never reached
+        // and stores nothing.
         let frame = |value: &str| {
             r#"{"day_cycle": {"frames": {"f": {"type": "sky", "cloud_scale": VALUE}}}}"#
                 .replace("VALUE", value)
@@ -3616,7 +3885,9 @@ mod tests {
                 Osd::Real(4400.0),
             ]),
         )]);
-        environment.apply_osd(&body).expect("the document reads");
+        environment
+            .apply_osd_folded(&body)
+            .expect("the document reads");
         // 356-364 copies three and 370-388 sorts them, so the fourth is
         // dropped and the answer is the pin's. Only the report is new.
         assert_eq!(
@@ -3643,7 +3914,9 @@ mod tests {
                 Osd::Real(2200.0),
             ]),
         )]);
-        environment.apply_osd(&body).expect("the document reads");
+        environment
+            .apply_osd_folded(&body)
+            .expect("the document reads");
         assert_eq!(
             environment.altitudes,
             [1100.0, 2200.0, 3300.0],
@@ -4549,5 +4822,577 @@ mod tests {
                 assert_eq!(built, want, "{name}: ToCapBytes(parcel {parcel})");
             }
         }
+    }
+
+    /// The five members Q569f ported from the day-asset path:
+    /// `ViewerEnvironment.FromAssetOSD` (`ViewerEnvironment.cs` 407-440),
+    /// `ViewerEnvironment.FromOSD` (331-368) in its in-place form,
+    /// `ViewerEnvironment.Clone` (542-549), `DayCycle.replaceWaterFromOSD`
+    /// (`ViewerDaycycle.cs` 139-162) and `DayCycle.replaceSkyFromOSD` (164-190).
+    ///
+    /// Every input below is built here as an [`Llsd`]: nothing in this block
+    /// reads a fixture, so the five members are witnessed against the pin's own
+    /// line ranges rather than against a recorded body.
+    ///
+    /// A day asset of `type` `water`. `scale_above` carries 0.75 against the
+    /// field initializer at `ViewerWater.cs` 42 (0.03), so a frame the read
+    /// stored is distinguishable from the fresh one `ViewerDaycycle.cs` 141
+    /// builds and then throws away at 150.
+    fn asset_water() -> Llsd {
+        let mut map = Map::new();
+        map.insert("type".to_owned(), Llsd::String("water".to_owned()));
+        map.insert("scale_above".to_owned(), Llsd::Real(0.75));
+        Llsd::Map(map)
+    }
+
+    /// The same for `type` `sky`: `cloud_scale` 0.125 against the 0.42
+    /// `SkyData::default` carries for it.
+    fn asset_sky() -> Llsd {
+        let mut map = Map::new();
+        map.insert("type".to_owned(), Llsd::String("sky".to_owned()));
+        map.insert("cloud_scale".to_owned(), Llsd::Real(0.125));
+        Llsd::Map(map)
+    }
+
+    /// A day asset of `type` `daycycle`: one water frame under the key `Dawn`,
+    /// the cycle's own `name`, and one keyframe in `tracks[0]`. Slots 1 to 4 are
+    /// empty, which `DayCycle.FromOSD` 231, 255 and 277 skip.
+    fn asset_daycycle() -> Llsd {
+        let mut frame = Map::new();
+        frame.insert("type".to_owned(), Llsd::String("water".to_owned()));
+        frame.insert("scale_above".to_owned(), Llsd::Real(0.75));
+        let mut frames = Map::new();
+        frames.insert("Dawn".to_owned(), Llsd::Map(frame));
+        let mut keyframe = Map::new();
+        keyframe.insert("key_keyframe".to_owned(), Llsd::Real(0.25));
+        keyframe.insert("key_name".to_owned(), Llsd::String("Dawn".to_owned()));
+        let mut tracks = Vec::with_capacity(5);
+        tracks.push(Llsd::Array(vec![Llsd::Map(keyframe)]));
+        for _ in 0..4 {
+            tracks.push(Llsd::Array(Vec::new()));
+        }
+        let mut map = Map::new();
+        map.insert("type".to_owned(), Llsd::String("daycycle".to_owned()));
+        map.insert("frames".to_owned(), Llsd::Map(frames));
+        map.insert("name".to_owned(), Llsd::String("AssetCycle".to_owned()));
+        map.insert("tracks".to_owned(), Llsd::Array(tracks));
+        Llsd::Map(map)
+    }
+
+    /// A cell whose cycle holds one water frame, one sky frame, one `-1`
+    /// keyframe in each of the two single tracks and one altitude slot, every
+    /// one named so a clear is visible. Built as a value rather than read, so
+    /// the "left as it was" half of a refusal has something to be compared
+    /// against.
+    fn seeded() -> ViewerEnvironment {
+        let mut environment = ViewerEnvironment::new();
+        environment.cycle = DayCycle {
+            water_track: vec![TrackEntry {
+                time: -1.0,
+                frame_name: "Old".to_owned(),
+            }],
+            sky_track0: vec![TrackEntry {
+                time: -1.0,
+                frame_name: "OldSky".to_owned(),
+            }],
+            sky_tracks: [
+                Some(vec![TrackEntry {
+                    time: 1.0,
+                    frame_name: "Slot".to_owned(),
+                }]),
+                None,
+                None,
+            ],
+            water_frames: vec![("Old".to_owned(), crate::water::WaterData::default())],
+            sky_frames: vec![("OldSky".to_owned(), crate::sky::SkyData::default())],
+            name: Some("Seeded".to_owned()),
+        };
+        environment
+    }
+
+    /// The three things the `name` argument of `FromAssetOSD` reaches: the water
+    /// frame keys, the sky frame keys and `Cycle.Name`, each after the seeded
+    /// cycle has been through one call. The seeded lists are part of the answer
+    /// on purpose — a branch that cleared the side it does not own shows here.
+    fn asset_result(name: Option<&str>, body: &Llsd) -> (Vec<String>, Vec<String>, Option<String>) {
+        let mut environment = seeded();
+        assert!(
+            environment.from_asset_osd(name, body),
+            "a well-formed water or sky asset reads"
+        );
+        (
+            environment
+                .cycle
+                .water_frames
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect(),
+            environment
+                .cycle
+                .sky_frames
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect(),
+            environment.cycle.name.clone(),
+        )
+    }
+
+    /// `ViewerEnvironment.FromAssetOSD` 416-420 and 435-436 with
+    /// `DayCycle.replaceWaterFromOSD` 152-160: the frame is cleared and stored
+    /// under the name, the water track is cleared and holds the one `-1`
+    /// keyframe, and the sky side — which 139-162 does not touch — is left.
+    #[test]
+    fn a_water_day_asset_replaces_the_water_frames_and_the_water_track() {
+        let mut environment = seeded();
+        assert!(environment.from_asset_osd(Some("Dawn"), &asset_water()));
+        assert_eq!(environment.cycle.water_frames.len(), 1, "152 cleared it");
+        let (key, water) = &environment.cycle.water_frames[0];
+        assert_eq!(key, "Dawn", "153 keyed the frame by the argument");
+        assert_eq!(water.scale_above, 0.75, "the document's value was read");
+        assert_eq!(
+            water.name.as_deref(),
+            Some("Dawn"),
+            "`ViewerWater.cs` 121 set the frame's own name"
+        );
+        assert_eq!(
+            environment.cycle.water_track,
+            vec![TrackEntry {
+                time: -1.0,
+                frame_name: "Dawn".to_owned(),
+            }],
+            "154-160 cleared the track and pushed the one sentinel keyframe"
+        );
+        assert_eq!(
+            environment.cycle.sky_frames.len(),
+            1,
+            "139-162 does not touch the sky frames"
+        );
+        assert_eq!(
+            environment.cycle.sky_track0,
+            vec![TrackEntry {
+                time: -1.0,
+                frame_name: "OldSky".to_owned(),
+            }],
+            "139-162 does not touch the sky track"
+        );
+        assert_eq!(
+            environment.cycle.name,
+            Some("Dawn".to_owned()),
+            "435-436 wrote the argument, not the substituted name"
+        );
+    }
+
+    /// `DayCycle.replaceSkyFromOSD` 177-187 through the same entry point: the
+    /// sky frames and `skyTrack0` are cleared and stored, and 187's fresh
+    /// three-element array drops the altitude slot the seeded cycle held.
+    #[test]
+    fn a_sky_day_asset_replaces_the_sky_frames_the_track_and_all_three_slots() {
+        let mut environment = seeded();
+        assert_eq!(
+            environment.cycle.sky_tracks[0],
+            Some(vec![TrackEntry {
+                time: 1.0,
+                frame_name: "Slot".to_owned(),
+            }]),
+            "the seeded slot the assertion below is sensitive to"
+        );
+        assert!(environment.from_asset_osd(Some("Dusk"), &asset_sky()));
+        assert_eq!(environment.cycle.sky_frames.len(), 1, "177 cleared it");
+        let (key, sky) = &environment.cycle.sky_frames[0];
+        assert_eq!(key, "Dusk");
+        assert_eq!(sky.cloud_scale, 0.125, "the document's value was read");
+        assert_eq!(sky.name, "Dusk", "`ViewerSky.cs` 451 set it");
+        assert_eq!(
+            environment.cycle.sky_track0,
+            vec![TrackEntry {
+                time: -1.0,
+                frame_name: "Dusk".to_owned(),
+            }],
+            "185-186 cleared the track and pushed the one sentinel keyframe"
+        );
+        assert_eq!(
+            environment.cycle.sky_tracks,
+            [None, None, None],
+            "187 replaced the three-slot array"
+        );
+        assert_eq!(
+            environment.cycle.water_frames.len(),
+            1,
+            "164-190 does not touch the water frames"
+        );
+        assert_eq!(
+            environment.cycle.water_track,
+            vec![TrackEntry {
+                time: -1.0,
+                frame_name: "Old".to_owned(),
+            }],
+            "164-190 does not touch the water track"
+        );
+        assert_eq!(environment.cycle.name, Some("Dusk".to_owned()));
+    }
+
+    /// `ViewerEnvironment.FromAssetOSD` 423-428: `daycycle` replaces the cycle
+    /// with a fresh one and reads the asset's own map through it, so the seeded
+    /// frame is gone and the document's is there. 435-436 then writes the
+    /// **argument** over the name `DayCycle.FromOSD` 222-223 read out of the
+    /// document, which is what makes the second half of this test the witness
+    /// for "the original name argument, not the substituted one".
+    #[test]
+    fn a_daycycle_day_asset_replaces_the_whole_cycle() {
+        let mut environment = seeded();
+        assert!(environment.from_asset_osd(Some("Ignored"), &asset_daycycle()));
+        assert_eq!(
+            environment
+                .cycle
+                .water_frames
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Dawn"],
+            "425 replaced the cycle, so the seeded frame is gone"
+        );
+        assert!(
+            environment.cycle.sky_frames.is_empty(),
+            "425 replaced the cycle, so the seeded sky frame is gone"
+        );
+        assert_eq!(
+            environment.cycle.water_track,
+            vec![TrackEntry {
+                time: 0.25,
+                frame_name: "Dawn".to_owned(),
+            }],
+            "the asset's own `tracks[0]` was read"
+        );
+        assert!(
+            environment.cycle.sky_track0.is_empty(),
+            "the asset's empty `tracks[1]` left it empty"
+        );
+        assert_eq!(
+            environment.cycle.sky_tracks,
+            [None, None, None],
+            "425 replaced the cycle, so the seeded slot is gone"
+        );
+        assert_eq!(
+            environment.cycle.name,
+            Some("Ignored".to_owned()),
+            "435-436 wrote the argument over the document's `AssetCycle`"
+        );
+
+        // With a blank argument 435's `!IsNullOrWhiteSpace` never runs, so the
+        // name the cycle read out of the document stands.
+        let mut environment = seeded();
+        assert!(environment.from_asset_osd(None, &asset_daycycle()));
+        assert_eq!(environment.cycle.name, Some("AssetCycle".to_owned()));
+    }
+
+    /// 416-434's three-way test and 413's `AsString`: a type that is none of
+    /// `water`, `daycycle` or `sky` leaves `ok` false and touches nothing. A
+    /// non-string type reads as text that matches none of them — an integer and
+    /// a boolean both answer `"1"` through `as_string`, and a map or an array
+    /// answers the empty string — and `Equals` at `ViewerDaycycle.cs` 205 is
+    /// ordinal, so `"Water"` and `"daycycle "` are not matches either.
+    #[test]
+    fn an_unknown_asset_type_touches_nothing() {
+        for kind in [
+            Llsd::String("Water".to_owned()),
+            Llsd::String("daycycle ".to_owned()),
+            Llsd::String(String::new()),
+            Llsd::Integer(1),
+            Llsd::Real(1.0),
+            Llsd::Boolean(true),
+            Llsd::Map(Map::new()),
+            Llsd::Array(Vec::new()),
+            Llsd::Undef,
+        ] {
+            let mut body = Map::new();
+            body.insert("type".to_owned(), kind.clone());
+            let mut environment = seeded();
+            let before = environment.clone();
+            assert!(
+                !environment.from_asset_osd(Some("Dawn"), &Llsd::Map(body)),
+                "the type {kind:?} is not one of the three"
+            );
+            assert_eq!(environment, before, "the type {kind:?} touched the cell");
+        }
+    }
+
+    /// 409-412's two guards: a body that is not a map, and a map with no `type`
+    /// key. The second is the one that matters — a complete water body whose
+    /// `type` was dropped answers `false` and stores nothing, where a port that
+    /// branched on the frame's own `type` instead of the asset's would store it.
+    #[test]
+    fn a_body_that_is_not_a_map_or_carries_no_type_touches_nothing() {
+        let mut no_type = Map::new();
+        no_type.insert("scale_above".to_owned(), Llsd::Real(0.75));
+        for body in [
+            Llsd::Array(Vec::new()),
+            Llsd::String("water".to_owned()),
+            Llsd::Integer(1),
+            Llsd::Undef,
+            Llsd::Map(Map::new()),
+            Llsd::Map(no_type),
+        ] {
+            let mut environment = seeded();
+            let before = environment.clone();
+            assert!(
+                !environment.from_asset_osd(Some("Dawn"), &body),
+                "a {body:?} body is not a day asset"
+            );
+            assert_eq!(environment, before, "a {body:?} body touched the cell");
+        }
+    }
+
+    /// 435-436 against the two substitutions, 142-143 and 167-168: the argument
+    /// keys the frame, the cycle's own name takes the **original** argument, and
+    /// a null or whitespace argument keys the frame `"Water"` or `"Sky"` and
+    /// leaves `Cycle.Name` standing.
+    #[test]
+    fn the_asset_name_keys_the_frame_and_the_cycle_name_only_when_it_is_not_blank() {
+        assert_eq!(
+            asset_result(Some("Dawn"), &asset_water()),
+            (
+                vec!["Dawn".to_owned()],
+                vec!["OldSky".to_owned()],
+                Some("Dawn".to_owned())
+            ),
+            "the argument keyed the water frame and the cycle's name"
+        );
+        assert_eq!(
+            asset_result(Some("Dusk"), &asset_sky()),
+            (
+                vec!["Old".to_owned()],
+                vec!["Dusk".to_owned()],
+                Some("Dusk".to_owned())
+            ),
+            "the argument keyed the sky frame and the cycle's name"
+        );
+        for blank in [None, Some(""), Some("   "), Some("\t\n")] {
+            assert_eq!(
+                asset_result(blank, &asset_water()),
+                (
+                    vec!["Water".to_owned()],
+                    vec!["OldSky".to_owned()],
+                    Some("Seeded".to_owned())
+                ),
+                "a blank argument substituted `Water` and left the cycle's name"
+            );
+            assert_eq!(
+                asset_result(blank, &asset_sky()),
+                (
+                    vec!["Old".to_owned()],
+                    vec!["Sky".to_owned()],
+                    Some("Seeded".to_owned())
+                ),
+                "a blank argument substituted `Sky` and left the cycle's name"
+            );
+        }
+    }
+
+    /// 144-151 and 169-176's `try`/`catch`, and the reason both methods answer a
+    /// `bool` rather than a `Result`: a frame body whose vector cast
+    /// OpenMetaverse's `Vector3.Parse` refuses answers `false` **before** the
+    /// clears at 152-154 and 177-185, so the receiver keeps exactly what it
+    /// held. The same body through `FromAssetOSD` answers `false` for the same
+    /// reason.
+    #[test]
+    fn a_day_asset_whose_frame_body_refuses_leaves_the_cycle_as_it_was() {
+        let mut water = Map::new();
+        water.insert("type".to_owned(), Llsd::String("water".to_owned()));
+        water.insert(
+            "water_fog_color".to_owned(),
+            Llsd::String("not a vector".to_owned()),
+        );
+        let water = Llsd::Map(water);
+        let mut sky = Map::new();
+        sky.insert("type".to_owned(), Llsd::String("sky".to_owned()));
+        sky.insert(
+            "cloud_color".to_owned(),
+            Llsd::String("not a vector".to_owned()),
+        );
+        let sky = Llsd::Map(sky);
+
+        let mut environment = seeded();
+        let before = environment.clone();
+        assert!(
+            !environment
+                .cycle
+                .replace_water_from_osd(Some("Dawn"), &water),
+            "`ViewerWater.cs` 91-122 raises on the cast; `ViewerDaycycle.cs` 148 catches it"
+        );
+        assert_eq!(
+            environment.cycle, before.cycle,
+            "the 148 catch precedes the 152 clear"
+        );
+
+        let mut environment = seeded();
+        let before = environment.clone();
+        assert!(
+            !environment.cycle.replace_sky_from_osd(Some("Dusk"), &sky),
+            "`ViewerSky.cs` 326-452 raises on the same cast; `ViewerDaycycle.cs` 173 catches it"
+        );
+        assert_eq!(
+            environment.cycle, before.cycle,
+            "the 173 catch precedes the 177 clear"
+        );
+
+        // And through the entry point, where 419 and 432 hand each body to its
+        // own reader and the cycle keeps everything.
+        let mut environment = seeded();
+        let before = environment.clone();
+        assert!(!environment.from_asset_osd(Some("Dawn"), &water));
+        assert_eq!(environment, before);
+        let mut environment = seeded();
+        let before = environment.clone();
+        assert!(!environment.from_asset_osd(Some("Dusk"), &sky));
+        assert_eq!(environment, before);
+    }
+
+    /// `ViewerEnvironment.FromOSD` 331-368 in its in-place form: 351-354 takes
+    /// `env_version` when the key is present and otherwise increments the
+    /// receiver's own counter, 333-334 answers a body that is not a map without
+    /// touching anything, and the fold the public form pays turns a uuid into
+    /// the hyphenated text `DayCycle.FromOSD` 223's `AsString` answers.
+    #[test]
+    fn apply_osd_takes_env_version_and_increments_it_only_when_the_key_is_absent() {
+        let mut environment = ViewerEnvironment::new();
+        environment.version = 5;
+        let mut with = Map::new();
+        with.insert("env_version".to_owned(), Llsd::Integer(3));
+        assert!(environment.apply_osd(&Llsd::Map(with)).is_ok());
+        assert_eq!(environment.version, 3, "351-352 took the document's value");
+
+        // 353-354 counts from what the receiver carried, not from a fresh cell,
+        // which is the difference the in-place form exists for.
+        let blank = Llsd::Map(Map::new());
+        assert!(environment.apply_osd(&blank).is_ok());
+        assert_eq!(environment.version, 4);
+        assert!(environment.apply_osd(&blank).is_ok());
+        assert_eq!(environment.version, 5);
+
+        // 333-334: a body that is not a map leaves the counter alone too.
+        let before = environment.clone();
+        assert!(environment.apply_osd(&Llsd::Array(Vec::new())).is_ok());
+        assert_eq!(environment, before);
+
+        // The fold: a uuid `name` reads as its hyphenated text, which is what
+        // `osd_from_llsd` folds it into and `as_string` answers.
+        let mut cycle = Map::new();
+        cycle.insert(
+            "name".to_owned(),
+            Llsd::Uuid(uuid::uuid!("68000010-0000-4000-8000-000000000010")),
+        );
+        let mut cell = Map::new();
+        cell.insert("day_cycle".to_owned(), Llsd::Map(cycle));
+        let mut environment = ViewerEnvironment::new();
+        assert!(environment.apply_osd(&Llsd::Map(cell)).is_ok());
+        assert_eq!(
+            environment.cycle.name.as_deref(),
+            Some("68000010-0000-4000-8000-000000000010")
+        );
+
+        // 337-341 replaces the cycle only when `day_cycle` is present *and* is a
+        // map, so an absent key leaves the caller's cycle standing — the case the
+        // constructor form at `from_osd` cannot express.
+        let mut environment = seeded();
+        let before = environment.cycle.clone();
+        assert!(environment.apply_osd(&blank).is_ok());
+        assert_eq!(environment.cycle, before, "an absent `day_cycle` keeps it");
+        let mut not_a_map = Map::new();
+        not_a_map.insert("day_cycle".to_owned(), Llsd::Integer(1));
+        assert!(environment.apply_osd(&Llsd::Map(not_a_map)).is_ok());
+        assert_eq!(environment.cycle, before, "a non-map `day_cycle` keeps it");
+    }
+
+    /// `ViewerEnvironment.Clone` 542-549: the round trip carries the four scalars
+    /// and the cycle, and loses exactly the three things the doc names — a
+    /// negative keyframe time (`ViewerDaycycle.cs` 330-331), the order of the
+    /// altitudes (356-364 sorting them) and every frame's `Name`, which
+    /// `DayCycle.FromOSD` 209 and 215 take from the dictionary key because
+    /// neither frame's `ToOSD` writes it.
+    #[test]
+    fn clone_via_osd_carries_the_cell_through_the_round_trip() {
+        let mut environment = seeded();
+        environment.day_length = 9001;
+        environment.day_offset = 42;
+        environment.flags = 7;
+        environment.version = 11;
+        let clone = environment.clone_via_osd();
+        assert_eq!(clone.day_length, 9001);
+        assert_eq!(clone.day_offset, 42);
+        assert_eq!(clone.flags, 7);
+        assert_eq!(
+            clone.version, 11,
+            "351-352 took the `env_version` 450 wrote, so 354 never ran"
+        );
+        assert_eq!(clone.altitudes, environment.altitudes);
+        assert_eq!(clone.cycle.name, Some("Seeded".to_owned()));
+        assert_eq!(
+            clone
+                .cycle
+                .water_frames
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Old"],
+            "the frame survived the round trip under its key"
+        );
+        assert_eq!(
+            clone
+                .cycle
+                .sky_frames
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["OldSky"]
+        );
+        assert_eq!(clone.cycle.sky_tracks[0].as_ref().map(Vec::len), Some(1));
+        assert_eq!(clone.cycle.sky_tracks[1], None);
+        assert_eq!(clone.cycle.sky_tracks[2], None);
+        assert_eq!(
+            clone.cycle.water_track,
+            vec![TrackEntry {
+                time: 0.0,
+                frame_name: "Old".to_owned(),
+            }],
+            "330-331 wrote the `-1` as `0f`"
+        );
+        assert_eq!(
+            clone.cycle.sky_track0,
+            vec![TrackEntry {
+                time: 0.0,
+                frame_name: "OldSky".to_owned(),
+            }]
+        );
+        assert_eq!(
+            clone.cycle.water_frames[0].1.name.as_deref(),
+            Some("Old"),
+            "`ViewerWater.cs` 121 took the name from the dictionary key"
+        );
+        assert_eq!(
+            clone.cycle.sky_frames[0].1.name, "OldSky",
+            "`ViewerSky.cs` 451 took the name from the dictionary key"
+        );
+    }
+
+    /// The same cell through the `#[derive(Clone)]` on `ViewerEnvironment` and
+    /// through [`ViewerEnvironment::clone_via_osd`], which is why the derived
+    /// one is not this: a bitwise copy keeps the `-1` the two replace methods and
+    /// `apply_wlosd` store and keeps the altitudes a caller wrote out of order,
+    /// where the round trip answers `0f` and sorts them — and `SortAltitudes`
+    /// 370-388 swaps the sky-track slots beside each altitude swap, so the slot
+    /// the seeded cycle held at 0 lands at 2.
+    #[test]
+    fn clone_via_osd_is_not_the_bitwise_clone() {
+        let mut environment = seeded();
+        environment.altitudes = [3000.0, 1000.0, 2000.0];
+        let bitwise = environment.clone();
+        let round = environment.clone_via_osd();
+        assert_eq!(bitwise.cycle.water_track[0].time, -1.0);
+        assert_eq!(round.cycle.water_track[0].time, 0.0);
+        assert_eq!(bitwise.altitudes, [3000.0, 1000.0, 2000.0]);
+        assert_eq!(round.altitudes, [1000.0, 2000.0, 3000.0]);
+        assert!(bitwise.cycle.sky_tracks[0].is_some());
+        assert_eq!(round.cycle.sky_tracks[0], None);
+        assert!(round.cycle.sky_tracks[2].is_some());
     }
 }
