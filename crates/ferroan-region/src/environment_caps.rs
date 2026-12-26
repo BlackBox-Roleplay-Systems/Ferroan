@@ -533,8 +533,10 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_db::{Backend, Pool};
     use ferroan_scene::{
-        AvatarLook, DeleteRights, EnvironmentModule, Presence, ViewerLink,
+        AvatarLook, AvatarPacket, DeleteRights, EnvironmentModule, ObjectStoreKind, Presence,
+        ViewerLink, load_region_environment,
         parcels::{ParcelMap, test_parcel_cover},
         terse::ViewerFeed,
     };
@@ -721,6 +723,54 @@ mod tests {
             answer.content_type, DEFAULT_MIME,
             "{what}: the layer's own default type"
         );
+    }
+
+    /// The `GenericMessage` packets a feed holds, in queue order.
+    fn generic_messages(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::GenericMessage> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::GenericMessage(message) => Some(*message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A store holding the region's environment row: a copy of the region's own
+    /// seed store, the fixture `light_share_push`'s completion tests open, with
+    /// a row `store_on_region` wrote for the rig's region and the module that
+    /// stored it. The temp dir removes itself with the test.
+    async fn seeded_store() -> (ferroan_testkit::TempDir, ObjectStore, EnvironmentModule) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-environment-caps");
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join("regionstore/objects.db");
+        std::fs::copy(source, dir.path().join("store.db"))
+            .unwrap_or_else(|error| panic!("the seed store copied: {error}"));
+        let connection = format!(
+            "Data Source={};Version=3",
+            dir.path().join("store.db").display()
+        );
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let mut environment = ViewerEnvironment::new();
+        environment.day_length = 111;
+        let mut module = module();
+        module.store_on_region(&pool, Some(&mut environment)).await;
+        assert!(
+            !load_region_environment(&pool, REGION)
+                .await
+                .expect("the seeded store reads")
+                .is_empty(),
+            "the seed wrote the region's row"
+        );
+        pool.close().await;
+        (dir, store, module)
     }
 
     /// **The decision D-Q569f records, as a measurement.** The two write verbs
@@ -966,7 +1016,8 @@ mod tests {
     /// object store is `None` here, so the row is not written and the handler
     /// says so on the log — the pin's 426 writes it, and
     /// `light_share_push::delete_region_environment`'s document records which
-    /// half that leaves.
+    /// half that leaves. The store the region has, and the store whose pool
+    /// will not open, are the two tests below.
     #[tokio::test]
     async fn the_region_delete_answers_the_success_body() {
         let frame = frame_with(None, true).await;
@@ -982,6 +1033,133 @@ mod tests {
             "the region's delete",
         );
         drop(hold);
+    }
+
+    /// 424-428 with the store the region has: the delete removes the row
+    /// (226-231's null branch), the module stops answering it from
+    /// `get_region_environment` (1007-1010 reads the nulled slot, and a fresh
+    /// module's default is null too), and 427's walk reaches the seated viewer
+    /// as the reset — `MakeLightShareData` (857-860) reads the region
+    /// environment directly, so the null store's walk is `WindlightReset` and
+    /// not the environment's block. The row is read back through a second pool
+    /// on the same file, because the handler closed its own.
+    #[tokio::test]
+    async fn the_region_delete_with_a_store_removes_the_row_and_walks_a_reset() {
+        let (_dir, store, environment) = seeded_store().await;
+        let connection = store.connection.clone();
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), Some(store)));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(environment)),
+        );
+        let answer = caps
+            .handle(exchange(EXT_ENVIRONMENT_CAP, "DELETE", "", VIEWER))
+            .await;
+        assert_body(
+            &answer,
+            "delete ",
+            &[("region", REGION_TEXT)],
+            "the region's delete with a store",
+        );
+        let runtime = caps.runtime.get().expect("the cap was bound");
+        assert!(
+            runtime
+                .environment
+                .lock()
+                .await
+                .get_region_environment()
+                .is_none(),
+            "229-230 nulled the environment the module answers"
+        );
+        let messages = generic_messages(&hold);
+        assert_eq!(messages.len(), 1, "427's walk reached the seated viewer");
+        assert_eq!(messages[0].method_data.method, b"WindlightReset\0".to_vec());
+        assert!(
+            messages[0].param_list.is_empty(),
+            "the reset carries no block"
+        );
+        drop(hold);
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        assert_eq!(
+            load_region_environment(&pool, REGION)
+                .await
+                .expect("the store reads"),
+            "",
+            "226-228 removed the row"
+        );
+        pool.close().await;
+    }
+
+    /// The same handler's failure arm, which `bound`'s `None` store cannot
+    /// reach: a store IS configured and its pool will not open — a directory
+    /// under the temp dir that is never created, the condition
+    /// `light_share_push`'s worker test builds, and `ferroan_db::Pool::open`
+    /// runs with `create_if_missing(false)`, so nothing is written behind the
+    /// test's back. 426's store cannot run, so the row stays, the module keeps
+    /// answering it, and 427's walk runs regardless and answers the
+    /// environment rather than the reset. The answer is still the success
+    /// body: 439-446 sits outside the `if` at 424, and the pin's delete
+    /// answers 200 whatever its store did.
+    #[tokio::test]
+    async fn the_region_delete_with_a_store_that_will_not_open_keeps_the_row_and_walks_it() {
+        let (dir, good, environment) = seeded_store().await;
+        let broken = ObjectStore {
+            connection: format!(
+                "Data Source={};Version=3",
+                dir.path().join("no-such-dir").join("store.db").display()
+            ),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), Some(broken)));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(environment)),
+        );
+        let answer = caps
+            .handle(exchange(EXT_ENVIRONMENT_CAP, "DELETE", "", VIEWER))
+            .await;
+        assert_body(
+            &answer,
+            "delete ",
+            &[("region", REGION_TEXT)],
+            "the region's delete with a store that will not open",
+        );
+        let runtime = caps.runtime.get().expect("the cap was bound");
+        assert!(
+            runtime
+                .environment
+                .lock()
+                .await
+                .get_region_environment()
+                .is_some(),
+            "the store that ran nothing left the environment answering"
+        );
+        let expected = {
+            let guard = runtime.environment.lock().await;
+            ferroan_scene::light_share::light_share_block(&guard.to_light_share()).to_vec()
+        };
+        let messages = generic_messages(&hold);
+        assert_eq!(messages.len(), 1, "427's walk ran whatever the store did");
+        assert_eq!(messages[0].method_data.method, b"Windlight\0".to_vec());
+        assert_eq!(messages[0].param_list[0].parameter, expected);
+        drop(hold);
+        let pool = Pool::open(Backend::Sqlite, &good.connection, &["RegionStore"])
+            .await
+            .unwrap();
+        assert!(
+            !load_region_environment(&pool, REGION)
+                .await
+                .expect("the store reads")
+                .is_empty(),
+            "the store that could not open left the row"
+        );
+        pool.close().await;
     }
 
     /// 412-447 checks no right and no presence: `agentID` is a parameter the
