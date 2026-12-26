@@ -213,11 +213,12 @@ pub use error::Failure;
 pub use events::{
     ControlPost, DamageAdjust, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH,
     EVENT_RETAIN, EventQueue, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost,
-    OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES,
-    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
-    POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES,
-    PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam,
-    SessionPost, TargetEvent, TargetPost,
+    OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, ObjectTouchPart, ObjectTouchRoute,
+    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
+    POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
+    PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost, TargetEvent,
+    TargetPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
@@ -325,12 +326,13 @@ pub use teleport_throttle::{
     TeleportThrottle,
 };
 pub use thread::{
-    DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS,
-    PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD,
-    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
-    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
-    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
-    TOUCH_INTERVAL_MS, ThreadError, Wake,
+    BoundedSave, DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS,
+    MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent,
+    PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
+    RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
+    RunState, SAVE_BOUND, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
+    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
+    ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{

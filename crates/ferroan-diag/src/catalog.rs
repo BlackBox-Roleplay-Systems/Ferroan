@@ -144,6 +144,19 @@ pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home
 /// `Util.FireAndForget`'s thread, so Ferroan's circuit runs it off its own
 /// loop and the seat queue's bound does not bound it either.
 pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name-reads";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen landmark reads in flight (Q482e). The same
+/// argument as the name reads one step further along the pin's path:
+/// `EntityTransferModule.RequestTeleportLandmark` runs
+/// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` synchronously
+/// (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`), and its caller is
+/// the viewer's own packet thread — the module subscribes the method to
+/// `OnTeleportLandmarkRequest` (539) and `HandleTeleportLandmarkRequest`
+/// invokes it (`LLClientView.cs` 10754) — so only that one viewer's packets
+/// can be reading at once. Ferroan's seat decouples the frame's push from the
+/// loop's drain, so the seat queue's bound does not bound a drained read
+/// either.
+pub const CLIENT_SERVER_TELEPORT_LANDMARK_READS: &str = "client.server-teleport-landmark-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -789,6 +802,28 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Group ids one region's group chat session dictionaries track (Q753). The
+/// pin's two dictionaries (`GroupsMessagingModule.cs` 78-79) have no bound and
+/// their keys never leave: `ResetAgentGroupChatSessions` (815-822) removes an
+/// agent from every list and leaves every group key behind, so the count grows
+/// with every distinct group any agent in the region ever opened a session in,
+/// until the process restarts. A group over the bound is not tracked and is
+/// invited nowhere, with this reported once; the events the viewer sees are
+/// unaffected.
+pub const REGION_GROUP_CHAT_SESSIONS: &str = "region.group-chat-sessions";
+/// Agents one group's group chat session lists hold (Q753). The pin has no
+/// bound. Both lists hold only agents who opened or sent in a session in this
+/// region. An agent over the bound is not tracked, so a later `SessionSend`
+/// to them re-invites instead of delivering; this is reported once.
+pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
+/// Group chat session packets one region holds in flight (Q753). The pin runs
+/// `GroupsMessagingModule.OnInstantMessage` (649-725) on the client's async
+/// job queue, whose two connector calls are synchronous there, and bounds the
+/// queue at 5000 jobs per client (`JobEngine.cs` 66, 182-216). Ferroan's two
+/// calls are async, so the packet rides a spawned task and this bounds the
+/// tasks. A packet past the bound is dropped with this reported: the viewer
+/// gets no answer from the pin either, so nothing it can read changes.
+pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself
@@ -1601,6 +1636,17 @@ pub const SCRIPT_LANE_EVENTS: &str = "script.lane-events";
 pub const SCRIPT_LANE_ANSWER_BYTES: &str = "script.lane-answer-bytes";
 pub const SCRIPT_LANE_EVENT_BYTES: &str = "script.lane-event-bytes";
 pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
+/// The region stop's bound on the script save (`script.save-bound`, Q802): the
+/// stop waits this long for the script thread's command loop to answer the
+/// save, the pin's master-scheduler stop waiting its 5 s join
+/// (`PhloxMasterScheduler.cs:93`). A script still inside an execute call holds
+/// that loop, and a wait past the bound is this readout **and a give-up**: the
+/// hook returns, so the region's teardown and the frame worker's exit are held
+/// on no script that may never come back to its command loop, and the command
+/// stays queued with the store as its writer, so the loop still writes every
+/// held session's state when the drive in flight returns. A drive that never
+/// returns writes nothing. The observed value is the elapsed milliseconds.
+pub const SCRIPT_SAVE_BOUND: &str = "script.save-bound";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";

@@ -349,6 +349,40 @@ fn configure_dotnet(command: &mut Command) {
     crate::dotnet_ci::shield(command);
 }
 
+/// The exit code the C# script-oracle tool answers with when it stopped on
+/// host contention (Q840): a fixed TCP port it binds or probes, or the
+/// whole-host lock the two sets that use them take turns with, is held by
+/// another program on this computer. The C# twin is `HostLock.ContentionExitCode`
+/// in `tools/script-oracle/HostLock.cs`; the two must agree.
+const ORACLE_HOST_CONTENTION_EXIT: i32 = 3;
+
+/// The note the runner prints when the oracle exited with the contention code.
+/// The run recorded nothing — it stopped before writing or comparing a single
+/// byte — so the stop is not a difference to the recording and the fixtures are
+/// not at fault. Every other code keeps the runner's existing reading.
+fn host_contention_note(code: Option<i32>) -> Option<&'static str> {
+    if code == Some(ORACLE_HOST_CONTENTION_EXIT) {
+        Some(
+            "oracle: exit code 3 is the oracle's host-contention code — a fixed port or the host lock is held by another program on this host; the run recorded nothing, so this is not a difference to the recording and the fixtures are not at fault",
+        )
+    } else {
+        None
+    }
+}
+
+/// The `ContentionExitCode` the C# tool declares, read out of its source: the
+/// declaration line itself, not the prose around it. The runner and the tool
+/// must name one code, so the test reads the tool's own file and compares.
+/// Test-only: the bin target never reads the tool's source.
+#[cfg(test)]
+fn contention_exit_code_in(text: &str) -> Option<i32> {
+    let needle = "public const int ContentionExitCode = ";
+    let start = text.find(needle)? + needle.len();
+    let rest = &text[start..];
+    let end = rest.find(';')?;
+    rest[..end].trim().parse().ok()
+}
+
 fn dotnet(
     root: &Path,
     reference: &Path,
@@ -401,6 +435,14 @@ fn dotnet(
         Ok(status) if status.success() => true,
         Ok(status) => {
             eprintln!("oracle: dotnet exited with {status}");
+            // Only the run action carries the C# tool's exit codes; a build
+            // failure is an MSBuild failure and keeps the runner's existing
+            // reading (Q840).
+            if action == "run"
+                && let Some(note) = host_contention_note(status.code())
+            {
+                eprintln!("{note}");
+            }
             false
         }
         Err(error) => {
@@ -536,5 +578,38 @@ mod tests {
         assert!(sit_version_agreement(pin, pin).is_ok());
         assert!(sit_version_agreement("<Project/>", oracle).is_err());
         assert!(sit_version_agreement(pin, "<Project/>").is_err());
+    }
+
+    #[test]
+    fn the_contention_exit_code_is_named_and_no_other_code_is() {
+        // The C# tool's twin of this code is HostLock.ContentionExitCode
+        // (tools/script-oracle/HostLock.cs); both name 3 (Q840).
+        assert!(host_contention_note(Some(ORACLE_HOST_CONTENTION_EXIT)).is_some());
+        assert!(host_contention_note(Some(3)).is_some());
+        assert!(host_contention_note(Some(0)).is_none());
+        assert!(host_contention_note(Some(1)).is_none());
+        assert!(host_contention_note(Some(2)).is_none());
+        assert!(host_contention_note(None).is_none());
+    }
+
+    #[test]
+    fn the_two_sides_name_one_contention_exit_code() {
+        // The runner reads the code off the tool's exit and names it as host
+        // contention; a drift between the two copies would make a contention
+        // stop read as a recording difference, so the tool's own declaration
+        // is read out of its source and compared here (Q840).
+        let text = fs::read_to_string(crate::repo_root().join("tools/script-oracle/HostLock.cs"))
+            .expect("the tool's host lock source ships with the repository");
+        let code = contention_exit_code_in(&text)
+            .expect("HostLock.cs declares `public const int ContentionExitCode = <n>;`");
+        assert_eq!(
+            code, ORACLE_HOST_CONTENTION_EXIT,
+            "the C# twin and the runner's copy must agree"
+        );
+        assert_eq!(
+            contention_exit_code_in("    public const int ContentionExitCode = 7;"),
+            Some(7)
+        );
+        assert_eq!(contention_exit_code_in("nothing here"), None);
     }
 }
