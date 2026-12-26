@@ -1493,6 +1493,31 @@ pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
     session_event_handlers(session) & TOUCH_BIT != 0
 }
 
+/// The subscription mask one item's script advertises to the region (Q837):
+/// the declared handler bits of [`session_event_handlers`] plus the pin's
+/// one implication — a script that declares `touch()` also subscribes
+/// `touch_start` and `touch_end` (`LSLSystemAPI.MapEventFlag` 19607-19612
+/// at Pin10 `7dbaf74dd6`, applied per state by `SetScriptEventFlags`
+/// 559-570 and aggregated per part by `SceneObjectPart.aggregateScriptEvents`
+/// 5451-5465). The implication is one way and only for the touch trio:
+/// `TOUCH_START` maps to `touch_start` alone and `TOUCH_END` to `touch_end`
+/// alone, so a state with `touch()` and no `touch_start()` still takes the
+/// grab path's first post (`PhloxEngine.cs` 1132-1133's comment). Applying
+/// the implication to a mask that already carries it is idempotent — the
+/// bits are the same bits.
+pub(crate) fn session_subscription_mask(session: &RegionSession) -> u64 {
+    const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
+    const TOUCH_START_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1);
+    const TOUCH_END_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1);
+    let declared = session_event_handlers(session);
+    declared
+        | if declared & TOUCH_BIT != 0 {
+            TOUCH_START_BIT | TOUCH_END_BIT
+        } else {
+            0
+        }
+}
+
 /// Whether the session's script declares the handler one of the four target
 /// events raises (Q466): the pin's `m_scriptListens_atTarget` and its three
 /// siblings (`SceneObjectGroup.cs` 578-581 at Pin10), which
@@ -8179,8 +8204,9 @@ pub unsafe extern "C" fn ferroan_scene_call(
     SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
-    // start on a part — an eval, a quanta session, a restored script until
-    // P4.27c wires its routing — runs without one, and its scene calls are
+    // start on a part — an eval, a quanta session, or a restore outside a
+    // region (Q802 wires a region restart's routing) — runs without one, and
+    // its scene calls are
     // refused here with the text below rather than answered from nowhere.
     let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
         // The live VM memory sample rides ahead of the answer (Q772): the
@@ -8832,7 +8858,8 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
 
 /// Whether the calling thread's session has the host: 1 when the region
 /// frame installed its scene context on this thread, 0 when it did not — an
-/// eval, a quanta session, a restored script until P4.27c wires its routing.
+/// eval, a quanta session, or a restore outside a region (Q802 wires a
+/// region restart's routing).
 /// The region start's reconciled slots read it before answering — three
 /// since Q809, the third being `llGetPermissions`
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
@@ -14411,8 +14438,9 @@ seen = 1
     }
 
     /// The no-host refusal (D181): a script the region did not start on a
-    /// part — an eval, a quanta session, a restored script until P4.27c
-    /// wires its routing — runs with no scene context installed, and the
+    /// part — an eval, a quanta session, or a restore outside a region
+    /// (Q802 wires a region restart's routing) — runs with no scene context
+    /// installed, and the
     /// entry refuses its scene call with its own text and the internal
     /// status rather than answering from nowhere. The refusal is
     /// script-visible, so it carries this test's own check: the text exact,

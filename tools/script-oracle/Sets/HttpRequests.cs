@@ -111,6 +111,13 @@ internal static partial class Program
     {
         public override string Name => "http-requests";
 
+        // The set binds six fixed loopback ports and probes an eighth closed
+        // (the constants below), so two runs on one computer must take turns
+        // over it: the tool holds the one whole-host lock for the whole of
+        // Record, from before the first bind until the last listener is closed
+        // (Q840).
+        public override bool NeedsHostLock => true;
+
         public override string Record(string revision, bool yengine)
         {
             // This set raises the module's four rate fields so no section's call
@@ -763,7 +770,20 @@ internal static partial class Program
         {
             m_plan = plan;
             m_listener = new TcpListener(IPAddress.Loopback, port);
-            m_listener.Start();
+            try
+            {
+                m_listener.Start();
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+                // The set holds the whole-host lock while it runs (Q840), so a
+                // fixed port held now is held by a foreign program, not by
+                // another oracle run. The listener never started, so it holds no
+                // socket and nothing of this run needs closing; the stop names
+                // the port and is not a difference to the recording.
+                throw new HostContentionException(
+                    $"TCP port {port} is already in use on this host, so the section's listener could not start; the run stopped before recording anything — this is host contention, not a difference to the recording");
+            }
             m_thread = new Thread(AcceptLoop) { IsBackground = true, Name = "oracle-http-" + port };
             m_thread.Start();
         }
@@ -965,6 +985,14 @@ internal static partial class Program
         try
         {
             probe.Start();
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
+        {
+            // A foreign program holds the probed port: the stop names it, and
+            // the runner classifies the code as host contention rather than a
+            // difference to the recording (Q840).
+            throw new HostContentionException(
+                "the failure section's port " + port + " is held by another program on this host; the recording would not repeat, and the run stopped before recording anything — this is host contention, not a difference to the recording");
         }
         catch (SocketException)
         {
