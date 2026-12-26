@@ -830,12 +830,12 @@ async fn set_login_level_counts_a_wrong_password_and_reads_no_forwarded_header()
 /// pause to the name that exists and the pin's own text to the name that does
 /// not, and that difference *is* the account's existence — so the limit is the
 /// one place the two could part, and this test is where they must not. The limit
-/// is the shipped ten and the pause 1 500 ms, so the pause ends inside the test
-/// and the third point is reached; the time an answer takes is not part of this
-/// item and nothing below measures it.
+/// is the shipped ten and the pause five seconds, so the pause ends inside the
+/// test and the third point is reached; the time an answer takes is not part of
+/// this item and nothing below measures it.
 #[tokio::test]
 async fn a_name_that_exists_and_a_name_that_does_not_answer_alike_at_every_point() {
-    let (mut serving, stores) = bench_with(section(10, 1_500, false), false).await;
+    let (mut serving, stores) = bench_with(section(10, 5_000, false), false).await;
     let real = || xml_rpc("login_to_simulator", &credentials("wrong"));
     let ghost = || {
         xml_rpc(
@@ -860,12 +860,19 @@ async fn a_name_that_exists_and_a_name_that_does_not_answer_alike_at_every_point
     // each name starts its pause. The address-wide bound is three times the
     // limit and twenty failures from one address stay under it, so neither name
     // is paused by the other's count.
+    //
+    // The two names are walked one request apart rather than one after the
+    // other, so the two pauses start within a request of each other and what
+    // is compared below is two names paused at the same moment. It also keeps
+    // the walk from spending a pause: two requests stand between a name's tenth
+    // failure and its paused answer, and the pause is five seconds against them.
     for _ in 0..9 {
         serving.post("text/xml", &[], &real()).await;
-    }
-    for _ in 0..10 {
         serving.post("text/xml", &[], &ghost()).await;
     }
+    // One more for the name that does not exist. Its tenth was the pair above,
+    // so this one is answered by its own pause and moves no count.
+    serving.post("text/xml", &[], &ghost()).await;
     assert_eq!(
         stores.authenticated(),
         10,
