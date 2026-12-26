@@ -379,7 +379,7 @@ fn clamp_unit(value: f32) -> f32 {
 ///
 /// A face inside `[0, sides)` is created and written. `ALL_SIDES` writes every
 /// face the wire created and the default texture's, in the pin's own order — the
-/// face first, then the default, once per face (`SceneObjectPart.cs` 3995-4021) —
+/// face first, then the default, once per face (`SceneObjectPart.cs` 3998-4021) —
 /// and creates **no** face, so a prim whose wire entry left faces out keeps them
 /// out and they go on inheriting the default. The default's write stays inside the
 /// loop as the pin has it: with no sides the loop never runs and the pin leaves
