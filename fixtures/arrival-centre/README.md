@@ -40,6 +40,12 @@ byte for byte.
 - `services.griduser-setposition` — the form the region posted, whose `Position`
   carries that same centre as `26.06`, its f32 spelling.
 
-`crates/ferroan-scene/src/frame/tests/character.rs` reads this file and asserts
-the frame's answer against it, and `xtask/src/script_teleport_capture.rs` holds
-the spawn constant the live harness asserts against it.
+Every assertion that anchors the centre reads `online.arrival_position`
+from this file and nothing else from it.
+`crates/ferroan-scene/src/frame/tests/character.rs` anchors the frame's
+arrival answer and the centre it answers back at itself;
+`crates/ferroan-region/src/main.rs` anchors the `Position` the region
+posts to GridUser; and `xtask/src/script_teleport_capture.rs` anchors the
+spawn constant the live harness asserts against. No assertion reads
+`online.last_position`, which is recorded because the C# run stored the
+settled pose and the centre together.
