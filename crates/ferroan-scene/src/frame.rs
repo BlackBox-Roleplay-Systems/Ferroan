@@ -1066,6 +1066,62 @@ fn inventory_item_by_name<'a>(
     items.iter().find(|item| item.name.as_bytes() == text)
 }
 
+/// `(int)AssetType.Texture` (7698 and 8939), the type both of this row's
+/// texture lookups ask `FindInventoryItem` for. [`crate::sky::ASSET_TYPE_TEXTURE`]
+/// is the same value as the `i8` the asset gatherers take, and `sky.rs` is not
+/// this row's; the items here carry an `i32`.
+const ASSET_TYPE_TEXTURE: i32 = 0;
+
+/// The three outcomes `PrimSetProjector`'s texture argument (7695-7705) and
+/// `SetPrimitiveShapeParamsSculpt`'s (8937-8942) reach, spelled as the pin's
+/// own control flow does: [`TextureArg::Id`] for a text the pin's `UUID.TryParse`
+/// accepts, or for the asset id of a texture this prim holds under that name;
+/// [`TextureArg::Empty`] for the empty text, which skips both the parse and the
+/// lookup and leaves the id nil, so the projector turns itself off and the
+/// sculpt rule returns; and [`TextureArg::Miss`] for a name that is not here,
+/// which the projector answers with its `ShoutError` and a `return` that writes
+/// nothing, and the sculpt rule answers with a silent `return` at 8942.
+enum TextureArg {
+    Id(Uuid),
+    Empty,
+    Miss,
+}
+
+/// The parse and the lookup, in the pin's order and with the pin's two
+/// parsers. `UUID.TryParse` is [`inventory_key`]'s parser, which is the port of
+/// it this file already carries; `FindInventoryItem` (19519-19527) walks the
+/// task inventory in its own enumeration order and answers the first item whose
+/// `Name` equals the argument and whose `Type` is the one asked for. The name
+/// comparison is the pin's own `kvp.Value.Name == name` (19524), which for a
+/// .NET string is an ordinal, case sensitive equality: the same one
+/// [`inventory_item_by_name`] documents for the inventory's own name lookup,
+/// and the same one a byte comparison of the two names gives.
+fn resolve_texture_arg(items: &[InventoryItem], text: &str) -> TextureArg {
+    if text.is_empty() {
+        return TextureArg::Empty;
+    }
+    if let Some(id) = inventory_key(text.as_bytes()) {
+        return TextureArg::Id(id);
+    }
+    match items.iter().find(|item| {
+        item.name.as_bytes() == text.as_bytes() && item.asset_type == ASSET_TYPE_TEXTURE
+    }) {
+        Some(item) => TextureArg::Id(item.asset_id),
+        None => TextureArg::Miss,
+    }
+}
+
+/// A rule's own `ShoutError`, the first of them. The pin's `ShoutError` speaks
+/// inside the rule and the walk runs on (`SetPrimParams` 7801-7854), so a list
+/// whose rules shout twice speaks twice, and [`SceneAnswer::ValueDelayed`]
+/// carries one shout; the walk's own stop shout wins over this one in
+/// [`Scene::prim_params_set`], being the one Q501's recording witnesses.
+fn record_shout(slot: &mut Option<String>, body: String) {
+    if slot.is_none() {
+        *slot = Some(body);
+    }
+}
+
 // ── The Q376 notecard answers ───────────────────────────────────────────────
 //
 // The values and shouts the seven synchronous and `os` reads answer, each at
@@ -22399,6 +22455,13 @@ impl Scene {
     /// the first to post one, and a later write adds its flag beside this.
     const CHANGED_SCALE: i32 = 8;
 
+    /// The pin's `Changed.SHAPE` flag (`SceneObjectPart.cs` 47-65's enum, the
+    /// value at 52): Q502's `PRIM_TYPE` rule is the one of the seven whose write
+    /// reaches `UpdateShape` (5205-5242), and 5240 is what fires it. The other
+    /// six assign the shape's own fields and schedule, which posts no changed
+    /// event, and the `Material` setter (1809-1844) fires none either.
+    const CHANGED_SHAPE: i32 = 4;
+
     /// The pin's `Changed.LINK` flag (`SceneObjectPart.cs` 47-65's enum, the
     /// value at 55): Q507's three link calls fire it inside their bodies and
     /// inside every `DelinkFromGroup` they run with `sendEvents`
@@ -27711,19 +27774,36 @@ impl Scene {
     /// a pin stop leaves them (Q501's review round, docs/found/Q501.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
+        // The one shout a rule of this row can raise itself: the projector's
+        // missing texture (7701). The pin's `ShoutError` speaks inside the rule
+        // and the walk runs on, so a list whose rules shout twice speaks twice
+        // where [`SceneAnswer::ValueDelayed`] carries one shout; the first is
+        // kept, and the walk's own stop shout — the one Q501's recording
+        // witnesses — wins over both.
+        let mut rule_shout: Option<String> = None;
         let end = crate::prim_params::set_walk(
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, code, values| self.prim_param_write(part, code, values),
+            &mut |part, code, values| self.prim_param_write(part, code, values, &mut rule_shout),
         );
+        let walk_shout = match &end {
+            crate::prim_params::SetWalkEnd::Shouted(stop) => Some(script_error_shout(&stop.body())),
+            crate::prim_params::SetWalkEnd::Done
+            | crate::prim_params::SetWalkEnd::Capped { .. } => None,
+        };
+        let shout = walk_shout.or_else(|| rule_shout.map(|body| script_error_shout(&body)));
         match end {
-            crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
-            crate::prim_params::SetWalkEnd::Shouted(stop) => SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: 0,
-                shout: Some(script_error_shout(&stop.body())),
-            },
+            crate::prim_params::SetWalkEnd::Done | crate::prim_params::SetWalkEnd::Shouted(_) => {
+                match shout {
+                    Some(shout) => SceneAnswer::ValueDelayed {
+                        value: SceneValue::Void,
+                        sleep_ms: 0,
+                        shout: Some(shout),
+                    },
+                    None => SceneAnswer::Value(SceneValue::Void),
+                }
+            }
             crate::prim_params::SetWalkEnd::Capped { observed } => {
                 ferroan_diag::refuse(
                     ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
@@ -27874,16 +27954,32 @@ impl Scene {
     }
 
     /// One setter rule on one prim: the cases of the pin's `SetPrimRule`
-    /// (7871) that Q501 ports — PRIM_SIZE 7983, PRIM_ROT_LOCAL 7996,
+    /// (7871) that Q501 and Q502 port — PRIM_SIZE 7983, PRIM_ROT_LOCAL 7996,
     /// PRIM_POSITION and PRIM_POS_LOCAL 8005, PRIM_ROTATION 8034, PRIM_TEXT
-    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496. A rule the switch does not
-    /// name is the pin's unimplemented rule: the walk skips it whole, and the
-    /// pin's `LogUnimplementedPrimRule` (7859-7865) writes its one line to
+    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496 from Q501, and the seven shape
+    /// rules Q502 adds: PRIM_MATERIAL 7969, PRIM_FLEXIBLE 8098,
+    /// PRIM_POINT_LIGHT 8137, PRIM_SLICE 8296, PRIM_PROJECTOR 8304,
+    /// PRIM_REFLECTION_PROBE 8373 and PRIM_TYPE 8395. A rule the switch does
+    /// not name is the pin's unimplemented rule: the walk skips it whole, and
+    /// the pin's `LogUnimplementedPrimRule` (7859-7865) writes its one line to
     /// the server log, which no recording sees and Ferroan does not carry.
-    fn prim_param_write(&self, local_id: u32, code: i32, values: &[ListValue]) {
+    ///
+    /// `values` is the rule's arguments without its code, and `shout` collects
+    /// the one `ShoutError` a rule can raise itself — the projector's missing
+    /// texture (7701), which the pin speaks inside the rule and the walk runs
+    /// on past. Every other refusal in these arms is the pin's `break`: the
+    /// rule is skipped, nothing is said and nothing is written.
+    fn prim_param_write(
+        &self,
+        local_id: u32,
+        code: i32,
+        values: &[ListValue],
+        shout: &mut Option<String>,
+    ) {
         use crate::prim_params::{
-            PRIM_DESC, PRIM_NAME, PRIM_POS_LOCAL, PRIM_POSITION, PRIM_ROT_LOCAL, PRIM_ROTATION,
-            PRIM_SIZE, PRIM_TEXT,
+            PRIM_DESC, PRIM_FLEXIBLE, PRIM_MATERIAL, PRIM_NAME, PRIM_POINT_LIGHT, PRIM_POS_LOCAL,
+            PRIM_POSITION, PRIM_PROJECTOR, PRIM_REFLECTION_PROBE, PRIM_ROT_LOCAL, PRIM_ROTATION,
+            PRIM_SIZE, PRIM_SLICE, PRIM_TEXT, PRIM_TYPE,
         };
         match code {
             PRIM_SIZE => {
@@ -28104,7 +28200,418 @@ impl Scene {
                 };
                 self.objects.set_text(local_id, None, Some(desc));
             }
+            PRIM_MATERIAL => {
+                // 7969-7980: `[ PRIM_MATERIAL, integer ]`, the conversion the
+                // pin's `Convert.ToInt32` makes — whose `catch` skips the rule
+                // and whose text form the recorded `material_text` case
+                // exercises — and the `mat < 0 || mat > 7` guard at 7975 that
+                // skips it too, which is the recorded `material_refused`. The
+                // `Material` setter (`SceneObjectPart.cs`) guards the same
+                // range at 1811 and answers nothing outside it, so the guard is
+                // the whole of the difference. The setter writes the material
+                // and the friction and bounce `SOPMaterialData` gives it
+                // (`apply_material`), and the rule's own `ScheduleFullUpdate`
+                // at 7978 runs whatever the setter decided — it schedules
+                // inside its `if (update)` only, but the rule schedules after
+                // it unconditionally — so the offer below is not gated on the
+                // write having changed anything. `PhysActor?.SetMaterial`
+                // (1836) has no counterpart here, as Q501's scale rule's
+                // `PhySleep` has none, and the setter fires no changed event,
+                // so neither does this.
+                let Some(material) = values.first().and_then(crate::prim_params::get_code) else {
+                    return;
+                };
+                if !(0..=7).contains(&material) {
+                    return;
+                }
+                let effect = self.objects.apply_appearance(
+                    local_id,
+                    &crate::AppearanceEdit::Material {
+                        local_id,
+                        material: material as u8,
+                    },
+                );
+                if effect.stored {
+                    self.offer_appearance(local_id, false);
+                }
+            }
+            PRIM_FLEXIBLE => {
+                // 8098-8135: `[ PRIM_FLEXIBLE, integer on, integer softness,
+                // float gravity, float drag, float wind, float tension, vector
+                // force ]`. The seven-element remainder guard is the pin's
+                // `idx + 6 >= data.Length`, and each conversion is the pin's
+                // own: the two integers through `Convert.ToInt32`, the four
+                // floats through `(float)Convert.ToDouble` and the force as a
+                // `Vector3` cast, every failure skipping the whole rule, which
+                // is the recorded `flexi_short`. Nothing is clamped — the
+                // softness and the five floats go in as given — which is what
+                // the recorded `flexi_clamp` reads back and what the fifteen
+                // values beside the blob exist for: the blob holds two bits of
+                // the softness and a byte of each of the other four, and a
+                // gravity of -50 is not a byte at all.
+                //
+                // The stored write is the `0x10` entry and the fifteen beside
+                // it in one pass, as `part.Shape = shape` is in the pin, and
+                // the values the rule computed ride it rather than being read
+                // back out of the quantised payload. The pin's path-curve
+                // branch (8124-8128) — Flexible on, Straight off, for a
+                // straight unsculpted prim — is computed by
+                // [`crate::prim_shape::flexi_rule`] and not stored here: the
+                // pin moves the curve without going through `UpdateShape`, so
+                // it neither stamps the root's rez clock
+                // (`SceneObjectPart.cs` 5237) nor fires `Changed.SHAPE` (5240),
+                // and ferroan's only stored write for a shape field is that
+                // path, which does both. Every ferroan reader of
+                // `PATH_FLEXIBLE` — `get_script_prim_type`, `scene_prim_type`
+                // and [`crate::prim_appearance::prim_type`] — tests it as
+                // `path == PATH_STRAIGHT || path == PATH_FLEXIBLE` and so
+                // answers it exactly as it answers `PATH_STRAIGHT`, so no read
+                // of this row can tell the two curves apart. The entry file
+                // records the gap.
+                //
+                // The pin's `sog.IsDeleted || sog.inTransit` gate (8110) is
+                // the in-transit half below; a deleted group is not a part this
+                // frame can reach, and `ScriptSetPhantomStatus(true)` (8131)
+                // has no counterpart, so a flexible prim does not become
+                // phantom here.
+                if self.objects.in_transit(local_id) {
+                    return;
+                }
+                let Some(part) = self
+                    .objects
+                    .view(local_id)
+                    .map(|view| self.objects.with_edits(view.part))
+                else {
+                    return;
+                };
+                let Some((on, next, _curve)) = crate::prim_shape::flexi_rule(
+                    values,
+                    &part.shape.shape_floats,
+                    part.shape.path_curve,
+                    crate::prim_shape::is_sculpted(&part.shape),
+                ) else {
+                    return;
+                };
+                let effect = self.objects.apply_appearance(
+                    local_id,
+                    &crate::AppearanceEdit::Extra {
+                        local_id,
+                        // The `0x10` kind `ExtraParamsToBytes` writes the entry
+                        // under (`PrimitiveBaseShape.cs` 922 and 992 at Pin10),
+                        // and the one `apply_extra_param` reads back.
+                        kind: 0x10,
+                        in_use: on,
+                        data: crate::xml::flexi_payload(&next).to_vec(),
+                        floats: Some(next),
+                    },
+                );
+                if effect.stored {
+                    self.offer_appearance(local_id, false);
+                }
+            }
+            PRIM_POINT_LIGHT => {
+                // 8137-8160: `[ PRIM_POINT_LIGHT, integer on, vector color,
+                // float intensity, float radius, float falloff ]`, the
+                // five-element remainder guard the pin's `idx + 4 >=
+                // data.Length` and the five conversions the recorded
+                // `light_short` fails. All seven assignments (8149-8155, the
+                // colour one per axis) run whether the light is on or not and
+                // the cutoff is never assigned, so the recorded `light_off`
+                // reads its colour, intensity, radius and falloff back and the
+                // cutoff keeps the value the part already held — which is why
+                // the fifteen ride the write rather than being read back out of
+                // the payload. The four holds are the pin's `Math.Clamp`s: the
+                // colour per axis to 0..1, the intensity to 0..1, the radius to
+                // 0.1..20 and the falloff to 0.01..2.
+                let Some(part) = self
+                    .objects
+                    .view(local_id)
+                    .map(|view| self.objects.with_edits(view.part))
+                else {
+                    return;
+                };
+                let Some((on, next)) =
+                    crate::prim_shape::light_rule(values, &part.shape.shape_floats)
+                else {
+                    return;
+                };
+                let effect = self.objects.apply_appearance(
+                    local_id,
+                    &crate::AppearanceEdit::Extra {
+                        local_id,
+                        kind: 0x20,
+                        in_use: on,
+                        data: crate::xml::light_payload(&next).to_vec(),
+                        floats: Some(next),
+                    },
+                );
+                if effect.stored {
+                    self.offer_appearance(local_id, false);
+                }
+            }
+            PRIM_SLICE => {
+                // 8296-8302: `[ PRIM_SLICE, vector ]`, the pin's `(Vector3)`
+                // cast, then `PrimSetSlice` (7665-7669): a sculpt is left
+                // alone and every other type takes `UpdateSlice`
+                // (`SceneObjectPart.cs` 5244-5289), which is the read side's
+                // own write and which marks the group changed, pushes to
+                // physics and schedules only when one of the two `ushort`
+                // fields actually moved — so a pair that moves nothing writes
+                // and schedules nothing here either, and the recorded
+                // `slice_tight` and `slice_after_sculpt` are those two
+                // refusals' neighbours. `UpdateSlice` fires no changed event
+                // and stamps no rez clock, and ferroan's only stored write for
+                // a shape field carries the `UpdateShape` path's stamp of the
+                // root's rez clock for a child (5237) with it; the entry file
+                // records the gap.
+                let Some(slice) = values.first().and_then(crate::prim_shape::prim_vector) else {
+                    return;
+                };
+                let Some(part) = self
+                    .objects
+                    .view(local_id)
+                    .map(|view| self.objects.with_edits(view.part))
+                else {
+                    return;
+                };
+                let Some(fields) = crate::prim_shape::set_prim_slice(&part.shape, slice) else {
+                    return;
+                };
+                let effect = self
+                    .objects
+                    .apply_appearance(local_id, &crate::AppearanceEdit::Shape { local_id, fields });
+                if effect.stored {
+                    self.offer_appearance(local_id, false);
+                }
+            }
+            PRIM_PROJECTOR => {
+                // 8304-8312: `[ PRIM_PROJECTOR, string texture, float fov,
+                // float focus, float ambiance ]`, the texture through the
+                // pin's `is not string` pattern — so an integer, a float, a
+                // vector and the null all skip the rule, which
+                // [`crate::prim_shape::prim_text`] answers — and the three
+                // floats through `PrimFloat`. `PrimSetProjector` (7693-7721)
+                // then resolves the texture and holds the floats to 0..3,
+                // -20..20 and 0..1.
+                //
+                // A name that is not a texture in this prim is the row's one
+                // new shout (7701) and a `return` that writes nothing, so it
+                // rides `shout` and the walk runs on. The empty text and a nil
+                // key turn the entry off when it was on and return when it was
+                // already off, which is the recorded `projector_off` from
+                // either side; the pin keeps the three fields when it turns the
+                // entry off and Ferroan drops them with the entry, which no
+                // read of the seven can see — the getter answers the nil key
+                // and three zeros whenever the entry is absent (7737-7752).
+                let Some(texture) = values.first().and_then(crate::prim_shape::prim_text) else {
+                    return;
+                };
+                let Some(fov) = values.get(1).and_then(crate::prim_shape::prim_float) else {
+                    return;
+                };
+                let Some(focus) = values.get(2).and_then(crate::prim_shape::prim_float) else {
+                    return;
+                };
+                let Some(ambiance) = values.get(3).and_then(crate::prim_shape::prim_float) else {
+                    return;
+                };
+                let Some(part) = self
+                    .objects
+                    .view(local_id)
+                    .map(|view| self.objects.with_edits(view.part))
+                else {
+                    return;
+                };
+                let texture = match resolve_texture_arg(&part.items, &texture) {
+                    TextureArg::Miss => {
+                        record_shout(shout, format!("Could not find texture '{texture}'"));
+                        return;
+                    }
+                    TextureArg::Empty => Uuid::nil(),
+                    TextureArg::Id(id) => id,
+                };
+                let entry_on = crate::xml::extra_projection(&part.shape.extra_params).is_some();
+                let Some((on, texture, fov, focus, ambiance)) =
+                    crate::prim_shape::projector_values(texture, fov, focus, ambiance, entry_on)
+                else {
+                    return;
+                };
+                let effect = self.objects.apply_appearance(
+                    local_id,
+                    &crate::AppearanceEdit::Extra {
+                        local_id,
+                        kind: 0x40,
+                        in_use: on,
+                        data: if on {
+                            crate::xml::projection_payload(texture, fov, focus, ambiance).to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                        // The projection fields are not among the fifteen the
+                        // store holds; the blob carries all four exactly.
+                        floats: None,
+                    },
+                );
+                if effect.stored {
+                    self.offer_appearance(local_id, false);
+                }
+            }
+            PRIM_REFLECTION_PROBE => {
+                // 8373-8382: `[ PRIM_REFLECTION_PROBE, integer boolean, float
+                // ambiance, float clip_distance, integer flags ]`, the boolean
+                // and the flags through the pin's `is not int` pattern — which
+                // a float element does not satisfy — and the two floats through
+                // `PrimFloat`. `PrimSetReflectionProbe` (7759-7783) holds the
+                // ambiance to 0..100 and the clip to 0..1024, stores the flags
+                // through `(byte)`, which wraps — 300 stores as 44, the
+                // recorded `probe_clamp` — and answers `if (!changed) return`
+                // when the probe the part already holds carries all three, so a
+                // repeat write neither stores nor schedules. FALSE removes the
+                // probe, and removing one that is not there is the same return.
+                //
+                // The pin keeps the probe on the shape and Ferroan keeps it as
+                // the `0x90` entry, whose ambiance and clip the reader holds to
+                // the same two ranges, so the `changed` compare is against
+                // exactly what the next write would find.
+                let Some(part) = self
+                    .objects
+                    .view(local_id)
+                    .map(|view| self.objects.with_edits(view.part))
+                else {
+                    return;
+                };
+                let Some((on, ambiance, clip, flags)) = crate::prim_shape::probe_rule(
+                    values,
+                    crate::xml::extra_probe(&part.shape.extra_params),
+                ) else {
+                    return;
+                };
+                let effect = self.objects.apply_appearance(
+                    local_id,
+                    &crate::AppearanceEdit::Extra {
+                        local_id,
+                        kind: 0x90,
+                        in_use: on,
+                        data: if on {
+                            crate::xml::probe_payload(ambiance, clip, flags).to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                        floats: None,
+                    },
+                );
+                if effect.stored {
+                    self.offer_appearance(local_id, false);
+                }
+            }
+            PRIM_TYPE => {
+                // 8395-8486: the type code, then that case's own arguments and
+                // the remainder guard its case names — six after the code for
+                // box, cylinder and prism, five for sphere, eleven for torus,
+                // tube and ring, two for sculpt — and the path curve the case
+                // sets before it calls in. [`crate::prim_shape::type_rule`]
+                // carries the fudge each case adds and the three
+                // `SetPrimitiveShapeParams*` helpers it reaches; a short
+                // remainder, a conversion the pin's `Convert` refuses and a
+                // type code the switch does not name all skip the rule, the
+                // recorded `type_short_box` being the first of those.
+                //
+                // The stored write is [`Scene::prim_type_write`], below, because
+                // case 7 resolves its map against the prim's inventory first.
+                let Some(part) = self
+                    .objects
+                    .view(local_id)
+                    .map(|view| self.objects.with_edits(view.part))
+                else {
+                    return;
+                };
+                let Some(write) = crate::prim_shape::type_rule(&part.shape, values) else {
+                    return;
+                };
+                self.prim_type_write(local_id, write);
+            }
             _ => {}
+        }
+    }
+
+    /// The `PRIM_TYPE` rule's stored write. Cases 0 to 6 end in `UpdateShape`
+    /// (`SceneObjectPart.cs` 5205-5242), which is ferroan's
+    /// [`crate::AppearanceEdit::Shape`] one for one: the eighteen fields, the
+    /// root rez clock a child write stamps at 5237, and the one changed event
+    /// of the seven, `Changed.SHAPE` at 5240.
+    ///
+    /// Case 7 ends in `SetPrimitiveShapeParamsSculpt` (`LSLSystemAPI.cs`
+    /// 8930-8962), which resolves the map, returns silently on a nil id at
+    /// 8942 — unlike the projector's miss, which shouts — and then runs the
+    /// same `UpdateShape` at 8961 after setting the sculpt entry. Ferroan keeps
+    /// the entry in the blob and the eighteen fields beside it, so the write is
+    /// two stored passes and one offer: the pin's one `UpdateShape`, which
+    /// carries its one `Changed.SHAPE` and its one `ScheduleFullUpdate`.
+    ///
+    /// The offer is a plain full update, never `FullUpdatewithAnim`, because
+    /// none of the seven shape rules escalates: `ScheduleFullUpdate`
+    /// (`SceneObjectPart.cs` 3399-3414) sets `FullUpdate` and nothing else,
+    /// where the viewer's own extra-parameters packet goes through
+    /// `ScheduleFullAnimUpdate` (3416-3436) and `StoredScene::apply_appearance`
+    /// answers `anim` for it.
+    fn prim_type_write(&self, local_id: u32, write: crate::prim_shape::TypeWrite) {
+        let Some(part) = self
+            .objects
+            .view(local_id)
+            .map(|view| self.objects.with_edits(view.part))
+        else {
+            return;
+        };
+        let (fields, entry) = match write {
+            crate::prim_shape::TypeWrite::Shape(fields) => (fields, None),
+            crate::prim_shape::TypeWrite::Sculpt { map, type_bits } => {
+                let texture = match resolve_texture_arg(&part.items, &map) {
+                    // 8942's `return`: a nil id leaves the shape alone and the
+                    // rule says nothing.
+                    TextureArg::Miss | TextureArg::Empty => return,
+                    TextureArg::Id(id) => id,
+                };
+                let mut scratch = part.shape.clone();
+                let Some(sculpt_type) = crate::prim_shape::set_primitive_shape_params_sculpt(
+                    &mut scratch,
+                    texture,
+                    type_bits,
+                ) else {
+                    return;
+                };
+                (
+                    crate::prim_appearance::shape_fields(&scratch),
+                    Some((texture, sculpt_type)),
+                )
+            }
+        };
+        let shape_stored = self
+            .objects
+            .apply_appearance(local_id, &crate::AppearanceEdit::Shape { local_id, fields })
+            .stored;
+        let entry_stored = match entry {
+            // (`PrimitiveBaseShape.cs` 924 and 1022-1032 at Pin10): the `0x30`
+            // sculpt entry, the kind the encoder writes for every sculpt, mesh
+            // included — its `MeshEP` alternative is commented out.
+            Some((texture, sculpt_type)) => {
+                self.objects
+                    .apply_appearance(
+                        local_id,
+                        &crate::AppearanceEdit::Extra {
+                            local_id,
+                            kind: 0x30,
+                            in_use: true,
+                            data: crate::xml::sculpt_payload(texture, sculpt_type).to_vec(),
+                            floats: None,
+                        },
+                    )
+                    .stored
+            }
+            None => true,
+        };
+        if shape_stored && entry_stored {
+            self.post_part_changed(local_id, Self::CHANGED_SHAPE);
+            self.offer_appearance(local_id, false);
         }
     }
 

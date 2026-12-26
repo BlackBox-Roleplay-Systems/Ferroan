@@ -83,8 +83,9 @@ use uuid::Uuid;
 use crate::objects::ObjectShape;
 use crate::prim_appearance::{
     PATH_CURVE1, PATH_CURVE2, PATH_FLEXIBLE, PATH_STRAIGHT, PROFILE_CIRCLE, PROFILE_EQUILATERAL,
-    PROFILE_HALF, PROFILE_SQUARE, ShapeFields, apply_shape,
+    PROFILE_HALF, PROFILE_SQUARE, ShapeFields, apply_shape, shape_fields,
 };
+use crate::shape_floats::ShapeFloats;
 use crate::xml::{extra_sculpt, extra_sculpt_entry};
 
 /// `SceneObjectPart.PrimType`, whose numeric values are the `PRIM_TYPE_*` codes.
@@ -752,6 +753,351 @@ pub(crate) fn set_primitive_shape_params_sculpt(
 
     apply_shape(shape, &block);
     Some(type_bits as u8)
+}
+
+// ── The seven Q502 rules' conversions ────────────────────────────────────────
+//
+// One helper per rule, each answering the pin's own outcome and `None` for
+// every `break` and `return` its case can reach. The conversions are the
+// pin's, not LSL's: `Convert.ToInt32` reads through
+// [`get_code`](crate::prim_params::get_code), which parses the text it is
+// given and answers `None` for a vector, and `PrimFloat` and the `is not int`
+// pattern below are stricter than either.
+
+/// `PrimFloat` (7324-7333): the float, the double and the int carry, and every
+/// other element — a string, a key, a vector, a rotation, a list — answers
+/// false, which the pin's `break` turns into a skipped rule. Ferroan marshals no
+/// double, so the float and the double are one arm.
+///
+/// This is narrower than [`prim_double`], and the two are not interchangeable:
+/// `PRIM_PROJECTOR` and `PRIM_REFLECTION_PROBE` read their floats through it
+/// (8308 and 8378) while the type, flexible and point-light rules read theirs
+/// through `Convert.ToDouble`.
+pub(crate) fn prim_float(value: &ListValue) -> Option<f32> {
+    match value {
+        ListValue::Int(i) => Some(*i as f32),
+        ListValue::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// The pin's `(float)Convert.ToDouble(data[idx++])`, which the type, flexible
+/// and point-light rules use for their floats and which is wider than
+/// [`prim_float`]: a text or key element carries the parse, whose refusal the
+/// pin's `catch` turns into a skipped rule, and the null carries zero, which
+/// `Convert.ToDouble((object)null)` answers. [`alpha_to_f64`]
+/// (`prim_params.rs` 603-623) is the same conversion already ported for
+/// `PRIM_TEXT`'s alpha, and the `as f32` is the pin's own cast.
+pub(crate) fn prim_double(value: &ListValue) -> Option<f32> {
+    crate::prim_params::alpha_to_f64(value).map(|value| value as f32)
+}
+
+/// The pin's `data[idx] is not int` pattern, which a float element does not
+/// satisfy. `PRIM_REFLECTION_PROBE`'s boolean and its flags read through this
+/// and its two floats through [`prim_float`].
+pub(crate) fn prim_int(value: &ListValue) -> Option<i32> {
+    match value {
+        ListValue::Int(i) => Some(*i),
+        _ => None,
+    }
+}
+
+/// The pin's `(Vector3)data[idx++]`, which throws `InvalidCastException` for
+/// every element that is not a vector.
+pub(crate) fn prim_vector(value: &ListValue) -> Option<[f32; 3]> {
+    match value {
+        ListValue::Vector(vector) => Some(*vector),
+        _ => None,
+    }
+}
+
+/// The pin's `data[idx] is not string` pattern, which an integer, a float, a
+/// vector, a rotation, a nested list and the null all fail and whose `break`
+/// skips the rule. This is stricter than
+/// [`element_to_string`](crate::prim_params::element_to_string), which the
+/// rules that call `.ToString()` on the element reach and which carries every
+/// shape but the null and the list; `PRIM_PROJECTOR` (8308) is one of the two
+/// of this row that pattern guards, the other being `PRIM_COLLISION_SOUND`
+/// (8291), which this row does not port.
+///
+/// The text and the key are one arm here: an LSL key is a string in the
+/// engine's marshalling, and Ferroan never constructs
+/// [`ListValue::Key`], so a key arrives as text and [`element_to_string`]
+/// renders either the same way.
+pub(crate) fn prim_text(value: &ListValue) -> Option<String> {
+    match value {
+        ListValue::Text(_) | ListValue::Key(_) => crate::prim_params::element_to_string(value),
+        _ => None,
+    }
+}
+
+/// `PrimSetSlice` (7665-7669) and the eighteen fields `UpdateSlice` leaves
+/// behind: a sculpt is left alone, and a pair that moves nothing answers
+/// `None`, which is the pin's `updatePossiblyNeeded` false — no group change,
+/// no physics write and no `ScheduleFullUpdate`.
+pub(crate) fn set_prim_slice(shape: &ObjectShape, slice: [f32; 3]) -> Option<ShapeFields> {
+    if scene_prim_type(shape, false) == ScenePrimType::Sculpt {
+        return None;
+    }
+    let mut scratch = shape.clone();
+    if !update_slice(&mut scratch, slice[0], slice[1]) {
+        return None;
+    }
+    Some(shape_fields(&scratch))
+}
+
+/// `PRIM_FLEXIBLE` (8098-8135): the seven-element remainder guard, the seven
+/// conversions whose `catch` each skips the whole rule, the nine values the pin
+/// assigns raw and unclamped — a softness above three is the store's to keep,
+/// not the blob's — and the path-curve branch for a straight unsculpted prim.
+/// The third element is `None` where the branch does not reach, which is a
+/// sculpted prim or one whose curve is neither Straight nor Flexible.
+///
+/// The pin's `sog.IsDeleted || sog.inTransit` gate (8110) is the caller's: it
+/// reads the stored scene, and `ScriptSetPhantomStatus` (8131) has no
+/// counterpart here at all.
+pub(crate) fn flexi_rule(
+    values: &[ListValue],
+    held: &ShapeFloats,
+    path_curve: u8,
+    sculpted: bool,
+) -> Option<(bool, ShapeFloats, Option<u8>)> {
+    if values.len() < 7 {
+        return None;
+    }
+    let on = crate::prim_params::get_code(&values[0])? != 0;
+    let softness = crate::prim_params::get_code(&values[1])?;
+    let gravity = prim_double(&values[2])?;
+    let drag = prim_double(&values[3])?;
+    let wind = prim_double(&values[4])?;
+    let tension = prim_double(&values[5])?;
+    let force = prim_vector(&values[6])?;
+    let mut next = *held;
+    next.softness = softness;
+    next.gravity = gravity;
+    next.drag = drag;
+    next.wind = wind;
+    next.tension = tension;
+    next.force = force;
+    let curve = if sculpted || !(path_curve == PATH_STRAIGHT || path_curve == PATH_FLEXIBLE) {
+        None
+    } else if on {
+        Some(PATH_FLEXIBLE)
+    } else {
+        Some(PATH_STRAIGHT)
+    };
+    Some((on, next, curve))
+}
+
+/// `PRIM_POINT_LIGHT` (8137-8160): the five-element remainder guard, the five
+/// conversions, and the seven assignments — the colour per axis held to 0..1,
+/// the intensity to 0..1, the radius to 0.1..20 and the falloff to 0.01..2.
+/// All of them are assigned whether the light is on or not, and the cutoff is
+/// never assigned, so it keeps the value the part already held.
+pub(crate) fn light_rule(values: &[ListValue], held: &ShapeFloats) -> Option<(bool, ShapeFloats)> {
+    if values.len() < 5 {
+        return None;
+    }
+    let on = crate::prim_params::get_code(&values[0])? != 0;
+    let color = prim_vector(&values[1])?;
+    let intensity = prim_double(&values[2])?;
+    let radius = prim_double(&values[3])?;
+    let falloff = prim_double(&values[4])?;
+    let mut next = *held;
+    next.light = [
+        clamp(0.0, 1.0, color[0]),
+        clamp(0.0, 1.0, color[1]),
+        clamp(0.0, 1.0, color[2]),
+    ];
+    next.intensity = clamp(0.0, 1.0, intensity);
+    next.radius = clamp(0.1, 20.0, radius);
+    next.falloff = clamp(0.01, 2.0, falloff);
+    Some((on, next))
+}
+
+/// `PrimSetProjector`'s three clamped holds (7712-7714) and its two `return`s
+/// (7702 and 7719). The texture is the caller's to resolve, since resolving one
+/// reads the prim's inventory, and `entry_on` is the entry's present state.
+/// `None` is the nil texture with the entry already off — the pin's 7719
+/// `return`, which writes nothing and schedules nothing.
+///
+/// The pin's `ShoutError` for a name that is not this prim's texture (7701) is
+/// the caller's, and it answers `None` before this runs.
+pub(crate) fn projector_values(
+    texture: Uuid,
+    fov: f32,
+    focus: f32,
+    ambiance: f32,
+    entry_on: bool,
+) -> Option<(bool, Uuid, f32, f32, f32)> {
+    if !texture.is_nil() {
+        return Some((
+            true,
+            texture,
+            clamp(0.0, 3.0, fov),
+            clamp(-20.0, 20.0, focus),
+            clamp(0.0, 1.0, ambiance),
+        ));
+    }
+    entry_on.then_some((false, Uuid::nil(), 0.0, 0.0, 0.0))
+}
+
+/// `PrimSetReflectionProbe` (7759-7783): the two holds, and the `changed` the
+/// pin computes against the probe the part already holds. `None` is the
+/// `if (!changed) return` at 7780, which writes nothing and schedules nothing.
+/// The flags are the pin's `(byte)flags`, which wraps: 300 stores as 44.
+pub(crate) fn probe_rule(
+    values: &[ListValue],
+    held: Option<(f32, f32, u8)>,
+) -> Option<(bool, f32, f32, u8)> {
+    let active = prim_int(values.first()?)? != 0;
+    let ambiance = prim_float(values.get(1)?)?;
+    let clip = prim_float(values.get(2)?)?;
+    let flags = prim_int(values.get(3)?)? as u8;
+    if active {
+        let ambiance = clamp(0.0, 100.0, ambiance);
+        let clip = clamp(0.0, 1024.0, clip);
+        let changed = held.is_none_or(|(old_ambiance, old_clip, old_flags)| {
+            old_ambiance != ambiance || old_clip != clip || old_flags != flags
+        });
+        changed.then_some((true, ambiance, clip, flags))
+    } else {
+        held.is_some().then_some((false, 0.0, 0.0, 0))
+    }
+}
+
+/// What the pin's `PRIM_TYPE` case (8395-8486) leaves behind.
+#[derive(Debug)]
+pub(crate) enum TypeWrite {
+    /// The six shape cases: the eighteen fields the block carries, already
+    /// applied to a scratch copy of the part's own shape.
+    Shape(ShapeFields),
+    /// Case 7: the map text and the type bits. The fields do not exist until
+    /// the caller has resolved the map against the prim's inventory, because
+    /// 8942's `return` on a nil id leaves the shape alone and the caller then
+    /// writes nothing at all.
+    Sculpt { map: String, type_bits: i32 },
+}
+
+/// The pin's `PRIM_TYPE` case: the per-case remainder guard `remain2`, the
+/// path curve the case sets before it calls in, and the
+/// `SetPrimitiveShapeParams*` helper it reaches. `None` is any `break` — a
+/// short remainder, a conversion the pin's `Convert` calls refuse, or a type
+/// code the switch does not name.
+///
+/// `DEFAULT_SLICE_VEC` (8757) is the slice the three straight cases pass, and
+/// the cylinder's `ProfileShape = Circle` (8426) is already what the block
+/// carries: `SetPrimitiveBlockShapeParams` writes the hollow nibble alone, so
+/// the low nibble is Circle for every case and the assignment moves nothing.
+pub(crate) fn type_rule(shape: &ObjectShape, values: &[ListValue]) -> Option<TypeWrite> {
+    let code = crate::prim_params::get_code(values.first()?)?;
+    // `remain2` is the pin's count of the elements after the type code.
+    let remain = values.len().saturating_sub(1);
+    let mut scratch = shape.clone();
+    match code {
+        0..=2 => {
+            if remain < 6 {
+                return None;
+            }
+            let holeshape = crate::prim_params::get_code(&values[1])?;
+            let cut = prim_vector(&values[2])?;
+            let hollow = prim_double(&values[3])?;
+            let twist = prim_vector(&values[4])?;
+            let taper_b = prim_vector(&values[5])?;
+            let topshear = prim_vector(&values[6])?;
+            scratch.path_curve = PATH_STRAIGHT;
+            let fudge = if code == 0 {
+                1
+            } else if code == 1 {
+                0
+            } else {
+                3
+            };
+            set_primitive_shape_params_common(
+                &mut scratch,
+                holeshape,
+                cut,
+                hollow,
+                twist,
+                taper_b,
+                topshear,
+                [0.0, 1.0, 0.0],
+                fudge,
+            );
+            Some(TypeWrite::Shape(shape_fields(&scratch)))
+        }
+        3 => {
+            if remain < 5 {
+                return None;
+            }
+            let holeshape = crate::prim_params::get_code(&values[1])?;
+            let cut = prim_vector(&values[2])?;
+            let hollow = prim_double(&values[3])?;
+            let twist = prim_vector(&values[4])?;
+            let dimple = prim_vector(&values[5])?;
+            scratch.path_curve = PATH_CURVE1;
+            set_primitive_shape_params_sphere(
+                &mut scratch,
+                holeshape,
+                cut,
+                hollow,
+                twist,
+                dimple,
+                5,
+            );
+            Some(TypeWrite::Shape(shape_fields(&scratch)))
+        }
+        4..=6 => {
+            if remain < 11 {
+                return None;
+            }
+            let holeshape = crate::prim_params::get_code(&values[1])?;
+            let cut = prim_vector(&values[2])?;
+            let hollow = prim_double(&values[3])?;
+            let twist = prim_vector(&values[4])?;
+            let holesize = prim_vector(&values[5])?;
+            let topshear = prim_vector(&values[6])?;
+            let profilecut = prim_vector(&values[7])?;
+            let taper_a = prim_vector(&values[8])?;
+            let revolutions = prim_double(&values[9])?;
+            let radiusoffset = prim_double(&values[10])?;
+            let skew = prim_double(&values[11])?;
+            scratch.path_curve = PATH_CURVE1;
+            let fudge = if code == 4 {
+                0
+            } else if code == 5 {
+                1
+            } else {
+                3
+            };
+            set_primitive_shape_params_torus(
+                &mut scratch,
+                holeshape,
+                cut,
+                hollow,
+                twist,
+                holesize,
+                topshear,
+                profilecut,
+                taper_a,
+                revolutions,
+                radiusoffset,
+                skew,
+                fudge,
+            );
+            Some(TypeWrite::Shape(shape_fields(&scratch)))
+        }
+        7 => {
+            if remain < 2 {
+                return None;
+            }
+            let map = crate::prim_params::element_to_string(&values[1])?;
+            let type_bits = crate::prim_params::get_code(&values[2])?;
+            scratch.path_curve = PATH_CURVE1;
+            Some(TypeWrite::Sculpt { map, type_bits })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1590,5 +1936,591 @@ mod tests {
         let nil = Uuid::nil().to_string();
         let got = get_prim_type_params(&value, &nil);
         assert_eq!(got[1], ListValue::Text(nil.into_bytes()));
+    }
+
+    // ── The seven Q502 rules' conversions, guards and clamps ─────────────────
+    //
+    // The rules the setters reach, read against the numbers the pin states. The
+    // frame arms that call them are the recording set's, which the coordinator
+    // owns; these are the units under them.
+
+    fn num(value: i32) -> ListValue {
+        ListValue::Int(value)
+    }
+
+    fn flt(value: f32) -> ListValue {
+        ListValue::Float(value)
+    }
+
+    fn vec3(x: f32, y: f32, z: f32) -> ListValue {
+        ListValue::Vector([x, y, z])
+    }
+
+    fn txt(text: &str) -> ListValue {
+        ListValue::Text(text.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn prim_float_takes_the_float_the_int_and_nothing_else() {
+        assert_eq!(prim_float(&flt(2.5)), Some(2.5));
+        assert_eq!(prim_float(&num(3)), Some(3.0));
+        // The pin's `PrimFloat` (7324-7333) has no text arm, so a script that
+        // hands the projector a string gets a skipped rule rather than the parse
+        // [`prim_double`] carries.
+        assert_eq!(prim_float(&txt("2.5")), None);
+        assert_eq!(prim_float(&vec3(1.0, 2.0, 3.0)), None);
+        assert_eq!(prim_float(&ListValue::Null), None);
+    }
+
+    #[test]
+    fn prim_double_carries_the_text_parse_and_the_null_zero() {
+        assert_eq!(prim_double(&flt(2.5)), Some(2.5));
+        assert_eq!(prim_double(&num(3)), Some(3.0));
+        assert_eq!(prim_double(&txt("1.5")), Some(1.5));
+        // `Convert.ToDouble((object)null)` answers zero, which is not a refusal.
+        assert_eq!(prim_double(&ListValue::Null), Some(0.0));
+        // A text the parse refuses, and the shapes `Convert.ToDouble` throws
+        // `InvalidCastException` for: both are the pin's `catch`, a skipped rule.
+        assert_eq!(prim_double(&txt("abc")), None);
+        assert_eq!(prim_double(&vec3(1.0, 2.0, 3.0)), None);
+    }
+
+    #[test]
+    fn prim_int_and_prim_vector_take_only_their_own_shape() {
+        // `data[idx] is not int`: a float does not satisfy the pattern, however
+        // exactly it holds a whole number, and neither does a text `Convert`
+        // would have parsed.
+        assert_eq!(prim_int(&num(-2)), Some(-2));
+        assert_eq!(prim_int(&flt(1.0)), None);
+        assert_eq!(prim_int(&txt("3")), None);
+        // `(Vector3)data[idx++]` throws for every other element.
+        assert_eq!(prim_vector(&vec3(1.0, -2.0, 3.5)), Some([1.0, -2.0, 3.5]));
+        assert_eq!(prim_vector(&num(1)), None);
+        assert_eq!(
+            prim_vector(&ListValue::Rotation([0.0, 0.0, 0.0, 1.0])),
+            None
+        );
+    }
+
+    #[test]
+    fn prim_text_takes_the_text_and_the_key_and_refuses_the_tostring_shapes() {
+        let key = Uuid::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        let dashed = key.to_string();
+        // An LSL key is a string in the engine's marshalling, and Ferroan never
+        // constructs `ListValue::Key`, so a key arrives as text and both arms
+        // render the same way.
+        assert_eq!(
+            prim_text(&ListValue::Key(key.as_bytes().to_vec())),
+            Some(dashed)
+        );
+        // Stricter than `element_to_string`, which the rules that reach
+        // `.ToString()` carry every shape but the null and the list.
+        assert_eq!(
+            crate::prim_params::element_to_string(&num(3)).as_deref(),
+            Some("3")
+        );
+        assert_eq!(prim_text(&num(3)), None);
+        assert_eq!(prim_text(&flt(1.5)), None);
+        assert_eq!(prim_text(&vec3(1.0, 2.0, 3.0)), None);
+        assert_eq!(prim_text(&ListValue::Null), None);
+        assert_eq!(prim_text(&ListValue::List(vec![num(1)])), None);
+    }
+
+    #[test]
+    fn the_slice_rule_leaves_a_sculpt_alone() {
+        // `PrimSetSlice` (7665-7669) returns before `UpdateSlice` for a part
+        // whose type is `SCULPT`, which carries its curve in the entry.
+        assert_eq!(set_prim_slice(&sculpted(), [0.25, 0.75, 0.0]), None);
+    }
+
+    #[test]
+    fn the_slice_rule_answers_none_when_the_pair_moves_nothing() {
+        // `UpdateSlice`'s `updatePossiblyNeeded`: the default box already
+        // carries `<0, 0>`, which is what a `[0, 1]` slice computes, so the pin
+        // writes no group change, no physics and schedules nothing.
+        let value = shape();
+        assert_eq!(set_prim_slice(&value, [0.0, 1.0, 0.0]), None);
+    }
+
+    #[test]
+    fn the_slice_rule_writes_the_path_pair_on_a_scratch_copy() {
+        let value = shape();
+        let fields = set_prim_slice(&value, [0.25, 0.75, 0.0])
+            .expect("a pair that moves the band is a change");
+        // The box is path-carrying, so the pair lands on `path_begin` and
+        // `path_end`: `50000 * 0.25` for the begin and `50000 * (1 - 0.75)` for
+        // the end, which are the same count.
+        assert_eq!(fields.path_begin, 12500);
+        assert_eq!(fields.path_end, 12500);
+        // The other sixteen fields come back as the part holds them, and the
+        // curve the part already carries is not the one the type cases write.
+        assert_eq!(fields.path_curve, value.path_curve);
+        assert_eq!(fields.profile_curve, value.profile_curve);
+        // The helper works on a clone: the caller stores the fields and the
+        // part's own shape is only replaced when the edit is applied.
+        assert_eq!(value.path_begin, 0);
+        assert_eq!(value.path_end, 0);
+        // The third element is carried by the list and unused by the pair.
+        assert_eq!(set_prim_slice(&value, [0.25, 0.75, 1.0]), Some(fields));
+    }
+
+    /// A seven-element flexible rule: on, softness, gravity, drag, wind,
+    /// tension, force — the order `PRIM_FLEXIBLE`'s case reads them in.
+    fn flexi_values() -> Vec<ListValue> {
+        vec![
+            num(1),
+            num(2),
+            flt(0.5),
+            flt(0.1),
+            flt(0.2),
+            flt(1.0),
+            vec3(0.0, 0.0, 0.5),
+        ]
+    }
+
+    #[test]
+    fn the_flexi_rule_needs_its_seven_elements() {
+        let held = ShapeFloats::default();
+        let mut values = flexi_values();
+        assert!(flexi_rule(&values, &held, PATH_STRAIGHT, false).is_some());
+        // `SetRuleLength` declares seven after the code, so a six-element list
+        // ends the walk where the pin's own bound does.
+        values.pop();
+        assert_eq!(flexi_rule(&values, &held, PATH_STRAIGHT, false), None);
+    }
+
+    #[test]
+    fn the_flexi_rule_keeps_the_values_the_blob_cannot() {
+        // A softness above three does not survive a round trip through the blob:
+        // `ExtraParamsToBytes` packs only its two lowest bits into the tension
+        // and drag bytes (997-998). The stored field is the pin's field, so a
+        // softness the blob would lose is read back whole.
+        let held = ShapeFloats {
+            softness: 7,
+            tension: 0.3,
+            drag: 0.4,
+            light: [1.0, 0.5, 0.25],
+            intensity: 0.75,
+            radius: 3.0,
+            cutoff: 0.5,
+            falloff: 0.25,
+            ..ShapeFloats::default()
+        };
+
+        let mut values = flexi_values();
+        values[1] = num(9);
+        let (on, next, curve) = flexi_rule(&values, &held, PATH_STRAIGHT, false)
+            .expect("a seven-element rule is applied");
+        assert!(on);
+        // Assigned raw: the pin clamps nothing here, and `FlexiSoftness` is an
+        // `int` passed through with no clamp (670-674).
+        assert_eq!(next.softness, 9);
+        assert_eq!(next.gravity, 0.5);
+        assert_eq!(next.drag, 0.1);
+        assert_eq!(next.wind, 0.2);
+        assert_eq!(next.tension, 1.0);
+        assert_eq!(next.force, [0.0, 0.0, 0.5]);
+        // The ten move only with the kind that carries them: `ReadInUpdateExtraParam`
+        // writes the switched kind's properties alone (1084-1158), so a flexi
+        // write leaves every light value as the part held it.
+        assert_eq!(next.light, [1.0, 0.5, 0.25]);
+        assert_eq!(next.intensity, 0.75);
+        assert_eq!(next.radius, 3.0);
+        assert_eq!(next.cutoff, 0.5);
+        assert_eq!(next.falloff, 0.25);
+        assert_eq!(curve, Some(PATH_FLEXIBLE));
+    }
+
+    #[test]
+    fn the_flexi_rule_moves_the_path_curve_only_for_a_straight_unsculpted_prim() {
+        let held = ShapeFloats::default();
+        let values = flexi_values();
+
+        // A straight unsculpted prim takes the curve the pin assigns: Flexible
+        // when the script turns the flexi on, Straight when it turns it off.
+        let (on, _, curve) =
+            flexi_rule(&values, &held, PATH_STRAIGHT, false).expect("a seven-element rule");
+        assert!(on);
+        assert_eq!(curve, Some(PATH_FLEXIBLE));
+
+        let mut off = flexi_values();
+        off[0] = num(0);
+        let (on, _, curve) =
+            flexi_rule(&off, &held, PATH_STRAIGHT, false).expect("a seven-element rule");
+        assert!(!on);
+        assert_eq!(curve, Some(PATH_STRAIGHT));
+
+        // A prim whose curve is already Flexible still takes the branch.
+        let (_, _, curve) =
+            flexi_rule(&values, &held, PATH_FLEXIBLE, false).expect("a seven-element rule");
+        assert_eq!(curve, Some(PATH_FLEXIBLE));
+
+        // A sculpted prim carries its curve in the entry, and a curved prim keeps
+        // its own: the branch does not reach, and the rule is still applied.
+        let (on, _, curve) =
+            flexi_rule(&values, &held, PATH_STRAIGHT, true).expect("a sculpt is written too");
+        assert!(on);
+        assert_eq!(curve, None);
+        let (_, _, curve) =
+            flexi_rule(&values, &held, PATH_CURVE1, false).expect("a curved prim too");
+        assert_eq!(curve, None);
+    }
+
+    #[test]
+    fn the_flexi_rule_refuses_a_conversion_its_catch_skips() {
+        let held = ShapeFloats::default();
+        // The force must be a vector: `(Vector3)data[idx++]` throws for every
+        // other element.
+        let mut values = flexi_values();
+        values[6] = num(1);
+        assert_eq!(flexi_rule(&values, &held, PATH_STRAIGHT, false), None);
+        // The softness reads through `Convert.ToInt32`, which refuses a vector
+        // with an `InvalidCastException` of its own.
+        let mut values = flexi_values();
+        values[1] = vec3(1.0, 2.0, 3.0);
+        assert_eq!(flexi_rule(&values, &held, PATH_STRAIGHT, false), None);
+        // The four floats read through `Convert.ToDouble`, which parses a text
+        // the narrower `PrimFloat` would refuse.
+        let mut values = flexi_values();
+        values[5] = txt("1.0");
+        assert_eq!(
+            flexi_rule(&values, &held, PATH_STRAIGHT, false).map(|(_, next, _)| next.tension),
+            Some(1.0)
+        );
+        let mut values = flexi_values();
+        values[5] = vec3(1.0, 2.0, 3.0);
+        assert_eq!(flexi_rule(&values, &held, PATH_STRAIGHT, false), None);
+    }
+
+    /// A five-element point-light rule: on, colour, intensity, radius, falloff.
+    fn light_values() -> Vec<ListValue> {
+        vec![num(1), vec3(1.0, 1.0, 1.0), flt(1.0), flt(1.0), flt(1.0)]
+    }
+
+    #[test]
+    fn the_light_rule_needs_its_five_elements() {
+        let held = ShapeFloats::default();
+        let mut values = light_values();
+        assert!(light_rule(&values, &held).is_some());
+        values.pop();
+        assert_eq!(light_rule(&values, &held), None);
+        // The boolean reads through `Convert.ToInt32`, which refuses a vector.
+        let mut values = light_values();
+        values[0] = vec3(1.0, 0.0, 0.0);
+        assert_eq!(light_rule(&values, &held), None);
+        // The colour must be a vector.
+        let mut values = light_values();
+        values[1] = flt(1.0);
+        assert_eq!(light_rule(&values, &held), None);
+    }
+
+    #[test]
+    fn the_light_rule_clamps_the_seven_assignments_and_leaves_the_cutoff() {
+        // No rule this row ports assigns the cutoff, so the stored one stands and
+        // the next entry re-encode carries it, as the pin's field does.
+        let held = ShapeFloats {
+            cutoff: 0.5,
+            ..ShapeFloats::default()
+        };
+
+        let values = vec![num(1), vec3(2.0, -1.0, 0.5), flt(5.0), flt(0.0), flt(9.0)];
+        let (on, next) = light_rule(&values, &held).expect("a five-element rule is applied");
+        assert!(on);
+        // The colour per axis to 0..1, the intensity to 0..1, the radius to
+        // 0.1..20 and the falloff to 0.01..2 (8150-8155).
+        assert_eq!(next.light, [1.0, 0.0, 0.5]);
+        assert_eq!(next.intensity, 1.0);
+        assert_eq!(next.radius, 0.1);
+        assert_eq!(next.falloff, 2.0);
+        assert_eq!(next.cutoff, 0.5);
+
+        // The other side of every range, and the assignments a light being off
+        // does not skip.
+        let values = vec![
+            num(0),
+            vec3(0.0, 0.0, 0.0),
+            flt(-3.0),
+            flt(50.0),
+            flt(0.001),
+        ];
+        let (on, next) = light_rule(&values, &held).expect("a five-element rule is applied");
+        assert!(!on);
+        assert_eq!(next.light, [0.0, 0.0, 0.0]);
+        assert_eq!(next.intensity, 0.0);
+        assert_eq!(next.radius, 20.0);
+        assert_eq!(next.falloff, 0.01);
+    }
+
+    #[test]
+    fn the_projector_rule_clamps_the_three_holds() {
+        let texture = Uuid::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        let (on, held, fov, focus, ambiance) =
+            projector_values(texture, 9.0, -50.0, 4.0, false).expect("a texture is an entry");
+        assert!(on);
+        assert_eq!(held, texture);
+        // The field of view to 0..3, the focus to -20..20 and the ambiance to
+        // 0..1 (7712-7714).
+        assert_eq!((fov, focus, ambiance), (3.0, -20.0, 1.0));
+
+        let (_, _, fov, focus, ambiance) =
+            projector_values(texture, -1.0, -50.0, -1.0, false).expect("a texture is an entry");
+        assert_eq!((fov, focus, ambiance), (0.0, -20.0, 0.0));
+    }
+
+    #[test]
+    fn the_projector_rule_answers_none_for_a_nil_texture_with_no_entry() {
+        // A nil texture turns the entry off, and the pin's 7719 `return` writes
+        // nothing and schedules nothing when there is no entry to turn off. The
+        // three zeros it would have dropped are not observable: no getter reads
+        // them once the entry is gone.
+        assert_eq!(projector_values(Uuid::nil(), 1.0, 1.0, 1.0, false), None);
+        assert_eq!(
+            projector_values(Uuid::nil(), 1.0, 1.0, 1.0, true),
+            Some((false, Uuid::nil(), 0.0, 0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn the_probe_rule_clamps_the_two_floats_and_wraps_the_flags() {
+        // The flags read as `int` and store as `(byte)`, which wraps: 300 is 44.
+        let values = vec![num(1), flt(500.0), flt(5000.0), num(300)];
+        assert_eq!(probe_rule(&values, None), Some((true, 100.0, 1024.0, 44)));
+        // The floor of both ranges: the ambiance to 0..100 and the clip to
+        // 0..1024 (7765-7766).
+        let values = vec![num(1), flt(-5.0), flt(-5.0), num(0)];
+        assert_eq!(probe_rule(&values, None), Some((true, 0.0, 0.0, 0)));
+    }
+
+    #[test]
+    fn the_probe_rule_answers_none_when_nothing_changed() {
+        // The pin's `if (!changed) return` at 7780: a probe already holding
+        // exactly these three values writes nothing and schedules nothing.
+        let values = vec![num(1), flt(50.0), flt(10.0), num(2)];
+        assert_eq!(probe_rule(&values, None), Some((true, 50.0, 10.0, 2)));
+        assert_eq!(probe_rule(&values, Some((50.0, 10.0, 2))), None);
+        // Any one of the three moving is a change, and the comparison is against
+        // the clamped new value, not the raw one the script handed over.
+        assert_eq!(
+            probe_rule(&values, Some((50.0, 10.0, 3))),
+            Some((true, 50.0, 10.0, 2))
+        );
+        assert_eq!(
+            probe_rule(&values, Some((51.0, 10.0, 2))),
+            Some((true, 50.0, 10.0, 2))
+        );
+    }
+
+    #[test]
+    fn the_probe_rule_turns_off_only_when_a_probe_was_held() {
+        let values = vec![num(0), flt(1.0), flt(1.0), num(1)];
+        // Turning an absent probe off writes nothing, as the pin's
+        // `probe == null` branch does.
+        assert_eq!(probe_rule(&values, None), None);
+        // Turning a held probe off answers the entry's removal and the zeros the
+        // pin stores with it.
+        assert_eq!(
+            probe_rule(&values, Some((50.0, 10.0, 2))),
+            Some((false, 0.0, 0.0, 0))
+        );
+    }
+
+    #[test]
+    fn the_probe_rule_refuses_the_elements_its_patterns_do_not_take() {
+        // `data[idx] is not int` for the boolean and the flags: a float does not
+        // satisfy the pattern however exactly it holds a whole number.
+        assert_eq!(
+            probe_rule(&[num(1), flt(1.0), flt(1.0), flt(2.0)], None),
+            None
+        );
+        // `PrimFloat` for the two floats, which refuses the text `Convert.ToDouble`
+        // would have parsed.
+        assert_eq!(
+            probe_rule(&[num(1), txt("1.0"), flt(1.0), num(2)], None),
+            None
+        );
+        // A short list, and the empty one.
+        assert_eq!(probe_rule(&[num(1)], None), None);
+        assert_eq!(probe_rule(&[], None), None);
+    }
+
+    /// The seven elements the box, cylinder and prism cases read after the type
+    /// code: holeshape, cut, hollow, twist, taper, topshear — seven list
+    /// elements beside the code, so `remain2` is six.
+    fn straight_case() -> Vec<ListValue> {
+        vec![
+            num(0),
+            num(0),
+            vec3(0.5, 0.5, 0.0),
+            flt(0.0),
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.0, 0.0, 0.0),
+        ]
+    }
+
+    /// The six elements the sphere case reads after the code.
+    fn sphere_case() -> Vec<ListValue> {
+        vec![
+            num(3),
+            num(0),
+            vec3(0.5, 0.5, 0.0),
+            flt(0.0),
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.0, 0.0, 0.0),
+        ]
+    }
+
+    /// The twelve elements the torus, tube and ring cases read after the code.
+    fn torus_case() -> Vec<ListValue> {
+        vec![
+            num(4),
+            num(0),
+            vec3(0.5, 0.5, 0.0),
+            flt(0.0),
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.5, 0.25, 0.0),
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.2, 0.8, 0.0),
+            vec3(0.5, -0.5, 0.0),
+            flt(2.5),
+            flt(0.5),
+            flt(0.25),
+        ]
+    }
+
+    #[test]
+    fn the_type_rule_needs_its_remainder_and_refuses_an_unknown_code() {
+        let value = shape();
+        // `remain2` is the count of the elements after the type code, so each
+        // case names its own: a box's six, a sphere's five, a torus's eleven.
+        let mut values = straight_case();
+        assert!(type_rule(&value, &values).is_some());
+        values.pop();
+        assert!(type_rule(&value, &values).is_none());
+
+        let mut values = sphere_case();
+        assert!(type_rule(&value, &values).is_some());
+        values.pop();
+        assert!(type_rule(&value, &values).is_none());
+
+        let mut values = torus_case();
+        assert!(type_rule(&value, &values).is_some());
+        values.pop();
+        assert!(type_rule(&value, &values).is_none());
+
+        // A code the switch does not name, and a type code `Convert.ToInt32`
+        // throws for.
+        let mut values = straight_case();
+        values[0] = num(8);
+        assert!(type_rule(&value, &values).is_none());
+        let mut values = straight_case();
+        values[0] = vec3(0.0, 0.0, 0.0);
+        assert!(type_rule(&value, &values).is_none());
+    }
+
+    #[test]
+    fn the_straight_cases_write_the_straight_curve_and_their_own_fudge() {
+        // The fudge each of the three adds to the curve byte (8415, 8428 and
+        // 8440): box 1, cylinder 0, prism 3. The holeshape is solid and the
+        // profile Circle, so the byte starts at zero and the fudge is the whole
+        // of the answer.
+        for (code, fudge) in [(0i32, 1u8), (1, 0), (2, 3)] {
+            let mut values = straight_case();
+            values[0] = num(code);
+            let fields = match type_rule(&shape(), &values) {
+                Some(TypeWrite::Shape(fields)) => fields,
+                other => panic!("case {code} answers its shape, got {other:?}"),
+            };
+            assert_eq!(fields.profile_curve, fudge);
+            // The case sets the part's curve to Straight before it calls in, and
+            // `SetPrimitiveBlockShapeParams` copies it onto the block.
+            assert_eq!(fields.path_curve, PATH_STRAIGHT);
+        }
+    }
+
+    #[test]
+    fn the_round_cases_write_the_curve_one_path() {
+        let values = sphere_case();
+        let fields = match type_rule(&shape(), &values) {
+            Some(TypeWrite::Shape(fields)) => fields,
+            other => panic!("the sphere answers its shape, got {other:?}"),
+        };
+        // The sphere's fudge is the literal 5 the case passes (8451).
+        assert_eq!(fields.profile_curve, 5);
+        assert_eq!(fields.path_curve, PATH_CURVE1);
+
+        for (code, fudge) in [(4i32, 0u8), (5, 1), (6, 3)] {
+            let mut values = torus_case();
+            values[0] = num(code);
+            let fields = match type_rule(&shape(), &values) {
+                Some(TypeWrite::Shape(fields)) => fields,
+                other => panic!("case {code} answers its shape, got {other:?}"),
+            };
+            assert_eq!(fields.profile_curve, fudge);
+            assert_eq!(fields.path_curve, PATH_CURVE1);
+        }
+    }
+
+    #[test]
+    fn the_type_rule_works_on_a_scratch_copy_of_the_part() {
+        // A curved prim stays curved in the part: the case rewrites the scratch
+        // copy's curve and the caller stores the fields, which carry the new one.
+        let mut value = shape();
+        value.path_curve = PATH_CURVE2;
+        let values = straight_case();
+        let fields = match type_rule(&value, &values) {
+            Some(TypeWrite::Shape(fields)) => fields,
+            other => panic!("a box answers its shape, got {other:?}"),
+        };
+        assert_eq!(value.path_curve, PATH_CURVE2);
+        assert_eq!(fields.path_curve, PATH_STRAIGHT);
+    }
+
+    #[test]
+    fn the_sculpt_case_carries_the_map_and_the_type_bits() {
+        // A curved prim, so the assertion below witnesses that case 7 writes
+        // nothing to the part's own shape rather than restating its default.
+        let mut value = shape();
+        value.path_curve = PATH_CURVE2;
+        let mut values = vec![num(7), txt("sculpt map"), num(1)];
+        let (map, type_bits) = match type_rule(&value, &values) {
+            Some(TypeWrite::Sculpt { map, type_bits }) => (map, type_bits),
+            other => panic!("case 7 answers its sculpt, got {other:?}"),
+        };
+        assert_eq!(map, "sculpt map");
+        assert_eq!(type_bits, 1);
+        // The fields do not exist until the caller has resolved the map against
+        // the prim's inventory, because 8942's `return` on a nil id leaves the
+        // shape alone: the part keeps the curve it came in with.
+        assert_eq!(value.path_curve, PATH_CURVE2);
+
+        // A short remainder is a skipped rule.
+        values.pop();
+        assert!(type_rule(&value, &values).is_none());
+
+        // The map reads through `.ToString()`, not the `is not string` pattern
+        // `PRIM_PROJECTOR` uses, so an integer carries its own text and a vector
+        // carries its brackets.
+        let values = vec![num(7), num(5), num(1)];
+        assert!(matches!(
+            type_rule(&value, &values),
+            Some(TypeWrite::Sculpt { map, .. }) if map == "5"
+        ));
+        let values = vec![num(7), vec3(1.0, 2.0, 3.0), num(1)];
+        assert!(matches!(
+            type_rule(&value, &values),
+            Some(TypeWrite::Sculpt { map, .. }) if map == "<1, 2, 3>"
+        ));
+        // The null is the shape `.ToString()` does not reach, and
+        // `element_to_string` refuses it.
+        let values = vec![num(7), ListValue::Null, num(1)];
+        assert!(type_rule(&value, &values).is_none());
+
+        // The type bits read through `Convert.ToInt32`, which parses a text.
+        let values = vec![num(7), txt("map"), txt("4")];
+        assert!(matches!(
+            type_rule(&value, &values),
+            Some(TypeWrite::Sculpt { type_bits: 4, .. })
+        ));
     }
 }

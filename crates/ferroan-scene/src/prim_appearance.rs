@@ -102,6 +102,7 @@ use ferroan_types::{
 use uuid::Uuid;
 
 use crate::objects::{ObjectPart, ObjectShape};
+use crate::shape_floats::ShapeFloats;
 use crate::xml::apply_extra_param;
 
 /// `Util.BLANK_TEXTURE_UUID`.
@@ -170,6 +171,12 @@ pub enum AppearanceEdit {
         kind: u16,
         in_use: bool,
         data: Vec<u8>,
+        /// The fifteen values a script write computed beside the blob, because
+        /// the blob quantises eight of the floats, keeps two bits of the
+        /// softness and drops the lot when its entry goes away. `None` is a
+        /// viewer's update, whose values are read back out of the payload it
+        /// carried by `xml::refresh_shape_floats`.
+        floats: Option<ShapeFloats>,
     },
     Click {
         local_id: u32,
@@ -989,10 +996,32 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
             }
         }
         AppearanceEdit::Extra {
-            kind, in_use, data, ..
+            kind,
+            in_use,
+            data,
+            floats,
+            ..
         } => match apply_extra(&part.shape.extra_params, *kind, *in_use, data) {
             Ok(next) => {
                 part.shape.extra_params = next;
+                // The blob the rule just wrote and the fifteen the store holds
+                // are one write in the pin: the flexi rule assigns
+                // `shape.FlexiEntry` and the eight fields beside it (8112-8120)
+                // and the light rule `shape.LightEntry` and the six beside it
+                // (8149-8155), every one of the same object's, and
+                // `ExtraParamsToBytes` renders the fields into the blob. So
+                // the store takes the rule's own values when it carried them,
+                // and a viewer's update reads its values back out of the
+                // payload it carried (`ReadInUpdateExtraParam`, 1084-1158).
+                match floats {
+                    Some(values) => part.shape.shape_floats = *values,
+                    None => crate::xml::refresh_shape_floats(
+                        &mut part.shape.shape_floats,
+                        *kind,
+                        *in_use,
+                        data,
+                    ),
+                }
                 // The caller sets `anim` from the root mesh-flags entry.
                 AppearanceEffect {
                     stored: true,
@@ -1810,5 +1839,85 @@ mod tests {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// `apply_edit`'s extra-parameters arm and the two ways its values reach the
+    /// store. A script write carries the fifteen it computed beside the blob and
+    /// the store takes them verbatim, even where the entry quantises them; a
+    /// viewer's update carries none, so the store reads the six fields the
+    /// `0x10` entry carries back out of the payload and leaves the other five
+    /// standing.
+    #[test]
+    fn an_extra_write_stores_the_values_it_carries_and_a_viewer_update_reads_them_back() {
+        // The wire's own sixteen bytes: softness bit 0 set, so the entry keeps
+        // one of the nine it was given, and a force the entry carries exactly.
+        let mut payload = [0u8; 16];
+        payload[1] = 0x80;
+        payload[4..8].copy_from_slice(&1.25f32.to_le_bytes());
+        let carried = ShapeFloats {
+            softness: 9,
+            force: [7.0, -8.0, 9.0],
+            radius: 4.5,
+            ..ShapeFloats::default()
+        };
+
+        // A script write: the fifteen it computed ride the edit.
+        let mut part = bare_part();
+        let effect = apply_edit(
+            &mut part,
+            &AppearanceEdit::Extra {
+                local_id: 1,
+                kind: 0x10,
+                in_use: true,
+                data: payload.to_vec(),
+                floats: Some(carried),
+            },
+        );
+        assert!(effect.stored, "the edit did not land: {effect:?}");
+        assert_eq!(part.shape.shape_floats, carried, "the fifteen are verbatim");
+        let blob = crate::xml::decode_shape_floats(&part.shape.extra_params);
+        assert_eq!(blob.softness, 1, "the entry kept two bits of the nine");
+        assert_eq!(blob.force, [1.25, 0.0, 0.0]);
+        assert_ne!(
+            blob.softness, part.shape.shape_floats.softness,
+            "the store holds the nine the script asked for and the entry one"
+        );
+
+        // A viewer's update: no values of its own, so the entry's six are read
+        // back and the other five stand.
+        let mut part = bare_part();
+        part.shape.shape_floats = ShapeFloats {
+            radius: 4.5,
+            falloff: 0.25,
+            ..ShapeFloats::default()
+        };
+        let effect = apply_edit(
+            &mut part,
+            &AppearanceEdit::Extra {
+                local_id: 1,
+                kind: 0x10,
+                in_use: true,
+                data: payload.to_vec(),
+                floats: None,
+            },
+        );
+        assert!(effect.stored, "the edit did not land: {effect:?}");
+        assert_eq!(
+            part.shape.shape_floats.softness, 1,
+            "read back off the entry"
+        );
+        assert_eq!(part.shape.shape_floats.tension, 0.0);
+        assert_eq!(part.shape.shape_floats.drag, 0.0);
+        assert_eq!(
+            part.shape.shape_floats.gravity, -10.0,
+            "the entry's grid, shifted up by ten"
+        );
+        assert_eq!(part.shape.shape_floats.wind, 0.0);
+        assert_eq!(part.shape.shape_floats.force, [1.25, 0.0, 0.0]);
+        assert_eq!(
+            part.shape.shape_floats.radius, 4.5,
+            "a flexi entry carries no light field"
+        );
+        assert_eq!(part.shape.shape_floats.falloff, 0.25);
     }
 }

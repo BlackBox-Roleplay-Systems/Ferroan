@@ -11115,6 +11115,7 @@ mod appearance_tests {
             kind: 0x20,
             in_use: true,
             data: vec![0; 16],
+            floats: None,
         }
     }
 
@@ -15408,6 +15409,7 @@ mod animation_tests {
             kind: 0x20,
             in_use: true,
             data: vec![0; 16],
+            floats: None,
         };
         let effect = scene.apply_appearance(root_id, &edit);
         assert!(effect.stored, "the edit did not land: {effect:?}");

@@ -1355,6 +1355,44 @@ pub(crate) fn decode_shape_floats(data: &[u8]) -> ShapeFloats {
     shape_floats_of(&decode_extras(data))
 }
 
+/// `ReadInUpdateExtraParam`'s write into the fifteen held values, for a
+/// viewer's own extra-parameters update: the two kinds the held values carry
+/// refresh the values they own out of the payload, a kind the edit turns off
+/// leaves its values where they were — the pin's `!inUse` branch flips the
+/// entry and returns without touching a field (1098-1102 and 1107-1111) — and
+/// every other kind touches nothing. A payload too short for its entry zeroes
+/// that entry's values, as `ReadFlexiData` 1276-1288 and `ReadLightData` do.
+///
+/// A script write does not come through here. Its rule computes values the
+/// blob quantises away, so it carries them beside the blob and
+/// [`apply_edit`](crate::prim_appearance::apply_edit) stores those instead.
+pub(crate) fn refresh_shape_floats(held: &mut ShapeFloats, kind: u16, in_use: bool, data: &[u8]) {
+    if !in_use {
+        return;
+    }
+    let mut extras = Extras::blank();
+    match kind {
+        0x10 => {
+            read_flexi(&mut extras, data, 0);
+            held.softness = extras.softness;
+            held.tension = extras.tension;
+            held.drag = extras.drag;
+            held.gravity = extras.gravity;
+            held.wind = extras.wind;
+            held.force = extras.force;
+        }
+        0x20 => {
+            read_light(&mut extras, data, 0);
+            held.light = extras.light;
+            held.intensity = extras.intensity;
+            held.radius = extras.radius;
+            held.cutoff = extras.cutoff;
+            held.falloff = extras.falloff;
+        }
+        _ => {}
+    }
+}
+
 /// `ReadInUpdateExtraParam`, then `ExtraParamsToBytes`. A short probe or
 /// materials payload leaves the previous entry. A short mesh-flags payload
 /// stores flags zero. Either blob past `extra.bytes` is refused.
@@ -1756,6 +1794,63 @@ fn probe_bytes(probe: &Probe) -> [u8; 9] {
     data
 }
 
+/// The five entry payloads a script write hands
+/// [`apply_extra_param`](crate::xml::apply_extra_param), each through the same
+/// byte writer `ExtraParamsToBytes` runs for that kind, so a rule's payload
+/// and the encoder's own payload for the same values are one and the same
+/// bytes. The writers take an [`Extras`], so each builder fills the fields its
+/// kind reads and leaves the rest at `blank`; the fields it does not read are
+/// not written to the blob and their blanks do not reach it.
+///
+/// The flexi and light builders take the fifteen the store holds rather than
+/// the rule's arguments, because the pin's two rules assign the fields and let
+/// the encoder quantise them: the softness keeps all of its value here and
+/// loses its top two bits only in the blob.
+pub(crate) fn flexi_payload(values: &ShapeFloats) -> [u8; 16] {
+    let mut extras = Extras::blank();
+    extras.softness = values.softness;
+    extras.tension = values.tension;
+    extras.drag = values.drag;
+    extras.gravity = values.gravity;
+    extras.wind = values.wind;
+    extras.force = values.force;
+    flexi_bytes(&extras)
+}
+
+pub(crate) fn light_payload(values: &ShapeFloats) -> [u8; 16] {
+    let mut extras = Extras::blank();
+    extras.light = values.light;
+    extras.intensity = values.intensity;
+    extras.radius = values.radius;
+    extras.cutoff = values.cutoff;
+    extras.falloff = values.falloff;
+    light_bytes(&extras)
+}
+
+pub(crate) fn sculpt_payload(texture: Uuid, kind: u8) -> [u8; 17] {
+    let mut extras = Extras::blank();
+    extras.sculpt_texture = texture;
+    extras.sculpt_type = kind;
+    sculpt_bytes(&extras)
+}
+
+pub(crate) fn projection_payload(texture: Uuid, fov: f32, focus: f32, ambiance: f32) -> [u8; 28] {
+    projection_bytes(&Projection {
+        texture,
+        fov,
+        focus,
+        ambiance,
+    })
+}
+
+pub(crate) fn probe_payload(ambiance: f32, clip: f32, flags: u8) -> [u8; 9] {
+    probe_bytes(&Probe {
+        ambiance,
+        clip,
+        flags,
+    })
+}
+
 fn extra_materials(extras: &Extras) -> Vec<u8> {
     let mut data = Vec::with_capacity(1 + 17 * extras.materials.len());
     data.push(extras.materials.len() as u8);
@@ -2007,8 +2102,9 @@ fn escape(text: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CreatorNames, ObjectXmlOptions, blank_item, blank_part, from_xml2, to_original_xml,
-        to_xml2, to_xml2_in_region, to_xml2_in_region_with, to_xml2_with, unknown_creator_name,
+        CreatorNames, ObjectXmlOptions, ShapeFloats, blank_item, blank_part, from_xml2,
+        to_original_xml, to_xml2, to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
+        unknown_creator_name,
     };
     use crate::objects::{ObjectGroup, ObjectStoreKind};
     use crate::open_objects;
@@ -3366,6 +3462,140 @@ mod tests {
                 one_entry(0x10, &[0u8; 16]),
             ])),
             (false, false)
+        );
+    }
+
+    /// `refresh_shape_floats`, the viewer's own extra-parameters update: the
+    /// payload an entry carries refreshes the six fields the flexi kind owns,
+    /// the five the light kind owns, and leaves the rest standing; a kind the
+    /// store does not hold touches nothing however long its payload, and an
+    /// entry the edit turns off leaves its values where they were — the pin's
+    /// `!inUse` branch flipping the entry bool and returning
+    /// (`PrimitiveBaseShape.cs` 1098-1102 and 1107-1111).
+    ///
+    /// The payloads are the wire's own sixteen bytes, hand-built here rather
+    /// than written through this file's encoder, so the witness is the layout
+    /// the pin reads and not Ferroan's codec. The quantised colour and the
+    /// intensity are compared against `decode_shape_floats` rather than a
+    /// hand-computed float, because `255 * (1.0 / 255.0)` is not guaranteed to
+    /// be `1.0` in single precision; `shape_floats.rs` witnesses the grid
+    /// itself, and this test witnesses which fields move.
+    #[test]
+    fn a_viewer_update_refreshes_only_the_values_the_entry_carries() {
+        // Every field distinguishable from what either payload gives, so a
+        // field that moved when it should not stands out and one that did not
+        // move when it should stands out too.
+        let held = ShapeFloats {
+            softness: 3,
+            tension: 0.7,
+            drag: 0.7,
+            gravity: -3.0,
+            wind: 0.7,
+            force: [9.0, -9.0, 9.0],
+            light: [0.7, 0.7, 0.7],
+            intensity: 0.7,
+            radius: 9.0,
+            cutoff: 0.7,
+            falloff: 0.7,
+        };
+
+        // The `0x10` entry: the two softness bits out of the high bits of the
+        // first two bytes, the four floats off the `byte / 10.0` grid with
+        // gravity shifted up by ten, and the three force floats exact.
+        let mut flexi = [0u8; 16];
+        flexi[0] = 0x80 | 3;
+        flexi[1] = 0x04;
+        flexi[2] = 90;
+        flexi[3] = 20;
+        flexi[4..8].copy_from_slice(&1.25f32.to_le_bytes());
+        flexi[8..12].copy_from_slice(&(-0.5f32).to_le_bytes());
+        flexi[12..16].copy_from_slice(&0.75f32.to_le_bytes());
+        let mut value = held;
+        super::refresh_shape_floats(&mut value, 0x10, true, &flexi);
+        assert_eq!(
+            value,
+            ShapeFloats {
+                softness: 2,
+                tension: 0.3,
+                drag: 0.4,
+                gravity: -1.0,
+                wind: 2.0,
+                force: [1.25, -0.5, 0.75],
+                ..held
+            },
+            "the flexi entry moves its six and leaves the light five"
+        );
+
+        // The `0x20` entry: the colour and the intensity off the
+        // `byte * (1 / 255)` grid and the radius, cutoff and falloff exact.
+        let mut light = [0u8; 16];
+        light[0] = 200;
+        light[1] = 100;
+        light[2] = 50;
+        light[3] = 25;
+        light[4..8].copy_from_slice(&3.5f32.to_le_bytes());
+        light[8..12].copy_from_slice(&0.125f32.to_le_bytes());
+        light[12..16].copy_from_slice(&1.75f32.to_le_bytes());
+        let decoded = super::decode_shape_floats(&some_entries(&[one_entry(0x20, &light)]));
+        let mut value = held;
+        super::refresh_shape_floats(&mut value, 0x20, true, &light);
+        assert_eq!(value.light, decoded.light, "the colour off the grid");
+        assert_eq!(
+            value.intensity, decoded.intensity,
+            "the intensity off it too"
+        );
+        assert_eq!(value.radius, 3.5);
+        assert_eq!(value.cutoff, 0.125);
+        assert_eq!(value.falloff, 1.75);
+        assert_eq!(value.softness, held.softness);
+        assert_eq!(value.tension, held.tension);
+        assert_eq!(value.drag, held.drag);
+        assert_eq!(value.gravity, held.gravity);
+        assert_eq!(value.wind, held.wind);
+        assert_eq!(
+            value.force, held.force,
+            "the light entry leaves the flexi six"
+        );
+
+        // The six kinds the store does not hold. `0x60` is the encoder's
+        // commented-out mesh kind and the pin's switch folds it into the sculpt
+        // case (1115-1116); none of the six writes a flexi or a light field.
+        for kind in [0x30u16, 0x40, 0x60, 0x70, 0x80, 0x90] {
+            let mut value = held;
+            super::refresh_shape_floats(&mut value, kind, true, &[0u8; 28]);
+            assert_eq!(value, held, "kind {kind:#04x} moved nothing");
+        }
+
+        // An entry the edit turns off, against a payload that would zero it.
+        for kind in [0x10u16, 0x20] {
+            let mut value = held;
+            super::refresh_shape_floats(&mut value, kind, false, &[0u8; 16]);
+            assert_eq!(value, held, "kind {kind:#04x} off moved nothing");
+        }
+
+        // A payload too short for its entry zeroes that entry's values, which
+        // is the pin's own short branch (1276-1288 and 1308-1319) and not the
+        // `!inUse` one above.
+        let mut value = held;
+        super::refresh_shape_floats(&mut value, 0x10, true, &[0u8; 4]);
+        assert_eq!(value.softness, 0);
+        assert_eq!(value.tension, 0.0);
+        assert_eq!(value.drag, 0.0);
+        assert_eq!(value.gravity, 0.0);
+        assert_eq!(value.wind, 0.0);
+        assert_eq!(value.force, [0.0; 3]);
+        assert_eq!(value.light, held.light, "the short flexi payload");
+
+        let mut value = held;
+        super::refresh_shape_floats(&mut value, 0x20, true, &[0u8; 4]);
+        assert_eq!(value.light, [0.0; 3]);
+        assert_eq!(value.intensity, 0.0);
+        assert_eq!(value.radius, 0.0);
+        assert_eq!(value.cutoff, 0.0);
+        assert_eq!(value.falloff, 0.0);
+        assert_eq!(
+            value.softness, held.softness,
+            "the short light payload leaves the flexi six"
         );
     }
 }
