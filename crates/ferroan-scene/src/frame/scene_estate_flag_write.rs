@@ -110,10 +110,10 @@
 //! - `TriggerEstateInfoChange` (210-213) raises `OnEstateInfoChange`, whose
 //!   one subscriber in the pin is `EstateModule.OnEstateInfoChange`
 //!   (`EstateModule.cs` 206-214) handing the estate to
-//!   `m_EstateConnector.SendUpdateEstate` — the estate connector, P5.17c,
-//!   which is not merged. Nothing else listens, so the trigger has no
-//!   observable effect on a region that has no connector, and this row adds
-//!   no seam for one.
+//!   `m_EstateConnector.SendUpdateEstate` — the estate connector, P5.17c
+//!   (Q725). Nothing else listens, so the trigger has no observable effect
+//!   inside this crate; the region layer's estate change cap runs it after the
+//!   write completes, and this row adds no seam for one.
 //!
 //! [`Request`]: crate::frame::Request
 

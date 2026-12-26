@@ -123,6 +123,14 @@ whose controllers the pin's own constructor built over a counting mirror
 body, and writes `fixtures/jolt-file/vehicle-status`: the console text and
 the prim, controller and water state the handler read. The handler makes no
 backend call and touches no body, and the capture fails if either happens.
+It calls the pinned `SitStatus` through `HandleJoltConsole` over presences
+added to a scripted `SceneGraph.m_scenePresenceMap` (SceneGraph.cs 70) and
+real `JoltCharacter`s the pin's own constructor built, and writes
+`fixtures/jolt-file/sit-status`: the console text and the two tables the
+handler read, in the order the pin enumerated each. The handler makes no
+backend call, so the scene's recording backend carries no recording flag and
+any call throws. A name carrying a control character is refused rather than
+recorded, because the capturing console folds CR and CRLF to LF.
 A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 

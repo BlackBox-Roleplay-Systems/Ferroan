@@ -78,6 +78,13 @@ pub(super) async fn dispatch_circuits(
     // raise's event has no subscriber, exactly as the pin's
     // `EstateModule.RegionLoaded` leaves it unsubscribed.
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    // The estate connector (Q725) the (260) `estatechangeinfo` completion
+    // posts through — the pin's `TriggerEstateInfoChange` at
+    // `EstateManagementModule.cs` 2275: `None` is the module off, which the
+    // pin's `Initialise` leaves connector-less — its early return at 77
+    // precedes the build at 88 — or the token unset,
+    // which Ferroan does not post with (docs/found/Q725.md).
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
     // The estate fan-out queue (Q719): when the gate's send carries the
     // `doOtherEstates` facts, the frame's pending verdict joins it here and
     // the region's worker walks the owner's other estates. `None` is no
@@ -312,6 +319,25 @@ pub(super) async fn dispatch_circuits(
                     &estate_gate,
                     agent,
                     change,
+                    estate_connector.clone(),
+                );
+            }
+            // Q743: `telehub` (LLClientView.cs 11273-11288) joins the same
+            // routed calls, and the region's write queue like `estatechangeid`
+            // does. The gate is the pin's `CanIssueEstateCommand` at 11274,
+            // asked before either parameter is read, and a refusal is the
+            // case's silent `return` at 11288: no conversion, no event, no
+            // packet, no alert and no error. The word and `param1` are already
+            // converted at the circuit — `info ui` reads no second block, and a
+            // word that will not convert leaves `param1` at zero (11276-11284)
+            // — so a packet that arrives here has passed the pin's own
+            // conversions.
+            if let SceneCall::Telehub(message) = call {
+                return ferroan_region::telehub::estate_telehub(
+                    region_writes.clone(),
+                    &estate_gate,
+                    agent,
+                    message,
                 );
             }
             if let SceneCall::EstateAccessDelta(delta) = call {
@@ -542,6 +568,40 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         let members = group_powers.keys().copied().collect();
         (position, land, members, group_powers)
     };
+    // Q829: the arrival this region reports is the centre the frame creates the
+    // character at on a region whose pose owner is the character leg, and the
+    // seat `terrain_login` lifted to on one the stand-in owns. The pin builds
+    // the actor at the arrival centre in `JoltScene.CreateAvatar` (1164-1204)
+    // and `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so
+    // its arrival is the centre on all three axes: that getter writes
+    // `m_pos = PhysicsActor.Position` and returns it once `MakeRootAgent` has
+    // created the actor (`ScenePresence.cs` 784-790), and `CompleteMovement`
+    // re-reads it for `MoveAgentIntoRegion` (2325-2331, 2375, 2451), so the
+    // packet carries the centre over the `StartPos` the field held at the head
+    // of that method. `ArrivalCentreZ` has that one production caller and no
+    // other, so a region on any other backend takes the position as given and
+    // reports the seat it has. This region's half of the centre is the
+    // `GridUser` row and the spawn; the packet's half is the frame's `Arrive`
+    // answer, which runs the same arithmetic over the pose the record keeps, so
+    // all three carry one number either way. The pose the region steps from is
+    // the seat. A region with no map, or a frame that cannot answer, reports the
+    // seat it has, as `terrain_login` does.
+    let arrival_centre = match terrain.as_deref() {
+        Some(frame) => match frame.arrival_centre(position) {
+            Ok(pending) => match pending.wait().await {
+                Ok(centre) => centre,
+                Err(error) => {
+                    tracing::error!("ferroan-region: arrival centre: {error}");
+                    position
+                }
+            },
+            Err(error) => {
+                tracing::error!("ferroan-region: arrival centre: {error}");
+                position
+            }
+        },
+        None => position,
+    };
     // Logout reports this. It starts as the login position and follows a local landing.
     let landed = Arc::new(Mutex::new(position));
     // `LLClientView.IsActive`: the frame sends minimap dots only once the
@@ -557,7 +617,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         .await;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
-        let mut arrival = config.arrival(position);
+        let mut arrival = config.arrival(arrival_centre);
         arrival.land = land;
         arrival.teleport_flags = agent.teleport_flags;
         arrival.crossing_flags = 0;
@@ -826,7 +886,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                             let _guard = agent.lock_lifecycle().await;
                             if agent.is_current() && !agent.return_slot.is_view() {
                                 agent.mark_root();
-                                notify_root_arrival(&grid_user, &presence, &config, &agent, position).await;
+                                notify_root_arrival(
+                                    &grid_user,
+                                    &presence,
+                                    &config,
+                                    &agent,
+                                    arrival_centre,
+                                )
+                                .await;
                             }
                         };
                         tokio::pin!(reporting);
