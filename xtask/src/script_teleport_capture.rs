@@ -81,14 +81,16 @@ const GROUND_SLACK: f32 = 0.1;
 /// bits and `{:.1}` prints the value as 26.0. The cross arrivals keep their
 /// requested positions, so only the spawn carries this value.
 const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
-/// The Ferroan run's own spawn arrival: `movement_z`
-/// (crates/ferroan-scene/src/height.rs) lifts with the no-appearance
-/// half height — 25 + 0.01 + 0.8 — while the pin's `MakeRootAgent`
-/// (`ScenePresence.cs` 1544-1546) uses `0.5 * Appearance.AvatarHeight`
-/// once the presence has one (1.9 for the default appearance, so
-/// 25 + 0.01 + 0.95). The gap is [docs/found/Q82.md](../../../docs/found/Q82.md)'s,
-/// recorded before this item, and the Ferroan run asserts its own value.
-const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 25.81];
+/// The Ferroan run's own spawn arrival: the centre the frame creates the
+/// avatar's character at, which is the arrival Q829 made the region report
+/// ([crates/ferroan-scene/entries/arrival-centre-q829.md](../../../crates/ferroan-scene/entries/arrival-centre-q829.md)).
+/// `ArrivalCentreZ` (`JoltScene.cs` 1214-1221 at Pin10) over the generated
+/// island's 25.0 m cell at (128, 128) is 25.0 + stand half 1.05 + feet
+/// offset 0.0 + the 0.01 lift, bits `41d07ae1`, which is `f32(26.06)` and
+/// 0.25 m above the `movement_z` seat (25.81) this file asserted before the
+/// reported arrival became the centre. The C# constant above stays: that
+/// capture is the pin's own ground snap on the committed home store.
+const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 26.06];
 const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
 const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
 
@@ -445,7 +447,7 @@ fn assert_legs(
     let spawn_note = if expect.csharp_home {
         "spawn arrival (128.0,128.0,25.960001)"
     } else {
-        "spawn arrival (128.0,128.0,25.81), Ferroan's login lift, the Q82 gap"
+        "spawn arrival (128.0,128.0,26.06), Ferroan's arrival centre, Q829"
     };
     Ok(format!(
         "{spawn_note}; home leg TeleportStart {leg}; within pair flags {VIA_LOCATION} location {LOCATION_ID} at (40.0,200.0,30.0) look (1.0,0.0,0.0); cross leg {DISABLE_CANCEL} then {VIA_LOCATION} on the C# neighbour; cross-back arrival (40.0,200.0,30.0)"
@@ -752,7 +754,7 @@ mod tests {
         let error = assert_legs(&prestart, &neighbour, &Expect::live(owner, false)).unwrap_err();
         assert!(error.contains("no pre-start"), "{error}");
         // The Ferroan shape passes the Ferroan assertion, and its summary
-        // carries the run's own spawn lift.
+        // carries the run's own spawn centre.
         let ferroan_home = vec![
             handshake(),
             arrival(owner, session, FERROAN_SPAWN, ferroan_channel()),
@@ -761,8 +763,8 @@ mod tests {
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
         ];
         let summary = assert_legs(&ferroan_home, &neighbour, &Expect::live(owner, false)).unwrap();
-        assert!(summary.contains("25.81"), "{summary}");
-        // The C# spawn's lift on the Ferroan home fails that assertion.
+        assert!(summary.contains("26.06"), "{summary}");
+        // The C# spawn's ground snap on the Ferroan home fails that assertion.
         let csharp_lift = vec![
             handshake(),
             arrival(owner, session, SPAWN, ferroan_channel()),
@@ -772,6 +774,31 @@ mod tests {
         ];
         let error = assert_legs(&csharp_lift, &neighbour, &Expect::live(owner, false)).unwrap_err();
         assert!(error.contains("spawn arrival"), "{error}");
+    }
+
+    /// Q829: the Ferroan spawn is the arrival centre, and its bits are the
+    /// centre over the generated island's 25.0 m cell at (128, 128) —
+    /// `ArrivalCentreZ` (`JoltScene.cs` 1214-1221 at Pin10) over terrain 25.0,
+    /// stand half 1.05, feet offset 0.0 and the 0.01 lift. A C# region at the
+    /// pin measured that centre as `26.059999465942383`, which is these bits
+    /// ([docs/found/Q829.md](../../../docs/found/Q829.md)), and the seat this
+    /// file asserted before Q829 — `movement_z`'s 25.81, `0x41ce7ae1` — sits
+    /// 0.25 m below it. The leg shapes above cannot catch a revert: they feed
+    /// `FERROAN_SPAWN` to the assertion that reads it, so the constant could go
+    /// back to the seat and every one of them would still pass.
+    #[test]
+    fn the_ferroan_spawn_carries_the_centre_s_bits() {
+        assert_eq!(FERROAN_SPAWN, [128.0, 128.0, 26.06]);
+        assert_eq!(
+            FERROAN_SPAWN[2].to_bits(),
+            0x41d07ae1,
+            "the centre a C# region at the pin put on the wire"
+        );
+        assert_ne!(
+            FERROAN_SPAWN[2].to_bits(),
+            0x41ce7ae1,
+            "the `movement_z` seat Q829 replaced"
+        );
     }
 
     /// A synthetic RESENT redelivery: the same message with the RESENT
