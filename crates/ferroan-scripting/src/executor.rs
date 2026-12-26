@@ -8074,8 +8074,9 @@ pub unsafe extern "C" fn ferroan_scene_call(
     SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
-    // start on a part — an eval, a quanta session, a restored script until
-    // P4.27c wires its routing — runs without one, and its scene calls are
+    // start on a part — an eval, a quanta session, or a restore outside a
+    // region (Q802 wires a region restart's routing) — runs without one, and
+    // its scene calls are
     // refused here with the text below rather than answered from nowhere.
     let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
         // The live VM memory sample rides ahead of the answer (Q772): the
@@ -8727,7 +8728,8 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
 
 /// Whether the calling thread's session has the host: 1 when the region
 /// frame installed its scene context on this thread, 0 when it did not — an
-/// eval, a quanta session, a restored script until P4.27c wires its routing.
+/// eval, a quanta session, or a restore outside a region (Q802 wires a
+/// region restart's routing).
 /// The region start's reconciled slots read it before answering — three
 /// since Q809, the third being `llGetPermissions`
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
@@ -14306,8 +14308,9 @@ seen = 1
     }
 
     /// The no-host refusal (D181): a script the region did not start on a
-    /// part — an eval, a quanta session, a restored script until P4.27c
-    /// wires its routing — runs with no scene context installed, and the
+    /// part — an eval, a quanta session, or a restore outside a region
+    /// (Q802 wires a region restart's routing) — runs with no scene context
+    /// installed, and the
     /// entry refuses its scene call with its own text and the internal
     /// status rather than answering from nowhere. The refusal is
     /// script-visible, so it carries this test's own check: the text exact,
