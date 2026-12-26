@@ -143,7 +143,7 @@ impl Scene {
     /// host's group — or, failing that, when the host's owner holds parcel
     /// powers over the parcel the avatar sits on
     /// ([`Self::has_parcel_powers`], the pin's `HasParcelPowers` 11149-11164 at
-    /// the agent's `AbsolutePosition`). There is no owner case: the 4088 comment
+    /// the agent's `AbsolutePosition`). There is no owner case: the 4083 comment
     /// records that Halcyon and YEngine have none either, so a refusal is the
     /// pin's silence. The stand runs through [`Scene::stand_up_presence`], the
     /// region's own stand path (Q199b); nothing here stands anyone a second way.
@@ -183,7 +183,7 @@ impl Scene {
         };
         let stand = if host_facts.root_local_id == seat_group {
             // The seat's group is the host's group: the avatar sits on this
-            // object, and the owner is no exception (4084).
+            // object, and the owner is no exception (4082).
             true
         } else {
             self.has_parcel_powers(host_facts.owner_id, position)
@@ -280,7 +280,7 @@ impl Scene {
 
     /// The pin's `HasParcelPowers(m_host.OwnerID, GetLandObject(pos), null)`
     /// (`LSLSystemAPI.cs` 11149-11164) with the null `powers` argument, so the
-    /// group-power branches never run and "no group role qualifies" (4086) holds:
+    /// group-power branches never run and "no group role qualifies" (4090) holds:
     /// the land's owner, a group-owned parcel's group, an estate manager or
     /// owner, or a god. No land, or a zero user, answers false.
     fn has_parcel_powers(&self, user: Uuid, position: [f32; 3]) -> bool {
@@ -309,7 +309,7 @@ impl Scene {
     }
 }
 
-/// `Math.Clamp(offset.Axis, -300f, 300f)` (`LSLSystemAPI.cs` 4063-4065), the SL
+/// `Math.Clamp(offset.Axis, -300f, 300f)` (`LSLSystemAPI.cs` 4061-4062), the SL
 /// wiki's [-300, 300] m bound on each sit-target axis: a value beyond the range
 /// moves to the nearest limit. `f32::clamp` compares with `<` and `>`, so a NaN
 /// axis compares against neither limit and passes through, as .NET's
@@ -343,7 +343,7 @@ fn normalized_sit_rotation(rotation: [f32; 4]) -> [f32; 4] {
 mod tests {
     use super::*;
 
-    /// `Math.Clamp(offset.Axis, -300f, 300f)` (`LSLSystemAPI.cs` 4063-4065): a
+    /// `Math.Clamp(offset.Axis, -300f, 300f)` (`LSLSystemAPI.cs` 4061-4062): a
     /// value inside the range is left alone, one beyond it moves to the nearest
     /// limit, and a NaN axis compares against neither and passes through, as
     /// .NET's operator-based clamp leaves it.
