@@ -131,6 +131,7 @@ use ferroan_llsd::{Llsd, Map, to_xml_spaced, to_xml_string};
 use ferroan_types::{MAX_EXTRA_BYTES, WireError};
 use uuid::Uuid;
 
+use crate::coarse::csharp_byte;
 use crate::objects::{InventoryItem, ObjectGroup, ObjectPart, ObjectShape};
 use crate::payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, MediaFace, ObjectAnimation, PhysicsInertia,
@@ -1746,14 +1747,25 @@ fn push_entry(out: &mut Vec<u8>, kind: u8, data: &[u8]) {
     out.extend(data);
 }
 
+/// The `0x10` block of `ExtraParamsToBytes` (`PrimitiveBaseShape.cs` 990-1004
+/// at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`). Its four floats go
+/// through C#'s `(byte)` cast and not Rust's `as u8`: the cast truncates toward
+/// zero and keeps the low eight bits, so `99.0 * 10.01` answers 222 where Rust
+/// saturates at 255, and `(-50.0 + 10.0) * 10.01` answers 112 where Rust answers
+/// 0. The flexi rule assigns its seven conversions with no clamp
+/// (`LSLSystemAPI.cs` 8101-8120), so a script reaches both arms — the
+/// recording's `flexi_clamp` case writes one — and [`csharp_byte`] is the cast
+/// the crate already measures, on .NET 10 and over both ends of the window. The
+/// light rule clamps every value into `unit_byte`'s range first and never comes
+/// here.
 fn flexi_bytes(extras: &Extras) -> [u8; 16] {
     let mut data = [0u8; 16];
-    let tension = (extras.tension * 10.01) as u8;
-    let drag = (extras.drag * 10.01) as u8;
+    let tension = csharp_byte(extras.tension * 10.01);
+    let drag = csharp_byte(extras.drag * 10.01);
     data[0] = (((extras.softness & 2) as u8) << 6) | (tension & 0x7f);
     data[1] = (((extras.softness & 1) as u8) << 7) | (drag & 0x7f);
-    data[2] = ((extras.gravity + 10.0) * 10.01) as u8;
-    data[3] = (extras.wind * 10.01) as u8;
+    data[2] = csharp_byte((extras.gravity + 10.0) * 10.01);
+    data[3] = csharp_byte(extras.wind * 10.01);
     data[4..8].copy_from_slice(&extras.force[0].to_le_bytes());
     data[8..12].copy_from_slice(&extras.force[1].to_le_bytes());
     data[12..16].copy_from_slice(&extras.force[2].to_le_bytes());
@@ -3464,6 +3476,148 @@ mod tests {
                 one_entry(0x10, &[0u8; 16]),
             ])),
             (false, false)
+        );
+    }
+
+    /// The sixteen bytes the two script-write payload builders hand the store,
+    /// built here from the pin's own arithmetic rather than from this file's
+    /// writers, the way `the_entry_readers_answer_a_hand_built_blob` builds the
+    /// blobs its four readers answer.
+    ///
+    /// These are the only two of the five builders no recording can witness.
+    /// The `PRIM_FLEXIBLE` and `PRIM_POINT_LIGHT` getters answer their seven and
+    /// six values out of `ObjectShape::shape_floats` and read only the entry's
+    /// two bools out of the blob (`extra_flexi_light`), so a wrong byte here
+    /// reaches a viewer and the persisted blob without turning one recorded line
+    /// red; the other three builders' getters read their values back out of the
+    /// blob, which the recording's own cases answer.
+    ///
+    /// The bytes are the `0x10` and `0x20` blocks of `ExtraParamsToBytes`
+    /// (`PrimitiveBaseShape.cs` 990-1020 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) over the values the
+    /// recording's own `flexi_on`, `flexi_clamp`, `light_on` and `light_clamp`
+    /// cases write (`PrimParams.cs`), in the pin's flexi argument order — on,
+    /// softness, gravity, drag, wind, tension, force (`LSLSystemAPI.cs`
+    /// 8101-8108) — and over the light rule's six clamps (8150-8155). The
+    /// framing assertions run the production store path, `apply_extra_param`,
+    /// which is `ReadInUpdateExtraParam` then `ExtraParamsToBytes`: the entry
+    /// the blob carries and the viewer's packet carries is the payload decoded
+    /// and re-encoded, and the two agree byte for byte here.
+    #[test]
+    fn the_flexi_and_light_payloads_are_the_bytes_the_pin_writes() {
+        // `flexi_on`: softness 2, gravity 1.234, drag 0.5678, wind 2.3456,
+        // tension 3.4567, force <1,2,3>. The first byte is softness's bit 1 at
+        // bit 6 (`2 << 6`) over the tension's 34, the second the drag's 5 under
+        // no softness bit, the third the gravity's 112 — past ten, which is the
+        // `+ 10.0` — and the fourth the wind's 23; then the three forces as
+        // little-endian floats.
+        let on = ShapeFloats {
+            softness: 2,
+            tension: 3.4567,
+            drag: 0.5678,
+            gravity: 1.234,
+            wind: 2.3456,
+            force: [1.0, 2.0, 3.0],
+            ..ShapeFloats::default()
+        };
+        let on_entry = [
+            0xa2, 0x05, 0x70, 0x17,
+            0x00, 0x00, 0x80, 0x3f,
+            0x00, 0x00, 0x00, 0x40,
+            0x00, 0x00, 0x40, 0x40,
+        ];
+        assert_eq!(super::flexi_payload(&on), on_entry, "the flexi entry");
+        // The same payload framed the way `ExtraParamsToBytes` frames every
+        // entry: the count one (988), the kind (992), one zero byte, the length
+        // sixteen as a little-endian u32 (993), then the payload.
+        let framed = super::apply_extra_param(&[0], 0x10, true, &super::flexi_payload(&on))
+            .expect("a sixteen-byte payload");
+        assert_eq!(
+            framed,
+            [vec![1, 0x10, 0, 0x10, 0, 0, 0], on_entry.to_vec()].concat(),
+            "the whole entry the blob and the viewer's packet carry"
+        );
+
+        // `flexi_clamp`: softness 9, gravity -50, drag 99, wind -99, tension 99,
+        // force zero. The rule clamps none of the seven — 8101-8120 assigns each
+        // conversion straight to the field — so all four products leave the byte
+        // and the pin's cast wraps where Rust's saturates. Tension and drag both
+        // answer 990, whose low byte 222 the first byte masks to 94 because
+        // softness 9 has its bit 1 clear, and the second raises with softness
+        // bit 0 to 0xde; gravity's -400 answers 112 and wind's -990 answers 34.
+        // A saturating cast answers 0x7f, 0xff, 0x00 and 0x00 for the same four,
+        // and those are the bytes the store would then carry and re-emit.
+        let clamp = ShapeFloats {
+            softness: 9,
+            tension: 99.0,
+            drag: 99.0,
+            gravity: -50.0,
+            wind: -99.0,
+            ..ShapeFloats::default()
+        };
+        let clamp_entry = [
+            0x5e, 0xde, 0x70, 0x22,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(super::flexi_payload(&clamp), clamp_entry, "the clamped entry");
+        assert_eq!(
+            super::apply_extra_param(&[0], 0x10, true, &super::flexi_payload(&clamp))
+                .expect("a sixteen-byte payload"),
+            [vec![1, 0x10, 0, 0x10, 0, 0, 0], clamp_entry.to_vec()].concat(),
+            "the decode and re-encode keep the four wrapped bytes"
+        );
+
+        // `light_on`: colour <0.4,0.7,0.9>, intensity 0.75, radius 5.0, falloff
+        // 0.5, and the cutoff the part already held at zero — the rule never
+        // assigns it. The four bytes are the colour and intensity times 255,
+        // truncated (`Utils.FloatZeroOneToByte` at `PrimitiveBaseShape.cs`
+        // 1012-1015): 102, 178 from 178.5, 229 from 229.5 and 191 from 191.25.
+        let light = ShapeFloats {
+            light: [0.4, 0.7, 0.9],
+            intensity: 0.75,
+            radius: 5.0,
+            falloff: 0.5,
+            ..ShapeFloats::default()
+        };
+        let light_entry = [
+            0x66, 0xb2, 0xe5, 0xbf,
+            0x00, 0x00, 0xa0, 0x40,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x3f,
+        ];
+        assert_eq!(super::light_payload(&light), light_entry, "the light entry");
+        assert_eq!(
+            super::apply_extra_param(&[0], 0x20, true, &super::light_payload(&light))
+                .expect("a sixteen-byte payload"),
+            [
+                vec![1, 0x20, 0, 0x10, 0, 0, 0],
+                light_entry.to_vec()
+            ]
+            .concat(),
+            "the light entry the blob carries, its kind 0x20 over length 0x10"
+        );
+
+        // `light_clamp`: colour <2.0,-1.0,0.5>, intensity 5.0, radius 0.001,
+        // falloff 99.0. The rule's four clamps answer <1.0,0.0,0.5>, 1.0, 0.1 and
+        // 2.0, and the colour's 0.5 truncates to 127 from 127.5.
+        let light_clamp = ShapeFloats {
+            light: [1.0, 0.0, 0.5],
+            intensity: 1.0,
+            radius: 0.1,
+            falloff: 2.0,
+            ..ShapeFloats::default()
+        };
+        assert_eq!(
+            super::light_payload(&light_clamp),
+            [
+                0xff, 0x00, 0x7f, 0xff,
+                0xcd, 0xcc, 0xcc, 0x3d,
+                0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x40,
+            ],
+            "the clamped light entry"
         );
     }
 
