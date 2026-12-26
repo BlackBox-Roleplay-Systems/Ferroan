@@ -4746,6 +4746,76 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q726: the gate is the `kickestate` case's first statement
+    /// (LLClientView.cs 11321) and its failure is the pin's silent return — a
+    /// stranger's packet posts nothing and kicks no one, so the `EstateModule`
+    /// override (EstateModule.cs 239–279) never runs and the prey is neither
+    /// sent home nor kicked. The stranger is the seated non-owner and it names
+    /// the estate owner, a root presence of this region who would take the kick
+    /// with the pin's own text if the gate let the sender through; the window is
+    /// the one the admitted owner's kick took in the test above, so a stray kick
+    /// would arrive well inside it.
+    #[tokio::test]
+    async fn a_strangers_kickestate_packet_kicks_no_one() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        // The target: the estate owner, seated and a root presence of this
+        // region, so it would take the kick if the gate admitted the sender.
+        let target = harness.admit(false, false).await;
+        let target_socket = open(&harness, target).await;
+        movement(&target_socket, target, 2).await;
+        wait_arrival(&target_socket).await;
+        // The sender: a non-owner, so the estate gate refuses it and the arm
+        // returns before the override runs.
+        let stranger = harness.admit_other().await;
+        let stranger_socket = open(&harness, stranger).await;
+        movement(&stranger_socket, stranger, 2).await;
+        wait_arrival(&stranger_socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"kickestate".to_vec();
+        // The override reads the prey from the first block, as the pin's case
+        // does; the recognizer parses it as a UUID.
+        message.param_list.push(ParamList {
+            parameter: target.agent_id.to_string().into_bytes(),
+        });
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&stranger_socket, &message, 3).await;
+
+        // The gate's silent return: the named target is not kicked, well inside
+        // the window the admitted owner's kick took in the test above.
+        let mut kicks = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = target_socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == KickUser::ID {
+                    kicks.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            kicks.is_empty(),
+            "the gate's silent return kicked the target with {kicks:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// Q740: the case's second check is the world map module's registration
     /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
     /// key names no module — the config parser resolves it, and the test
