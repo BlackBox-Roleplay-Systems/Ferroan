@@ -73,8 +73,8 @@
 //!
 //! The decode runs inline on this task rather than on a `spawn_blocking` task
 //! because a `spawn_blocking` handle ignores `abort()`, and every other worker
-//! in this region's shutdown cascade is aborted
-//! (`crates/ferroan-region/src/region_stop.rs` 114) — the reason
+//! in this region's shutdown cascade is aborted — the sequence `stage_shutdown`
+//! runs, `crates/ferroan-region/src/startup.rs` 2736-2869, and the reason
 //! [`crate::map_upload`] gives for its own inline draw. What it costs is
 //! bounded: one job at a time, one task, and the bytes are already in memory
 //! when the job is taken.
