@@ -182,12 +182,16 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
     }
 }
 
+/// One log line as both sides of the comparison hold it: the level beside the
+/// message, the message without the `[RADMIN]: ` prefix the port strips.
+type LogLine = (String, String);
+
 /// The messages the captured run logged at the remote-admin target, each with
 /// the level beside it. The fmt line's prefix ends at the target and the
 /// message is the pin's text without the `[RADMIN]: ` prefix the port strips;
 /// the level is the last field before that target, which is where the
 /// subscriber writes it whether or not it writes a timer.
-fn captured_lines(lines: &[u8]) -> Vec<(String, String)> {
+fn captured_lines(lines: &[u8]) -> Vec<LogLine> {
     String::from_utf8_lossy(lines)
         .lines()
         .filter_map(|line| {
@@ -544,16 +548,17 @@ async fn serve_accounts(
 /// whether it is installed into the frame or compared against after a reload
 /// that changed nothing.
 fn seeded_estate(scene: &Value, label: &str) -> EstateInfo {
-    let mut estate = EstateInfo::default();
-    estate.estate_id = scene["estate_id"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{label}: an estate id")) as u32;
-    estate.estate_name = scene["estate_name"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{label}: an estate name"))
-        .to_owned();
-    estate.allowed = uuids(&scene["seeded"], label);
-    estate
+    EstateInfo {
+        estate_id: scene["estate_id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{label}: an estate id")) as u32,
+        estate_name: scene["estate_name"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: an estate name"))
+            .to_owned(),
+        allowed: uuids(&scene["seeded"], label),
+        ..Default::default()
+    }
 }
 
 /// One case's world: the frame holding the recording's seed, the listener that
@@ -923,7 +928,7 @@ async fn the_recorded_access_list_cases_answer_what_the_pin_answers() {
 /// The log lines, at the levels the pin wrote them, and the debug lines the
 /// recording sorted into their own array.
 fn replay_logs(case: &Value, lines: &Mutex<Vec<u8>>, label: &str) {
-    let want: Vec<(String, String)> = case["logs"]
+    let want: Vec<LogLine> = case["logs"]
         .as_array()
         .expect("the logs")
         .iter()
@@ -944,7 +949,7 @@ fn replay_logs(case: &Value, lines: &Mutex<Vec<u8>>, label: &str) {
     // case carries two; a capture broken by a target-spelling move would
     // otherwise pass on two empty vectors.
     assert_eq!(want.len(), 2, "{label}: the entry line and one ending");
-    let mut want_debug: Vec<(String, String)> = case["adding"]
+    let mut want_debug: Vec<LogLine> = case["adding"]
         .as_array()
         .expect("the debug lines")
         .iter()
@@ -967,10 +972,9 @@ fn replay_logs(case: &Value, lines: &Mutex<Vec<u8>>, label: &str) {
     // too makes the comparison the set the recording claims and nothing more.
     want_debug.sort();
     let captured = lines.lock().unwrap_or_else(|poison| poison.into_inner());
-    let (got, mut got_debug): (Vec<(String, String)>, Vec<(String, String)>) =
-        captured_lines(&captured)
-            .into_iter()
-            .partition(|(level, _)| level != "DEBUG");
+    let (got, mut got_debug): (Vec<LogLine>, Vec<LogLine>) = captured_lines(&captured)
+        .into_iter()
+        .partition(|(level, _)| level != "DEBUG");
     got_debug.sort();
     assert_eq!(
         got, want,
