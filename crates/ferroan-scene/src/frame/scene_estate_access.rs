@@ -208,4 +208,67 @@ impl Scene {
             changed,
         }
     }
+
+    /// One remote-admin edit of the allow list (P5.77b, Q698), against the same
+    /// live [`crate::region_info::EstateInfo`] the branch above runs against and
+    /// with none of that branch's refusals.
+    ///
+    /// `XmlRpcAccessListClear`, `XmlRpcAccessListAdd` and
+    /// `XmlRpcAccessListRemove` (`RemoteAdminPlugin.cs` 1977–2096) build a
+    /// `List<UUID>` from `EstateSettings.EstateAccess`, run their one operation
+    /// over it and assign the array back (1991, 2038, 2087). They never call
+    /// `AddEstateUser` or `RemoveEstateUser`, so the 500 cap, the zero-id and
+    /// duplicate skips and the `RemoveBan` row the module's add takes with it
+    /// are all absent here — a list past the cap grows, a nil id is an entry
+    /// like any other, and a banned user stays banned.
+    ///
+    /// The answer is the count the pin's reply carries: `addedUsers` (2011,
+    /// 2035, 2043) for an add, `removedUsers` (2060, 2084, 2092) for a remove,
+    /// and zero for a clear, whose body writes no count member.
+    ///
+    /// The store is Q723's admission, run whether or not the edit moved an
+    /// entry: the pin assigns and stores on every call that reaches the list
+    /// (1991, 1993–1994; 2038, 2039–2040; 2087, 2088–2089), guarded by
+    /// `RegionInfo.Persistent`,
+    /// which a Ferroan region configuration does not carry. [`Self::admit_estate_write`]
+    /// admits nothing for a region the store holds no row for, which is the
+    /// fresh-grid case docs/found/Q723.md already records.
+    pub(super) fn estate_access_edit(&mut self, edit: &crate::estate::EstateAccessEdit) -> usize {
+        let estate = &mut self.region_info.estate;
+        let answer = match edit {
+            crate::estate::EstateAccessEdit::Clear => {
+                // 1991: `EstateSettings.EstateAccess = new UUID[]{}`.
+                estate.allowed.clear();
+                0
+            }
+            crate::estate::EstateAccessEdit::Add(ids) => {
+                // 2032–2035: `if (!accessControlList.Contains(uuid))` then add
+                // and count. The duplicate rule is the live list's own, read
+                // before each append, so an id the request repeats once is
+                // counted once.
+                let mut added = 0usize;
+                for id in ids {
+                    if !estate.allowed.contains(id) {
+                        estate.allowed.push(*id);
+                        added += 1;
+                    }
+                }
+                added
+            }
+            crate::estate::EstateAccessEdit::Remove(ids) => {
+                // 2081–2084: `if (accessControlList.Contains(uuid))` then
+                // `List.Remove`, which takes the first occurrence, then count.
+                let mut removed = 0usize;
+                for id in ids {
+                    if let Some(position) = estate.allowed.iter().position(|held| held == id) {
+                        estate.allowed.remove(position);
+                        removed += 1;
+                    }
+                }
+                removed
+            }
+        };
+        self.admit_estate_write();
+        answer
+    }
 }

@@ -621,6 +621,36 @@ pub struct EstateAccessListDelta {
     pub need_reply: bool,
 }
 
+/// One remote-admin edit of the estate allow list (P5.77b, Q698): the three
+/// list operations `RemoteAdminPlugin.cs` runs against
+/// `Scene.RegionInfo.EstateSettings.EstateAccess` directly, at 1991 (clear),
+/// 2029–2038 (add) and 2078–2087 (remove).
+///
+/// These are **not** the estate module's allow branch
+/// ([`EstateAccessListDelta`]), and the difference is the row's own: the three
+/// remote-admin bodies never reach `EstateSettings.AddEstateUser` or
+/// `RemoveEstateUser` (324–336), so they carry none of `MaxEstateAccessIds`'
+/// 500 cap, neither of the zero-id and duplicate skips `AddEstateUser` makes,
+/// and — for an add — none of the `RemoveBan` (448–453) row the module's branch
+/// takes away with the entry it adds. A user the region bans stays banned after
+/// `admin_acl_add` puts them on the list, which is the pin's answer and the
+/// opposite of the module's.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EstateAccessEdit {
+    /// `XmlRpcAccessListClear` (1991): the list becomes empty. Its body sets no
+    /// count member, so the frame answers zero for it.
+    Clear,
+    /// `XmlRpcAccessListAdd` (2029–2038): append each id the live list does not
+    /// already hold, in the order given. The answer is the count of entries
+    /// that were new, the pin's `addedUsers`.
+    Add(Vec<Uuid>),
+    /// `XmlRpcAccessListRemove` (2078–2087): remove the first occurrence of
+    /// each id, as `List.Remove` does, and answer how many were found — the
+    /// pin's `removedUsers`. An id the list holds once, asked for twice, is
+    /// removed once and counted once; the second pass finds no entry.
+    Remove(Vec<Uuid>),
+}
+
 /// The group branch one delta asks the frame to run (Q620). The gate answers
 /// the two reads only it holds — the outer gate (11149) and the owner drop
 /// (816–817) — and the frame runs the rest against the live `EstateInfo`: the
