@@ -74,7 +74,10 @@ pub const REPLY_BYTES: usize = 64 * 1024;
 /// Bytes read from the socket at a time.
 const READ_CHUNK: usize = 512;
 
-/// The two deadlines [`deliver`] runs under.
+/// The two deadlines [`deliver`] runs under, nested rather than consecutive: the
+/// send deadline wraps the whole delivery, the connect included, and the connect
+/// deadline runs inside it, so one mail holds the transport for at most the send's
+/// figure however slow the host is.
 ///
 /// Production always takes [`Default`], which is the pair
 /// `docs/limits/email.connect-seconds.md` and `email.send-seconds.md` record, and
@@ -432,7 +435,14 @@ impl Drop for HeldReporter {
     }
 }
 
-/// One message's whole dialogue, under the connect and the dialogue deadlines.
+/// One message's whole delivery — the connect and the dialogue — under the send
+/// deadline, with the connect inside it under its own, shorter bound.
+///
+/// The deadlines are nested and not consecutive, so the elapsed the send refusal
+/// reads is the whole delivery's and cannot run past the bound it is reported
+/// under; the connect's deadline is the shorter of the two in production, so a
+/// connect that stalls is refused under [`CONNECT_SECONDS`] before the send's can
+/// fire.
 async fn deliver(settings: &SmtpSettings, queued: &Queued, deadlines: Deadlines) {
     let started = Instant::now();
     // A configured port outside [0, 65535] cannot be connected to. The pin starts
@@ -442,58 +452,61 @@ async fn deliver(settings: &SmtpSettings, queued: &Queued, deadlines: Deadlines)
         tracing::error!(host = %settings.host, "{}", Failure::Connect.text());
         return;
     };
-    let stream = match tokio::time::timeout(deadlines.connect, async {
-        TcpStream::connect((settings.host.as_str(), port)).await
-    })
-    .await
-    {
-        Err(_) => {
-            let configured = deadlines.connect.as_millis();
-            refuse(
-                ferroan_diag::EMAIL_CONNECT_SECONDS,
-                Kind::Hard,
-                u64::try_from(configured).unwrap_or(u64::MAX),
-                u64::try_from(configured).unwrap_or(u64::MAX),
-                ROUTE,
-            );
-            return;
-        }
-        Ok(Err(_)) => {
-            tracing::error!(host = %settings.host, "{}", Failure::Connect.text());
-            return;
-        }
-        Ok(Ok(stream)) => stream,
-    };
+    let delivered = tokio::time::timeout(deadlines.send, async {
+        let stream = match tokio::time::timeout(deadlines.connect, async {
+            TcpStream::connect((settings.host.as_str(), port)).await
+        })
+        .await
+        {
+            Err(_) => {
+                let configured = deadlines.connect.as_millis();
+                refuse(
+                    ferroan_diag::EMAIL_CONNECT_SECONDS,
+                    Kind::Hard,
+                    u64::try_from(configured).unwrap_or(u64::MAX),
+                    u64::try_from(configured).unwrap_or(u64::MAX),
+                    ROUTE,
+                );
+                return;
+            }
+            Ok(Err(_)) => {
+                tracing::error!(host = %settings.host, "{}", Failure::Connect.text());
+                return;
+            }
+            Ok(Ok(stream)) => stream,
+        };
 
-    let mut reader = Reader {
-        wire: Some(Wire::Plain(stream)),
-        buf: Vec::new(),
-    };
-    match tokio::time::timeout(deadlines.send, dialogue(&mut reader, settings, queued)).await {
-        Ok(Ok(())) => tracing::info!(
-            address = %queued.to,
-            object = %queued.task_id,
-            host = %settings.ehlo,
-            "EMail sent to: {} from object: {}@{}",
-            queued.to,
-            queued.task_id,
-            settings.ehlo
-        ),
-        Ok(Err(failure)) => tracing::error!(
-            step = ?failure,
-            "DefaultEmailModule Exception: {}",
-            failure.text()
-        ),
-        Err(_) => {
-            let elapsed = started.elapsed().as_millis();
-            refuse(
-                ferroan_diag::EMAIL_SEND_SECONDS,
-                Kind::Hard,
-                u64::try_from(deadlines.send.as_millis()).unwrap_or(u64::MAX),
-                u64::try_from(elapsed).unwrap_or(u64::MAX),
-                ROUTE,
-            );
+        let mut reader = Reader {
+            wire: Some(Wire::Plain(stream)),
+            buf: Vec::new(),
+        };
+        match dialogue(&mut reader, settings, queued).await {
+            Ok(()) => tracing::info!(
+                address = %queued.to,
+                object = %queued.task_id,
+                host = %settings.ehlo,
+                "EMail sent to: {} from object: {}@{}",
+                queued.to,
+                queued.task_id,
+                settings.ehlo
+            ),
+            Err(failure) => tracing::error!(
+                step = ?failure,
+                "DefaultEmailModule Exception: {}",
+                failure.text()
+            ),
         }
+    })
+    .await;
+    if delivered.is_err() {
+        let elapsed = started.elapsed().as_millis();
+        refuse(
+            ferroan_diag::EMAIL_SEND_SECONDS,
+            Kind::Hard,
+            u64::try_from(deadlines.send.as_millis()).unwrap_or(u64::MAX),
+            u64::try_from(elapsed).unwrap_or(u64::MAX),
+            ROUTE,
+        );
     }
 }
 
@@ -1159,12 +1172,12 @@ mod tests {
     /// one binary in parallel threads, so the tests that compare a difference take
     /// this lock and read across their own body alone.
     ///
-    /// A `tokio` mutex because four of the eight bodies below are `async`, and a
+    /// A `tokio` mutex because some of the bodies below are `async`, and a
     /// `std` guard held across an await parks the runtime thread that holds it
     /// while it waits for another test — which is what `clippy::await_holding_lock`
-    /// is about. It is still one lock for all eight, not two: the four that are
-    /// not `async` take it through [`counters`] and `blocking_lock`, which is the
-    /// same mutex and the same wait and is legal off a runtime worker.
+    /// is about. It is still one lock, not two: the bodies that are not `async`
+    /// take it through [`counters`] and `blocking_lock`, which is the same mutex
+    /// and the same wait and is legal off a runtime worker.
     static COUNTERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn counters() -> tokio::sync::MutexGuard<'static, ()> {
@@ -1618,6 +1631,52 @@ mod tests {
         let before = hit(ferroan_diag::EMAIL_CONNECT_SECONDS, "refuse");
         let worker = egress.spawn(queue, Arc::clone(&shutdown));
         wait_for_hit(ferroan_diag::EMAIL_CONNECT_SECONDS, "refuse", before, 1).await;
+        shutdown.notify_waiters();
+        worker
+            .await
+            .expect("the transport task ended without panicking");
+    }
+
+    /// The mirror image of the test above, with the two deadlines swapped: a
+    /// connect that stalls is inside the send deadline that wraps the whole
+    /// delivery, so with the send's figure the shorter one the mail is refused
+    /// under `docs/limits/email.send-seconds.md` and not under the connect's,
+    /// and the elapsed its readout reports is the whole delivery's and cannot
+    /// run past the bound it is reported under. This is the witness that the two
+    /// deadlines are nested and not consecutive: under consecutive bounds the
+    /// connect's longer figure would hold the mail for thirty seconds and the
+    /// send's refusal would never come. The accept queue is filled the same way,
+    /// so the connect is the part that stalls.
+    #[tokio::test]
+    async fn a_stalled_connect_inside_a_short_send_bound_is_refused_under_the_send_id() {
+        let _counters = counters_async().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut pending = Vec::new();
+        for _ in 0..512 {
+            match tokio::time::timeout(Duration::from_millis(20), TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => pending.push(stream),
+                _ => break,
+            }
+        }
+        assert!(
+            pending.len() < 512 && !pending.is_empty(),
+            "this kernel's accept queue never filled, so the connect cannot be stalled here"
+        );
+
+        let (egress, queue) = Egress::new(settings_on(addr.port()));
+        let egress = egress.with_deadlines(Duration::from_secs(30), Duration::from_millis(200));
+        assert!(egress.submit(&record("recipient@example.com", "hello", "a line\n")));
+        let shutdown = Arc::new(Notify::new());
+        let connect_before = hit(ferroan_diag::EMAIL_CONNECT_SECONDS, "refuse");
+        let send_before = hit(ferroan_diag::EMAIL_SEND_SECONDS, "refuse");
+        let worker = egress.spawn(queue, Arc::clone(&shutdown));
+        wait_for_hit(ferroan_diag::EMAIL_SEND_SECONDS, "refuse", send_before, 1).await;
+        assert_eq!(
+            hit(ferroan_diag::EMAIL_CONNECT_SECONDS, "refuse"),
+            connect_before,
+            "the connect's own bound fired inside the send's, so the two are not nested"
+        );
         shutdown.notify_waiters();
         worker
             .await
