@@ -4073,9 +4073,10 @@ pub(crate) enum Request {
     },
     /// The restart's walk takes one item's saved entry (Q802, P4.27c): the
     /// payload the stop's save wrote for `item`, or `None` when the store
-    /// holds none — no save ran, the save crossed its bound and wrote nothing
-    /// new, or an earlier walk consumed the entry. Taking removes the entry,
-    /// so an item never restores twice.
+    /// holds none — no save carried an entry for it, the frame having run no
+    /// scripts or installed no store, the save having been refused, or an
+    /// earlier walk having consumed it. Taking removes the entry, so an item
+    /// never restores twice.
     TakeSavedScript {
         item: Uuid,
         reply: oneshot::Sender<Option<SavedScript>>,

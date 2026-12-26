@@ -98,10 +98,11 @@ impl TerrainFrame {
     }
 
     /// One item's saved entry from the store (Q802, P4.27c), or `None` when
-    /// the store holds none: no save ran, the save crossed its bound and wrote
-    /// nothing new, or an earlier walk consumed the entry. Taking removes the
-    /// entry, so an item never restores twice. The region's walk calls this
-    /// per running item whose fetch answered, before its restore attempt; the
+    /// the store holds none: no save carried an entry for it, the frame having
+    /// run no scripts or installed no store, the save having been refused, or
+    /// an earlier walk having consumed the entry. Taking removes the entry, so
+    /// an item never restores twice. The region's walk calls this per running
+    /// item whose fetch answered, before its restore attempt; the
     /// walk compares the entry's asset against the stored item's and restores
     /// only a match, the pin's `LoadState` discarding a row saved under
     /// another asset (`StateManager.cs` 518-530).
