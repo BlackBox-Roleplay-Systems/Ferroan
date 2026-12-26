@@ -1091,6 +1091,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // reply is a `TelehubInfo` packet the region sends to the viewer, and
             // the circuit's answer is `Applied` whatever the command did
             // (`ferroan_region::telehub::estate_telehub`).
+            // Q368's dialog reply is a post with no answer either: the frame's
+            // listen manager answers it and the circuit's answer is `Applied`
+            // whatever the delivery did.
+            | SceneCall::DialogReply { .. }
             | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -11717,7 +11721,9 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
 /// the same entry the viewer's own chat does. `Region` carries no distance cap —
 /// `TrySendChatMessage`'s type switch (429–443) leaves it on its
 /// `default: maxDistSQ = -1f` arm — so a reply is a line every seated viewer
-/// hears, which is what the pin's own comment on 9113 says.
+/// hears, which is what the pin's own comment on 9113 says. Ahead of that line
+/// goes the post the pin's own trigger raises, `SceneCall::DialogReply`, which
+/// carries the channel and the label to the frame's listen manager.
 #[tokio::test]
 async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
     let expect = identity(Uuid::from_u128(1));
@@ -11725,10 +11731,13 @@ async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
     state.peer = Some(peer());
     let chat = RegionChat::new();
     state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    state.login_scene = Some(Arc::new(move |_agent, _call| {
-        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&posted);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
         Ok(SceneReply::Places(HashMap::from([(
             expect.agent_id,
             [128.0, 128.0, 23.0],
@@ -11753,10 +11762,36 @@ async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
         )
         .await
         .unwrap();
+    // The one `OnChatFromClient` reaches the scene as two posts, in the order
+    // the pin runs it: the listen trigger (164), which the frame's listens wait
+    // on and which carries no channel gate, and then the pose query the fan-out
+    // behind the gate (167) needs. A count cannot tell the two apart, so the
+    // pair is and its order is what the trigger-before-gate claim rests on.
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "the reply did not reach the entry that asks the scene for the poses"
+        calls.len(),
+        2,
+        "a dialog reply posts the trigger and the pose query: {calls:#?}"
+    );
+    let SceneCall::DialogReply { channel, label } = &calls[0] else {
+        panic!(
+            "the trigger did not go first: the reply reached the pose entry and not \
+             the frame's listens, {:#?}",
+            calls[0]
+        );
+    };
+    assert_eq!(
+        *channel, 0,
+        "the trigger carries another channel than the packet's"
+    );
+    assert_eq!(
+        label, "Two",
+        "the trigger carries another label than the packet's"
+    );
+    assert!(
+        matches!(calls[1], SceneCall::Places(_)),
+        "the second post is not the chat line's pose query: {:#?}",
+        calls[1]
     );
     let crate::chat::ViewerBound::Chat(said) = state.chat.as_mut().unwrap().rx.try_recv().unwrap()
     else {
@@ -11800,11 +11835,12 @@ async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
 
 /// The pin runs the listen trigger (`ChatModule.OnChatFromClient` 164) *before*
 /// its channel gate (166–167), so a dialog reply on a private channel still
-/// reaches the entry and only its fan-out is refused. This is the half of that
-/// order Q368 can prove: the scene is asked for the poses on every channel and
-/// no seat hears the line, while the viewer's own chat on the same channel is
-/// still gated in front of the entry and does not ask. The other half — the
-/// listen the trigger raises — is Q836's, and it lands on this same entry.
+/// reaches the entry and only its fan-out is refused. Both halves are proved
+/// here: the trigger reaches the scene as `SceneCall::DialogReply` on the
+/// packet's own channel — the post the frame's listen manager waits on, and the
+/// reason a private dialog channel is not a dead end — while no seat hears the
+/// line, and the viewer's own chat on the same channel is still gated in front
+/// of the entry and posts nothing at all.
 #[tokio::test]
 async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
     let expect = identity(Uuid::from_u128(1));
@@ -11812,10 +11848,13 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
     state.peer = Some(peer());
     let chat = RegionChat::new();
     state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    state.login_scene = Some(Arc::new(move |_agent, _call| {
-        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&posted);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
         Ok(SceneReply::Places(HashMap::from([(
             expect.agent_id,
             [128.0, 128.0, 23.0],
@@ -11838,11 +11877,21 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
         )
         .await
         .unwrap();
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "a reply on a private channel did not reach the entry"
+        calls.len(),
+        2,
+        "a reply on a private channel posts the trigger and the pose query: {calls:#?}"
     );
+    assert!(
+        matches!(
+            &calls[0],
+            SceneCall::DialogReply { channel: 3, label } if label == "Two"
+        ),
+        "the trigger is not the private channel's reply: {:#?}",
+        calls[0]
+    );
+    drop(calls);
     assert!(
         matches!(
             state.chat.as_mut().unwrap().rx.try_recv(),
@@ -11852,8 +11901,8 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
     );
 
     // The viewer's own chat keeps the gate its own arm states, so the same
-    // channel from `ChatFromViewer` asks the scene nothing and the count above
-    // is the entry's alone.
+    // channel from `ChatFromViewer` asks the scene nothing and the posts above
+    // are the reply's alone.
     let mut message = ChatFromViewer::default();
     message.agent_data.agent_id = expect.agent_id;
     message.agent_data.session_id = expect.session_id;
@@ -11871,10 +11920,11 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
         )
         .await
         .unwrap();
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "the viewer's own chat on a private channel reached the entry"
+        calls.len(),
+        2,
+        "the viewer's own chat on a private channel reached the entry: {calls:#?}"
     );
 }
 

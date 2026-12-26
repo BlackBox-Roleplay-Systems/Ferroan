@@ -413,6 +413,17 @@ pub enum SceneCall {
     InitialLand,
     /// `ChatFromViewer` forwarded so distance uses the stored poses.
     Places(Vec<Uuid>),
+    /// One `ScriptDialogReply` handed to the frame's listen manager (Q368).
+    /// `HandlerScriptDialogReply` (`LLClientView.cs` 9107-9124 at Pin10
+    /// `7dbaf74dd6`) types the reply as one client chat line and raises
+    /// `OnChatFromClient`; `ChatModule.OnChatFromClient` runs the listen
+    /// trigger at 164 before its channel gate at 167, so the delivery reaches
+    /// the frame on every channel. The pin's own speaker is the circuit —
+    /// `DeliverSceneChat` (`PhloxEngine.cs` 1064-1071) falls back to
+    /// `chat.Sender.AgentId` for the zero `SenderUUID` the handler leaves — and
+    /// the frame reads the speaker's name off the seated presence, the source
+    /// `llDialog`'s owner block already reads. One post, no answer.
+    DialogReply { channel: i32, label: String },
     /// `TeleportLocationRequest` for this region. The frame owns the landing
     /// and adds `IsFlying` when the avatar flies.
     Teleport(TeleportRequest),
@@ -3395,6 +3406,19 @@ impl State {
             // mismatched the circuit, as 191's `AgentData` carries both ids.
             if let Ok(reply) = packet.decode::<ScriptDialogReply>() {
                 let text = ferroan_protocol::field_str(&reply.data.button_label);
+                // The two halves the pin runs from the one
+                // `OnChatFromClient`: the listen trigger at 164, which carries
+                // no channel gate and so reaches the frame's listen manager on
+                // every channel, and the fan-out at 167's gate, which
+                // `publish` refuses off channel 0. The trigger goes first, as
+                // the pin's order is.
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::DialogReply {
+                        channel: reply.data.chat_channel,
+                        label: text.clone(),
+                    },
+                );
                 self.client_chat_line(expect, REGION_CHAT_TYPE, reply.data.chat_channel, &text)
                     .await;
             }
@@ -5230,11 +5254,10 @@ impl State {
     /// frame answers the pose query, and `publish` runs the freeze alert and the
     /// fan-out. The pin's first statement — `TriggerOnChatFromClient` at 164,
     /// the event a script's `llListen` waits on — runs *before* that gate and so
-    /// on every channel. Ferroan delivers no listen on this path yet, and the
-    /// row that adds it adds it here, where a caller that put no channel gate in
-    /// front of the call reaches the entry on every channel exactly as the pin
-    /// does; Q368's reply arm is that caller, and the viewer's own chat keeps
-    /// the gate its comment above states.
+    /// on every channel; Q368's reply arm posts that trigger to the frame as
+    /// [`SceneCall::DialogReply`] ahead of this call, so a private dialog
+    /// channel reaches the region's listens and only the fan-out is refused
+    /// here. The viewer's own chat keeps the gate its comment above states.
     ///
     /// No caller holds the seat map's lock across this call: `audience()` copies
     /// the map and no holder of its lock survives the copy (`chat.rs`, F002).
@@ -8663,6 +8686,10 @@ mod tests {
                 // Q743's telehub command is a post with no answer either: the
                 // pin's delegate returns void, and the viewer's reply is the
                 // `TelehubInfo` packet the frame puts on this client's feed.
+                // Q368's dialog reply is a post with no answer either: the
+                // frame's listen manager answers it and the circuit's answer is
+                // `Applied` whatever the delivery did.
+                | SceneCall::DialogReply { .. }
                 | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

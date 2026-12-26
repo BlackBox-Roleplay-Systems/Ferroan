@@ -284,6 +284,9 @@ pub(super) fn scene_call_with_address(
         SceneCall::Places(ids) => answered(frame.chat_positions(&ids), |places| {
             Ok(SceneReply::Places(places))
         }),
+        SceneCall::DialogReply { channel, label } => {
+            queued(frame.dialog_reply(agent, channel, label))
+        }
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),

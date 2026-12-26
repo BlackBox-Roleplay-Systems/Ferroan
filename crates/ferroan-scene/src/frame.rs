@@ -146,7 +146,9 @@ use ferroan_scripting::{
 // non-test build and the workspace's `-D warnings` would refuse it there. The
 // manager's two types ride the same gate: `scene_open.rs` builds the region's
 // in its own and `scene_state.rs` names the field's, and this file's two test
-// scene constructors are the only other place that names them.
+// scene constructors are the only other place that names them. The production
+// dialog delivery takes its own four in `scene_dialog_reply.rs`, which uses
+// them in every build.
 #[cfg(test)]
 use ferroan_scripting::{CHAT_REGION, Chat, ListenEvent, ListenLimits, ListenManager, ListenSink};
 use glam::Vec3;
@@ -467,6 +469,12 @@ mod scene_npc_movement;
 // field `scene_state.rs` declares and `scene_open.rs` builds, and the
 // test-only delivery request below.
 mod scene_listen;
+// Q368's dialog reply over the same manager (P4.F3.4a), for the same reason as
+// the module above: the delivery is not a banner group of this file's
+// `impl Scene`, and the row's brief asks for the area in its own file. This
+// file carries the declaration, the `Inbound` variant and its arm, and
+// `TerrainFrame::dialog_reply`.
+mod scene_dialog_reply;
 // Q456's return-object bindings. Not a Q795c move: no banner group left this
 // file for it, and the row added no method here — the two `impl Scene`
 // handlers and the region's return charge are all in the child, and this file
@@ -6814,6 +6822,24 @@ impl TerrainFrame {
     /// `ObjectSelect`. The part is marked selected when the viewer may change it.
     pub fn object_select(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectSelect { agent, local_ids })
+    }
+
+    /// One `ScriptDialogReply` handed to the region's listens (Q368). The
+    /// circuit posts it from the reply arm, ahead of the viewer fan-out, as
+    /// `ChatModule.OnChatFromClient` runs its listen trigger (164) before the
+    /// channel gate (167) at Pin10 `7dbaf74dd6`. One post, no answer: a full
+    /// inbound queue drops it, the shape every other no-answer post takes.
+    pub fn dialog_reply(
+        &self,
+        agent: Uuid,
+        channel: i32,
+        label: String,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::DialogReply {
+            agent,
+            channel,
+            label,
+        })
     }
 
     /// `IXfer.Initialise` (`XferModule.cs` 68-72, Q735): open the download

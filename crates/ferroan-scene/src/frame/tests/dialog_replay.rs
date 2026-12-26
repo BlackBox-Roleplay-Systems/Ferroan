@@ -1920,3 +1920,182 @@ fn a_bound_refusal_stops_the_script() {
         );
     }
 }
+
+// ── The reply the viewer sends back ──────────────────────────────────────────
+
+/// The agent the reply is posted for, the channel the reply carries, and the
+/// channel the run arms and stays silent on. All three are this test's own —
+/// the recording carries no listen and no reply, because the pin's dialog
+/// capture records what the module sends the viewer and nothing of what comes
+/// back.
+const REPLY_AGENT: u128 = 0x367_0021;
+const REPLY_CHANNEL: i32 = 71;
+const REPLY_OTHER: i32 = 72;
+
+/// The frozen clock the run starts at and is pumped at. The script sleeps
+/// nothing, so the reading only has to be the one the post runs at.
+const REPLY_T0: u64 = 5_000;
+
+/// A script that arms three registrations and says what it heard, spelling out
+/// all four of the event's arguments. The four are the four the delivery has to
+/// carry and none of them can be read back off the frame: the pin raises the
+/// trigger from `ChatModule.OnChatFromClient` (`ChatModule.cs` 160-187 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) with
+/// `PhloxEngine.DeliverSceneChat` (1057-1072) filling a zero `SenderUUID` from
+/// the sender and an empty `From` from the sender's name, and the viewer's
+/// `ScriptDialogReply` body carries neither.
+///
+/// `{agent}` is the seated agent's key, substituted by the run, and it is the
+/// second registration's filter, on the channel the reply carries:
+/// `PhloxListenManager.DeliverChat` (567-568) matches a non-zero `FilterKey`
+/// against the speaker key, so a delivery that carried the nil key the
+/// test-only request posts misses this one and the run says one line, not two.
+/// The two registrations answer with the same four arguments and so with the
+/// same line, which is what makes the count the witness and not the text.
+const REPLY_LSL: &str = r#"
+default {
+    state_entry() {
+        llListen(71, "", NULL_KEY, "");
+        llListen(71, "", "{agent}", "");
+        llListen(72, "", NULL_KEY, "");
+        llSay(0, "armed");
+    }
+    listen(integer channel, string name, key id, string message) {
+        llSay(0, "heard:" + (string)channel + ":" + name + ":" + (string)id + ":" + message);
+    }
+}
+"#;
+
+/// [`REPLY_LSL`] with the seated agent's key in the second registration's
+/// filter slot, as `listens.lsl`'s key-filtered case spells one.
+fn reply_lsl(agent: Uuid) -> String {
+    REPLY_LSL.replace("{agent}", &agent.to_string())
+}
+
+/// The reply a viewer sends after pressing a dialog button reaches a script's
+/// own `listen` handler (Q368's review FIX). The run is the whole path and has
+/// no seam in it: the frame's inbound post, the frame thread's drain, the
+/// region's listen manager, the script thread's posted queue and the engine's
+/// own handler. The review's finding was that the row's tests prove a viewer
+/// chat line and a pose query and none delivers the reply to a listen, and this
+/// is the run that does.
+///
+/// Three registrations and one reply on one channel, which is what kills the
+/// wrong implementations at once: a delivery that reached no manager says
+/// nothing, one that answered every armed registration says three, one that
+/// carried the wrong channel says the wrong number, and one that carried the
+/// nil speaker key misses the key-filtered registration and says one. The line
+/// itself then carries the three arguments the pin's delivery fills in and the
+/// viewer's body does not — the label, the speaker's name off the seated
+/// presence, and the speaker's key as the circuit agent.
+#[test]
+fn a_dialog_reply_reaches_a_scripts_listen_handler() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "dialog-present");
+    let frame = dlg_bare_frame(section);
+    let agent = Uuid::from_u128(REPLY_AGENT);
+    dlg_seat(&frame, agent, "Test", "Avatar");
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame answers")
+        .expect("the frame started a script thread");
+    let item = Uuid::from_u128(DLG_ITEM);
+    // The freeze comes first, as the script-time replay's does: the thread's
+    // loop runs due work before it takes the next command, so a post made at a
+    // clock the thread has not been handed runs at the reading the cell still
+    // holds and the pump that follows finds nothing left to run.
+    thread
+        .set_region_clock(Some(REPLY_T0))
+        .expect("the clock freezes");
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: item,
+                part_id: section.prim,
+                asset_id: Uuid::nil(),
+            },
+            reply_lsl(agent).as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+        )
+        .expect("the start opens")
+        .blocking_wait()
+        .expect("the start answers");
+    let RegionScriptOutcome::Started { says, .. } = &outcome else {
+        panic!("the reply script did not start: {outcome:?}");
+    };
+    assert!(
+        says
+            .iter()
+            .any(|say| say.channel == 0 && String::from_utf8_lossy(&say.message) == "armed"),
+        "the script never armed its three listens: {says:?}"
+    );
+
+    // The reply, posted the way the circuit's reply arm posts it: one post, no
+    // answer, applied on the frame's next drain.
+    frame
+        .dialog_reply(agent, REPLY_CHANNEL, "Yes".to_owned())
+        .expect("the frame is running");
+    wait_frames(&frame, 1);
+    let report = thread.set_region_clock(Some(REPLY_T0)).expect("the pump runs");
+    assert!(
+        !report.capped,
+        "the drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    assert!(
+        thread.session_state(item).expect("the state reads").is_some(),
+        "the session is not held at {REPLY_T0}"
+    );
+
+    let mut said: Vec<String> = Vec::new();
+    let mut wait = DLG_WAIT;
+    loop {
+        match rx.recv_timeout(wait) {
+            Ok(RegionNote::Says(lines)) => {
+                for line in lines {
+                    assert_eq!(line.channel, 0, "the reply run shouted off channel 0");
+                    said.push(String::from_utf8_lossy(&line.message).into_owned());
+                }
+            }
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(RegionNote::Fault(text) | RegionNote::Killed { message: text }) => {
+                panic!("the reply run stopped: {text}")
+            }
+            Err(_) => break,
+        }
+        wait = DLG_SETTLE;
+    }
+    for text in &said {
+        assert!(
+            text == "armed" || text.starts_with("heard:"),
+            "the reply run said something else: {text:?}"
+        );
+    }
+    let mut heard: Vec<String> = said
+        .iter()
+        .filter(|text| text.starts_with("heard:"))
+        .cloned()
+        .collect();
+    // One drive says both registrations' lines, and the order the manager
+    // answers them in is not a fact the pin records, so the compare is between
+    // the two sets and not their order. The two lines are the same text: the
+    // count is what witnesses the key-filtered registration.
+    heard.sort();
+    let want = vec![
+        format!("heard:{REPLY_CHANNEL}:Test Avatar:{agent}:Yes"),
+        format!("heard:{REPLY_CHANNEL}:Test Avatar:{agent}:Yes"),
+    ];
+    assert_eq!(
+        heard, want,
+        "the reply did not reach both the open and the key-filtered registration, and \
+         channel {REPLY_OTHER} is armed and has to stay silent: {said:?}"
+    );
+}

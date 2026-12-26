@@ -685,6 +685,42 @@ impl Error for ThreadError {}
 /// the sender key and the message bytes (`Command::PostListen`).
 type ListenBody = (i32, Vec<u8>, [u8; 16], Vec<u8>);
 
+/// The two caps a posted listen event's text crosses, before the copy and
+/// before the command queues. [`ScriptThread::post_listen`] and
+/// [`ScriptThread::post_listen_event`] share them: the name at most
+/// [`POST_NAME_BYTES`] bytes and the message at most [`POST_MESSAGE_BYTES`],
+/// each refused under its own id with the byte length that would have been
+/// copied.
+fn cap_listen_text(name: &[u8], message: &[u8]) -> Result<(), ScheduleError> {
+    let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
+    if name_len > count(POST_NAME_BYTES) {
+        refuse(
+            SCRIPT_CHAT_NAME,
+            Kind::Hard,
+            count(POST_NAME_BYTES),
+            name_len,
+            "listen-post",
+        );
+        return Err(ScheduleError::Engine(
+            "listen name exceeds the cap".to_owned(),
+        ));
+    }
+    let message_len = u64::try_from(message.len()).unwrap_or(u64::MAX);
+    if message_len > count(POST_MESSAGE_BYTES) {
+        refuse(
+            SCRIPT_CHAT_BYTES,
+            Kind::Hard,
+            count(POST_MESSAGE_BYTES),
+            message_len,
+            "listen-post",
+        );
+        return Err(ScheduleError::Engine(
+            "listen message exceeds the cap".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// The registration factory for the damage and health row's two `RunAsync`
 /// calls (Q474): the region frame installs one on the script thread at
 /// startup, and every region start builds `llDamage`'s and `llSetHealth`'s
@@ -841,6 +877,20 @@ enum Command {
         item: Uuid,
         body: Receiver<ListenBody>,
         reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// Post one listen event to the held region-start session `item` without
+    /// waiting for its admission (Q368's dialog reply): the frame's listen
+    /// manager answers a delivered chat and posts every registration it
+    /// matched through here. The shape is `PostRemoteData`'s and for the reason
+    /// it states — the frame posts while the script thread sits inside a scene
+    /// call whose answer the frame owes, so a wait for this command's admission
+    /// would deadlock the call in flight. An item the thread does not hold is
+    /// dropped, as the pin's `PostListenEvent` answers false and
+    /// `PhloxEngine.DeliverSceneChat` ignores the answer (`PhloxEngine.cs`
+    /// 1071 at Pin10 `7dbaf74dd6`).
+    PostListenEvent {
+        item: Uuid,
+        post: ListenPost,
     },
     /// Post one `remote_data` event to the held region-start session
     /// `item` (Q443's pump seam: the frame's XML-RPC pump posts the
@@ -5408,32 +5458,7 @@ impl ScriptThread {
         key: [u8; 16],
         message: &[u8],
     ) -> Result<(), ScheduleError> {
-        let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
-        if name_len > count(POST_NAME_BYTES) {
-            refuse(
-                SCRIPT_CHAT_NAME,
-                Kind::Hard,
-                count(POST_NAME_BYTES),
-                name_len,
-                "listen-post",
-            );
-            return Err(ScheduleError::Engine(
-                "listen name exceeds the cap".to_owned(),
-            ));
-        }
-        let message_len = u64::try_from(message.len()).unwrap_or(u64::MAX);
-        if message_len > count(POST_MESSAGE_BYTES) {
-            refuse(
-                SCRIPT_CHAT_BYTES,
-                Kind::Hard,
-                count(POST_MESSAGE_BYTES),
-                message_len,
-                "listen-post",
-            );
-            return Err(ScheduleError::Engine(
-                "listen message exceeds the cap".to_owned(),
-            ));
-        }
+        cap_listen_text(name, message)?;
         let (reply, rx) = mpsc::channel();
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::PostListen {
@@ -5446,6 +5471,49 @@ impl ScriptThread {
             .send((channel, name.to_vec(), key, message.to_vec()))
             .map_err(|_| ScheduleError::Closed)?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Post one listen event to the held session `item` and never wait
+    /// (Q368's dialog reply): the frame's listen manager posts every
+    /// registration a delivered chat matched through here, from the frame
+    /// thread.
+    ///
+    /// Unlike [`ScriptThread::post_listen`] this never waits, for the reason
+    /// [`ScriptThread::post_remote_data`] states: the frame posts while the
+    /// script thread may sit inside a scene call whose answer the frame owes,
+    /// and a wait for admission would deadlock the call in flight. The send is
+    /// the command queue's own `try_send`, and a full queue is
+    /// [`ScheduleError::Backlog`] the caller can log. An item the thread does
+    /// not hold is dropped on the command loop, which is the pin's own posture
+    /// rather than a divergence from it: `PhloxListenManager.PostListenEvent`
+    /// (`PhloxListenManager.cs` 751-789 at Pin10 `7dbaf74dd6`) posts under the
+    /// lock `Remove` takes, returns without posting once the entry is removed,
+    /// and hands the event to the scheduler with nothing read back, so its
+    /// caller `PhloxEngine.DeliverSceneChat` (1057-1072) awaits no answer
+    /// either.
+    ///
+    /// The caps are the two [`ScriptThread::post_listen`] enforces, under the
+    /// same two ids: the name at most [`POST_NAME_BYTES`] bytes and the message
+    /// at most [`POST_MESSAGE_BYTES`], refused before the command queues and
+    /// reported under `script.chat-name` / `script.chat-bytes`.
+    pub fn post_listen_event(
+        &self,
+        item: Uuid,
+        channel: i32,
+        name: &[u8],
+        key: [u8; 16],
+        message: &[u8],
+    ) -> Result<(), ScheduleError> {
+        cap_listen_text(name, message)?;
+        self.submit(Command::PostListenEvent {
+            item,
+            post: ListenPost {
+                channel,
+                name: name.to_vec(),
+                key,
+                message: message.to_vec(),
+            },
+        })
     }
 
     /// Post one `remote_data` event to the held region-start session `item`
@@ -7988,6 +8056,24 @@ fn script_main(
                     Err(_) => Err(ScheduleError::Closed),
                 };
                 let _ = reply.send(result);
+            }
+            Command::PostListenEvent { item, post } => {
+                // The pin's delivery calls `ListenManager.DeliverChat`, whose
+                // `PostListenEvent` answers false when the scheduler no longer
+                // holds the item and `PhloxEngine.DeliverSceneChat` moves on
+                // (`PhloxEngine.cs` 1071, `PhloxListenManager.cs` 751-789 at
+                // Pin10): a script removed between the match and the post loses
+                // the event with no readout, and this does the same. A queued
+                // event makes the session runnable for its next drive, except
+                // one the lane holds, which waits in its posted queue until the
+                // answer resumes it, as the listen post's does
+                // (`PhloxExecutionScheduler.cs` 1846-1868).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Listen(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
             }
             Command::PostRemoteData { item, post } => {
                 // The pin's pump posts through `PostScriptEvent`, which
