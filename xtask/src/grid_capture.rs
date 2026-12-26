@@ -1673,19 +1673,33 @@ pub(super) fn records(path: &Path) -> Result<Vec<Record>, String> {
     read_complete_prefix(&bounded(path, MAX_CAPTURE)?).map_err(|error| error.to_string())
 }
 
+/// One leg's GridUser observation, copied out of the live online file under a
+/// name that says which leg it is (Q833).
+///
+/// A login run logs in twice and `root-arrival-online.json` holds only the last
+/// leg to write it, so a leg whose observation is not copied out here is gone by
+/// the end of the run and no record of it survives. Both arms copy both legs:
+/// the C# arm through [`snapshot_first_login`], which cuts the private capture
+/// as well, and the Ferroan arm directly, because a Ferroan run's proxy carries
+/// no private capture of its own to cut. Without the Ferroan arm's copy there is
+/// no capture anywhere that witnesses what its stand-in answered on the first
+/// login, and the gate's held pair on that leg rests on a number no committed
+/// file records.
+pub(super) fn snapshot_online_leg(directory: &Path, leg: &str) -> Result<(), String> {
+    let online = bounded(&directory.join("root-arrival-online.json"), MAX_BODY)?;
+    let target = directory.join(format!("root-arrival-online-{leg}.json"));
+    fs::write(&target, &online)
+        .map_err(|error| format!("could not write {}: {error}", target.display()))?;
+    Ok(())
+}
+
 /// The first login's GridUser observation. A later login appends another
 /// `setposition` and rewrites the online file, so the position check and the
 /// fixture generator both read this snapshot and not the live file.
 pub(super) fn snapshot_first_login(directory: &Path) -> Result<(), String> {
-    let online = bounded(&directory.join("root-arrival-online.json"), MAX_BODY)?;
+    snapshot_online_leg(directory, "first")?;
     let capture = bounded(&directory.join("proxy-robust-private.cap"), MAX_CAPTURE)?;
     let end = super::avatars_capture::complete_end(&capture)?;
-    fs::write(directory.join("root-arrival-online-first.json"), &online).map_err(|error| {
-        format!(
-            "could not write {}: {error}",
-            directory.join("root-arrival-online-first.json").display()
-        )
-    })?;
     fs::write(
         directory.join("proxy-robust-private-first.cap"),
         &capture[..end],
@@ -1708,11 +1722,7 @@ pub(super) fn snapshot_first_login(directory: &Path) -> Result<(), String> {
 /// is witnessed by the second `AgentMovementComplete` of the UDP capture,
 /// which [`root_arrival_marker`] reads by index.
 pub(super) fn snapshot_second_login(directory: &Path) -> Result<(), String> {
-    let online = bounded(&directory.join("root-arrival-online.json"), MAX_BODY)?;
-    let target = directory.join("root-arrival-online-second.json");
-    fs::write(&target, &online)
-        .map_err(|error| format!("could not write {}: {error}", target.display()))?;
-    Ok(())
+    snapshot_online_leg(directory, "second")
 }
 
 fn extract(
@@ -2339,6 +2349,56 @@ mod tests {
             "{err}"
         );
         assert!(!err.contains("home-region register"), "{err}");
+    }
+
+    /// Q833: a login run logs in twice and the one live online file holds only the
+    /// last leg to write it, so each leg's observation is copied out under a name
+    /// that says which leg it is. The Ferroan arm copies both legs this way and
+    /// has no private capture to cut, so this copy is the whole of what witnesses
+    /// what its stand-in answered on the first login: without it that leg's row is
+    /// gone by the end of the run and the gate's held pair rests on a number no
+    /// file records.
+    #[test]
+    fn both_login_legs_survive_the_next_login_rewriting_the_live_file() {
+        let dir = ferroan_testkit::TempDir::new("online-legs");
+        let live = dir.path().join("root-arrival-online.json");
+        let rows = [
+            (
+                "first",
+                json!({"source": "ferroan", "last_position": [128.0, 128.0, 25.809999465942383]}),
+            ),
+            (
+                "second",
+                json!({"source": "ferroan", "last_position": [128.0, 128.0, 27.100000381469727]}),
+            ),
+        ];
+        for (leg, observation) in &rows {
+            // Each login rewrites the one live file, so the copy has to be made
+            // between the two writes: taken only at the end, it witnesses the
+            // second leg twice and the first never.
+            std::fs::write(&live, serde_json::to_vec_pretty(observation).unwrap()).unwrap();
+            super::snapshot_online_leg(dir.path(), leg).unwrap();
+        }
+        for (leg, observation) in &rows {
+            let path = dir.path().join(format!("root-arrival-online-{leg}.json"));
+            let copied: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(&copied, observation, "the {leg} login's own row");
+        }
+        // The live file is the last leg's and not either copy, so a reader that
+        // took it for the first leg's would read the wrong row.
+        let live_row: Value = serde_json::from_slice(&std::fs::read(&live).unwrap()).unwrap();
+        assert_eq!(live_row, rows[1].1);
+        assert_ne!(rows[0].1, rows[1].1);
+    }
+
+    /// A leg whose live file is not there is refused by name, and no snapshot is
+    /// written beside the refusal for the gate to read as an empty observation.
+    #[test]
+    fn a_leg_with_no_live_observation_writes_no_snapshot() {
+        let dir = ferroan_testkit::TempDir::new("online-legs-missing");
+        let error = super::snapshot_online_leg(dir.path(), "first").unwrap_err();
+        assert!(error.contains("root-arrival-online.json"), "{error}");
+        assert!(!dir.path().join("root-arrival-online-first.json").exists());
     }
 
     fn http_pair(request: &str, response: &str) -> [Record; 2] {

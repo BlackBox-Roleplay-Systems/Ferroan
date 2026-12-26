@@ -2078,7 +2078,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
+                // Q833: this arm logs in twice too, and the live online file holds
+                // only the last leg to write it. Both legs' observations are
+                // copied out here so that what the stand-in answered on the first
+                // login survives the run and can be committed as the capture the
+                // gate reads for the pair it holds. The Ferroan arm copies the
+                // online file alone: its proxy carries no private capture to cut,
+                // which is why the C# arm's `snapshot_first_login` is not used.
+                login_capture::snapshot_online_leg(&root, "first")?;
                 let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                login_capture::snapshot_online_leg(&root, "second")?;
                 report.http.extend(second.http);
                 // Q833: the second leg's own arrival line is what witnesses that
                 // this login was read against the fixture's second block and on
