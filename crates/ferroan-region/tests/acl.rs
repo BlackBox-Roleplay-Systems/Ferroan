@@ -936,7 +936,9 @@ async fn the_recorded_access_list_cases_answer_what_the_pin_answers() {
 /// `estate.max-access`.
 #[tokio::test]
 async fn the_access_list_add_drops_what_the_full_list_will_not_take() {
-    let scope: Uuid = "00000000-0000-4000-8000-000000000d02".parse().expect("the scope");
+    let scope: Uuid = "00000000-0000-4000-8000-000000000d02"
+        .parse()
+        .expect("the scope");
     let region_id: Uuid = "00000698-0000-4000-8000-000000000001"
         .parse()
         .expect("the region id");
@@ -986,10 +988,7 @@ async fn the_access_list_add_drops_what_the_full_list_will_not_take() {
     let world = world(&case, scope, region_id, "Acl Fixture").await;
     let caller = "127.0.0.1".parse().expect("the recorded caller");
     let before = limit_refusals(ferroan_diag::ESTATE_MAX_ACCESS);
-    let reply = world
-        .admin
-        .handle(request.as_bytes(), caller, false)
-        .await;
+    let reply = world.admin.handle(request.as_bytes(), caller, false).await;
     let Reply::Xml { body, cors: true } = reply else {
         panic!("the pin's answer is the XML reply");
     };
@@ -1001,9 +1000,7 @@ async fn the_access_list_add_drops_what_the_full_list_will_not_take() {
         .as_array()
         .expect("the cases")
         .iter()
-        .find(|row| {
-            row["label"].as_str() == Some("add one name the account service holds")
-        })
+        .find(|row| row["label"].as_str() == Some("add one name the account service holds"))
         .and_then(|row| row["reply"].as_str())
         .expect("the recorded add's reply");
     assert_eq!(

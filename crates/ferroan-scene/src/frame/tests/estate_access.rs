@@ -376,19 +376,28 @@ fn the_edit_door_drops_what_the_full_list_will_not_take() {
     ]));
     let after = hits();
     assert_eq!(added, 1, "the first append is the 500th entry");
-    assert_eq!(
-        scene.region_info.estate.allowed.len(),
-        ESTATE_ACCESS_LIMIT
-    );
+    assert_eq!(scene.region_info.estate.allowed.len(), ESTATE_ACCESS_LIMIT);
     assert!(
-        scene.region_info.estate.allowed.contains(&Uuid::from_u128(0x30)),
+        scene
+            .region_info
+            .estate
+            .allowed
+            .contains(&Uuid::from_u128(0x30)),
         "the id that fit is the list's last"
     );
     assert!(
-        !scene.region_info.estate.allowed.contains(&Uuid::from_u128(0x31)),
+        !scene
+            .region_info
+            .estate
+            .allowed
+            .contains(&Uuid::from_u128(0x31)),
         "the id that did not fit is dropped, not queued"
     );
-    assert_eq!(after, before + 1, "one report per request, not per dropped id");
+    assert_eq!(
+        after,
+        before + 1,
+        "one report per request, not per dropped id"
+    );
 
     // At the cap: the duplicate is the live list's own rule and costs no cap
     // space; the new id beside it is dropped and reported.
