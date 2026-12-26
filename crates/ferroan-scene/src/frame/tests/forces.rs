@@ -60,7 +60,7 @@
 //! 1840-1902 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 
 use super::*;
-use crate::stored_scene::ForceForward;
+use crate::stored_scene::{ForceForward, ForceSeam};
 use ferroan_scripting::{SceneArgs, SessionId};
 use std::time::Duration;
 
@@ -508,6 +508,96 @@ fn the_pair_outlives_the_physics_flag_either_way() {
     );
 }
 
+/// The pin's actor test: `PhysicsActor pa = RootPart.PhysActor; if (pa == null)
+/// return;` (2277-2278, and the same at 2301-2302 for the torque) — a call
+/// whose prim is not in the physics scene stores nothing and answers void even
+/// with the physics flag set. Ferroan's actor lives on the worker, so the frame
+/// asks it per call: the wear below retires the root's body through the sync (a
+/// worn group's parts make none, Q571c), and the write that follows answers the
+/// pin's `void` with nothing stored, nothing forwarded and no seam taken.
+/// Lifting the wear without marking anything leaves the body retired — the
+/// registry is the scene's own and the worker's answer does not follow it — and
+/// the next edit puts the body back, after which the same write stores.
+#[test]
+fn a_write_to_a_root_with_no_placed_body_stores_nothing() {
+    let frame = solo(FORCE_PHYSICS);
+    let root = root_of(&frame, FORCE_PART);
+    frame.objects.set_attachment(root, 4);
+    assert!(
+        frame.objects.set_text(root, None, Some("worn".to_owned())),
+        "the description edit stamps the root"
+    );
+    // The answer's own hand-off runs the sync that reads the wear: the parts
+    // make no bodies and the placed one is removed before the answer.
+    assert_vector(
+        force_answer(&frame, force_call(SCENE_GET_FORCE, SceneArgs::default())),
+        [0.0; 3],
+        "llGetForce on the root whose body the wear retired",
+    );
+    // The wear lifts without a mark, so the body stays retired.
+    frame.objects.clear_attachment(root);
+    assert!(!frame.objects.is_attachment(root), "the wear is lifted");
+    assert_void(
+        force_answer(
+            &frame,
+            force_call(SCENE_SET_FORCE, vector_and_flag([3.0, 4.0, 5.0], false)),
+        ),
+        "llSetForce on a physical root the worker holds no body for",
+    );
+    assert_eq!(
+        stored_force(&frame, FORCE_PART),
+        [0.0; 3],
+        "the write to a root with no placed body stores nothing"
+    );
+    assert!(
+        frame.objects.script_force_forwards().is_empty(),
+        "the refused write forwards nothing"
+    );
+    assert!(
+        frame.objects.script_force_seams().is_empty(),
+        "the refused write takes no seam"
+    );
+    // An edit puts the body back, and the same write now stores: the flag was
+    // never the whole question, and the question is asked per call.
+    assert!(
+        frame
+            .objects
+            .set_text(root, None, Some("worn again".to_owned())),
+        "the second description edit stamps the root"
+    );
+    assert_void(
+        force_answer(
+            &frame,
+            force_call(SCENE_SET_FORCE, vector_and_flag([3.0, 4.0, 5.0], false)),
+        ),
+        "llSetForce on the root whose body the edit restored",
+    );
+    assert_eq!(
+        stored_force(&frame, FORCE_PART),
+        [3.0, 4.0, 5.0],
+        "the write to the root with a placed body stores"
+    );
+    assert_vector(
+        force_answer(&frame, force_call(SCENE_GET_FORCE, SceneArgs::default())),
+        [3.0, 4.0, 5.0],
+        "llGetForce answers the stored pair",
+    );
+    assert_eq!(
+        frame.objects.script_force_forwards(),
+        vec![ForceForward::Force {
+            root,
+            force: [3.0, 4.0, 5.0],
+            local: false,
+        }],
+        "the stored write forwards once"
+    );
+    assert_eq!(
+        frame.objects.script_force_seams(),
+        vec![ForceSeam::Took],
+        "the seam took the force on the body the worker holds"
+    );
+}
+
 /// A child prim writes and answers the root's pair and carries none of its own.
 /// Both of the pin's writes root-forward before storing (`SceneObjectPart.cs`
 /// 3811-3814, 3825-3828) and both of its reads root-forward in the getter
@@ -885,15 +975,22 @@ fn an_angular_impulse_carries_no_finite_test_and_no_cap() {
     );
 }
 
-/// A worn group takes `llSetForce`'s branch and nothing else. The pin hands the
-/// vector to the wearer's presence and returns before the flag is read
-/// (`LSLSystemAPI.cs` 2271-2275), so the group stores nothing; `llSetTorque` has
-/// no such branch (2295-2307) and stores; and `llApplyRotationalImpulse` reaches
-/// the group's `!IsAttachment` test at 3649 *after* the flag at 2341, so a worn
-/// group takes the flag and then nothing. Ferroan's group side carries no
-/// `AttachedAvatar` (Q571a), so the force branch has no presence to name and
-/// answers the pin's `void` — which is what this case witnesses, and
-/// `docs/found/Q464.md` section 4.1 records the route the wearer needs.
+/// A worn group stores nothing and forwards nothing on any of the four writes.
+/// The pin hands the force to the wearer's presence and returns before the flag
+/// is read (`LSLSystemAPI.cs` 2271-2275), so the group stores nothing;
+/// Ferroan's group side carries no `AttachedAvatar` (Q571a), so the force
+/// branch has no presence to name and answers the pin's `void`. `llSetTorque`
+/// has no such branch (2295-2307), but wear retires the group's body — its
+/// parts make none — so the torque stops at the missing actor (2301-2302) and
+/// stores nothing here for the same reason. `llApplyImpulse`'s flag test
+/// excepts a worn group (2325) and its wearer route has no presence to name;
+/// `llApplyRotationalImpulse` reaches the group's `!IsAttachment` test at 3649
+/// *after* the flag at 2341, so a worn group takes the flag and then nothing.
+/// The wear is `set_attachment`, the registry write the production door makes,
+/// plus a description edit standing in for the dirty mark the production wear's
+/// seat leaves on the root, so the sync retires the body before the next answer
+/// — the order production wear takes. `docs/found/Q464.md` section 4.1 records
+/// the route the wearer needs.
 #[test]
 fn a_worn_group_takes_the_force_branch_and_stores_nothing() {
     let frame = solo(FORCE_PHYSICS);
@@ -902,6 +999,17 @@ fn a_worn_group_takes_the_force_branch_and_stores_nothing() {
     assert!(
         frame.objects.is_attachment(root),
         "the group reads as an attachment"
+    );
+    assert!(
+        frame.objects.set_text(root, None, Some("worn".to_owned())),
+        "the description edit stamps the root"
+    );
+    // The answer's own hand-off runs the sync that reads the wear: the parts
+    // make no bodies and the placed one is removed before the answer.
+    assert_vector(
+        force_answer(&frame, force_call(SCENE_GET_FORCE, SceneArgs::default())),
+        [0.0; 3],
+        "llGetForce on the worn group",
     );
 
     assert_void(
@@ -939,15 +1047,14 @@ fn a_worn_group_takes_the_force_branch_and_stores_nothing() {
         "llApplyRotationalImpulse on a worn group",
     );
 
-    assert_eq!(
-        frame.objects.script_force_forwards(),
-        vec![ForceForward::Torque {
-            root,
-            torque: [1.0, 2.0, 3.0],
-            local: false,
-        }],
-        "the force, the impulse and the angular impulse reach no actor and the \
-         torque does, as the pin's four bodies leave them"
+    assert!(
+        frame.objects.script_force_forwards().is_empty(),
+        "no worn write reaches the worker: the force takes the wearer branch, \
+         and the torque and both impulses stop at the actor the wear retired"
+    );
+    assert!(
+        frame.objects.script_force_seams().is_empty(),
+        "no worn write takes a seam"
     );
     assert_eq!(
         stored_force(&frame, FORCE_PART),
@@ -956,8 +1063,8 @@ fn a_worn_group_takes_the_force_branch_and_stores_nothing() {
     );
     assert_eq!(
         stored_torque(&frame, FORCE_PART),
-        [1.0, 2.0, 3.0],
-        "the worn group stores the torque, which has no wearer branch to take it"
+        [0.0; 3],
+        "the worn group stores no torque: its actor stopped existing with the wear"
     );
 }
 

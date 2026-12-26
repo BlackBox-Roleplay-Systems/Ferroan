@@ -102,10 +102,11 @@
 //! Three of the seven are a store and a read of one pair, and the pair is the
 //! row's whole scene state: `ScriptForces` on `RuntimeObjects`, keyed by the
 //! root's local id because both the pin's writes (3811-3814, 3825-3828) and its
-//! reads (1764-1767, 1787-1790) root-forward, and retired at the five sites that
-//! drop a root's runtime state beside `look_at`. The pin keeps the same pair in
-//! two fields of the part (404-405) and **does** archive them: its writer emits
-//! a `Force` and a `Torque` element for every part and its reader restores both
+//! reads (1764-1767, 1787-1790) root-forward, and retired only where the part
+//! leaves the region: a link and a delink keep it, the way the pin keeps
+//! `m_force` and `m_torque` in two fields of the part (404-405) and its group
+//! never assigns them. The pin **does** archive the pair: its writer emits a
+//! `Force` and a `Torque` element for every part and its reader restores both
 //! through the two property setters. Ferroan's writer emits the two elements as
 //! fixed zeros and its reader lists them among the elements the object model
 //! does not keep, so a stored force does not survive a round trip here. That gap
@@ -124,8 +125,9 @@
 //!
 //! [docs/found/Q464.md](../../../../docs/found/Q464.md) carries the survey: the
 //! wearer route Ferroan has no input for (Q571a), the `PhysActor == null` guard
-//! the scene cannot answer synchronously, the guards the seven do not
-//! share, and the `PhySleep` throttle the pin runs on four of the seven paths.
+//! the frame answers by asking the worker which roots hold a body, the guards
+//! the seven do not share, and the `PhySleep` throttle the pin runs on four of
+//! the seven paths.
 
 use super::*;
 
@@ -222,11 +224,14 @@ impl Scene {
     /// group side carries no `AttachedAvatar` (Q571a) and there is no presence
     /// to name, so the branch answers and records
     /// ([docs/found/Q464.md](../../../../docs/found/Q464.md)). The physics flag
-    /// (2276) and the actor's existence (2277-2278) are one test here: the flag
-    /// is the scene's own and `root_uses_physics` answers it, while whether the
-    /// worker holds a placed body for the root is not a question the frame can
-    /// answer synchronously — `StoredScene::physics_roots` is `live_roots` — so
-    /// the guard is the flag alone and the divergence is recorded.
+    /// (2276) and the actor's existence (2277-2278) are two tests here: the flag
+    /// is the scene's own and `root_uses_physics` answers it, and the worker
+    /// answers the actor's existence through `Physics::scene_prim_states` — a
+    /// root it holds no body for is the pin's null `PhysActor`, and the call
+    /// stores nothing and answers void. Two figures fall through to the store:
+    /// a frame with no worker handle to ask, where the flag is the whole
+    /// question, and an `Err` from the question, which the seam below takes as
+    /// the stop it is.
     ///
     /// The store and the forward are the pin's two halves of `SetForce`
     /// (3816-3817) in its own order: `m_force` first, then
@@ -250,6 +255,18 @@ impl Scene {
             return gone;
         }
         if self.objects.root_uses_physics(root) != Some(true) {
+            return gone;
+        }
+        // The pin's actor test (2277-2278): `PhysicsActor pa = RootPart.PhysActor;
+        // if (pa == null) return;` — a root the worker holds no body for stores
+        // nothing and answers void, before the turn and before the store. The
+        // frame asks through `Physics::scene_prim_states`, the same worker round
+        // trip the placement reconciliation rides. An `Err` falls through: the
+        // seam below takes the same error, logs it and records the stop.
+        if let Some(physics) = physics
+            && let Ok(held) = physics.scene_prim_states(&[root])
+            && matches!(held.as_slice(), [None])
+        {
             return gone;
         }
         let Some(force) = self.turn_by_world_rotation(force, local_id, local) else {
@@ -288,8 +305,10 @@ impl Scene {
     /// branch**. The pin's `llSetForce` doc (2259-2264) says a worn attachment
     /// takes the force on its wearer, and `llSetTorque` (2295-2307) has no such
     /// line: an attached group's torque goes to the flag test and then to the
-    /// actor, which a worn attachment has none of. The asymmetry is the pin's
-    /// and is recorded, not repaired.
+    /// actor, which a worn attachment has none of — the worker's body leaves
+    /// with the wear, and the actor test answers the null for it the way it
+    /// does for any root without a placed body (2301-2302). The asymmetry is
+    /// the pin's and is recorded, not repaired.
     fn set_torque_value(
         &mut self,
         call: &SceneCall,
@@ -302,6 +321,15 @@ impl Scene {
             return gone;
         };
         if self.objects.root_uses_physics(root) != Some(true) {
+            return gone;
+        }
+        // The pin's actor test (2301-2302), with no wearer branch ahead of it:
+        // the same question to the same worker round trip as in
+        // [`Scene::set_force_value`], and the same fall-through on an `Err`.
+        if let Some(physics) = physics
+            && let Ok(held) = physics.scene_prim_states(&[root])
+            && matches!(held.as_slice(), [None])
+        {
             return gone;
         }
         let Some(torque) = self.turn_by_world_rotation(torque, local_id, local) else {
@@ -389,12 +417,14 @@ impl Scene {
     /// (`LSLSystemAPI.cs` 2311-2312) — so this runs the same two handlers in the
     /// same order over one `args=vvi` pair rather than merging their guards.
     /// The order is observable: a wearer group takes no constant force from the
-    /// first, whose wearer branch answers before the store, and does take the
-    /// torque from the second, which has no wearer branch; a group that is not
-    /// physical takes neither, each by its own guard. The pin answers a worn
-    /// group the other way round — its force reaches the presence (2271-2275) and
-    /// its torque stops at the missing actor (2301-2302) — which
-    /// [docs/found/Q464.md](../../../../docs/found/Q464.md) 4.1 and 5.1 record.
+    /// first, whose wearer branch answers before the store, and takes the torque
+    /// from the second only while the worker still holds a body for it — wear
+    /// retires the body before the next request is answered, so in production
+    /// the second stops at the missing actor too (2301-2302), the way the pin
+    /// does; a group that is not physical takes neither, each by its own flag.
+    /// The pin answers a worn group's force the other way round — it reaches
+    /// the presence (2271-2275), which Ferroan has no input for (Q571a) — which
+    /// [docs/found/Q464.md](../../../../docs/found/Q464.md) 4.1 records.
     pub(super) fn scene_set_force_and_torque(
         &mut self,
         call: &SceneCall,
