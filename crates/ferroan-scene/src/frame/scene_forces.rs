@@ -403,9 +403,12 @@ impl Scene {
     /// `llApplyImpulse` (Q464): `m_host.ApplyImpulse(force, local != 0)`
     /// (`LSLSystemAPI.cs` 2331) after the pin's four tests and its cap, then the
     /// part's own `inTransit` test (2231-2232) and turn (2234-2235), then the
-    /// group's actor forward (`SceneObjectGroup.applyImpulse` 3635-3640) with
-    /// the pin's `false`, which is what says "apply this as an impulse and not
-    /// as a force the next step keeps".
+    /// group's actor forward (`SceneObjectGroup.applyImpulse` 3635-3640) with the
+    /// pin's `false` under its own comment "false to be applied as a impulse"
+    /// (3638), which `JoltPrim.AddForce` reads as `force / _module.LastTimeStep`
+    /// against a `true`'s `force * _module.PushForceScale` (`JoltPrim.cs` 2475).
+    /// The wearer's branch is `ScenePresence.PushForce`'s `true` (6298-6301), a
+    /// flag `JoltCharacter.AddForce` (477-482) does not read.
     ///
     /// The finite test (2328) runs **before** the cap (2329-2330) and the pin's
     /// own comment says why: the cap's comparison lets a NaN through, since
@@ -488,10 +491,17 @@ impl Scene {
     ///
     /// Two of the impulse's neighbours are absent here and the pin's own body is
     /// the reason: there is **no finite test and no cap** (contrast 2328-2330),
-    /// so an infinite torque reaches the worker's own guard, which cuts it to
-    /// the spin `BodyMaxAngularSpeed` allows in one step
-    /// (`Physics::add_scene_prim_angular_force`), and a NaN torque reaches it
-    /// too. There is also **no wearer branch**: the group's own method tests
+    /// so a non-finite torque travels to the worker and is refused there by
+    /// `JoltPrim.AddAngularForce`'s own four-test guard, `_body.IsValid ||
+    /// !_isPhysical || _selected || !force.IsFinite()` (2488-2489) — the same
+    /// four tests `AddForce` carries at 2473-2474, and neither calls
+    /// `NonFiniteGuard.Rejected`, so the pin drops one silently. The
+    /// `LimitTorque` cut at 2490 is not what such a torque meets; it runs only
+    /// on a finite torque past `BodyMaxAngularSpeed`. Ferroan's seam refuses with
+    /// `NativeError::Bounds` and counts nothing, as the pin counts nothing, and
+    /// the log line below is the one place the two differ out loud.
+    ///
+    /// There is also **no wearer branch**: the group's own method tests
     /// `!IsAttachment` at 3649 after it has the actor, so a worn group takes the
     /// flag test at 2341 and then nothing.
     pub(super) fn scene_apply_rotational_impulse(
