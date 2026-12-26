@@ -36605,6 +36605,7 @@ mod tests {
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
+    mod prim_params_faces_replay;
     mod prim_params_replay;
     mod probes;
     mod region_identity_replay;
