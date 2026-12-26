@@ -110,6 +110,12 @@ pub(super) async fn dispatch_circuits(
     // drops the deed packet unless the module is registered. The flag rides
     // every later serve; the shipped config leaves it off.
     circuit.set_groups_module(groups.registered());
+    // Q758: the caps registry the membership rows leave as an
+    // `AgentGroupDataUpdate` event while the viewing agent's event queue is
+    // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
+    // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
+    // the terrain branch below.
+    circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and

@@ -72,6 +72,7 @@
 //! inactivity, with the pinned server's ping-derived RTO and timer intervals.
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
+use crate::caps::CapsRegistry;
 use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
@@ -1189,10 +1190,12 @@ pub struct SceneAgentData {
 
 /// One row of the membership list `GroupsModule.GetProfileListedGroupMemberships`
 /// (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 1564-1605) answers and
-/// `LLClientView.SendAgentGroupDataUpdate` (4216-4247) puts on the wire as
-/// packet 389: the six fields of its `GroupData` block, plus
-/// `ListInProfile`, which the event-queue form carries beside them
-/// (`EventQueueGetHandlers.cs` 307-348) and the UDP packet does not.
+/// `LLClientView.SendAgentGroupDataUpdate` (4216-4247) puts on the wire — as the
+/// `AgentGroupDataUpdate` event while the viewing agent's caps event queue is
+/// open (4221-4225), and as packet 389 when it is not (4228-4246): the six
+/// fields of the packet's `GroupData` block, plus `ListInProfile`, which the
+/// event's `NewGroupData` list carries beside them
+/// (`EventQueueGetHandlers.cs` 307-349) and the UDP packet does not.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneGroupMembership {
     pub group_id: Uuid,
@@ -1716,6 +1719,12 @@ struct State {
     /// circuit the region has not armed, as the shipped unregistered module
     /// is.
     groups_module: bool,
+    /// The region's caps registry, which holds every served agent's event
+    /// queue: the `AgentGroupDataUpdate` event the membership rows leave as
+    /// (`LLClientView.cs` 4221-4225) when the viewing agent's queue is open.
+    /// Absent on a circuit the region has not given one, which is the pin's
+    /// null `IEventQueue` and the path that still sends the 389.
+    caps: Option<CapsRegistry>,
     /// The circuit's 386 bridges: the channel a finished answer returns on
     /// and the in-flight count. Created with the login scene in the serve
     /// loop; absent in unit tests that do not drive the bridge.
@@ -1885,6 +1894,7 @@ impl State {
             return_slot,
             login_scene: None,
             groups_module: false,
+            caps: None,
             group: None,
             group_requests: None,
             last_group_profile_request: (Uuid::nil(), now),
@@ -6504,6 +6514,11 @@ struct CircuitInner {
     /// is dropped without one. The region installs it at startup; false until
     /// then, as an unregistered module is.
     groups_module: AtomicBool,
+    /// The region's caps registry, holding every served agent's event queue.
+    /// Empty until the region installs it; a circuit without one sends the
+    /// membership rows as the 389, the pin's path for a null `IEventQueue`
+    /// (`LLClientView.cs` 4221-4228).
+    caps: Mutex<Option<CapsRegistry>>,
     /// Seats for server-initiated teleports (Q482c), one per served agent.
     /// Empty until the region installs its hub together with the home source.
     teleport_hub: Mutex<Option<ServerTeleportHub>>,
@@ -6853,6 +6868,7 @@ impl CircuitServer {
                 names: Mutex::new(None),
                 world_map: Mutex::new(None),
                 groups_module: AtomicBool::new(false),
+                caps: Mutex::new(None),
                 teleport_hub: Mutex::new(None),
                 home_source: Mutex::new(None),
                 name_source: Mutex::new(None),
@@ -6887,6 +6903,25 @@ impl CircuitServer {
     /// is the same `Acquire` the serve path takes and changes nothing.
     pub fn groups_module(&self) -> bool {
         self.inner.groups_module.load(Ordering::Acquire)
+    }
+
+    /// Install the region's caps registry, which holds every served agent's
+    /// event queue. `LLClientView.SendAgentGroupDataUpdate` (4221-4225) asks
+    /// the scene for `IEventQueue` and hands the membership rows to
+    /// `GroupMembershipData` as an `AgentGroupDataUpdate` event while that is
+    /// not null, sending no packet; the 389 is its `else` (4228-4246). A
+    /// circuit the region has not given a registry keeps that `else`, as a
+    /// region with no event-queue module does.
+    ///
+    /// The registry is a set of handles, so a second install replaces the
+    /// first rather than keeping it as [`Self::install_names`] does: nothing
+    /// here owns a worker.
+    pub fn set_caps_registry(&self, caps: CapsRegistry) {
+        *self
+            .inner
+            .caps
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(caps);
     }
 
     /// Record inbound and outbound datagrams. The region keeps running when this fails.
@@ -7386,6 +7421,12 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         let groups_module = self.inner.groups_module.load(Ordering::Acquire);
+        let caps = self
+            .inner
+            .caps
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         let teleport_hub = self
             .inner
             .teleport_hub
@@ -7423,6 +7464,7 @@ impl CircuitServer {
                 names,
                 world_map,
                 groups_module,
+                caps,
                 teleport_hub,
                 home,
                 name,
@@ -7449,6 +7491,9 @@ struct ServeExtra<'a> {
     /// Whether the region has a groups module registered: the 207 deed
     /// packet is dropped without one.
     groups_module: bool,
+    /// The region's caps registry, holding the served agents' event queues
+    /// (Q758). Absent in tests and on a circuit the region has not armed.
+    caps: Option<CapsRegistry>,
     /// The region's server-teleport hub and home read (Q482c). The serve seats
     /// the agent on the hub when the viewer opens, the way it takes the chat
     /// seat. Absent in tests and on a circuit the region has not armed.
@@ -7499,6 +7544,7 @@ async fn serve_socket(
             names: None,
             world_map: None,
             groups_module: false,
+            caps: None,
             teleport_hub: None,
             home: None,
             name: None,
@@ -7551,6 +7597,7 @@ async fn serve_socket_reporting(
     state.login_scene = extra.login_scene;
     state.peers = extra.peers;
     state.groups_module = extra.groups_module;
+    state.caps = extra.caps;
     // The 386 bridges answer off this loop, as C#'s async packet registration
     // does; the channel carries finished answers back to the select loop.
     let mut group_rx = None;
@@ -8231,6 +8278,7 @@ impl SeatedSend {
                     names: None,
                     world_map: None,
                     groups_module: false,
+                    caps: None,
                     teleport_hub: None,
                     home: None,
                     name: None,
@@ -9126,6 +9174,110 @@ mod tests {
         assert!(row.accept_notices);
         assert_eq!(row.group_insignia_id, Uuid::from_u128(0xbb));
         assert_eq!(row.contribution, 7);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// FIX 1's route through the whole circuit. The region installs a caps
+    /// registry and the viewer's seed has been fetched, so the registry holds
+    /// their queue and the scene's `IEventQueue` is not null:
+    /// `LLClientView.SendAgentGroupDataUpdate` (4221-4225) hands the rows to
+    /// `EventQueueGetHandlers.GroupMembershipData` (4224) and no 389 goes out —
+    /// the pin's `else` (4228-4246) never runs. The activate is still answered
+    /// with its 387, which is not one of the membership rows.
+    ///
+    /// The bytes the queued event carries belong to `circuit_groups`' recorded
+    /// case, which reads them off `tools/group-event-oracle`; this test reads
+    /// the routing and asserts only what packet 389 has no room for, the
+    /// `NewGroupData` list.
+    #[tokio::test]
+    async fn an_open_viewer_queue_takes_the_membership_rows_as_the_event() {
+        use ferroan_protocol::msgs::{ActivateGroup, AgentDataUpdate, AgentGroupDataUpdate};
+        let east = Uuid::from_u128(0x0a);
+        let server = CircuitServer::bind().await.unwrap();
+        let agent = expect_agent();
+        let caps = crate::caps::CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        caps.register_agent(&format!("/CAPS/{}0000/", agent.agent_id), agent.agent_id)
+            .unwrap();
+        server.set_caps_registry(caps.clone());
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::ActivateGroup(_) => {
+                    Ok(SceneReply::GroupUpdate(super::SceneGroupUpdate {
+                        agent_data: super::SceneAgentData {
+                            first_name: "Chat".to_string(),
+                            last_name: "Bot".to_string(),
+                            group_title: "Member".to_string(),
+                            group_name: "East".to_string(),
+                            active_group_id: east,
+                            group_powers: 33554440,
+                        },
+                        title: "Member".to_string(),
+                        memberships: vec![super::SceneGroupMembership {
+                            group_id: east,
+                            group_name: "East".to_string(),
+                            group_powers: 33554440,
+                            accept_notices: true,
+                            group_insignia_id: Uuid::nil(),
+                            contribution: 0,
+                            list_in_profile: true,
+                        }],
+                    }))
+                }
+                SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = ActivateGroup::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.agent_data.group_id = east;
+        send(&sock, addr, 2, &request, true).await;
+        let sent = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == AgentGroupDataUpdate::ID || packet.id == AgentDataUpdate::ID)
+                .then_some(packet.id)
+        })
+        .await;
+        assert!(
+            !sent.contains(&AgentGroupDataUpdate::ID),
+            "the 389 went out beside the event, which the pin's `else` (4228-4246) never runs"
+        );
+        assert!(
+            sent.contains(&AgentDataUpdate::ID),
+            "the activate's own 387 did not go out"
+        );
+        let queued = caps.queued_events(agent.agent_id).unwrap();
+        assert_eq!(
+            queued.len(),
+            1,
+            "the membership event did not reach the viewer's queue"
+        );
+        let event = String::from_utf8(queued[0].clone())
+            .expect("the queued element is the handler's UTF-8 XML");
+        assert!(
+            event.contains("<key>message</key><string>AgentGroupDataUpdate</string>"),
+            "the queued element is not the membership event: {event}"
+        );
+        assert!(
+            event.contains(
+                "<key>NewGroupData</key><array><map><key>ListInProfile</key>\
+                 <boolean>1</boolean></map></array>"
+            ),
+            "the event carries no ListInProfile, the field packet 389 has no room for: {event}"
+        );
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;

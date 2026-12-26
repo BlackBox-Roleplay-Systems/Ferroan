@@ -5574,6 +5574,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 names: None,
                 world_map: None,
                 groups_module: false,
+                caps: None,
                 teleport_hub: None,
                 home: None,
                 name: None,

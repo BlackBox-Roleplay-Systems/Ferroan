@@ -12,7 +12,7 @@
 //! `GroupsModule.ActivateGroup` (788-799 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): the choice is stored, then
 //! `SendAgentGroupDataUpdate(remoteClient, true)` (1529-1556) sends the
-//! poster's own (387) `AgentDataUpdate` and (389) `AgentGroupDataUpdate`, and
+//! poster's own (387) `AgentDataUpdate` and the membership rows, and
 //! `SendDataUpdate`'s tellOthers branch (1644-1645) calls
 //! `SendScenePresenceUpdate` (1507-1527), which stores the title on the
 //! presence and broadcasts one full avatar update to every open viewer, the
@@ -34,6 +34,23 @@
 //! packet and drops the title block's name, so the witness would be gone
 //! before it was read. The watcher's `seen` resumes inside
 //! `finish_observed_walk`, whose departure kills arrive after the window.
+//!
+//! **The membership rows the window waits for no longer leave on the (389).**
+//! `LLClientView.SendAgentGroupDataUpdate` (4216-4247) asks the scene for
+//! `IEventQueue` (4221) and hands the rows to
+//! `EventQueueGetHandlers.GroupMembershipData` (307-349) while that is not
+//! null, building the packet only in its `else` (4228-4246), which the message
+//! template marks `UDPDeprecated`. A region whose caps event queue is open
+//! delivers them as the queued `AgentGroupDataUpdate` event instead, and that
+//! is every region this row's circuit serves, the queue being created at login;
+//! where the agent has no queue the pin's own `Enqueue` warns and sends nothing
+//! at all (`EventQueueGetModule.cs` 244-255, the `bool` discarded at
+//! `EventQueueGetHandlers.cs` 348). The witness the window therefore owes is
+//! the event read off the poster's queue through `caps::poll_event_queue`, and
+//! that poll is held for `EventQueueGetModule`'s 58 seconds where this window
+//! allows `STEP_WAIT`. Replacing it is its own round — the scenario has never
+//! run against a grid — and `docs/found/Q758.md` records the change and the
+//! debt.
 
 use std::time::{Duration, Instant};
 
@@ -89,10 +106,12 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
 }
 
 /// Wait for the watcher to know the poster, post the activate, then wait for
-/// the three packets the clause names: the poster's own (387) and (389), and
-/// the watcher's full avatar update carrying the new title line. Both
-/// circuits are driven throughout, and the poster's (387) and (389) are
-/// refused the moment they disagree with the seed.
+/// the three packets the clause names: the poster's own (387), the (389) that
+/// carries its membership rows — the packet's path being the one the module
+/// header records as no longer the one an open event queue takes — and the
+/// watcher's full avatar update carrying the new title line. Both circuits are
+/// driven throughout, and the poster's (387) and (389) are refused the moment
+/// they disagree with the seed.
 async fn drive(
     actor: &mut ObserverSession,
     observer: &mut ObserverSession,
