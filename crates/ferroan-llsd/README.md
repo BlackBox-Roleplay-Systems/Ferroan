@@ -28,6 +28,7 @@ LLSD in XML, binary and notation, matching OpenMetaverse. Maps keep insertion or
 | `to_xml` / `to_xml_string` | `SerializeLLSDXmlToBytes(value, false)`: `<llsd>` and the value, no XML declaration |
 | `to_xml_spaced` | `SerializeLLSDXmlString(value)`: as `to_xml`, except an empty element is `<undef />`. The pin's modules split between the two entry points, and `MoapModule` writes its media reply through this one |
 | `to_xml_formal` | `SerializeLLSDXmlToBytes(value, true)`: `<?xml version="1.0" encoding="utf-8"?><llsd>` and `encoding="base64"` on binary |
+| `to_xml_builder` | The `LLSDxmlEncode2` Add* family, which is not a serializer call: `to_xml`'s document except an `Integer(0)` element is `<integer />`, an empty string `<string />`, a nil UUID `<uuid />` and an empty array `<array />`. This is the form the pin's caps event queue stores its bytes in, so `ferroan-client`'s event queue writes through it |
 | `to_serialized_xml` | Viewer envelope `<? LLSD/XML ?>\n<llsd>…</llsd>\n`. Inventory buckets use this. HTTP uses `to_xml` |
 | `to_pretty_xml_string` | Indented viewer form, one element per line |
 | `to_binary` | `SerializeLLSDBinary(value, false)`: the value only |

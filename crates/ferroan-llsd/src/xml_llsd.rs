@@ -1316,14 +1316,30 @@ fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, L
 ///
 /// [`Form::Builder`] is not a serializer entry point: it is the incremental
 /// `LLSDxmlEncode2` Add* family `EventQueueGetModule` builds every queued
-/// byte with, and it differs from [`Form::Bytes`] on one measured point — an
-/// `Integer(0)` element is `<integer />`, where the serializers write
-/// `<integer>0</integer>` (`fixtures/oracle/llsd/xml/integer-zero.bin`
-/// records the serializer side). Measured at
+/// byte with, and it differs from [`Form::Bytes`] on four measured points — an
+/// `Integer(0)` element is `<integer />`, an empty string element is
+/// `<string />`, a nil UUID element is `<uuid />` and an empty array is
+/// `<array />`, where the serializers write `<integer>0</integer>`,
+/// `<string></string>`, `<uuid>00000000-0000-0000-0000-000000000000</uuid>`
+/// and `<array></array>` (`fixtures/oracle/llsd/xml/integer-zero.bin` records
+/// the serializer side of the first). Measured at
 /// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 — the assembly the pin's
 /// handlers bind to (`Directory.Build.props` 32) — over the shapes the queue
 /// carries: a `WindLightRefresh` event's nested maps and string element, an
-/// int element at every sign, and the poll footer's id.
+/// int element at every sign, the poll footer's id, and the
+/// `AgentGroupDataUpdate` event `EventQueueGetHandlers.GroupMembershipData`
+/// (307-349) builds, whose zero-row branch writes two empty arrays and whose
+/// rows carry a zero powers value, a negative contribution, a nil insignia and
+/// a markup-bearing name.
+///
+/// The empty array is the one of the four the builder family does not decide
+/// on its own: `AddEmptyArray` writes `<array />` and an `AddArray`/`AddEndArray`
+/// pair the loop never fills writes `<array></array>`, and one `Llsd::Array`
+/// cannot tell the two apart. The rule takes the empty-array side, which is the
+/// side the queue's events use — `GroupMembershipData` writes both of its empty
+/// lists with `AddEmptyArray` (317-318). An empty map is left alone for the same
+/// reason it is not decided here: `AddEmptyMap` writes `<map />` and an emptied
+/// `AddMap` writes `<map></map>`, and no queued event carries either.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     /// `SerializeLLSDXmlToBytes(value, false)`.
@@ -1332,15 +1348,20 @@ enum Form {
     XmlString,
     /// `SerializeLLSDXmlToBytes(value, true)`.
     Formal,
-    /// The `LLSDxmlEncode2` Add* family: [`Form::Bytes`]'s document except
-    /// an `Integer(0)` element is `<integer />`.
+    /// The `LLSDxmlEncode2` Add* family: [`Form::Bytes`]'s document except an
+    /// `Integer(0)` element is `<integer />`, an empty string element is
+    /// `<string />`, a nil UUID element is `<uuid />` and an empty array is
+    /// `<array />`.
     Builder,
 }
 
 /// OpenMetaverse's byte encoder (`SerializeLLSDXmlElement` on `osUTF8`).
 ///
-/// Empty maps and arrays are `<map></map>` and `<array></array>`. Undef is
-/// `<undef/>`, except in [`Form::XmlString`], where it is `<undef />`.
+/// Empty maps and arrays are `<map></map>` and `<array></array>`, except in
+/// [`Form::Builder`], where an empty array is `<array />`, an empty string is
+/// `<string />` and a nil UUID is `<uuid />`, alongside the `<integer />` that
+/// form already carried; the empty map is the one it leaves alone.
+/// Undef is `<undef/>`, except in [`Form::XmlString`], where it is `<undef />`.
 /// Informal binary has no encoding attribute. Real text is the low 8 bits of
 /// each character, so U+221E becomes the byte 0x1E. Map keys are not escaped.
 fn write(v: &Llsd, form: Form, out: &mut String) {
@@ -1375,14 +1396,27 @@ fn write(v: &Llsd, form: Form, out: &mut String) {
             out.push_str("</real>");
         }
         Llsd::String(text) => {
-            out.push_str("<string>");
-            crate::xml::escape(text, out);
-            out.push_str("</string>");
+            if text.is_empty() && form == Form::Builder {
+                // `AddElem` over a null or an empty string writes `<string />`
+                // (measured at UtopiaSkye.OpenMetaverse.StructuredData 1.2.9).
+                out.push_str("<string />");
+            } else {
+                out.push_str("<string>");
+                crate::xml::escape(text, out);
+                out.push_str("</string>");
+            }
         }
         Llsd::Uuid(u) => {
-            out.push_str("<uuid>");
-            out.push_str(&u.to_string());
-            out.push_str("</uuid>");
+            if u.is_nil() && form == Form::Builder {
+                // `AddElem` over `UUID.Zero` writes `<uuid />` (measured). A
+                // row whose insignia was never set carries `UUID.Zero`, which
+                // `GroupMembershipData` writes as this element (330).
+                out.push_str("<uuid />");
+            } else {
+                out.push_str("<uuid>");
+                out.push_str(&u.to_string());
+                out.push_str("</uuid>");
+            }
         }
         Llsd::Date(ticks) => {
             out.push_str("<date>");
@@ -1414,11 +1448,21 @@ fn write(v: &Llsd, form: Form, out: &mut String) {
             out.push_str("</map>");
         }
         Llsd::Array(items) => {
-            out.push_str("<array>");
-            for item in items {
-                write(item, form, out);
+            if items.is_empty() && form == Form::Builder {
+                // `AddEmptyArray` writes `<array />` (measured), which is the
+                // side `GroupMembershipData` takes for an agent with no rows
+                // (317-318). An `AddArray`/`AddEndArray` pair the loop never
+                // fills writes `<array></array>`, and one `Llsd::Array` cannot
+                // tell the two apart; [`Form::Builder`] records which side this
+                // takes and why.
+                out.push_str("<array />");
+            } else {
+                out.push_str("<array>");
+                for item in items {
+                    write(item, form, out);
+                }
+                out.push_str("</array>");
             }
-            out.push_str("</array>");
         }
     }
 }
@@ -1438,15 +1482,19 @@ pub fn to_xml(v: &Llsd) -> Vec<u8> {
 }
 
 /// The document the event queue carries for one element: [`to_xml_string`]'s
-/// wrapper with [`Form::Builder`]'s bytes inside — an `Integer(0)` element
-/// is `<integer />`.
+/// wrapper with [`Form::Builder`]'s bytes inside — an `Integer(0)` element is
+/// `<integer />`, an empty string is `<string />`, a nil UUID is `<uuid />`
+/// and an empty array is `<array />`.
 ///
 /// The pin's queue stores `LLSDxmlEncode2` bytes (`EventQueueGetHandlers.cs`
-/// 48-56 and 453-458 build the element, `EventQueueGetModule.cs` 503-508
-/// the footer), not serializer bytes: the default `WindlightRefresh(0)` and
-/// an id drawn as 0 (`EventQueueGetModule.cs` 350) carry `<integer />` on
-/// the pin's wire where [`to_xml`] would write `<integer>0</integer>`. A
-/// queue strips this document's wrapper as it strips [`to_xml`]'s.
+/// 48-56 and 68-73 build the element and 453-458 and 307-349 fill it,
+/// `EventQueueGetModule.cs` 503-508 the footer), not serializer bytes: the
+/// default `WindlightRefresh(0)` and an id drawn as 0
+/// (`EventQueueGetModule.cs` 350) carry `<integer />` on the pin's wire where
+/// [`to_xml`] would write `<integer>0</integer>`, and the membership event's
+/// zero-row branch (317-318) carries `<array />` where [`to_xml`] would write
+/// `<array></array>`. A queue strips this document's wrapper as it strips
+/// [`to_xml`]'s.
 pub fn to_xml_builder(v: &Llsd) -> Vec<u8> {
     let mut out = String::from("<llsd>");
     write(v, Form::Builder, &mut out);
@@ -2019,6 +2067,12 @@ mod tests {
     /// string element and the nested maps are byte-identical between the two
     /// families. The serializer side is the form
     /// `fixtures/oracle/llsd/xml/integer-zero.bin` records.
+    ///
+    /// The name records the split as it stood when this test was written. The
+    /// builder form has since been measured on three more empty elements —
+    /// see [`Form::Builder`] and
+    /// [`the_builder_form_writes_the_measured_empty_elements`] — and every
+    /// assertion here still holds, the empty ones this test uses being none.
     #[test]
     fn the_builder_form_differs_only_in_the_integer_zero() {
         let zero = Llsd::Integer(0);
@@ -2031,6 +2085,42 @@ mod tests {
         let one = Llsd::Integer(1);
         assert_eq!(to_xml_builder(&one), to_xml(&one));
         assert_eq!(to_xml_builder(&one), b"<llsd><integer>1</integer></llsd>");
+    }
+
+    /// The builder form's other three empty elements, each measured at
+    /// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 over the shape
+    /// `EventQueueGetHandlers.GroupMembershipData` (307-349) writes: an empty
+    /// `AddEmptyArray` is `<array />`, the side both of its zero-row lists take
+    /// (317-318); an `AddElem` over `UUID.Zero` is `<uuid />`, the shape a row
+    /// whose insignia was never set carries (330); an `AddElem` over an empty or
+    /// null string is `<string />` (332). The serializers write the paired
+    /// open-and-close element for all three, and the rule must not reach them.
+    #[test]
+    fn the_builder_form_writes_the_measured_empty_elements() {
+        let empty = Llsd::Array(Vec::new());
+        assert_eq!(to_xml_builder(&empty), b"<llsd><array /></llsd>");
+        assert_eq!(to_xml(&empty), b"<llsd><array></array></llsd>");
+        assert_eq!(to_xml_string(&empty), "<llsd><array></array></llsd>");
+
+        let nil = Llsd::Uuid(uuid::Uuid::nil());
+        assert_eq!(to_xml_builder(&nil), b"<llsd><uuid /></llsd>");
+        assert_eq!(
+            to_xml(&nil),
+            b"<llsd><uuid>00000000-0000-0000-0000-000000000000</uuid></llsd>"
+        );
+
+        let blank = Llsd::String(String::new());
+        assert_eq!(to_xml_builder(&blank), b"<llsd><string /></llsd>");
+        assert_eq!(to_xml(&blank), b"<llsd><string></string></llsd>");
+
+        // A filled array is the two families' one shape, the rule keys on the
+        // element's own emptiness and not on the document's root. The empty map
+        // is the element the builder form leaves alone.
+        let filled = Llsd::Array(vec![Llsd::String("x".into())]);
+        assert_eq!(to_xml_builder(&filled), to_xml(&filled));
+        let map = Llsd::new_map();
+        assert_eq!(to_xml_builder(&map), b"<llsd><map></map></llsd>");
+        assert_eq!(to_xml(&map), b"<llsd><map></map></llsd>");
     }
 
     /// The tree conversion charges what the stream reader does: the text

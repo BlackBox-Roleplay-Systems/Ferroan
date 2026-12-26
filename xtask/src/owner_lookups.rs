@@ -574,6 +574,81 @@ async fn held_role_keys(
         .map_err(|error| error.to_string())
 }
 
+/// `GroupsService.GetAgentGroupMemberships` (`Addons/OpenSim.Addons.Groups/Service/GroupsService.cs`
+/// 817-843) fills and `GroupsModule.GetProfileListedGroupMemberships`
+/// (`GroupsModule.cs` 1564-1605) answers — the row list one activate sends as
+/// packet 389. Compared under [`alike_lists`] for the reason it gives: the
+/// service's four statements carry no `ORDER BY`, so the two readers may answer
+/// the rows in a different plan order. Every field the two connectors answer is
+/// in the key, so the comparison covers the group's own fields and the
+/// membership's as much as the powers.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct GroupMembershipKey {
+    group_id: uuid::Uuid,
+    group_name: String,
+    group_powers: u64,
+    group_title: String,
+    accept_notices: bool,
+    access_token: String,
+    active: bool,
+    active_role: uuid::Uuid,
+    allow_publish: bool,
+    charter: String,
+    contribution: i32,
+    founder_id: uuid::Uuid,
+    group_picture: uuid::Uuid,
+    list_in_profile: bool,
+    mature_publish: bool,
+    membership_fee: i32,
+    open_enrollment: bool,
+    show_in_list: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl GroupMembershipKey {
+    fn of(record: ferroan_services::groups::MembershipRecord) -> Self {
+        Self {
+            group_id: record.group_id,
+            group_name: record.group_name,
+            group_powers: record.group_powers,
+            group_title: record.group_title,
+            accept_notices: record.accept_notices,
+            access_token: record.access_token,
+            active: record.active,
+            active_role: record.active_role,
+            allow_publish: record.allow_publish,
+            charter: record.charter,
+            contribution: record.contribution,
+            founder_id: record.founder_id,
+            group_picture: record.group_picture,
+            list_in_profile: record.list_in_profile,
+            mature_publish: record.mature_publish,
+            membership_fee: record.membership_fee,
+            open_enrollment: record.open_enrollment,
+            show_in_list: record.show_in_list,
+        }
+    }
+}
+
+/// The rows one activate answers with, from one connector. Both ids are the
+/// agent's, which is what `group_activate` passes and what the pin's activate
+/// path reaches through `SendAgentGroupDataUpdate(remoteClient, true)`'s
+/// `GetProfileListedGroupMemberships(client, agent)` (1552), so the module's
+/// `ListInProfile` filter (1580-1588) is not in the path and the two arms are
+/// compared on the rows alone.
+#[cfg(target_os = "linux")]
+async fn group_membership_keys(
+    client: &ferroan_region::groups::GroupsClient,
+    agent: uuid::Uuid,
+) -> Result<Vec<GroupMembershipKey>, String> {
+    client
+        .agent_group_memberships(agent, agent)
+        .await
+        .map(|records| records.into_iter().map(GroupMembershipKey::of).collect())
+        .map_err(|error| error.to_string())
+}
+
 /// One scalar the run's groups store holds, read with the `sqlite3` the phase
 /// seeds with. The pin's Robust and the in-process service share the one file,
 /// so a row either wrote is a row both see, and the counts are what a ban's
@@ -1977,6 +2052,38 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
             return fail("the eject left the membership".to_string());
         }
 
+        // Q758's activate answers with exactly these rows, and this is the one
+        // read here whose two arms post different keys: the Remote connector's
+        // `GetMemberships` (`Remote/GroupsServiceRemoteConnector.cs` 245-271)
+        // sends `AgentID`, `ALL=true` and the real `RequestingAgentID`, where
+        // the neighbouring `GetMembership` sends no `ALL`, and the Local arm
+        // (`Local/GroupsServiceLocalConnectorModule.cs` 298-301) hands the agent
+        // text straight to `GroupsService.GetAgentGroupMemberships`
+        // (`Service/GroupsService.cs` 817-843), which never reads its
+        // `RequestingAgentID` and so answers on `AgentID` alone. Five agents
+        // cover the shapes the store holds at this point: two rows across two
+        // groups, one row, and the two empties — the guest the eject above
+        // removed and an outsider who was never in anything. The count is read
+        // off the Local answer first so the two empty lists cannot pass for an
+        // agreement.
+        for (who, want, name) in [
+            (member, 2, "the seeded member, who is in East and in West"),
+            (founder, 1, "the founder of East"),
+            (band_owner, 1, "the band's owner"),
+            (guest, 0, "the guest the eject above removed"),
+            (outsider, 0, "the outsider, who is in nothing"),
+        ] {
+            let rows = group_membership_keys(&local, who).await?;
+            if rows.len() != want {
+                return fail(format!("{name}: the local connector answered {rows:?}"));
+            }
+            alike_lists(
+                name,
+                rows.clone(),
+                group_membership_keys(&remote, who).await?,
+            )?;
+        }
+
         local.close().await;
         Ok(created)
     })?;
@@ -2110,6 +2217,14 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
         "INVITE",
         "REMOVEAGENTFROMGROUP",
         "GETGROUPMEMBERS",
+        "GETMEMBERSHIP",
+        // Q758's five: the row list one activate answers with, read once per
+        // agent above. Each is a `GETMEMBERSHIP` carrying `ALL=true`, which no
+        // request above posts — `GetMembership` sends no `ALL` key at all.
+        "GETMEMBERSHIP",
+        "GETMEMBERSHIP",
+        "GETMEMBERSHIP",
+        "GETMEMBERSHIP",
         "GETMEMBERSHIP",
     ];
     if posted != expected {
@@ -2275,6 +2390,16 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
             format!(
                 "AgentID={guest}&GroupID={band}&RequestingAgentID={band_owner}&METHOD=REMOVEAGENTFROMGROUP"
             ),
+        ),
+        // Q758's first: the `ALL` key `GetMemberships` (251) sends and
+        // `GetMembership` does not, in the insertion order
+        // `BuildQueryString` (`Source/OpenSim.Server.Base/ServerUtils.cs`
+        // 355-414) walks — it enumerates the dictionary and sorts nothing, so
+        // the keys leave in the order 250-252 put them and `MakeRequest`'s
+        // `METHOD` last (711).
+        (
+            87,
+            format!("AgentID={member}&ALL=true&RequestingAgentID={member}&METHOD=GETMEMBERSHIP"),
         ),
     ] {
         let row = rows

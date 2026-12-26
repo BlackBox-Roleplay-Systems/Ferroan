@@ -101,6 +101,7 @@ use tokio::sync::watch;
 // in the child modules or restores the unsplit base and re-runs. The rest
 // of the map is in docs/found/Q795.md.
 mod circuit_dispatch;
+mod group_bridge;
 mod scene_call;
 mod startup;
 
@@ -2701,12 +2702,15 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 
 #[cfg(test)]
 mod tests {
+    use ferroan_client::SceneGroupTitle;
+
     // Q648's full-channel shutdown test drives the send helper the process
     // shutdown's `finish_object_backup` calls, and Q805 moved that helper and
     // `LiveBackup` into the library, so the test reaches it from there. Q224's
     // shutdown tests reach the one-message `send_backup` the same way.
     use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
+    use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
     use super::*;
 
     /// The serialization lock over this binary's reads of the process-global
@@ -18020,6 +18024,491 @@ mod tests {
             .await;
         assert!(matches!(result, Err(SceneRefused)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The configuration behind the staff gate the (351) bridge reads. The
+    /// permissions module is the default and server-side object permissions are
+    /// on, so the gate is `Enforce` and `is_administrator` is the module's own
+    /// handler (`config.rs`); `extra` names the three god keys the
+    /// override's second half reads.
+    fn staff_config(extra: &str) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Permissions]\nserverside_object_permissions=true\n{extra}"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// The gate for the profile's ordinary path: no grid god, no estate owner
+    /// and no automatic viewer god, so `is_administrator` answers false for
+    /// every agent and the override at 11923-11933 never fires.
+    fn plain_staff() -> StaffGate {
+        StaffGate::from_config(&staff_config(""))
+    }
+
+    /// The gate for the override: grid gods allowed and the viewer level filled
+    /// from the rights level automatically, the pair `viewer_ui_god` reads
+    /// (`staff.rs`), with the agent's level remembered first so
+    /// `god_level` reads the cache and makes no account request.
+    fn god_staff(agent: Uuid) -> StaffGate {
+        let gate =
+            StaffGate::from_config(&staff_config("allow_grid_gods=true\nautomatic_gods=true\n"));
+        gate.note_level(agent, ferroan_region::staff::GOD_USER_LEVEL);
+        gate
+    }
+
+    /// East's enrolment fee and open-enrolment flag, named so the override is
+    /// observable rather than reading the fixture's own defaults: a member reads
+    /// the stored 250 and the override's zero is a difference, and
+    /// `OpenEnrollment` starts false so the override's `true` is one too
+    /// (`LLClientView.cs` 11929-11930). Both are the columns the pin's parses
+    /// read (`GroupsDataUtils.GroupRecord`, `groups.rs`).
+    async fn set_east_enrolment(scratch: &ferroan_testkit::TempDir) {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(scratch.path().join("os_groups_Store.db"))
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "UPDATE os_groups_groups SET MembershipFee=250, OpenEnrollment='false' \
+             WHERE GroupID='00000000-0000-0000-0000-00000000000a'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
+    /// The module off answers all four of Q758's requests the same way the 386
+    /// above is answered: no group, no packet, and no name lookup
+    /// (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884).
+    #[tokio::test]
+    async fn the_bridge_answers_no_group_for_the_four_requests_without_the_module() {
+        let off = GroupsClient::default();
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let names: Arc<dyn NameSource> = Arc::new(CountingNames::named(None));
+        assert!(matches!(
+            group_activate(off.clone(), names, agent, east)
+                .reply()
+                .await,
+            Ok(SceneReply::Missing)
+        ));
+        assert!(matches!(
+            group_names(off.clone(), agent, vec![east]).reply().await,
+            Ok(SceneReply::Missing)
+        ));
+        assert!(matches!(
+            group_titles(off.clone(), agent, east).reply().await,
+            Ok(SceneReply::Missing)
+        ));
+        assert!(matches!(
+            group_profile(off.clone(), plain_staff(), agent, east)
+                .reply()
+                .await,
+            Ok(SceneReply::Missing)
+        ));
+    }
+
+    /// Q758's (368) for a member: the choice is stored, the 387's four fields
+    /// are read back from the store and not taken from the id the packet
+    /// carried, the title is handed to the circuit for the frame, and the
+    /// membership rows follow (`GroupsModule.ActivateGroup` 788-799,
+    /// `SendAgentGroupDataUpdate` 1537-1556).
+    #[tokio::test]
+    async fn the_bridge_answers_an_activate_with_the_group_and_its_rows() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let names = CountingNames::named(Some(UserName::new("First", "Last")));
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = group_activate(groups.clone(), source, agent, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupUpdate(update) = result else {
+            panic!("the activate was not answered");
+        };
+        assert_eq!(update.agent_data.active_group_id, east);
+        assert_eq!(update.agent_data.group_name, "East");
+        assert_eq!(update.agent_data.group_title, "Member");
+        assert_eq!(update.agent_data.group_powers, 33554440);
+        assert_eq!(update.agent_data.first_name, "First");
+        assert_eq!(update.agent_data.last_name, "Last");
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(update.title, "Member", "the title the frame stores");
+        let rows: Vec<(u128, String)> = update
+            .memberships
+            .iter()
+            .map(|row| (row.group_id.as_u128(), row.group_name.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            [(10, "East".to_owned()), (11, "West".to_owned())],
+            "both of the member's rows, East before West as the store answers them"
+        );
+        assert!(
+            update.memberships.iter().all(|row| row.accept_notices),
+            "the seeded rows name no notice cell, so the schema's default answers true"
+        );
+        // The write `SetAgentActiveGroup` makes (`GroupsService.cs` 726-745):
+        // the principal row now names East, which is what the next (386) reads.
+        let active = groups.active_membership(agent).await.unwrap();
+        assert!(active.is_some_and(|membership| membership.group_id == east));
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The zero id (368): stored without the membership test, so the title comes
+    /// off, and the rows still go out because they are read from the agent's
+    /// memberships and not from the active group (`GroupsModule.cs` 1552,
+    /// `GetProfileListedGroupMemberships` 1564-1605).
+    #[tokio::test]
+    async fn the_zero_group_takes_the_title_off_and_keeps_the_rows() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let names = CountingNames::named(Some(UserName::new("First", "Last")));
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let before = groups.active_membership(agent).await.unwrap();
+        assert!(
+            before.is_some_and(|membership| membership.group_id == east),
+            "the seed leaves agent one active in East, so the zero id takes a title off"
+        );
+        let result = group_activate(groups.clone(), source, agent, Uuid::nil())
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupUpdate(update) = result else {
+            panic!("the zero activate was not answered");
+        };
+        assert_eq!(update.agent_data.active_group_id, Uuid::nil());
+        assert!(update.agent_data.group_name.is_empty());
+        assert!(update.agent_data.group_title.is_empty());
+        assert_eq!(update.agent_data.group_powers, 0);
+        assert_eq!(update.title, "", "the tag comes off");
+        assert_eq!(
+            update.memberships.len(),
+            2,
+            "the rows are the agent's, not the active group's"
+        );
+        let active = groups.active_membership(agent).await.unwrap();
+        assert!(
+            active.is_none_or(|membership| membership.group_id == Uuid::nil()),
+            "the stored choice is the zero id"
+        );
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// A group the person does not belong to: `SetAgentActiveGroup` denies the
+    /// choice and answers null (`GroupsService.cs` 734-738), `ActivateGroup`
+    /// ignores that and sends the data anyway (792-798), and the read-back
+    /// therefore shows the group the agent was already in. West first, so the
+    /// unchanged group is one the second packet did not name.
+    #[tokio::test]
+    async fn an_activate_for_a_group_the_agent_does_not_belong_to_reads_back_the_old_one() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let agent = Uuid::from_u128(1);
+        let west = Uuid::from_u128(11);
+        let absent = Uuid::from_u128(0x0c);
+        let names: Arc<dyn NameSource> =
+            Arc::new(CountingNames::named(Some(UserName::new("First", "Last"))));
+        let result = group_activate(groups.clone(), Arc::clone(&names), agent, west)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupUpdate(update) = result else {
+            panic!("the first activate was not answered");
+        };
+        assert_eq!(update.agent_data.active_group_id, west);
+        assert_eq!(update.agent_data.group_name, "West");
+        assert_eq!(update.title, update.agent_data.group_title);
+
+        let result = group_activate(groups.clone(), Arc::clone(&names), agent, absent)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupUpdate(update) = result else {
+            panic!("the denied activate was not answered");
+        };
+        assert_eq!(
+            update.agent_data.active_group_id, west,
+            "the denied choice left the stored one alone"
+        );
+        assert_eq!(update.agent_data.group_name, "West");
+        let active = groups.active_membership(agent).await.unwrap();
+        assert!(active.is_some_and(|membership| membership.group_id == west));
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// Q758's (237): one name per id the request carries, in the packet's own
+    /// order, a group with no row answering `Unknown` and so does a zero id
+    /// (`GroupsModule.HandleUUIDGroupNameRequest` 323-340,
+    /// `SendGroupNameReply` 3595-3610).
+    #[tokio::test]
+    async fn the_bridge_answers_one_name_per_id_and_unknown_for_the_rest() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let agent = Uuid::from_u128(1);
+        let asked = vec![
+            Uuid::from_u128(10),
+            Uuid::from_u128(0x0c),
+            Uuid::from_u128(11),
+            Uuid::nil(),
+        ];
+        let result = group_names(groups.clone(), agent, asked.clone())
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupNames(names) = result else {
+            panic!("the names request was not answered");
+        };
+        let pairs: Vec<(u128, String)> = names
+            .iter()
+            .map(|(id, name)| (id.as_u128(), name.clone()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (10, "East".to_owned()),
+                (0x0c, "Unknown".to_owned()),
+                (11, "West".to_owned()),
+                (0, "Unknown".to_owned()),
+            ],
+            "one reply per id, in the packet's own order, and `Unknown` for the id \
+             with no row and for the zero id"
+        );
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// Q758's (375): one title per role the agent holds, the membership's
+    /// selected role marked, and the role's `Name` and not its `Title`
+    /// (`GroupsModule.GroupTitlesRequest` 803-826). East holds three roles and
+    /// the member holds two of them — the owners role belongs to agent two — so
+    /// the list is two and not three.
+    #[tokio::test]
+    async fn the_bridge_answers_the_titles_the_member_holds_and_marks_the_selected() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let agent = Uuid::from_u128(1);
+        let east = Uuid::from_u128(10);
+        let west = Uuid::from_u128(11);
+        let result = group_titles(groups.clone(), agent, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupTitles(titles) = result else {
+            panic!("the titles request was not answered");
+        };
+        let mut ids: Vec<u128> = titles.iter().map(|title| title.role_id.as_u128()).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [0x00, 0x10],
+            "Everyone and Land, the two the member holds"
+        );
+        let selected: Vec<&SceneGroupTitle> =
+            titles.iter().filter(|title| title.selected).collect();
+        assert_eq!(selected.len(), 1, "the membership selects one role");
+        assert_eq!(selected[0].role_id.as_u128(), 0x00);
+        assert_eq!(
+            selected[0].title, "Everyone",
+            "the role's Name column (815)"
+        );
+
+        // West holds one role, the one the membership selects.
+        let result = group_titles(groups.clone(), agent, west)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupTitles(titles) = result else {
+            panic!("the West titles request was not answered");
+        };
+        assert_eq!(titles.len(), 1);
+        assert!(titles[0].selected);
+        assert_eq!(titles[0].role_id.as_u128(), 0x00);
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The (375) for an agent with no role in the group, and for a group with no
+    /// row: an empty list and not nothing, because `HandleGroupTitlesRequest`
+    /// (11846-11876) builds a block per title and sends whatever the list holds.
+    #[tokio::test]
+    async fn the_bridge_answers_an_empty_title_list_rather_than_nothing() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let east = Uuid::from_u128(10);
+        for (agent, group) in [
+            (Uuid::from_u128(3), east),
+            (Uuid::from_u128(1), Uuid::from_u128(0x0c)),
+            (Uuid::from_u128(1), Uuid::nil()),
+        ] {
+            let result = group_titles(groups.clone(), agent, group)
+                .reply()
+                .await
+                .unwrap();
+            let SceneReply::GroupTitles(titles) = result else {
+                panic!("the titles request was answered with something else");
+            };
+            assert!(titles.is_empty(), "{agent:?} in {group:?} holds no title");
+        }
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// Q758's (351) for a member: the fourteen fields the group owns and the two
+    /// the member owns, `Money` zero because the pin writes `profile.Money = 0;`
+    /// at 911 (`GroupsModule.GroupProfileRequest` 891-924, `LLClientView.cs`
+    /// 11906-11921) and `GroupProfileData` defaults it to zero when there is no
+    /// row.
+    #[tokio::test]
+    async fn the_bridge_answers_the_profile_with_the_members_own_fields() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let east = Uuid::from_u128(10);
+        let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(1), east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(profile) = result else {
+            panic!("the profile request was not answered");
+        };
+        assert_eq!(profile.group_id, east);
+        assert_eq!(profile.name, "East");
+        assert_eq!(profile.founder_id, Uuid::from_u128(2));
+        assert_eq!(profile.owner_role, Uuid::from_u128(0x20));
+        assert_eq!(profile.insignia_id, Uuid::nil());
+        assert_eq!(profile.member_title, "Member", "the member's own title");
+        assert_eq!(profile.powers_mask, 33554440, "the member's own powers");
+        assert_eq!(profile.money, 0, "the pin writes Money = 0 at 911");
+        assert_eq!(profile.membership_count, 2);
+        assert_eq!(profile.roles_count, 3);
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The two the member owns, for an agent with no row in the group: empty and
+    /// zero, from `GroupProfileData`'s own field initialisers, while the
+    /// group's fourteen still go out (917-921).
+    #[tokio::test]
+    async fn the_profile_of_a_group_the_agent_is_not_in_carries_no_member_fields() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let east = Uuid::from_u128(10);
+        let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(3), east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(profile) = result else {
+            panic!("the profile request was not answered");
+        };
+        assert_eq!(profile.name, "East", "the group's own fields still go out");
+        assert_eq!(profile.founder_id, Uuid::from_u128(2));
+        assert!(profile.member_title.is_empty());
+        assert_eq!(profile.powers_mask, 0);
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// A group with no row answers nothing: the pin's `d.GroupID.IsZero()` test
+    /// (11903-11904) reached from the side that holds the record, and the same
+    /// answer the module-off case gives, so the circuit needs no third reply.
+    #[tokio::test]
+    async fn the_profile_of_a_group_with_no_row_is_unanswered() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        for group in [Uuid::from_u128(0x0c), Uuid::nil()] {
+            let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(1), group)
+                .reply()
+                .await;
+            assert!(
+                matches!(result, Ok(SceneReply::Missing)),
+                "{group:?} has no row and must answer nothing"
+            );
+        }
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The god override (11923-11933), and its two halves read separately: an
+    /// administrator who is not a member of the group and whose viewer carries
+    /// god mode reads `OpenEnrollment` true and `MembershipFee` zero, an
+    /// administrator who *is* a member reads the stored pair, and a member who
+    /// is no administrator reads the stored pair too. The third call is the one
+    /// that would pass if the membership test were dropped, and the second if
+    /// the viewer-god test were.
+    #[tokio::test]
+    async fn the_profile_override_reaches_a_god_who_is_not_a_member_alone() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        set_east_enrolment(&scratch).await;
+        let east = Uuid::from_u128(10);
+        let member = Uuid::from_u128(1);
+        let owner = Uuid::from_u128(2);
+        let outsider = Uuid::from_u128(3);
+
+        let result = group_profile(groups.clone(), plain_staff(), member, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(stored) = result else {
+            panic!("the member's profile was not answered");
+        };
+        assert_eq!(stored.membership_fee, 250, "the stored fee");
+        assert!(!stored.open_enrollment, "the stored flag");
+
+        let result = group_profile(groups.clone(), god_staff(outsider), outsider, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(overridden) = result else {
+            panic!("the god's profile was not answered");
+        };
+        assert_eq!(overridden.membership_fee, 0, "the override zeroes the fee");
+        assert!(overridden.open_enrollment, "the override opens enrolment");
+
+        // Agent two holds East's owners role, so the membership test at 11923
+        // is false for a god that holds it.
+        let result = group_profile(groups.clone(), god_staff(owner), owner, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(member_god) = result else {
+            panic!("the member god's profile was not answered");
+        };
+        assert_eq!(
+            member_god.membership_fee, 250,
+            "a member god reads the stored fee"
+        );
+        assert!(
+            !member_god.open_enrollment,
+            "a member god reads the stored flag"
+        );
         groups.close().await;
         scratch.assert_removed();
     }

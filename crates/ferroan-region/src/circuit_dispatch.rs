@@ -18,6 +18,7 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
+use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
 use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
 use ferroan_client::CircuitServer;
@@ -115,8 +116,9 @@ pub(super) async fn dispatch_circuits(
     ));
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
-    // connector and the account service, not the frame. With the module off —
-    // the shipped config — the bridge answers no group and no 387 goes out.
+    // connector and the account service, not the frame, and so are Q758's (368),
+    // (237), (351) and (375). With the module off — the shipped config — the
+    // bridge answers no group and no packet goes out.
     let groups = config.groups.clone();
     // The same module gates the 207 `ParcelDeedToGroup` packet one layer
     // earlier: `HandleParcelDeedToGroup` (LLClientView.cs 12126-12133)
@@ -133,6 +135,12 @@ pub(super) async fn dispatch_circuits(
     let attachment_walks = Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default());
     let walk_inventory =
         ferroan_region::attachment_walk::inventory_client(&config.inventory_server_uri);
+    // Q758: the caps registry the membership rows leave as an
+    // `AgentGroupDataUpdate` event while the viewing agent's event queue is
+    // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
+    // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
+    // the terrain branch below.
+    circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
@@ -143,6 +151,9 @@ pub(super) async fn dispatch_circuits(
         // avatar's departure can end its walk.
         let walks = attachment_walks.clone();
         let walk_inventory = walk_inventory.clone();
+        // Q758: the (351) profile's god override reads the same gate, and the
+        // closure below captures its own handle for the same reason.
+        let profile_staff = staff.clone();
         let capacity = config.agent_capacity;
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
@@ -183,6 +194,23 @@ pub(super) async fn dispatch_circuits(
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            // Q758: the (368), (237), (351) and (375) join the same bridge and
+            // the same module test, each answering from the connector and not
+            // from the frame. The profile also reads the staff gate for the
+            // god's open-enrolment override (`LLClientView.cs` 11923-11933),
+            // which is the one group call that is not the module's alone.
+            if let SceneCall::ActivateGroup(group) = call {
+                return group_activate(groups.clone(), Arc::clone(&grid_names), agent, group);
+            }
+            if let SceneCall::GroupNames(ids) = call {
+                return group_names(groups.clone(), agent, ids);
+            }
+            if let SceneCall::GroupProfile(group) = call {
+                return group_profile(groups.clone(), profile_staff.clone(), agent, group);
+            }
+            if let SceneCall::GroupTitles(group) = call {
+                return group_titles(groups.clone(), agent, group);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
