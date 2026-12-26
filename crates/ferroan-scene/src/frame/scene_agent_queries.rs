@@ -273,8 +273,26 @@ impl Scene {
     /// caller's `useBBox` and not this one's — a single zero corner with a
     /// non-zero other is an ordinary half-open box, and `a == 0.0 && b == 0.0`
     /// is false for it, so the range test runs.
+    ///
+    /// A NaN corner excludes the presence, because the pin's `Math.Min` and
+    /// `Math.Max` propagate a NaN operand: measured under .NET 10.0.15,
+    /// `Math.Min(NaN, 0f)` and `Math.Max(NaN, 0f)` are both NaN, and every
+    /// comparison against NaN is false, so the whole second disjunct is false
+    /// whichever corner carries it. Rust's `f32::min` and `f32::max` do the
+    /// opposite — each returns the *other* operand when one is NaN — so the
+    /// borrowed pair would answer the range test on the one non-NaN corner
+    /// alone and include a presence the pin excludes. The guard is written out
+    /// rather than left to `min`/`max`, and the caller's own `use_box` needs no
+    /// guard of its own: `[NaN, 0, 0] != [0.0; 3]` is true, as the pin's
+    /// field-wise `Vector3` inequality (`LSL_Types.cs` 227-235) makes it too.
     fn agent_in_range(value: f32, low: f32, high: f32) -> bool {
-        (low == 0.0 && high == 0.0) || (value >= low.min(high) && value <= low.max(high))
+        if low == 0.0 && high == 0.0 {
+            return true;
+        }
+        if low.is_nan() || high.is_nan() {
+            return false;
+        }
+        value >= low.min(high) && value <= low.max(high)
     }
 
     /// `iwGetAgentList` (`LSLSystemAPI.cs` 11713-11740 at Pin10), with the

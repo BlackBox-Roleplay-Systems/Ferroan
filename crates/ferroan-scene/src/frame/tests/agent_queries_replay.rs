@@ -788,8 +788,15 @@ fn bound_frame() -> TerrainFrame {
 /// One `iwGetAgentList` on the frame's request channel — the bridge's own
 /// shape — and the answer the frame's loop gave, as the position and
 /// prim-params replays' helpers do. The call bypasses the bridge's encoder, so
-/// the charge this walk runs is the only one in the path.
-fn bound_agent_list(frame: &TerrainFrame, details: Vec<ListValue>) -> SceneAnswer {
+/// the charge this walk runs is the only one in the path. The two corners are
+/// parameters because the box test below names one of them; the zero pair the
+/// bound tests send leaves the box inert, as 11723 makes it.
+fn agent_list_call(
+    frame: &TerrainFrame,
+    details: Vec<ListValue>,
+    min_corner: [f32; 3],
+    max_corner: [f32; 3],
+) -> SceneAnswer {
     let (tx, rx) = mpsc::channel();
     frame
         .request(Request::ScriptScene {
@@ -800,7 +807,7 @@ fn bound_agent_list(frame: &TerrainFrame, details: Vec<ListValue>) -> SceneAnswe
                 item: None,
                 args: SceneArgs {
                     ints: vec![Scene::AGENT_LIST_REGION],
-                    vectors: vec![[0.0; 3], [0.0; 3]],
+                    vectors: vec![min_corner, max_corner],
                     lists: vec![details],
                     ..SceneArgs::default()
                 },
@@ -810,6 +817,11 @@ fn bound_agent_list(frame: &TerrainFrame, details: Vec<ListValue>) -> SceneAnswe
         .expect("the frame is running");
     rx.recv_timeout(AGENT_QUERIES_WAIT)
         .expect("the frame did not answer")
+}
+
+/// The same call with the box inert, which is what the two bound tests send.
+fn bound_agent_list(frame: &TerrainFrame, details: Vec<ListValue>) -> SceneAnswer {
+    agent_list_call(frame, details, [0.0; 3], [0.0; 3])
 }
 
 /// The per-agent charge over `script.scene-list-bytes`, driven past the budget
@@ -886,6 +898,87 @@ fn the_agent_list_answer_answers_under_the_list_budget() {
         ) - before,
         0,
         "the under-budget agent list reported a refusal on the id"
+    );
+}
+
+/// The box test's one presence's id base, beside the recorded ids above and the
+/// bound tests' four.
+const AGENT_QUERIES_BOX_BASE: u128 = 0x0562_0300;
+
+/// The frame the box test runs on: one seated presence at `WEST_AT` and nothing
+/// else, so an answer's length is the box's verdict on that presence and not on
+/// a scene the test would have to describe alongside it.
+fn box_frame() -> TerrainFrame {
+    let frame = agent_queries_frame(None, Vec::new());
+    seat(&frame, Uuid::from_u128(AGENT_QUERIES_BOX_BASE), WEST_AT);
+    frame
+}
+
+/// `InRange`'s NaN leg (11721-11722), driven through the handler rather than
+/// called, because the divergence is in what the handler answers and not in a
+/// number a unit test could read on one side. The pin's `Math.Min` and
+/// `Math.Max` propagate a NaN operand — measured under .NET 10.0.15, where
+/// `Math.Min(NaN, 0f)` and `Math.Max(NaN, 0f)` are both NaN and every
+/// comparison against NaN is false — so a box with one NaN corner excludes
+/// every presence, whichever corner carries it. Rust's `f32::min` and `f32::max`
+/// do the opposite, each returning the other operand, so a walk that borrowed
+/// them answers the range test on the one non-NaN corner and includes a presence
+/// the pin excludes.
+///
+/// The corner is named from the presence's own coordinate rather than written as
+/// a literal beside it, which is what keeps the witness structural: the box's
+/// non-NaN corner is exactly `WEST_AT`'s x, the one value the borrowed pair
+/// admits and the pin does not, so a position that moved away from it would take
+/// the divergence with it instead of leaving a test that passes either way.
+///
+/// The third call is the control, and it is the reason the first two mean
+/// anything: the same frame, the same walk and the same presence under an
+/// ordinary box that straddles it answer the presence, so the two empty answers
+/// are the NaN's doing and not the frame's, the region scope's or one of the
+/// presence filters'. The recording cannot hold this case — every corner of all
+/// seven box-bearing calls it carries is `0.0`, and a corner that is a literal
+/// zero is the corner 11723's `useBBox` reads as absent.
+#[test]
+fn the_agent_list_box_excludes_a_presence_behind_a_nan_corner() {
+    let frame = box_frame();
+    let hit_x = WEST_AT[0];
+    let listed = |answer: SceneAnswer| match &answer {
+        SceneAnswer::Value(SceneValue::List(items)) => items.len(),
+        other => panic!("the box agent list did not answer: {other:?}"),
+    };
+    // 11723's `useBBox` holds on a NaN corner, because the pin's field-wise
+    // `Vector3` inequality (`LSL_Types.cs` 227-235) reads NaN as not equal to
+    // zero and this side's `[NaN, 0, 0] != [0.0; 3]` reads it the same way: the
+    // box applies, and the range test then excludes the presence on that axis.
+    assert_eq!(
+        listed(agent_list_call(
+            &frame,
+            Vec::new(),
+            [f32::NAN, 0.0, 0.0],
+            [hit_x, 0.0, 0.0]
+        )),
+        0,
+        "a NaN lower corner admitted the presence the pin excludes"
+    );
+    assert_eq!(
+        listed(agent_list_call(
+            &frame,
+            Vec::new(),
+            [hit_x, 0.0, 0.0],
+            [f32::NAN, 0.0, 0.0]
+        )),
+        0,
+        "a NaN upper corner admitted the presence the pin excludes"
+    );
+    assert_eq!(
+        listed(agent_list_call(
+            &frame,
+            Vec::new(),
+            [hit_x - 10.0, 0.0, 0.0],
+            [hit_x + 10.0, 0.0, 0.0]
+        )),
+        1,
+        "the control box did not answer the presence it straddles"
     );
 }
 
