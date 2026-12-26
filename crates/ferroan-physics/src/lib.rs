@@ -99,6 +99,17 @@
 //! `physics.avatar-status-avatars`, the depth of the scene's own character table.
 //! No wall-clock field is in the text. The replay is
 //! `fixtures/jolt-file/avatar-status`.
+//! P3.82 closes `jolt sitstatus`, the seated-versus-physics-presence
+//! diagnostic (`JoltScene.cs` 921–954): the missing backend line, the missing
+//! scene with its stamp, the header's step and its raw distinct-LocalID
+//! character count, the walk over the presences that skips child agents and
+//! counts roots, and the four-way seated/has-character verdict per root —
+//! the two PASS arms, the FAIL arm that names the suspend that did not take,
+//! and the note for a root that is neither. The two counts are the pin's own
+//! raw ones and they differ. The name is interpolated raw and no control
+//! character is filtered. A report past 256 presences or 256 characters is
+//! refused as `physics.sit-status-avatars`. No wall-clock field is in the
+//! text. The replay is `fixtures/jolt-file/sit-status`.
 //! P3.83 closes `jolt vehiclestatus`, the live vehicle-state diagnostic
 //! (`JoltScene.cs` 854–866): the missing backend line before the region stamp,
 //! the raw prim and vehicle counts and the water level in the header, the
@@ -187,6 +198,7 @@ mod script_force;
 mod sculpt;
 mod sensor_query;
 mod sit_ray;
+mod sit_status;
 mod substep;
 mod target_body;
 mod targets;
@@ -316,6 +328,7 @@ pub use sit_ray::{
     RAY_SIT_FLAGS, STATUS_IGNORE, STATUS_NO_SURFACE, STATUS_SEATED, STATUS_WIDE_TOP, SitCast,
     SitPart, SitResponse, sit,
 };
+pub use sit_status::{MAX_REPORTED_SIT_AVATARS, SitCharacter, sit_status};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use target_body::{
     TargetCommand, TargetDrive, TargetFlags, TargetPose, TargetSettings, TargetWrite,

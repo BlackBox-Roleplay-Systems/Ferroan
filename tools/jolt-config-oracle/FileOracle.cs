@@ -24,6 +24,9 @@
 // then calls the pinned VehicleStatus through HandleJoltConsole over prims
 // whose controllers the pin's own constructor built and records the console
 // text and the prim and controller state the handler read,
+// then calls the pinned SitStatus through HandleJoltConsole over a scripted
+// presence map and real JoltCharacters and records the console text and the
+// two tables the handler read,
 // then runs one physics-off interval and one enabled frame,
 // then calls HalcyonBasicForces.MoveToVelocity, HeightAbove and Hover,
 // then records FloatZeroOneToushort of each stored dilation,
@@ -111,6 +114,8 @@ static class FileOracle
             || first.AvatarStatusResult != second.AvatarStatusResult
             || first.VehicleStatusCalls != second.VehicleStatusCalls
             || first.VehicleStatusResult != second.VehicleStatusResult
+            || first.SitStatusCalls != second.SitStatusCalls
+            || first.SitStatusResult != second.SitStatusResult
             || first.PhysicsEnabled != second.PhysicsEnabled
             || first.Sculpt != second.Sculpt
             || first.Targets != second.Targets
@@ -145,6 +150,8 @@ static class FileOracle
         RejectMachinePaths(first.AvatarStatusResult, reference);
         RejectMachinePaths(first.VehicleStatusCalls, reference);
         RejectMachinePaths(first.VehicleStatusResult, reference);
+        RejectMachinePaths(first.SitStatusCalls, reference);
+        RejectMachinePaths(first.SitStatusResult, reference);
         RejectMachinePaths(first.PhysicsEnabled, reference);
         RejectMachinePaths(first.Sculpt, reference);
         RejectMachinePaths(first.Targets, reference);
@@ -217,6 +224,7 @@ static class FileOracle
         manifest.Append("sensor\n");
         manifest.Append("avatar-status\n");
         manifest.Append("vehicle-status\n");
+        manifest.Append("sit-status\n");
         manifest.Append("physics-enabled\n");
         manifest.Append("sculpt\n");
         manifest.Append("targets\n");
@@ -294,6 +302,10 @@ static class FileOracle
         Directory.CreateDirectory(vehicleStatusDir);
         File.WriteAllText(Path.Combine(vehicleStatusDir, "calls.txt"), first.VehicleStatusCalls);
         File.WriteAllText(Path.Combine(vehicleStatusDir, "result.txt"), first.VehicleStatusResult);
+        string sitStatusDir = Path.Combine(directory, "sit-status");
+        Directory.CreateDirectory(sitStatusDir);
+        File.WriteAllText(Path.Combine(sitStatusDir, "calls.txt"), first.SitStatusCalls);
+        File.WriteAllText(Path.Combine(sitStatusDir, "result.txt"), first.SitStatusResult);
         string enabledDir = Path.Combine(directory, "physics-enabled");
         Directory.CreateDirectory(enabledDir);
         File.WriteAllText(Path.Combine(enabledDir, "interval.txt"), first.PhysicsEnabled);
@@ -376,6 +388,7 @@ static class FileOracle
         SensorOracle.Texts sensor = SensorOracle.Capture();
         AvatarStatusOracle.Texts avatarStatus = AvatarStatusOracle.Capture();
         VehicleStatusOracle.Texts vehicleStatus = VehicleStatusOracle.Capture();
+        SitStatusOracle.Texts sitStatus = SitStatusOracle.Capture();
         string physicsEnabled = PhysicsEnabledOracle.Capture();
         string sculpt = SculptOracle.Capture();
         string targets = TargetsOracle.Capture();
@@ -384,7 +397,7 @@ static class FileOracle
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, crossingVehicle, vehicle, vehicleStep, console, sensor.Calls, sensor.Result, avatarStatus.Calls, avatarStatus.Result, vehicleStatus.Calls, vehicleStatus.Result, physicsEnabled, sculpt, targets, cook, camera, wire.ToString());
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, crossingVehicle, vehicle, vehicleStep, console, sensor.Calls, sensor.Result, avatarStatus.Calls, avatarStatus.Result, vehicleStatus.Calls, vehicleStatus.Result, sitStatus.Calls, sitStatus.Result, physicsEnabled, sculpt, targets, cook, camera, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -924,7 +937,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string CrossingVehicle, string Vehicle, string VehicleStep, string Console, string SensorCalls, string SensorResult, string AvatarStatusCalls, string AvatarStatusResult, string VehicleStatusCalls, string VehicleStatusResult, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Camera, string Wire);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string CrossingVehicle, string Vehicle, string VehicleStep, string Console, string SensorCalls, string SensorResult, string AvatarStatusCalls, string AvatarStatusResult, string VehicleStatusCalls, string VehicleStatusResult, string SitStatusCalls, string SitStatusResult, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Camera, string Wire);
 
     static string AnalyticText(string directory)
     {

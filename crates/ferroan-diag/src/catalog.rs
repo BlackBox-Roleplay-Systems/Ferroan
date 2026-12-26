@@ -1539,6 +1539,8 @@ pub const PHYSICS_AVATAR_CONTACT_REPORTS: &str = "physics.avatar-contact-reports
 pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.
 pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
+/// Avatars one `jolt sitstatus` report may hold, in either table it reads.
+pub const PHYSICS_SIT_STATUS_AVATARS: &str = "physics.sit-status-avatars";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
