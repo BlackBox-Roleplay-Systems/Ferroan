@@ -214,9 +214,10 @@ impl Scene {
 
     /// `llSitOnLink` (`LSLSystemAPI.cs` 21196-21252): force an agent onto a
     /// link's sit target. The pin's codes, in its order: -1 for a null host or
-    /// world or an id that does not parse; -3 (`XP_ERROR_NOT_EXPERIENCE`) when
-    /// [`HasExperiencePermission`] (21829-21844) refuses; -1 for a presence that
-    /// is not there or is a child agent; -2 when the agent is already seated;
+    /// world or an id that does not parse; -3 at 21205-21206
+    /// (`XP_ERROR_NOT_EXPERIENCE`) when [`HasExperiencePermission`]
+    /// (21829-21844) refuses; -1 for a presence that is not there or is a child
+    /// agent; -2 when the agent is already seated;
     /// -1 when no part answers the link; -2 when that part's target is occupied;
     /// else the two-step sit (`HandleAgentRequestSit` then `HandleAgentSit`)
     /// answers 0.
@@ -225,7 +226,8 @@ impl Scene {
     /// experience was ever bound to. `HasExperiencePermission` (21829-21844)
     /// answers false at three points in order — a zero agent (21831), a zero
     /// script experience (21833) and a null adapter (21836) — and the second is
-    /// the one that decides it here, without depending on the adapter:
+    /// the one that decides it here, so a null adapter is refused at 21833 and
+    /// never reaches 21836, and both refusals answer the same -3:
     /// `GetScriptExperienceId` (21814-21823) returns `UUID.Zero` unless the
     /// adapter is present *and* the script's own inventory item carries a
     /// non-zero `ExperienceID`, which `PhloxExperienceAdapter.GetScriptExperience`
