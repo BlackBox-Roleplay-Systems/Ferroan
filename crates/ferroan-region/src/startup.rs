@@ -683,14 +683,19 @@ async fn stage_listeners(
         stop: Arc::clone(stop_slot),
     };
     // The services the remote-admin user bodies post to: the two the P5.76a1
-    // body reads (Q694a) and the authentication service P5.76a2 adds (Q694b).
-    // The pin reaches all of them through its scene, so every one is the
-    // configuration's own read: `[UserAccountService] UserAccountServerURI`,
-    // `[RegionInfo] ScopeID` (RegionInfo.cs 703, whose shipped default is the
-    // zero id), `[GridUserService] GridUserServerURI` — the last behind the
-    // client the region already builds for startup registration below — and
+    // body reads (Q694a), the authentication service P5.76a2 adds (Q694b), and
+    // the grid, inventory and region P5.76a3 adds (Q694c). The pin reaches all
+    // of them through its scene, so every one is the configuration's own read:
+    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
+    // (RegionInfo.cs 703, whose shipped default is the zero id),
+    // `[GridUserService] GridUserServerURI` — the last behind the client the
+    // region already builds for startup registration below —
     // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
-    // pin's scene holding no authentication module and so carries no client.
+    // pin's scene holding no authentication module and so carries no client,
+    // `[GridService] GridServerURI`, `[InventoryService] InventoryServerURI`
+    // (whose absence is the pin's scene holding no inventory service and so
+    // carries no client) and `[RegionInfo] RegionID`, the home the create body
+    // falls to when the grid's default regions are empty.
     let admin_services = || ferroan_region::remote_admin::AdminServices {
         accounts_uri: config.user_account_server_uri.clone(),
         scope_id: config.scope_id,
@@ -698,6 +703,14 @@ async fn stage_listeners(
         auth: (!config.authentication_server_uri.is_empty()).then(|| {
             ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
         }),
+        grid: GridClient::from_base(&config.grid_server_uri),
+        inventory: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .ok()
+            .and_then(|http| InventoryClient::new(&config.inventory_server_uri, http)),
+        region_id: config.id,
     };
     // The two `[Startup]` keys `XmlRpcRestartMethod` reads at 272 and 341
     // (Q692). The pin reads both from `m_configSource` at the moment of the

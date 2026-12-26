@@ -684,6 +684,32 @@ async fn get_account(
     })
 }
 
+/// `UserAccountServicesConnector.StoreUserAccount`
+/// (`UserAccountServicesConnector.cs` 311-337): posts `METHOD=setaccount`
+/// carrying the account's `ToKeyValuePairs` (`IUserAccountService.cs`
+/// 172-199) to `{uri}/accounts`. The connector skips a null cell with a debug
+/// log (322-326), so `pairs` holds only the cells the account carries and the
+/// two protocol-version fields come from [`service_fields`], in the order the
+/// connector's dictionary holds them. The answer is the C#
+/// `SendAndGetReply(sendData) != null` (333-336): true when the reply holds a
+/// `result` map, false when the reply is empty, unreadable or holds no `result`
+/// — the connector's catch answers each of those a null
+/// (`UserAccountServicesConnector.cs` 364-400). A transport failure is `Err`,
+/// which the create body reads as the same false. An empty `uri` is no service,
+/// answered false as the connector's null account is.
+pub async fn store_user_account(uri: &str, pairs: &FieldMap) -> Result<bool, GridError> {
+    if uri.is_empty() {
+        return Ok(false);
+    }
+    let mut fields = service_fields("setaccount");
+    for (key, value) in pairs {
+        fields.insert(key.clone(), value.clone());
+    }
+    let endpoint = format!("{}/accounts", uri.trim_end_matches('/'));
+    let reply = service_form_within(&endpoint, &fields, std::time::Duration::from_secs(30)).await?;
+    Ok(matches!(reply.get("result"), Some(Field::Map(_))))
+}
+
 pub(crate) fn service_fields(method: &str) -> FieldMap {
     FieldMap::from_iter([
         ("VERSIONMIN".into(), Field::Str("1".into())),
@@ -825,6 +851,81 @@ impl GridClient {
         let port = located.endpoint.port();
         located.endpoint = endpoint_for(&host, port).await;
         Ok(Some(located))
+    }
+
+    /// `GetRegionByPosition` (GridServicesConnector.cs 257-290) read for the
+    /// home region's id alone. `CreateUser` takes `home?.RegionID ?? UUID.Zero`
+    /// (`RemoteAdminPlugin.cs` 2596) and nothing else of the region, so this
+    /// posts the same form as [`Self::region_by_position`] and reads only the
+    /// `result` map's `uuid` — the key the `GridRegion` kvp constructor takes
+    /// RegionID from (`IGridService.cs` 328-329) — without resolving the
+    /// region's endpoint, which the create flow never contacts. A reply with no
+    /// `result` map, a `uuid` cell that is not a string and a `uuid` the
+    /// constructor refuses are all the connector's null (285-289); a `result`
+    /// map with no `uuid` is a region whose RegionID the constructor leaves at
+    /// `UUID.Zero` (`IGridService.cs` 258, 328), so that answers `Some(nil)`
+    /// and the caller's home falls back rather than reading a miss.
+    pub async fn region_id_by_position(
+        &self,
+        scope: Uuid,
+        x: i32,
+        y: i32,
+    ) -> Result<Option<Uuid>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("X", x.to_string()),
+            ("Y", y.to_string()),
+            ("METHOD", "get_region_by_position".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(region)) = reply.get("result") else {
+            return Ok(None);
+        };
+        match region.get("uuid") {
+            None => Ok(Some(Uuid::nil())),
+            Some(Field::Str(text)) => Ok(Uuid::parse_str(text).ok()),
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// `GetDefaultRegions` (GridServicesConnector.cs 476-523): the ids of the
+    /// grid's default regions for a scope, in the reply's order. The connector
+    /// posts `SCOPEID` and `METHOD=get_default_regions`, then walks the reply's
+    /// TOP-LEVEL values — not those under a `result` — each that is a map
+    /// becoming a `GridRegion` whose RegionID is its `uuid`
+    /// (`IGridService.cs` 328-329). An empty reply, a reply with no values and
+    /// a transport failure are all the connector's empty list (509-522); a
+    /// `uuid` the constructor refuses throws out of the walk and the catch
+    /// answers the empty list too. A map with no `uuid` is a region left at
+    /// `UUID.Zero` (`IGridService.cs` 258), so its id is `nil` and the caller's
+    /// home falls back.
+    pub async fn default_region_ids(&self, scope: Uuid) -> Result<Vec<Uuid>, GridError> {
+        let mut fields = FieldMap::new();
+        fields.insert("SCOPEID".to_owned(), Field::Str(scope.to_string()));
+        fields.insert(
+            "METHOD".to_owned(),
+            Field::Str("get_default_regions".to_owned()),
+        );
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let mut ids = Vec::new();
+        for value in reply.values() {
+            let Field::Map(region) = value else {
+                continue;
+            };
+            match region.get("uuid") {
+                None => ids.push(Uuid::nil()),
+                Some(Field::Str(text)) => match Uuid::parse_str(text) {
+                    Ok(id) => ids.push(id),
+                    // The constructor throws; the connector's catch answers [].
+                    Err(_) => return Ok(Vec::new()),
+                },
+                Some(_) => return Ok(Vec::new()),
+            }
+        }
+        Ok(ids)
     }
 
     /// `GetRegionByUUID` (GridServicesConnector.cs 219-249), the read

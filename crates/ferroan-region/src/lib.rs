@@ -18,6 +18,7 @@ pub mod child_drive;
 pub mod children;
 pub mod config;
 pub mod create_region;
+pub mod create_user;
 pub mod currency;
 pub mod email;
 pub mod estate;
