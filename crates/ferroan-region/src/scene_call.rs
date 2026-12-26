@@ -515,6 +515,27 @@ pub(super) fn scene_call_with_address(
             queued(frame.object_link(agent, parent, children))
         }
         SceneCall::ObjectDelink(local_ids) => queued(frame.object_delink(agent, local_ids)),
+        // Q837's three grab packets (P4.20a): the circuit decodes the touched
+        // part and the packet's first surface block, and the frame's apply
+        // arms post the pin's `touch_start`, `touch` and `touch_end` to the
+        // script thread without waiting. One post, no answer, as the pin's
+        // handlers return void.
+        SceneCall::ObjectGrab { local_id, surface } => {
+            queued(frame.object_grab(agent, local_id, grab_surface_of(surface)))
+        }
+        SceneCall::ObjectGrabUpdate {
+            object_id,
+            grab_position,
+            surface,
+        } => queued(frame.object_grab_update(
+            agent,
+            object_id,
+            grab_position,
+            grab_surface_of(surface),
+        )),
+        SceneCall::ObjectDeGrab { local_id, surface } => {
+            queued(frame.object_de_grab(agent, local_id, grab_surface_of(surface)))
+        }
         SceneCall::ObjectDuplicate {
             group_id,
             offset,
@@ -776,4 +797,21 @@ pub(super) fn edits_of(edits: Vec<ObjectEdit>) -> Vec<ferroan_scene::PrimEdit> {
             data: edit.data,
         })
         .collect()
+}
+
+/// The circuit's decoded `SurfaceInfo` block as the frame's own type (Q837):
+/// the scene crate cannot name the client's, the client depends on the scene,
+/// not the other way, so the two types stand side by side with the same six
+/// fields and the post converts one to the other, field for field.
+pub(super) fn grab_surface_of(
+    surface: Option<ferroan_client::ObjectSurface>,
+) -> Option<ferroan_scene::GrabSurface> {
+    surface.map(|surface| ferroan_scene::GrabSurface {
+        uv_coord: surface.uv_coord,
+        st_coord: surface.st_coord,
+        face_index: surface.face_index,
+        position: surface.position,
+        normal: surface.normal,
+        binormal: surface.binormal,
+    })
 }
