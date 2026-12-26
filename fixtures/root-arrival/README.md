@@ -69,15 +69,26 @@ BasicPhysics pair in two.
   row equals that leg's own observed arrival.
 - `online_basic.last_position` and `online_basic.arrival_position`, both
   `[128.0, 128.0, 25.96000099182129]`, and `online_second_basic`'s, both
-  `[128.0, 128.0, 27.100000381469727]` — the same region without the module,
-  where `CreateAvatar` answers `PhysicsActor.Null` and `ArrivalCentreZ` gives
-  the asked Z (1216-1217). Ferroan's own non-Jolt runs read the second of these
-  two bit for bit. A C# run that selected no module at all reads
-  `[128.0, 128.0, 26.0340576171875]` on its second leg, which neither Ferroan
-  run reproduces; that is recorded in [docs/found/Q833.md](../../docs/found/Q833.md)
-  and not compared, because a Ferroan region's ini carries `physics = Jolt` and
-  nothing else, so a Ferroan run that selected no module and one that selected
-  BasicPhysics are one region reading one ini.
+  `[128.0, 128.0, 27.100000381469727]` — the same island with no physics
+  module selected. There the Jolt module is not loaded, so neither
+  `CreateAvatar` nor `ArrivalCentreZ` runs and the stored height is the one
+  `ScenePresence.MakeRootAgent` chose before any backend: the ground plus
+  `0.01` plus half the avatar's height, that half `0.5 * Appearance.AvatarHeight`
+  with an appearance and `0.8` without (`ScenePresence.cs` 1536-1550), which is
+  what `JoltScene.cs` 1170-1174 means by "ScenePresence has already chosen the
+  height". Ferroan's non-Jolt runs read the second of those two arms and not the
+  first: Ferroan measures `[128.0, 128.0, 25.809999465942383]` on that leg at
+  this pin, its `movement_z` lifting the cell by `0.01 + 0.8` alone because a
+  Ferroan avatar carries no appearance height. The gate compares that leg
+  against `online_basic` and refuses on it, and
+  [docs/found/Q833.md](../../docs/found/Q833.md) carries both numbers. A C# run
+  that selected no module at all reads a third second leg,
+  `[128.0, 128.0, 26.0340576171875]` in one run and
+  `[128.0, 128.0, 26.03327178955078]` in another of the same scenario at the
+  same pin, so that leg is not bit-stable; neither Ferroan run reproduces either
+  and no gate compares them, because a Ferroan region's ini carries
+  `physics = Jolt` and nothing else, so a Ferroan run that selected no module
+  and one that selected BasicPhysics are one region reading one ini.
 - `services.griduser-setposition` — the form the region posted, whose `Position`
   carries the first centre as `26.06`, its f32 spelling.
 
