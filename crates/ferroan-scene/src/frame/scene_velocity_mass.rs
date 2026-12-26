@@ -43,6 +43,16 @@
 //! the worker while one holds the part and the stored cache otherwise — the
 //! same two sources the pin's two halves read, in the same order.
 //!
+//! The worker's two silences are not the same thing and every read of this
+//! module keeps them apart. A worker holding no body for a part is the pin's
+//! `actor == null`, and the stored cache — or the pin's zero, for a mass — is
+//! the answer. A worker that cannot be asked at all is a Ferroan failure with
+//! no C# equivalent, and [`worker_silence`] turns it into the failure the call
+//! dies as, as Q530's inertia read does; the three reads that walk the group
+//! (`scene_get_mass`, `scene_get_center_of_mass` and `scene_get_object_mass`)
+//! reach the worker through [`Scene::group_states`] and the two motion reads
+//! through [`Scene::motion`], and all five propagate rather than fall back.
+//!
 //! Mass is the one reading with no stored source. `SceneObjectPart.GetMass`
 //! is `pa is null ? 0 : pa.Mass` and a Ferroan part carries no mass column:
 //! its mass is Jolt's own body mass, computed from the part's shape and its
@@ -250,12 +260,17 @@ impl Scene {
             // the pin's `0` here.
             return zero;
         };
-        let Ok(states) = self.group_states(physics, local_id) else {
-            return zero;
-        };
-        match self.group_mass(local_id, &states) {
-            Some(mass) => SceneAnswer::Value(SceneValue::Float(mass)),
-            None => zero,
+        // The worker's two silences stay apart as they do in `Scene::motion`: a
+        // worker holding no body for a part is that part answering the pin's
+        // zero to the sum, while a worker that cannot be asked at all is a
+        // Ferroan failure and not a mass. The four arms above are the pin's own
+        // zeros and stay world answers.
+        match self.group_states(physics, local_id) {
+            Ok(states) => match self.group_mass(local_id, &states) {
+                Some(mass) => SceneAnswer::Value(SceneValue::Float(mass)),
+                None => zero,
+            },
+            Err(error) => worker_silence("llGetObjectMass", error),
         }
     }
 
@@ -385,10 +400,19 @@ impl Scene {
             // part was rezzed with, so the worker's own orientation is read
             // first and the stored part's stands in where no worker reports
             // the body.
-            let rotation = physics
-                .and_then(|physics| physics.scene_prim_state(root).ok().flatten())
-                .map(|state| state.rotation)
-                .or_else(|| self.objects.part_pose(root).map(|pose| pose.world_rotation));
+            // A worker that cannot be asked is a Ferroan failure here too, and
+            // not a licence to turn the body by the stored rotation: under a
+            // full request queue the read can fail while the write below
+            // succeeds, and the pin would have turned by the live actor.
+            let rotation = match physics {
+                Some(physics) => match physics.scene_prim_state(root) {
+                    Ok(Some(state)) => Some(state.rotation),
+                    Ok(None) => None,
+                    Err(error) => return worker_silence(name, error),
+                },
+                None => None,
+            }
+            .or_else(|| self.objects.part_pose(root).map(|pose| pose.world_rotation));
             let Some(rotation) = rotation else {
                 return nothing;
             };
@@ -450,13 +474,21 @@ impl Scene {
     /// reads back without a heartbeat — and a static body answers the motion
     /// it was placed with, which is the pin's `m_velocity` for a part whose
     /// actor is not physical.
+    ///
+    /// The worker's two silences are not the same and this keeps them apart as
+    /// [`Scene::group_states`] does. `Ok(None)` is a worker holding no body for
+    /// the part, which is the pin's `actor == null` arm and answers the stored
+    /// cache. An `Err` is a worker that cannot be asked at all, which C# has no
+    /// equivalent of: [`worker_silence`] turns it into the failure the two
+    /// callers answer, as Q530's inertia read does, and swallowing it here would
+    /// leave those two arms unreachable and a dead worker answering the cache.
     fn motion(
         &self,
         physics: Option<&Physics>,
         local: u32,
     ) -> Result<([f32; 3], [f32; 3]), ferroan_physics::NativeError> {
         if let Some(physics) = physics
-            && let Ok(Some(state)) = physics.scene_prim_state(local)
+            && let Some(state) = physics.scene_prim_state(local)?
         {
             return Ok((state.velocity, state.angular));
         }

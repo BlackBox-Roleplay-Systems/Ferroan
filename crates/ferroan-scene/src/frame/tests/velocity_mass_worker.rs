@@ -69,6 +69,12 @@
 //!   that part's centre to within the division's rounding.
 //! - `the_computed_centre_answers_the_part_and_zero_without_a_worker`: the
 //!   walk's own branch and its zero-total divisor guard.
+//! - `a_worker_that_cannot_be_asked_kills_every_read_and_no_worker_does_not`:
+//!   the worker's two silences on all five reads, driven by `Physics::stop` —
+//!   a refusal kills the call, an absent worker answers the pin's own arm. A
+//!   handler that swallowed the refusal and fell back to the cache or to zero
+//!   fails, which is what `Scene::motion`'s and `scene_get_object_mass`'s did
+//!   before they propagated.
 
 use super::*;
 
@@ -710,5 +716,96 @@ fn the_computed_centre_answers_the_part_and_zero_without_a_worker() {
         answer,
         SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0])),
         "a worker-less group's centre is not the zero the divisor guard holds"
+    );
+}
+
+/// The worker's two silences, told apart on all five of the row's reads.
+///
+/// [`Physics::stop`] is the drive `physics_sit_replay.rs`'s two stopped-worker
+/// tests use and the one `Physics::stop`'s own doc asks for: a region's handle
+/// is owned by the frame thread and dies with it, so the worker reaches this
+/// state only by leaving on its own, and "the arms that read it are driven
+/// through this method rather than left undrivable". It leaves the handle
+/// answering `Refusal::Stopped`, which is a worker that cannot be asked at all
+/// and not one that holds no body for the part — the first has no C#
+/// equivalent, the second is the pin's `actor == null`. A handler that
+/// swallowed the refusal and answered the stored cache or the pin's zero would
+/// report a Ferroan failure as a world answer, which is what Q530's inertia
+/// read refuses to do. `Scene::motion`'s two arms and
+/// `scene_get_object_mass`'s were doing exactly that: `motion` took
+/// `Ok(Some(state))` and flattened the rest, so the refusal became the cache
+/// and both `worker_silence` arms below it were unreachable.
+///
+/// The second half is the contrast that keeps the test from proving the wrong
+/// thing: the same five asks on a rig with no worker at all answer the pin's
+/// own arms rather than dying, so what reddens in the first half is the refusal
+/// and not the absence of a worker.
+///
+/// The local-frame write at the end is an honest arm and labelled as one below.
+/// It reddens if the write stops dying, and not if `scene_set_spin`'s rotation
+/// read goes back to swallowing the refusal, because a stopped worker refuses
+/// the write behind that read too and the two answers coincide.
+#[test]
+fn a_worker_that_cannot_be_asked_kills_every_read_and_no_worker_does_not() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    let mut workerless = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    let root = rig.root;
+    let key = Uuid::from_u128(VELOCITY_MASS_ROOT_UUID)
+        .hyphenated()
+        .to_string();
+    rig.physics.stop();
+
+    for (name, func, keyed) in [
+        ("llGetVel", SCENE_GET_VEL, false),
+        ("llGetOmega", SCENE_GET_OMEGA, false),
+        ("llGetMass", SCENE_GET_MASS, false),
+        ("llGetCenterOfMass", SCENE_GET_CENTER_OF_MASS, false),
+        ("llGetObjectMass", SCENE_GET_OBJECT_MASS, true),
+    ] {
+        let texts: Vec<&str> = if keyed {
+            vec![key.as_str()]
+        } else {
+            Vec::new()
+        };
+
+        let call = rig.read(func, root, &texts);
+        let answer = rig.ask(&call);
+        assert!(
+            matches!(&answer, SceneAnswer::Failed(text)
+                if text.contains(name) && text.contains("the worker did not answer")),
+            "{name} did not die on the worker's refusal, and answered {answer:?}"
+        );
+
+        // The pin's own arm for the same ask with no actor behind it: the
+        // motion pair's stored cache, the two mass reads' `pa is null` zero
+        // and the centre the divisor guard holds at zero.
+        let call = workerless.read(func, workerless.root, &texts);
+        let answer = workerless.scene.scene_call(&call, None, None);
+        let want = match func {
+            SCENE_GET_VEL | SCENE_GET_OMEGA => {
+                SceneAnswer::Value(SceneValue::Vector(workerless.stored(workerless.root).0))
+            }
+            SCENE_GET_MASS | SCENE_GET_OBJECT_MASS => SceneAnswer::Value(SceneValue::Float(0.0)),
+            _ => SceneAnswer::Value(SceneValue::Vector([0.0; 3])),
+        };
+        assert_eq!(
+            answer, want,
+            "{name} with no worker did not answer the pin's own arm, and answered {answer:?}"
+        );
+    }
+
+    // A local-frame write on the same stopped worker. Its `GetWorldRotation`
+    // read fails and the write behind it fails too, so the call dies either
+    // way: what this pins is that the write dies, not that its rotation read
+    // propagates. That propagation is what a transient `Refusal::Full` would
+    // make observable — a read that fails while the write behind it succeeds,
+    // turning the body by the stored rotation where the pin turns by the live
+    // actor — and no test can induce a queue that full.
+    let call = rig.set(SCENE_SET_VELOCITY, root, [3.0, -1.0, 0.0], 1);
+    let answer = rig.ask(&call);
+    assert!(
+        matches!(&answer, SceneAnswer::Failed(text)
+            if text.contains("llSetVelocity") && text.contains("the worker did not answer")),
+        "a local-frame write did not die on the worker's refusal, and answered {answer:?}"
     );
 }
