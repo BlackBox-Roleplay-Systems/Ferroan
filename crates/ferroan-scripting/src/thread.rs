@@ -3374,15 +3374,16 @@ fn end_session(
     // The damage waiters go with the session, as they do for a faulted one:
     // the door counts a handler that can no longer finish.
     signal_damage_waiters(&mut gone);
+    // `AsyncCommandManager.RemoveScript` (820): the lane drops the item's
+    // outstanding service calls.
+    lane.forget(item);
     // `StopHttpRequestsInCore` (833): the region's HTTP door forgets the
     // item's in-flight requests. A region with no HTTP module installed none,
     // which is the pin's null-module case.
     if let (Some(local), Some(hook)) = (gone.local, runtime.http_release_hook()) {
         hook(local, item);
     }
-    // `AsyncCommandManager.RemoveScript` (820), then the run-time mark the
-    // Time row answers from (Q510).
-    lane.forget(item);
+    // The run-time mark the Time row answers from (Q510).
     runtime.forget(SessionId::Item(item));
     // `gone` drops here with the record, its posted queue, timer, delay, touch
     // and throttle state, and its says: an ending script reports nothing, as
