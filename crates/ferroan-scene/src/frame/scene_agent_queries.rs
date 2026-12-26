@@ -94,7 +94,7 @@ impl Scene {
     /// Ferroan's frame tracks no active group on a viewer presence: the field
     /// crosses the wire as `AgentData.active_group_id`
     /// (`crates/ferroan-region/src/simulation_client.rs` 320) and the frame
-    /// does not store it, which `stored_scene.rs` 7834-7835 records in words
+    /// does not store it, which `stored_scene.rs` 8041-8043 records in words
     /// ("zero by default — Ferroan's frame tracks no active group") and which
     /// `crates/ferroan-scene/src/buy.rs` 261 and
     /// `crates/ferroan-scene/src/parcels/owners.rs` 710 repeat — both spellings
@@ -105,7 +105,7 @@ impl Scene {
     /// region answers 0 here where the pin answers 1.
     ///
     /// An NPC's does not diverge, and the map is why: `create_npc` writes
-    /// `NpcRecord.active_group_id` from the input's group (`frame.rs` 14883)
+    /// `NpcRecord.active_group_id` from the input's group (`frame.rs` 15216)
     /// and `Scene.npcs` holds the record beside the presence, keyed by the same
     /// agent id. The row's recording carries a bot, so this leg is exercised
     /// for the one kind of presence Ferroan can answer faithfully.
