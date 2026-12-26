@@ -667,7 +667,10 @@ fn a_bypass_region_refuses_a_nil_group_deed_and_an_absent_asker() {
     // walk answers nobody and queues nothing.
     post(&mut scene, stranger, Uuid::nil(), GROUP, vec![200]);
     let (part, crc) = part_of(&scene, 200);
-    assert_eq!(part.owner_id, MEMBER, "3624 did not run for an absent asker");
+    assert_eq!(
+        part.owner_id, MEMBER,
+        "3624 did not run for an absent asker"
+    );
     assert_eq!(crc, old_crc, "3635 did not run");
     assert!(marked(&scene).is_empty(), "the refusal wrote nothing");
 
@@ -676,7 +679,10 @@ fn a_bypass_region_refuses_a_nil_group_deed_and_an_absent_asker() {
     post(&mut scene, MEMBER, Uuid::nil(), Uuid::nil(), vec![200]);
     let (part, crc) = part_of(&scene, 200);
     // A nil target admitted here would put the group into these three words.
-    assert_eq!(part.owner_id, MEMBER, "3624 did not rewrite the owner to nil");
+    assert_eq!(
+        part.owner_id, MEMBER,
+        "3624 did not rewrite the owner to nil"
+    );
     assert_eq!(part.group_id, GROUP, "the linkset keeps the group it names");
     assert_eq!(part.items[0].owner_id, MEMBER, "3640 did not move the row");
     assert_eq!(part.inventory_serial, None, "259 did not run");
@@ -685,7 +691,10 @@ fn a_bypass_region_refuses_a_nil_group_deed_and_an_absent_asker() {
     // The refusal is the pin's `continue` (3622), not its `return`: the second
     // walk still answers the asker over the raw list.
     assert_eq!(properties(&feed), vec![200], "3646–3652 ran anyway");
-    assert!(marked(&scene).is_empty(), "the gate's continue skipped the store");
+    assert!(
+        marked(&scene).is_empty(),
+        "the gate's continue skipped the store"
+    );
 
     // The control: bypass admits the same asker's deed to the group the object
     // already names, one wire-CRC step (3635) and no `SetGroup` (4224).

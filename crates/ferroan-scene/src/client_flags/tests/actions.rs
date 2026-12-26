@@ -200,7 +200,9 @@ fn the_deed_gate_matches_the_pin_case_by_case() {
             is_god: viewer.is_god,
             // The facade folds `client is null`, `client.SceneAgent is null` and
             // the frame's own missing presence into the one reading.
-            present: !probe.missing_presence && !probe.deleted_presence && !deed.null_presence_client,
+            present: !probe.missing_presence
+                && !probe.deleted_presence
+                && !deed.null_presence_client,
             memberships: &|group| {
                 (group == input.membership_group(target.root.group_id)
                     && probe.service_member.unwrap_or(input.member))
