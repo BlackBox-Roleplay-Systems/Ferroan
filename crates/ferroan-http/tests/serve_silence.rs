@@ -205,15 +205,16 @@ async fn a_connection_that_sends_its_request_line_and_stops_is_closed_on_the_sec
 }
 
 /// A handler slower than the pre-response budget is not answered, which is the
-/// outcome the pin has. `TimeoutMaxIdle` is measured from the last byte and the
-/// handler runs before any byte goes out, so a handler that outlives the budget
-/// loses the connection with it: at the pin the handler runs inline where the
-/// request arrives (`BaseHttpServer.cs` 559, 591), and here the
-/// budget is enforced at the connection's next read, which hyper makes while the
-/// handler is still running, so the response is never written. What the budget
-/// does not do is let the handler finish for a client that has gone — it is
-/// dropped with the connection — and that is the point this item's split leaves
-/// open.
+/// outcome the pin has. `TimeoutMaxIdle` is measured from the mark that ended
+/// the request — the header block's blank line here — and not from every byte
+/// read, and the handler runs before any byte goes out, so a handler that
+/// outlives the budget loses the connection with it: at the pin the handler
+/// runs inline where the request arrives (`BaseHttpServer.cs` 559, 591), and
+/// here the budget is enforced at the connection's next read, which hyper
+/// makes while the handler is still running, so the response is never written.
+/// What the budget does not do is let the handler finish for a client that has
+/// gone — it is dropped with the connection — and that is the point this
+/// item's split leaves open.
 #[tokio::test]
 async fn a_handler_slower_than_the_pre_response_budget_is_not_answered() {
     let limits = test_limits();
