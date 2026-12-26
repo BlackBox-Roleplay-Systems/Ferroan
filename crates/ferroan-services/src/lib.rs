@@ -12,7 +12,9 @@
 //! writes and `POST /xinventory` forms over the SQLite, MySQL and PostgreSQL
 //! inventory stores.
 //!
-//! `ferroan-robust` serves a service when its ini section is present.
+//! `ferroan-robust` serves a service when its ini section is present, or when
+//! the ini's connector list names it, and on the port that list gives it
+//! ([`connector::selected`]).
 //! Asset HTTP bodies
 //! are compared with `fixtures/asset`. Account HTTP is compared with
 //! `cargo xtask live compare accounts`. Authentication HTTP is compared with
@@ -31,7 +33,7 @@ pub mod asset;
 pub mod auth;
 pub mod avatar;
 pub mod bakes;
-mod connector;
+pub mod connector;
 pub mod estate;
 pub mod experience;
 pub mod friends;
@@ -49,6 +51,7 @@ pub mod profiles;
 pub mod regions;
 mod request_query;
 pub mod root;
+mod storelog;
 
 mod dotnet;
 

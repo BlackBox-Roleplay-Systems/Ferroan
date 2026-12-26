@@ -173,6 +173,7 @@ impl Scene {
     ) -> EstateBranchSends {
         let mut alerts = Vec::new();
         let mut queue_reply = false;
+        let mut changed = false;
         let mut send_home = false;
         // The fan-out flags (Q719): the pin's `doOtherEstates` loops (1097–
         // 1121 add, 1179–1188 remove) sit inside the structures below, so the
@@ -254,6 +255,9 @@ impl Scene {
                     {
                         estate.allowed.remove(position);
                     }
+                    // 1135: the changed settings. Q723 stores the row here,
+                    // off the frame thread, through the region's estate writer.
+                    changed = true;
                     queue_reply = delta.need_reply;
                     // 1138: the send-home leg, run whether or not `AddBan`
                     // stored the row — the handler does not read the fold.
@@ -270,6 +274,10 @@ impl Scene {
                     // `RemoveBan` (448–452) iterates a copy and removes every
                     // matching row, so the retain form is the port.
                     estate.bans.retain(|ban| ban.banned != delta.target);
+                    // 1191: the changed settings, and only on the found path —
+                    // the miss alerts at 1192–1195 and marks nothing, so Q723
+                    // stores no row for it.
+                    changed = true;
                 } else {
                     // 1192–1195: the miss alerts; the reply queues either way.
                     alerts.push(BAN_NOT_LIST_ALERT.to_owned());
@@ -291,6 +299,7 @@ impl Scene {
             queued: queue_reply,
             ran_add,
             ran_remove,
+            changed,
         }
     }
 

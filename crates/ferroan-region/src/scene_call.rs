@@ -27,6 +27,7 @@ use ferroan_client::ObjectEdit;
 use ferroan_client::PermissionUpdate;
 use ferroan_client::SceneCall;
 use ferroan_client::ShapeUpdate;
+use std::net::SocketAddr;
 
 pub(super) fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_scene::MotionUpdate {
     ferroan_scene::MotionUpdate {
@@ -82,6 +83,21 @@ pub(super) fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
 
 /// One circuit call onto the frame. Nothing here waits for the frame thread.
 pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer {
+    scene_call_with_address(frame, agent, call, None)
+}
+
+/// [`scene_call`] with the owner viewer's circuit address for the arrival seat
+/// (Q374a). Only [`SceneCall::Arrive`] reads it: the address is carried onto the
+/// presence the frame seats, the way the pin's `IsFromOwnersViewerInRegion` reads
+/// the owner viewer's `RemoteEndPoint.Address` (`LSLSystemAPI.cs` 15387). The
+/// region consults the circuit for an arrival alone, so every other caller passes
+/// `None` and no address reaches the frame.
+pub(super) fn scene_call_with_address(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    call: SceneCall,
+    viewer_address: Option<SocketAddr>,
+) -> SceneAnswer {
     match call {
         SceneCall::Pose(pose, owner) => answered(
             frame.post_login(
@@ -137,8 +153,8 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             ),
             |stored| Ok(pose_reply(stored)),
         ),
-        SceneCall::Arrive(pose, look_at) => answered(
-            frame.arrive(
+        SceneCall::Arrive(pose, look_at) => {
+            let arrival = frame.arrive(
                 agent,
                 ferroan_scene::Presence {
                     position: pose.position,
@@ -148,9 +164,17 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                     draw_distance: pose.draw_distance,
                 },
                 look_at,
-            ),
-            |stored| Ok(pose_reply(stored)),
-        ),
+            );
+            // Q374a: post the address behind the arrival on the same channel, so
+            // the presence the frame seats exists when it lands; a stopped frame
+            // drops both. The pin compares this to the request's trimmed
+            // `x-remote-ip` (`LSLSystemAPI.cs` 15389–15390) and reads no
+            // forwarded-for header; Q374's predicate is the first reader.
+            if let Some(address) = viewer_address {
+                let _ = frame.set_viewer_address(agent, address);
+            }
+            answered(arrival, |stored| Ok(pose_reply(stored)))
+        }
         SceneCall::InitialLand => answered(frame.initial_land(agent), |()| Ok(SceneReply::Applied)),
         // `ClientSendDetailedEstateData` (Q715): the frame queues the
         // `estateupdateinfo` packet and the four `setaccess` lists onto this
@@ -232,6 +256,7 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
         SceneCall::RezObject(rez) => queued(frame.rez_object(
             ferroan_scene::inventory_rez::RezObjectRequest {
+                attachment: None,
                 agent,
                 item_id: rez.item_id,
                 group: rez.group,
@@ -320,6 +345,14 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             entries,
         } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ParcelBuyPass { local_id } => queued(frame.parcel_buy_pass(agent, local_id)),
+        // `SetHome` (324, Q658b): the frame's one inbound slot and no answer,
+        // as `ClientOnSetHome` (`LandManagementModule.cs` 2646-2696) returns
+        // nothing. Every outcome is an alert, and the alert comes back from the
+        // set-home worker through `Request::SetHomeAlert` rather than down this
+        // leg, because the chain's last four reads are service calls.
+        SceneCall::SetHome { position, look_at } => {
+            queued(frame.set_home(agent, position, look_at))
+        }
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,

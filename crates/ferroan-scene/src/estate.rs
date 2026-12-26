@@ -571,6 +571,15 @@ pub struct EstateBranchSends {
     /// loop at 1179–1188 runs inside the found row's branch; a miss raises
     /// only 1195).
     pub ran_remove: bool,
+    /// Whether the branch ran the pin's `changed[thisEstateID] = thisSettings`
+    /// (988, 1009, 1041, 1061, 1135 and 1191), which is what makes the worker's
+    /// flush store at 871. It is not [`Self::queued`]: the flush stores whatever
+    /// `changed` holds and sends whatever the three reply dictionaries hold, so
+    /// a delta carrying bit 1024 changes the lists and stores the row while
+    /// queuing no packet, and a branch that alerted a full list changes nothing
+    /// and stores nothing. Q723 admits the estate write from this flag and not
+    /// from `queued`.
+    pub changed: bool,
 }
 
 /// The allow branch's one alert, the pin's own text

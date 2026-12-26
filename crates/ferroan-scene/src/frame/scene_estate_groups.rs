@@ -157,6 +157,7 @@ impl Scene {
         // stored.
         let mut ran_add = false;
         let mut ran_remove = false;
+        let mut changed = false;
         let estate = &mut self.region_info.estate;
         if delta.add {
             if estate.groups.len() >= ESTATE_GROUP_LIMIT {
@@ -191,8 +192,9 @@ impl Scene {
                 }
                 // 1041 and 1043: the changed settings and the queued reply.
                 // 1043 reads no `needReply`, so this is unconditional inside
-                // the `else` — the store swap waits on P2.0e4.w4 and the reopen
-                // is P5.16e.
+                // the `else`. Q723 stores the row 1041 marks changed, off the
+                // frame thread, through the region's estate writer.
+                changed = true;
                 queued = true;
             }
         }
@@ -209,6 +211,7 @@ impl Scene {
             }
             // 1061 and 1063: the changed settings and the queued reply, found
             // or not, and again with no `needReply` read.
+            changed = true;
             queued = true;
         }
         EstateBranchSends {
@@ -216,6 +219,7 @@ impl Scene {
             queued,
             ran_add,
             ran_remove,
+            changed,
         }
     }
 }

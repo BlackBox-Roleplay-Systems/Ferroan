@@ -117,9 +117,9 @@ use ferroan_protocol::msgs::{
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
-    logout_reply, packet_ack, start_ping_check,
+    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
+    force_object_select, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -596,17 +596,33 @@ pub enum SceneCall {
     /// `ParcelData.LocalID`. One post, no answer. The general id check
     /// already covered the agent and the session.
     ParcelBuyPass { local_id: i32 },
+    /// `SetStartLocationRequest`, packet 324 (Q658b). The viewer's home
+    /// position and look-at, as `HandleSetStartLocationRequest`
+    /// (`LLClientView.cs` 9570-9594) reads them. Two of the handler's three
+    /// readings are not here. The `255.5` sentinel is the Linden client
+    /// limitation at 9577-9590, which substitutes the avatar's own
+    /// coordinate for each sentinel axis before it invokes the event; the
+    /// frame does that at the pose it froze, so the packet's raw pair is
+    /// posted. The packet's `LocationID` reaches `ClientOnSetHome` as
+    /// `flags` (`LandManagementModule.cs` 2646) and that handler's body never
+    /// reads it. One post, no answer: the alert the handler owes the viewer
+    /// comes back from the set-home worker through `Request::SetHomeAlert`.
+    /// The general id check already covered the agent and the session.
+    SetHome {
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
     /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. The
     /// circuit applied `HandlerModifyLand`'s rules already: an empty
     /// `ParcelData` list returns (the pin, `LLClientView.cs` 9290-9291), and
     /// each block's brush size is the extended list's when it reaches that
     /// block, else the old viewer's fallback `1 << min(brush_size, 2)`
-    /// (9298-9300). The pin's event also carries the block's `LocalID`; the
-    /// point branch never reads it — its only reference is the commented-out
-    /// debug line at `TerrainModule.cs` 1377 — and the flood branch that does
-    /// read it is Q728, which extends this post then. One post, no answer: the pin's
-    /// handler writes the heightmap, and the terrain check's patches answer
-    /// through the land bucket.
+    /// (9298-9300). The pin's event also carries the block's `LocalID`, as
+    /// `parcel_local_id` since Q728: the point branch reads it nowhere but the
+    /// commented-out debug line at `TerrainModule.cs` 1377, and the flood's
+    /// two arms turn on it — `-1` at 1471, any other id at 1485. One post, no
+    /// answer: the pin's handler writes the heightmap, and the terrain check's
+    /// patches answer through the land bucket.
     ModifyTerrain(Vec<ferroan_scene::BrushInput>),
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the return type and
     /// the owner list, as `HandleParcelSelectObjects` (`LLClientView.cs`
@@ -1213,13 +1229,13 @@ struct CountingSocket {
     udp: Mutex<Option<Arc<UdpCounters>>>,
     /// The region's frame health (Q805), the same `Arc` the frame's handle
     /// holds. This socket is the one place a datagram enters and leaves the
-    /// region, so it stamps `Scene.ThreadAlive`'s two directions here: the pin
-    /// stamps them from its LLUDP inbound and outbound packet threads
-    /// (`LLUDPServer.cs` 1848 and 1894, `Scene.cs` 6468–6479), which cycle
-    /// whether or not a viewer sends, and Ferroan has no such threads — its
-    /// datagrams arrive on one shared read loop that blocks in `recv_from`
-    /// (`read_loop`, below). `None` while no region has attached its health,
-    /// which is what a socket built without one stamps nothing.
+    /// region, so it stamps `Scene.ThreadAlive`'s two directions here for the
+    /// datagrams that move: the pin stamps them from its LLUDP inbound and
+    /// outbound packet threads (`LLUDPServer.cs` 1848 and 1894,
+    /// `Scene.cs` 6468–6479), which cycle whether or not a viewer sends. The
+    /// idle cadence beside it is [`packet_liveness`]'s, which runs while the
+    /// server does. `None` while no region has attached its health, which is
+    /// what a socket built without one stamps nothing.
     health: Mutex<Option<Arc<ferroan_scene::FrameHealth>>>,
     log: Mutex<Option<Arc<DatagramLog>>>,
 }
@@ -1542,6 +1558,14 @@ struct State {
     /// Scene parent plus this circuit's category buckets.
     throttle: ThrottleShare,
     throttle_clock: ThrottleClock,
+    /// The region's viewer-address board, published on `UseCircuitCode` so the
+    /// scene can read this viewer's circuit address back (Q374a). Absent in unit
+    /// tests that do not drive a login scene.
+    peers: Option<Arc<ViewerPeerBoard>>,
+    /// The lease removing this serve's published address when the serve ends, so
+    /// a logout clears the address the way the pin's `ControllingClient` goes
+    /// null with the presence.
+    viewer_peer_lease: Option<ViewerPeerLease>,
     /// Entity updates the region queues for this viewer.
     feed: Option<EntityFeed>,
     /// `m_nextOnQueueEmpty`: the feed is asked again from this instant.
@@ -1629,6 +1653,8 @@ impl State {
             root_arrival: None,
             connection_opened: None,
             arrival_completion: None,
+            peers: None,
+            viewer_peer_lease: None,
             timing,
             rto: timing.default_rto,
             resend_at: now + RESEND_INTERVAL,
@@ -3040,6 +3066,13 @@ impl State {
                 return Ok(false);
             }
             self.peer = Some(from);
+            // Q374a: record the viewer's circuit address for the region to carry
+            // into the scene at the arrival seat. The lease is replaced when a
+            // child re-opens the circuit from another endpoint and removed when
+            // this serve ends.
+            if let Some(board) = &self.peers {
+                self.viewer_peer_lease = Some(board.publish(expect.agent_id, from));
+            }
             self.seat_bake(expect);
             if let Some((hub, name)) = self.pending_chat.take() {
                 self.chat = Some(hub.seat(expect.agent_id, name));
@@ -3461,6 +3494,15 @@ impl State {
                             west: block.west,
                             south: block.south,
                             east: block.east,
+                            // The tenth argument (LLClientView.cs 9305, the
+                            // delegate's last parameter at `IClientAPI.cs`
+                            // 61-62): the block's own `LocalID`, which is
+                            // `parcelLocalID` at TerrainModule.cs 1365. It
+                            // chooses between the flood's two arms — `-1` at
+                            // 1471 and any other id at 1485 — and is unread on
+                            // the point branch's road (1380-1432), which the
+                            // corners decide.
+                            parcel_local_id: block.local_id,
                         }
                     })
                     .collect();
@@ -3617,6 +3659,26 @@ impl State {
                     expect.agent_id,
                     SceneCall::ParcelBuyPass {
                         local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == SetStartLocationRequest::ID {
+            // HandleSetStartLocationRequest (LLClientView.cs 9570-9594) reads
+            // the packet's StartLocationData and invokes the event with the
+            // circuit's own client. The pin's 255.5 sentinel substitution at
+            // 9577-9590 runs at the frame, which holds the frozen pose, so the
+            // pair is posted raw; `LocationID` reaches ClientOnSetHome as
+            // `flags` (LandManagementModule.cs 2646), which its body never
+            // reads. The packet's AgentData ids are the template's id-check
+            // pair, which `valid_packet_ids` above already ran.
+            if let Ok(request) = packet.decode::<SetStartLocationRequest>() {
+                let position = request.start_location_data.location_pos;
+                let look_at = request.start_location_data.location_look_at;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SetHome {
+                        position: [position.x, position.y, position.z],
+                        look_at: [look_at.x, look_at.y, look_at.z],
                     },
                 );
             }
@@ -5661,6 +5723,12 @@ impl State {
             return Ok(true);
         }
         self.peer = Some(from);
+        // Q374a: a child re-opening the circuit from another endpoint moves the
+        // published address with the peer, the way the pin's `ControllingClient`
+        // follows the presence.
+        if let Some(board) = &self.peers {
+            self.viewer_peer_lease = Some(board.publish(expect.agent_id, from));
+        }
         self.seat_bake(expect);
         self.last_received = Instant::now();
         let handshake = self
@@ -6081,16 +6149,122 @@ impl Drop for ThrottleLease {
     }
 }
 
+struct PublishedPeer {
+    generation: u64,
+    address: SocketAddr,
+}
+
+/// The viewer's circuit address the region can read back, keyed by the agent the
+/// circuit serves (Q374a). The pin's `IsFromOwnersViewerInRegion` reads the
+/// owner viewer's own address off `ControllingClient.RemoteEndPoint.Address`
+/// (`LSLSystemAPI.cs` 15387); Ferroan's circuit keeps that peer in its private
+/// `State`, so this board is the per-agent lookup beside it, published when
+/// `UseCircuitCode` opens the peer and again when a child re-opens it from
+/// another endpoint, and read from outside the crate through
+/// [`ViewerAddresses`]. It mirrors [`ThrottleBoard`]: the lease removes this
+/// generation's entry when the serve ends, so a logout clears the address the
+/// way the pin's `ControllingClient` goes null with the presence, and a re-login
+/// that overlaps an ending serve cannot have the older lease drop the newer
+/// entry.
+struct ViewerPeerBoard {
+    slots: Mutex<HashMap<Uuid, PublishedPeer>>,
+    generation: AtomicU64,
+}
+
+impl ViewerPeerBoard {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slots: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(1),
+        })
+    }
+
+    /// Record `address` for `agent` and return the lease that removes it when
+    /// the serve ends. A later publish for the same agent replaces the entry and
+    /// its generation, so the earlier lease leaves the newer one in place.
+    fn publish(self: &Arc<Self>, agent: Uuid, address: SocketAddr) -> ViewerPeerLease {
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        let published = PublishedPeer {
+            generation,
+            address,
+        };
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(agent, published);
+        ViewerPeerLease {
+            board: Arc::clone(self),
+            agent,
+            generation,
+        }
+    }
+
+    fn address(&self, agent: Uuid) -> Option<SocketAddr> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .map(|slot| slot.address)
+    }
+}
+
+/// The region's read of one circuit's viewer addresses (Q374a). It holds the
+/// board and nothing that points back at the server, which is the whole reason
+/// it exists as a type of its own: the login-scene closure the region installs
+/// is stored on `CircuitInner`, so a closure capturing a [`CircuitServer`]
+/// would keep the `Arc<CircuitInner>` alive through its own field and neither
+/// the reader abort nor the map stop in `Drop for CircuitInner` would ever run.
+/// See [`CircuitServer::viewer_addresses`].
+pub struct ViewerAddresses(Arc<ViewerPeerBoard>);
+
+impl ViewerAddresses {
+    /// The address `agent`'s circuit was reached from, or `None` while that
+    /// viewer has no peer yet or its serve has ended. The value is the UDP peer
+    /// and nothing else: no packet field, header or script argument feeds it.
+    pub fn address(&self, agent: Uuid) -> Option<SocketAddr> {
+        self.0.address(agent)
+    }
+}
+
+/// Removes this generation's published address when the circuit, or the test, ends.
+struct ViewerPeerLease {
+    board: Arc<ViewerPeerBoard>,
+    agent: Uuid,
+    generation: u64,
+}
+
+impl Drop for ViewerPeerLease {
+    fn drop(&mut self) {
+        let mut slots = self
+            .board
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slots
+            .get(&self.agent)
+            .is_some_and(|slot| slot.generation == self.generation)
+        {
+            slots.remove(&self.agent);
+        }
+    }
+}
+
 struct CircuitInner {
     shared: Arc<SharedUdp>,
     handshake: Mutex<HandshakeConfig>,
     timing: Mutex<CircuitTiming>,
     reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The region's packet liveness task (`packet_liveness`), started when the
+    /// frame health is attached and aborted with the server, as the reader is.
+    liveness: Mutex<Option<tokio::task::JoinHandle<()>>>,
     next_id: AtomicU64,
     /// One parent bucket for every circuit on this listener.
     scene_throttle: Mutex<Arc<SceneThrottle>>,
     /// Live category trees, keyed by the agent the circuit is serving.
     throttles: Arc<ThrottleBoard>,
+    /// The viewer circuit addresses the region reads back per agent (Q374a),
+    /// published on `UseCircuitCode` and cleared when the serve ends.
+    peers: Arc<ViewerPeerBoard>,
     /// Shared by every serve on this socket. Empty until [`CircuitServer::enable_chat`].
     chat: Mutex<Option<RegionChat>>,
     /// Login metadata awaiting its serve. It cannot receive chat.
@@ -6117,13 +6291,17 @@ struct CircuitInner {
 
 impl Drop for CircuitInner {
     fn drop(&mut self) {
-        if let Some(reader) = self
-            .reader
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-        {
-            reader.abort();
+        // Both tasks the server owns, and the reader is the only other one:
+        // the serves run on the caller's task and the world-map workers stop
+        // with the map installed through this server.
+        for slot in [&self.reader, &self.liveness] {
+            if let Some(task) = slot
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take()
+            {
+                task.abort();
+            }
         }
         // Q819: the installed map's workers end with the circuit, the way the
         // pin's map thread ends with the scene — `WorldMapModule.RemoveRegion`
@@ -6371,6 +6549,59 @@ fn route(shared: &SharedUdp, from: SocketAddr, bytes: Vec<u8>) -> Option<(Socket
     Some((from, packet.sequence))
 }
 
+/// `LLUDPServer.cs` 1848–1851: the inbound packet thread stamps
+/// `Scene.ThreadAlive(1)` as the first statement of every iteration and then
+/// blocks in `packetInbox.TryTake(out incomingPacket, 4500)`, so with no viewer
+/// connected the incoming stamp is rewritten about every 4500 ms and never
+/// ages past the pin's 6000 ms window (`Scene.cs` 6078).
+const INBOUND_STAMP_INTERVAL: Duration = Duration::from_millis(4500);
+/// `LLUDPServer.cs` 1894 and 1944–1946: the outbound packet thread stamps
+/// `Scene.ThreadAlive(2)` on every iteration and sleeps 100 ms while the scene
+/// holds no client, so an idle region rewrites the outgoing stamp about ten
+/// times a second.
+const OUTBOUND_STAMP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The region's packet liveness (Q690): the two `Scene.ThreadAlive` stamps on
+/// the cadence the pin's two LLUDP packet threads write them on.
+///
+/// The pin's stamps are thread aliveness and not traffic, so a region with no
+/// viewer keeps both packet bits and `Scene.GetHealth` answers 4 with flags 7
+/// (`Scene.cs` 6078–6088). Ferroan has no such threads: its datagrams arrive on
+/// the read loop above, which starts with the first session and stamps a
+/// direction only when a datagram actually moves, and its sends are inline. An
+/// idle region would therefore lose both bits and answer the pin's "still
+/// starting" branch, which is the divergence this task closes.
+///
+/// It sends nothing, opens nothing and reads nothing. It writes the two stamps
+/// and no packet: one task carries both cadences where the pin has two threads,
+/// each direction on its own thread's idle interval. The socket's per-datagram
+/// stamps still stand beside it and carry the busy case, where the pin's threads
+/// iterate as fast as their packets let them.
+///
+/// The task runs while the circuit server does and is aborted with it, by
+/// [`CircuitInner`'s `Drop`](CircuitInner), so a dropped server leaves no task
+/// behind. It holds the health and nothing of the server's.
+async fn packet_liveness(health: Arc<ferroan_scene::FrameHealth>) {
+    let mut inbound = tokio::time::interval(INBOUND_STAMP_INTERVAL);
+    let mut outbound = tokio::time::interval(OUTBOUND_STAMP_INTERVAL);
+    // A runtime too busy to keep the cadence misses ticks. `Delay` waits out
+    // the miss instead of firing the whole backlog at once, so the stamps stay
+    // on the cadence and the age a query reads stays the pin's age.
+    inbound.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    outbound.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // There is no startup write, and none is needed: tokio's `interval` fires
+    // its first tick at once, so the loop below stamps both directions on its
+    // first poll. That is the pin's own order — `LLUDPServer.cs` 1848 stamps
+    // before the wait at 1851 and 1894 before the one at 1946 — and the pin
+    // makes no write outside its loop for Ferroan to mirror.
+    loop {
+        tokio::select! {
+            _ = inbound.tick() => health.note_incoming(ferroan_scene::FrameHealth::now()),
+            _ = outbound.tick() => health.note_outgoing(ferroan_scene::FrameHealth::now()),
+        }
+    }
+}
+
 async fn read_loop(shared: Arc<SharedUdp>) {
     let mut buf = [0u8; MAX_DATAGRAM + 1];
     loop {
@@ -6444,9 +6675,11 @@ impl CircuitServer {
                 handshake: Mutex::new(HandshakeConfig::for_region(Uuid::nil())),
                 timing: Mutex::new(CircuitTiming::default()),
                 reader: Mutex::new(None),
+                liveness: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 scene_throttle: Mutex::new(SceneThrottle::configured(CircuitThrottle::default())),
                 throttles: ThrottleBoard::new(),
+                peers: ViewerPeerBoard::new(),
                 chat: Mutex::new(None),
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
@@ -6687,15 +6920,34 @@ impl CircuitServer {
         self
     }
     /// Attach the region's frame health (Q805), the same `Arc` the frame's
-    /// handle holds, so this socket stamps `Scene.ThreadAlive`'s two directions
-    /// (`Scene.cs` 6468–6479) on every datagram it receives and sends. The
-    /// pin's stamps come from its LLUDP packet threads rather than from the
-    /// socket, and [docs/found/Q805.md](../../../docs/found/Q805.md) records
-    /// what that difference leaves.
+    /// handle holds. The socket stamps `Scene.ThreadAlive`'s two directions
+    /// (`Scene.cs` 6468–6479) on every datagram it receives and sends, and this
+    /// is where the region's packet liveness task starts too
+    /// ([`packet_liveness`]): the pin's stamps come from its LLUDP packet
+    /// threads rather than from the socket, and those threads run from the
+    /// region's start, so an idle region keeps both bits from here on.
+    /// [docs/found/Q805.md](../../../docs/found/Q805.md) records what the
+    /// socket's own stamps leave, and Q690 the cadence beside them.
     #[must_use]
     pub fn with_frame_health(self, health: Arc<ferroan_scene::FrameHealth>) -> Self {
-        self.inner.shared.socket.set_health(health);
+        self.inner.shared.socket.set_health(Arc::clone(&health));
+        self.start_packet_liveness(health);
         self
+    }
+
+    /// Start this server's packet liveness task, unless one is already running.
+    /// A second attach leaves the first task running, as [`Self::ensure_reader`]
+    /// leaves its reader.
+    fn start_packet_liveness(&self, health: Arc<ferroan_scene::FrameHealth>) {
+        let mut slot = self
+            .inner
+            .liveness
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        *slot = Some(tokio::spawn(packet_liveness(health)));
     }
     pub fn with_handshake(self, handshake: HandshakeConfig) -> Self {
         *self
@@ -6762,6 +7014,24 @@ impl CircuitServer {
 
     pub fn local_addr(&self) -> Result<SocketAddr, CircuitError> {
         Ok(self.inner.shared.socket.local_addr()?)
+    }
+
+    /// A handle on this server's viewer-address board (Q374a), for the region's
+    /// login-scene closure to read at the arrival seat: the address published
+    /// for an agent is the peer its `UseCircuitCode` opened, cleared when that
+    /// serve ends. The pin's `IsFromOwnersViewerInRegion` compares it to the
+    /// request's trimmed `x-remote-ip` (`LSLSystemAPI.cs` 15387, 15389–15390),
+    /// reading the IP half with no port and no forwarded-for header.
+    ///
+    /// The handle is deliberately not the server. The closure the region hands
+    /// to [`Self::set_login_scene`] is stored on `CircuitInner`, so one that
+    /// captured this server would hold an `Arc<CircuitInner>` from inside the
+    /// very field that owns it: the reference count would never reach zero,
+    /// `Drop for CircuitInner` would never run, and a region stop would leave
+    /// the reader task spawned and the UDP socket bound. [`ViewerAddresses`]
+    /// holds the board and nothing that points back.
+    pub fn viewer_addresses(&self) -> ViewerAddresses {
+        ViewerAddresses(Arc::clone(&self.inner.peers))
     }
 
     /// Reserve `expect` when the login is accepted, before the group and
@@ -7009,6 +7279,7 @@ impl CircuitServer {
                 home,
                 name,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
+                peers: Some(Arc::clone(&self.inner.peers)),
                 #[cfg(test)]
                 seated: None,
             },
@@ -7039,6 +7310,10 @@ struct ServeExtra<'a> {
     /// (Q511). Absent with `home`.
     name: Option<Arc<dyn TeleportNameSource>>,
     throttles: Option<Arc<ThrottleBoard>>,
+    /// The region's viewer-address board, published on `UseCircuitCode` so the
+    /// scene can read the owner viewer's circuit address back (Q374a). Absent in
+    /// unit tests that do not drive a login scene.
+    peers: Option<Arc<ViewerPeerBoard>>,
     /// A viewer already seated, so the first reliable send can be its chat.
     #[cfg(test)]
     seated: Option<SeatedViewer>,
@@ -7080,6 +7355,7 @@ async fn serve_socket(
             home: None,
             name: None,
             throttles: None,
+            peers: None,
             #[cfg(test)]
             seated: None,
         },
@@ -7125,6 +7401,7 @@ async fn serve_socket_reporting(
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;
     state.login_scene = extra.login_scene;
+    state.peers = extra.peers;
     state.groups_module = extra.groups_module;
     // The 386 bridges answer off this loop, as C#'s async packet registration
     // does; the channel carries finished answers back to the select loop.
@@ -7747,6 +8024,7 @@ impl SeatedSend {
                     home: None,
                     name: None,
                     throttles: None,
+                    peers: None,
                     seated: Some(SeatedViewer { peer, seat }),
                 },
             )
@@ -8073,6 +8351,7 @@ mod tests {
                 | SceneCall::ParcelAccessRequest { .. }
                 | SceneCall::ParcelAccessUpdate { .. }
                 | SceneCall::ParcelBuyPass { .. }
+                | SceneCall::SetHome { .. }
                 | SceneCall::ModifyTerrain(_)
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ParcelGodForceOwner { .. }
