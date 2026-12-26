@@ -81,7 +81,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{Parcel, edit::flags, edit::powers};
+use super::{Parcel, edit::flags, edit::has_group_powers, edit::powers};
 
 /// `EventManager.LandBuyArgs` (EventManager.cs 1115-1146).
 ///
@@ -166,15 +166,6 @@ pub fn can_resell(ctx: &BuyContext<'_>) -> bool {
     ctx.allow_land_resell || ctx.estate_staff || ctx.administrator
 }
 
-/// `LandManagementModule.HasGroupPowers` (1878-1882): the buyer belongs to
-/// the group with every one of the wanted powers.
-fn has_group_powers(ctx: &BuyContext<'_>, group: Uuid, wanted: u64) -> bool {
-    match (ctx.memberships)(group) {
-        Some(held) => (held & wanted) == wanted,
-        None => false,
-    }
-}
-
 /// `LandManagementModule.EventManagerOnValidateLandBuy` (1827-1864).
 ///
 /// `current` is the parcel `m_landList.TryGetValue` (1831-1836) found: the
@@ -196,7 +187,8 @@ pub fn validate_land_buy(current: &Parcel, args: &mut LandBuyArgs, ctx: &BuyCont
     // A purchase for a group needs the buyer's "Deed land and buy land for
     // group" ability in that group (1850-1852).
     if args.group_owned
-        && (args.group_id.is_nil() || !has_group_powers(ctx, args.group_id, powers::LAND_DEED))
+        && (args.group_id.is_nil()
+            || !has_group_powers(ctx.memberships, args.group_id, powers::LAND_DEED))
     {
         land_for_sale = false;
     }

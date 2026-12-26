@@ -156,6 +156,10 @@ pub mod oar;
 pub mod oar_owners;
 mod obb;
 mod object_change;
+// Q757's own module: the `ObjectOwner` packet's gate, its two plans and the
+// wire-CRC step counts, beside `object_permissions`' action gate and
+// `parcels::ownership`' deed gate as the same rule asks.
+mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
@@ -256,14 +260,14 @@ pub use error::{ObjectError, TerrainError};
 pub use estate::{
     ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_GROUPS,
     ESTATE_CODE_MANAGERS, ESTATE_GROUP_LIMIT, EstateAccess, EstateAccessListDelta, EstateBansDelta,
-    EstateDeltaSend, EstateError, EstateGroupsDelta, EstateManagersReply, MAX_ESTATE_MANAGERS,
-    estate_list_packets, estate_region_flags, open_create_pool, open_estate, open_estate_on,
-    open_stored_estate_on,
+    EstateDeltaSend, EstateDeltaVerdict, EstateError, EstateFanOut, EstateGroupsDelta,
+    EstateManagersReply, MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags,
+    open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{
-    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
-    load_estate, load_estate_by_id, write_estate,
+    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, estates_by_owner,
+    link_region, load_estate, load_estate_by_id, write_estate,
 };
 // The grid identity, re-exported where it now lives: `GridInfo` and its
 // `OSHHTPHost` parse moved down into `ferroan-config` with Q37a2a, because the
