@@ -5,29 +5,36 @@ Tranquillity Pin10 (`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) on the local
 test grid, with the Jolt physics module and the shipped step rate, so the region
 placed the avatar through `JoltScene.CreateAvatar` and reported the centre it
 created the character at. This is the capture Q829 owed:
-[the root-arrival fixture](../root-arrival/README.md) sits at
+[the root-arrival fixture](../root-arrival/README.md) then sat at
 `f67db54399c027fd74e5aefcb2193905b4dc1646` over a 24.9 m terrain cell, and
-neither it nor [the arrival fixture](../arrival/README.md) records an
-`ArrivalCentreZ` result.
+neither it nor [the arrival fixture](../arrival/README.md) recorded an
+`ArrivalCentreZ` result. Q833 regenerated root-arrival at this pin with both
+logins of one run and with one pair of observations per physics regime, so the
+two files still agree on their `services` block and on their `online` block, and
+root-arrival additionally carries the second login's and the BasicPhysics
+run's observations, which this file does not.
 
 ```sh
 cargo xtask live build
 cargo xtask live --port-base <a free base> run login grid --physics jolt
-cargo xtask live root-arrival-fixtures <the run's grid capture directory>
-cp fixtures/root-arrival/exchanges.json fixtures/arrival-centre/exchanges.json
-git checkout -- fixtures/root-arrival/exchanges.json
+cargo xtask live --port-base <a free base> run login grid --physics basicphysics
+cargo xtask live root-arrival-fixtures <the Jolt run's grid capture directory> \
+    <the BasicPhysics run's grid capture directory>
 ```
 
-`root-arrival-fixtures` always writes `fixtures/root-arrival/exchanges.json`, so
-the last two steps install this copy and put the tracked fixture at that path
-back. The extractor is offline over the stopped run: it checks the online
-observation's revision against the pin, verifies the login position against the
-private proxy capture, decodes the UDP `AgentMovementComplete` and checks the
-pinned channel marker, and requires the marker's `arrival_position`,
-`arrival_look_at` and `arrival_handle` to equal the online observation's. The
-agent, region and session UUIDs are the harness placeholders and no raw capture
-is committed. Two independent C# runs of the same scenario extracted this file
-byte for byte.
+`root-arrival-fixtures` writes `fixtures/root-arrival/exchanges.json` and nothing
+else, so this file is not re-derived by that command: it is the copy of the Jolt
+run's first leg taken before root-arrival grew a second login and a second
+regime, and it stays that copy, because both readers below index
+`online.arrival_position` and no reader of this file reads a block root-arrival
+carries beyond it. Re-deriving it means copying that one block and the `services`
+block out of the regenerated file. The extractor is offline over the stopped
+run: it checks each observation's revision against the pin, verifies the login
+position against the private proxy capture, decodes the UDP
+`AgentMovementComplete` and checks the pinned channel marker, and requires the
+marker's `arrival_position`, `arrival_look_at` and `arrival_handle` to equal that
+leg's online observation. The agent, region and session UUIDs are the harness
+placeholders and no raw capture is committed.
 
 ## What is read
 

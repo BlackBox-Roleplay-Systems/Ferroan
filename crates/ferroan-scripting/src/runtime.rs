@@ -128,8 +128,9 @@ const NOT_FROZEN: u64 = u64::MAX;
 /// One session's run-time mark: the clock reading its run time started
 /// at (`RuntimeState.StartTimeOnSimulator`), the seconds carried in
 /// from earlier sessions (`RuntimeState.OtherRuntime`, which only a
-/// state restore sets — a Ferroan restore carries no marks until P4.27c
-/// wires host state into the save payload, D181), and the two per-script
+/// state restore sets — Q802's restore publishes a fresh mark with these at
+/// zero, and carrying the earlier sessions' seconds is P4.27b's host state,
+/// D181), and the two per-script
 /// figures Q772's four object-detail codes read behind it (the pin keeps
 /// both on the same `ScriptState` the run time lives on,
 /// `RuntimeState.cs` 347-352 and `MemInfo` beside it).
@@ -702,9 +703,10 @@ mod tests {
         let runtime = frozen_runtime(1_000_000);
         let id = SessionId::Item(Uuid::nil());
         runtime.mark(id, 1_000_000);
-        // The pin's restore path sets `OtherRuntime` directly; Ferroan's
-        // marks carry 0 until P4.27c, so the test drives the arithmetic
-        // through the mark itself.
+        // The pin's restore path sets `OtherRuntime` directly; Q802's
+        // restore publishes a fresh mark with it at zero until P4.27b
+        // carries the earlier sessions' seconds, so the test drives the
+        // arithmetic through the mark itself.
         {
             let mut marks = runtime.lock_marks();
             marks.get_mut(&id).expect("the mark").other_s = 100.25;

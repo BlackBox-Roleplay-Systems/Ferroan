@@ -54,9 +54,16 @@ internal static partial class Program
         Environment.SetEnvironmentVariable("TZ", "Europe/Berlin");
         bool yengine = args.Contains("--yengine");
         string[] rest = args.Where(a => a != "--yengine").ToArray();
+        // `hostlock` is the tool's own witness for the whole-host lock two runs
+        // on one computer take turns with (Q840): probe says who holds it, hold
+        // keeps it for a while so a kill witnesses the system's release, and
+        // wait proves a second run queues instead of colliding. It is dispatched
+        // before the generate/verify validation because it takes a different
+        // shape of argument.
+        if (rest.Length > 0 && rest[0] == "hostlock") return HostLock.RunTool(rest);
         if (rest.Length != 4 || (rest[0] != "generate" && rest[0] != "verify") || rest[2] != "--revision")
         {
-            Console.Error.WriteLine("usage: ScriptOracle generate|verify <directory> --revision <sha> [--yengine]");
+            Console.Error.WriteLine("usage: ScriptOracle generate|verify <directory> --revision <sha> [--yengine], or hostlock probe|hold <seconds>|wait <seconds>");
             return 2;
         }
         string action = rest[0];
@@ -116,7 +123,23 @@ internal static partial class Program
                     foreach (var (name, _) in set.Inputs) kept.Add(name);
                     continue;
                 }
-                byte[] recording = utf8.GetBytes(set.Record(revision, yengine));
+                // A set that uses something of which the host has only one — a
+                // fixed port it binds or probes, a fixed temp path — holds the one
+                // whole-host lock for the whole of its Record, from before its
+                // first bind until its last listener is closed, so two runs started
+                // on one computer take turns over those sets (Q840). Every other
+                // set runs side by side: the lock is per set, not per run.
+                string runText;
+                if (set.NeedsHostLock)
+                {
+                    using (HostLock.Acquire(action, stem))
+                        runText = set.Record(revision, yengine);
+                }
+                else
+                {
+                    runText = set.Record(revision, yengine);
+                }
+                byte[] recording = utf8.GetBytes(runText);
                 files.Add((stem + ".txt", recording));
                 foreach (var (name, text) in set.Inputs) files.Add((name, utf8.GetBytes(text)));
                 files.Add((stem + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
@@ -129,6 +152,14 @@ internal static partial class Program
                     clocked.Add(stem + ".sha256");
                 }
             }
+        }
+        catch (HostContentionException e)
+        {
+            // A fixed port or the host lock is held by another program on this
+            // host. The run recorded nothing, so the stop is not a difference to
+            // the recording; the code is the one the Rust runner names (Q840).
+            Console.Error.WriteLine("script oracle: " + e.Message);
+            return HostLock.ContentionExitCode;
         }
         catch (Exception e)
         {

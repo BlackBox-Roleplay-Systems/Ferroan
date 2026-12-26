@@ -1005,12 +1005,13 @@ fn the_wall_getters_section_replays_at_the_injected_instant() {
 }
 
 /// A session the frame holds no run-time mark for is refused, not answered
-/// from a guess. The mark is what the thread publishes at admission: a
-/// restored session carries none until P4.27c wires host state into the save
-/// payload, and a faulted session's is retired with it, so the three
-/// script-time handlers answer `Failed` rather than a zero the pin would not
-/// have given — `LSLSystemAPI.cs` 1932's `?? 0f` is a script with no state at
-/// all, and a Ferroan session always has one. This is the test that carries
+/// from a guess. The mark is what the thread publishes at admission, and
+/// what Q802's restore republishes fresh for a restored session, so the
+/// session left without one is a faulted one, whose mark is retired with it;
+/// the three script-time handlers answer `Failed` for it rather than a zero
+/// the pin would not have given — `LSLSystemAPI.cs` 1932's `?? 0f` is a
+/// script with no state at all, and a Ferroan session always has one. This
+/// is the test that carries
 /// that mutation: a handler answering `0.0` where it refuses says a channel-0
 /// read line and lives on, and the run below fails on the line.
 #[test]
@@ -1043,9 +1044,10 @@ fn a_session_with_no_run_time_mark_is_refused() {
     // The start's batch, drained: what arrives next is the refused drive's.
     recv_start_note(&rx, &says, "refusal start");
 
-    // Retire the mark the way a fault or a restore leaves the session: the
-    // session stays held and drivable, and the runtime the frame answers from
-    // holds nothing for it.
+    // Retire the mark the way a fault leaves the session — Q802's restore
+    // republishes a fresh one, so it is not a route to this state: the
+    // session stays held and drivable, and the runtime the frame answers
+    // from holds nothing for it.
     thread.shared_runtime().forget(SessionId::Item(item));
     assert!(
         thread

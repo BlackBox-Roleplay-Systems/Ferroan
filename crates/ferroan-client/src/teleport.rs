@@ -28,13 +28,15 @@
 //     (HandleTeleportLocationRequest, SendLocalTeleport, SendTeleportStart,
 //      SendTeleportFailed)
 //   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
-//     (Teleport, TeleportHome)
+//     (Teleport, TeleportHome, RequestTeleportLandmark)
 //   Source/OpenSim.Framework/Util.cs (CompareRegionHandles, RegionHandleToWorldLoc)
 //   Source/OpenSim.Framework/RegionInfo.cs (DefaultLandingPoint)
 //   KanikaBreed/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
 // The TeleportHome flags and refusal sentences are rechecked at
 //   7dbaf74dd6d4c520d31875b7e37a31fade29323a (EntityTransferModule.cs
-//   1716-1753, Constants.cs 109-149).
+//   1716-1753, Constants.cs 109-149). The landmark leg's flags and its
+//   "Landmark region not found" sentence are rechecked at the same revision
+//   (EntityTransferModule.cs 1643-1668, Constants.cs 109-149).
 // SendLocalTeleport's task-queue ordering is f6cc9597ad. The circuit owns that
 // queue. A destination outside this region starts the circuit's source hop
 // when one is installed, and otherwise sends `Could not process the teleport`.
@@ -63,6 +65,11 @@ use uuid::Uuid;
 /// entries pass it with their `Via*` bit, and the viewer's own request does
 /// not.
 pub const SET_LAST_TO_TARGET: u32 = 1 << 1;
+/// `TeleportFlags.ViaLandmark` (`Constants.cs` 120 at Pin10
+/// `7dbaf74dd6`): the landmark leg passes it with [`SET_LAST_TO_TARGET`]
+/// (`EntityTransferModule.cs` 1663 and 1667), the pair the pin's own
+/// `RequestTeleportLandmark` builds and nothing else does.
+pub const VIA_LANDMARK: u32 = 1 << 3;
 /// `TeleportFlags.ViaLocation` (`Constants.cs` 122): the estate handler's
 /// pre-start passes this value as the bare literal 16
 /// (`EstateRequestHandler.cs` 162 and 196), and the pin's
@@ -102,6 +109,13 @@ pub const HOME_NO_USER: &str = "Your home region not found";
 pub const HOME_NO_HOME_SET: &str = "Home set not";
 /// `TeleportHome`'s unknown-home-region refusal (1749).
 pub const HOME_NO_REGION: &str = "Home region not found";
+/// `RequestTeleportLandmark`'s unknown-destination refusal (Q482e):
+/// `remoteClient.SendTeleportFailed("Landmark region not found")`
+/// (`EntityTransferModule.cs` 1656 at Pin10 `7dbaf74dd6`), sent when
+/// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` (1652) answers null.
+/// The sentence is the pin's own and carries no interpolation — unlike
+/// [`fail_region_not_found`], which the name leg's `Scene.cs` 5414 does.
+pub const LANDMARK_NO_REGION: &str = "Landmark region not found";
 
 /// `Scene.RequestTeleportLocation`'s unresolvable-name refusal (Q511):
 /// `$"The region '{regionName}' could not be found."` (`Scene.cs` 5414 at
@@ -182,7 +196,94 @@ impl TeleportRegion {
     }
 }
 
-/// `CompareRegionHandles` for this region's world origin and size.
+/// `Util.CompareRegionHandles`'s seven-argument overload (`Util.cs` 484-496 at
+/// Pin10 `7dbaf74dd6`): the position inside the region at world origin
+/// `(region_x, region_y)` and size `(size_x, size_y)` that `handle`'s own world
+/// location names, or `None` when the position falls outside that rectangle.
+/// The landmark leg is this overload's caller — `EntityTransferModule.
+/// RequestTeleportLandmark` 1660 passes `GridRegion`'s `RegionLocX`,
+/// `RegionLocY`, `RegionSizeX` and `RegionSizeY`, and the circuit holds a
+/// `TeleportRegion` only for the region it serves and not for the destination
+/// row the grid answers, which is why the rectangle arrives as arguments.
+///
+/// The subtraction is the pin's signed one, and it is signed for a reason the
+/// other overload does not share. 484-496 computes `uhX - regionX` with `uhX`
+/// a `uint` (428) and `regionX` an `int` (`IGridService.cs` 229, 236-237), and
+/// C# promotes a `uint` and an `int` to `long`, so the difference goes negative
+/// and a position in a region **west** of the handle's own still reduces:
+/// handle 0 at offset 1000 against a region at 1000 answers `0`, not "outside".
+/// `fixtures/landmark/round.json`'s `compareRegionHandles.cases` holds the
+/// pin's own rows for that, and a `u32` subtraction answers `None` where the pin
+/// answers `true` — which on this leg is not a harmless miss, because
+/// `circuit.rs` then falls back to the landmark's own world position under the
+/// destination row's handle (`EntityTransferModule.cs` 1665-1667) and the
+/// avatar lands outside the region it was told it entered. Both inputs come
+/// from outside — the handle out of the landmark asset's bytes, the rectangle
+/// out of the grid's reply — and neither is range-checked on the way in.
+///
+/// `region_offset` is the pin's *other* overload and keeps a `u32` subtraction,
+/// because 455-467 subtracts `RegionInfo.WorldLocX`, a `uint` (`RegionInfo.cs`
+/// 67-68), from `uhX`, also a `uint`, and so wraps. The two must not be merged
+/// back into one helper.
+///
+/// `region_x`/`region_y` stay `u32` rather than widening to the pin's `int`:
+/// every value that can arrive is `0..=int32::MAX`, the grid reader parsing a
+/// cell as an `i32` and keeping the non-negative ones. A negative `locX` is
+/// therefore never one of them, though the pin keeps its sign and wraps it in
+/// `RegionHandle` and teleports to the row — that divergence is recorded in
+/// `crates/ferroan-region/entries/landmark-region-source-q482e.md`. Above
+/// `int32::MAX` the two agree by refusing: the pin's `Convert.ToInt32`
+/// (`IGridService.cs` 332-335) throws on such a cell and the connector answers
+/// null (`GridServicesConnector.cs` 229-248), the module reading the null as
+/// its miss sentence (`EntityTransferModule.cs` 1653-1656), while this reader
+/// refuses the same cell, its `i32` parse failing — the leg answers the miss
+/// and the circuit sends the pin's own packet. The bounds are inclusive at
+/// zero and exclusive at the size, as the pin's are.
+pub fn compare_region_handles(
+    handle: u64,
+    position: [f32; 3],
+    region_x: u32,
+    region_y: u32,
+    size_x: f32,
+    size_y: f32,
+) -> Option<[f32; 3]> {
+    let hx = (handle >> 32) as u32;
+    let hy = handle as u32;
+    // The pin's uint-minus-int promotes to long, so its difference is signed,
+    // and its sum is a double and never a float: 487-488 add
+    // `(double)handleOffset.X`. Widening each operand to `f64` first is the same
+    // arithmetic: both are below 2^32, the difference is an exact integer, and
+    // `f64: From<i64>` does not exist to write the pin's order directly. One
+    // fixture row holds the cast: a sum of `256 - 2^-24` reads inside a 256 m
+    // region, where the same sum rounded to a float before the bound is 256 and
+    // refuses.
+    let px = f64::from(hx) - f64::from(region_x) + f64::from(position[0]);
+    let py = f64::from(hy) - f64::from(region_y) + f64::from(position[1]);
+    if px >= 0.0 && px < f64::from(size_x) && py >= 0.0 && py < f64::from(size_y) {
+        Some([px as f32, py as f32, position[2]])
+    } else {
+        None
+    }
+}
+
+/// `Util.CompareRegionHandles`'s four-argument `RegionInfo` overload
+/// (`Util.cs` 455-467 at Pin10 `7dbaf74dd6`), over this region's world origin
+/// and size: `EntityTransferModule.Teleport` 654 reaches that overload with
+/// `m_sceneRegionInfo`, and every request that stays on this region — the
+/// viewer's own, the home leg's and the source hop's — comes here through
+/// `teleport_to` in `circuit.rs`.
+///
+/// It subtracts in `u32` and **not** the signed difference
+/// [`compare_region_handles`] computes, because the pin's operands are both
+/// `uint` on this overload — `uhX` (`Util.cs` 428) and
+/// `RegionInfo.WorldLocX`/`WorldLocY` (`RegionInfo.cs` 67-68) — so C# wraps the
+/// difference instead of promoting the pair to `long`. A position west of this
+/// region therefore wraps to a difference near `u32::MAX` that the size bound
+/// refuses, rather than going negative where the position's own offset can lift
+/// it back inside. The four duplicated lines are the point: the two overloads
+/// do not share arithmetic, and one helper hiding the difference is what merged
+/// them in the first place. The bounds are inclusive at zero and exclusive at
+/// the size, as the pin's are.
 pub(crate) fn region_offset(
     handle: u64,
     position: [f32; 3],
@@ -190,7 +291,8 @@ pub(crate) fn region_offset(
 ) -> Option<[f32; 3]> {
     let hx = (handle >> 32) as u32;
     let hy = handle as u32;
-    // uint subtraction, then the sum is widened to double.
+    // uint minus uint, then the sum is widened to double (`Util.cs` 458-459):
+    // the difference wraps and stays positive.
     let px = f64::from(hx.wrapping_sub(region.world_x)) + f64::from(position[0]);
     let py = f64::from(hy.wrapping_sub(region.world_y)) + f64::from(position[1]);
     if px >= 0.0 && px < f64::from(region.size_x) && py >= 0.0 && py < f64::from(region.size_y) {
@@ -246,5 +348,418 @@ mod tests {
         assert_eq!(offset, [40.0, 200.0, 30.0]);
         assert!(region_offset(0, [10.0, 10.0, 30.0], &region).is_none());
         assert!(region_offset(handle, [256.0, 10.0, 30.0], &region).is_none());
+    }
+
+    /// `CompareRegionHandles`'s seven-argument overload on its own (Q482e): the
+    /// landmark leg reduces the landmark's position against the *destination*
+    /// row's rectangle, which `region_offset` cannot carry because the circuit
+    /// holds only the region it serves. The cases are the pin's own rows from
+    /// `fixtures/landmark/round.json`'s `compareRegionHandles.cases` — the
+    /// identity, the two axes' outside, one below each edge — plus the three
+    /// signed-difference rows this port's `u32` signature can carry faithfully,
+    /// and the `u32::MAX` handle word against `int32::MAX`.
+    #[test]
+    fn compare_region_handles_reduces_a_position_inside_the_named_rectangle() {
+        // The identity: a handle whose world location *is* the rectangle's
+        // origin keeps the position, and the third axis rides through.
+        assert_eq!(
+            compare_region_handles(0, [40.0, 200.0, 30.0], 0, 0, 256.0, 256.0),
+            Some([40.0, 200.0, 30.0])
+        );
+        // Outside, on each axis in turn.
+        assert!(
+            compare_region_handles(0, [256.0, 10.0, 30.0], 0, 0, 256.0, 256.0).is_none(),
+            "the x size is the exclusive upper edge"
+        );
+        assert!(
+            compare_region_handles(0, [10.0, 256.0, 30.0], 0, 0, 256.0, 256.0).is_none(),
+            "the y size is the exclusive upper edge"
+        );
+        // One below each edge is in, so the test above is the edge and not a
+        // wider refusal.
+        assert_eq!(
+            compare_region_handles(0, [255.5, 10.0, 30.0], 0, 0, 256.0, 256.0),
+            Some([255.5, 10.0, 30.0])
+        );
+        // The signed difference, which is the whole reason this overload is not
+        // `region_offset`'s. The handle's own word is a thousand metres *west*
+        // of the destination's, so the raw difference is -1000 and the pin
+        // promotes the pair to `long` and keeps it negative
+        // (`Util.cs` 486-487 over `IGridService.cs` 229); the position's own
+        // offset then lifts it back to zero and the pin answers true. A `u32`
+        // subtraction wraps to 2^32 - 1000, widens past the size and answers
+        // false — which on this leg lands the avatar at the landmark's own
+        // world position under the destination row's handle.
+        assert_eq!(
+            compare_region_handles(0, [1000.0, 0.0, 0.0], 1000, 0, 256.0, 256.0),
+            Some([0.0, 0.0, 0.0]),
+            "fixture row negative-difference-corrected-by-the-offset"
+        );
+        // One metre short of the same lift, and the pin refuses: the bound is
+        // the size and not the difference's sign.
+        assert!(
+            compare_region_handles(0, [999.0, 0.0, 0.0], 1000, 0, 256.0, 256.0).is_none(),
+            "fixture row negative-difference-that-falls-short"
+        );
+        // The same lift on the other axis, one grid slot north: the handle's y
+        // word is 256 below the destination's y and the offset is 300, so the
+        // signed difference is 44 and the pin answers true at `0,44,5`.
+        assert_eq!(
+            compare_region_handles(
+                (256_000u64 << 32) | 256_000,
+                [0.0, 300.0, 5.0],
+                256_000,
+                256_256,
+                256.0,
+                256.0
+            ),
+            Some([0.0, 44.0, 5.0]),
+            "fixture row one-grid-slot-north-negative-raw-difference"
+        );
+        // The `u32::MAX` handle word against `int32::MAX`: the signed
+        // difference is 2^31 and the pin refuses. Its fixture companion pairs
+        // the same handle with `regionX = -1`, which this signature cannot
+        // carry and the grid reader refuses upstream, so the pin's `false`
+        // there is not reproduced here.
+        assert!(
+            compare_region_handles(
+                (u32::MAX as u64) << 32,
+                [0.0, 0.0, 0.0],
+                i32::MAX as u32,
+                0,
+                256.0,
+                256.0
+            )
+            .is_none(),
+            "fixture row uint-max-x-against-int-max"
+        );
+    }
+
+    /// Every `compareRegionHandles.cases` row this port's signature can carry,
+    /// replayed against the pin's own recorded `returned` and
+    /// `regionOffsetBits` instead of hand-transcribed literals (Q482e). The
+    /// replay is exact because the pin's arithmetic is: `uhX - regionX`
+    /// promotes the `uint` and the `int` to `long` and the sum is a `double`
+    /// (`Util.cs` 484-496 at Pin10 `7dbaf74dd6`), a difference below 2^32 is
+    /// exact in f64, and the pin's `(float)px` cast is the port's `px as f32`.
+    /// That the sum is a `double` and not a `float` is a claim one recorded row
+    /// can falsify, and `double-sum-inside-where-a-float-sum-would-refuse` is
+    /// the row that holds it: its exact sum `256 - 2^-24` reads inside a 256 m
+    /// region, where the same sum rounded to a float before the bound is 256 and
+    /// refuses. A double sum and a float sum answer every other carryable row
+    /// alike, so without this one the recording would not tell the two apart.
+    /// The rows with a negative `regionX`/`regionY` are the ones the `u32`
+    /// signature cannot carry — the grid reader refuses a negative `locX`
+    /// upstream — and the partition asserts that rule per row instead of
+    /// feeding the wrap: the `uint-max` handle word against `regionX = -1`
+    /// computes a difference of 0 through the wrap and reads true, where the
+    /// pin computes 4294967296 and refuses.
+    #[test]
+    fn compare_region_handles_replays_every_carryable_fixture_row() {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/landmark/round.json"))
+                .expect("the landmark fixture is JSON");
+        let pin = document["pin"]
+            .as_str()
+            .expect("the fixture carries its pin");
+        assert_eq!(pin.len(), 40, "the pin is a full revision");
+        assert!(
+            pin.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "the pin is a revision"
+        );
+        let section = &document["compareRegionHandles"];
+        // The three overload signatures, read back from the recording. The
+        // landmark leg calls the seven-argument one (`Util.cs` 484-496) that
+        // the cases drive and `compare_region_handles` mirrors; the RegionInfo
+        // overload is `region_offset`'s; the regionhandle overload has no
+        // caller in this tree and is asserted only so all three stay
+        // accounted for.
+        let leg = section["overloadTheLandmarkLegCalls"]
+            .as_str()
+            .expect("the fixture records the overload the landmark leg calls");
+        assert!(
+            leg.contains("seven-argument"),
+            "the landmark leg's overload is the seven-argument one"
+        );
+        let overloads = section["overloads"].as_array().expect("the overloads");
+        assert_eq!(overloads.len(), 3, "Util.cs carries three overloads");
+        assert!(
+            overloads[2]["signature"]
+                .as_str()
+                .is_some_and(|signature| signature.starts_with(
+                    "Boolean CompareRegionHandles(System.UInt64 handle, OpenMetaverse.Vector3 handleOffset, System.Int32 regionX, System.Int32 regionY, System.Int32 regionSizeX, System.Int32 regionSizeY, out"
+                )),
+            "the recorded seven-argument signature is the case shape"
+        );
+        assert!(
+            overloads[0]["signature"].as_str().is_some_and(|signature| {
+                signature.contains("OpenSim.Framework.RegionInfo region")
+            }),
+            "the recorded RegionInfo overload is region_offset's"
+        );
+        assert!(
+            overloads[1]["signature"]
+                .as_str()
+                .is_some_and(|signature| signature.contains("System.UInt64 regionhandle")),
+            "the regionhandle overload is recorded as Util.cs carries it"
+        );
+        let cases = section["cases"].as_array().expect("the cases");
+        // The floor the teleport-flags binding test carries, so an emptied or
+        // truncated array cannot read as green over no rows.
+        assert!(cases.len() >= 20, "only {} cases recorded", cases.len());
+        let mut driven = 0;
+        for case in cases {
+            let name = case["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a case carries no name"));
+            let region_x = case["regionX"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name} carries no regionX"));
+            let region_y = case["regionY"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name} carries no regionY"));
+            if region_x < 0 || region_y < 0 {
+                // The rule the `u32` signature rests on: the grid reader
+                // refuses a negative cell upstream, so this row is not driven
+                // and must not be fed the wrap.
+                continue;
+            }
+            driven += 1;
+            let handle: u64 = case["handle"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} carries no handle"))
+                .parse()
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let offset_words = case["handleOffsetBits"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} carries no handleOffsetBits"));
+            assert_eq!(offset_words.len(), 3, "{name} carries three offset words");
+            let word = |value: &serde_json::Value| -> u32 {
+                u32::from_str_radix(
+                    value
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name} carries no offset word")),
+                    16,
+                )
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+            };
+            let position = [
+                word(&offset_words[0]),
+                word(&offset_words[1]),
+                word(&offset_words[2]),
+            ]
+            .map(f32::from_bits);
+            let returned = case["returned"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{name} records no verdict"));
+            let got = compare_region_handles(
+                handle,
+                position,
+                u32::try_from(region_x).unwrap_or_else(|error| panic!("{name}: {error}")),
+                u32::try_from(region_y).unwrap_or_else(|error| panic!("{name}: {error}")),
+                case["regionSizeX"]
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("{name} carries no regionSizeX"))
+                    as f32,
+                case["regionSizeY"]
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("{name} carries no regionSizeY"))
+                    as f32,
+            );
+            if returned {
+                let expected = case["regionOffsetBits"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name} records no regionOffsetBits"));
+                assert_eq!(expected.len(), 3, "{name} records three offset words");
+                let [ox, oy, oz] = got.unwrap_or_else(|| panic!("{name} the pin answers true"));
+                assert_eq!(
+                    ox.to_bits(),
+                    word(&expected[0]),
+                    "{name} the x offset is the pin's"
+                );
+                assert_eq!(
+                    oy.to_bits(),
+                    word(&expected[1]),
+                    "{name} the y offset is the pin's"
+                );
+                assert_eq!(
+                    oz.to_bits(),
+                    word(&expected[2]),
+                    "{name} the z offset is the pin's"
+                );
+            } else {
+                assert!(got.is_none(), "{name} the pin refuses and the port must");
+            }
+        }
+        // The vacuity floor: the replay drove at least the rows the fixture
+        // carried for this signature when the test was written.
+        assert!(
+            driven >= 17,
+            "only {driven} rows are carryable by the signature"
+        );
+    }
+
+    /// The two legs no longer share arithmetic (Q482e), so they no longer agree
+    /// everywhere. `region_offset` keeps the four-argument `RegionInfo`
+    /// overload's unsigned difference (`Util.cs` 455-467 over `RegionInfo.cs`
+    /// 67-68) and `compare_region_handles` the seven-argument overload's signed
+    /// one; they part exactly where the handle's word lies west of the
+    /// rectangle by less than the position's offset. The reverse parting needs
+    /// a region word within 255 of `u32::MAX`, which the pin's own
+    /// `Convert.ToInt32` (`IGridService.cs` 332-335) throws on, so on every
+    /// rectangle a grid row can deliver the signed shape is the superset.
+    ///
+    /// The sweep carries one handle west in x and on the origin in y beside one
+    /// west in both axes, because a mutation of the x difference alone leaves
+    /// the y difference wrapping and the row refusing whatever the x line then
+    /// answers; only the split-axis row makes the x line observable. The pair of
+    /// assertions before the sweep does the same for the y difference, which the
+    /// sweep's west branch — keyed on x alone — cannot see.
+    #[test]
+    fn region_offset_and_compare_region_handles_part_west_of_the_origin() {
+        let mut region = TeleportRegion::flat([128.0, 128.0, 25.0]);
+        region.world_x = 256_000;
+        region.world_y = 256_000;
+        // West in y only, with x on the rectangle's own word.
+        let west_in_y = (256_000u64 << 32) | 255_900;
+        assert_eq!(
+            compare_region_handles(
+                west_in_y,
+                [0.0, 100.0, 30.0],
+                region.world_x,
+                region.world_y,
+                region.size_x,
+                region.size_y
+            ),
+            Some([0.0, 0.0, 30.0]),
+            "the signed y difference lifts back inside"
+        );
+        assert!(
+            region_offset(west_in_y, [0.0, 100.0, 30.0], &region).is_none(),
+            "the wrapped y difference is past the size"
+        );
+        let handles = [
+            0u64,
+            (255_900u64 << 32) | 255_900,
+            (255_900u64 << 32) | 256_000,
+            (256_000u64 << 32) | 256_000,
+            ((u32::MAX as u64) << 32) | 7,
+        ];
+        let positions = [
+            [40.0, 200.0, 30.0],
+            [100.0, 100.0, 30.0],
+            [256.0, 10.0, 30.0],
+            [-1.0, 10.0, 30.0],
+        ];
+        let mut seen_some = false;
+        let mut seen_none = false;
+        let mut seen_parting = false;
+        for handle in handles {
+            let hx = (handle >> 32) as u32;
+            for position in positions {
+                let signed = compare_region_handles(
+                    handle,
+                    position,
+                    region.world_x,
+                    region.world_y,
+                    region.size_x,
+                    region.size_y,
+                );
+                let unsigned = region_offset(handle, position, &region);
+                seen_some |= signed.is_some() || unsigned.is_some();
+                seen_none |= signed.is_none() && unsigned.is_none();
+                if hx >= region.world_x {
+                    assert_eq!(
+                        unsigned, signed,
+                        "not west of the origin the two shapes are the same difference"
+                    );
+                } else {
+                    // West: the wrapped difference is already past the size and
+                    // the position's offset cannot bring it back, so this leg
+                    // answers false wherever the other may answer true.
+                    assert!(
+                        unsigned.is_none(),
+                        "the wrapped difference is past the size"
+                    );
+                    seen_parting |= signed.is_some();
+                }
+            }
+        }
+        assert!(seen_some && seen_none, "the sweep reached both outcomes");
+        assert!(
+            seen_parting,
+            "the sweep reached a cell the two overloads part on"
+        );
+    }
+
+    /// The flag pair the landmark leg sends, measured out of the pin's own
+    /// compiled enum rather than read off a comment (Q482e). The circuit's
+    /// landmark cases take their expected `TeleportFlags` from these two
+    /// constants, so nothing else in the tree compares their value with the
+    /// pin and a drifted bit would leave every one of them green. Unlike the
+    /// estate handler's `ViaLocation`, whose call site carries the bare
+    /// literal 16, the pin's `RequestTeleportLandmark` passes enum members and
+    /// no number, so the reflection recording is the only witness of the pair's
+    /// value; it covers the whole enum, of which these are two members.
+    #[test]
+    fn the_landmark_flag_constants_are_the_pins_measured_members() {
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/estate-handler/teleport-flags.json"
+        ))
+        .expect("the teleport flags fixture is JSON");
+        assert!(
+            document["revision"]
+                .as_str()
+                .is_some_and(|revision| revision.len() == 40),
+            "the fixture carries the pin it was measured at"
+        );
+        // `Type.FullName` keeps the nesting separator .NET uses for a nested
+        // type, so the member is `Constants+TeleportFlags` inside
+        // `OpenSim.Framework`.
+        assert_eq!(
+            document["enum"].as_str(),
+            Some("OpenSim.Framework.Constants+TeleportFlags"),
+            "the fixture measures the enum the teleport flags come from"
+        );
+        assert_eq!(
+            document["underlying_type"].as_str(),
+            Some("System.UInt32"),
+            "the pin's enum is unsigned, as the packet field it feeds is"
+        );
+        let members = document["members"].as_array().expect("the members array");
+        // The count guard the estate handler's own binding test carries, so an
+        // emptied or truncated array cannot read as green over no rows: the
+        // pin's enum holds twenty-two members at this revision.
+        assert!(
+            members.len() >= 22,
+            "only {} members recorded",
+            members.len()
+        );
+        let measured = |name: &str| -> u64 {
+            let member = members
+                .iter()
+                .find(|recorded| recorded["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the pin's enum has no {name}"));
+            member["value"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name} records no number"))
+        };
+        assert_eq!(
+            u64::from(VIA_LANDMARK),
+            measured("ViaLandmark"),
+            "the landmark leg's ViaLandmark is not the pin's measured member"
+        );
+        assert_eq!(
+            u64::from(SET_LAST_TO_TARGET),
+            measured("SetLastToTarget"),
+            "the landmark leg's SetLastToTarget is not the pin's measured member"
+        );
+        // The two members are distinct bits, so the pair the leg ORs is neither
+        // one alone and a constant that shadowed the other's bit fails above.
+        assert_ne!(
+            measured("ViaLandmark"),
+            measured("SetLastToTarget"),
+            "the pin's two members are no longer distinct bits"
+        );
     }
 }
