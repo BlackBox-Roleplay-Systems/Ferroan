@@ -170,11 +170,18 @@ async fn two_saves_at_once(store: &Arc<EstateStore>) -> Result<(), Box<dyn std::
     );
 
     store.hold_next_write();
+    // From the hold on, every exit path — including a failed wait or
+    // assertion — releases the hold and aborts the saves still in flight, so
+    // no save can stay parked in the fault's wait with its transaction and
+    // the database's write lock open.
+    let mut cleanup = HeldWriteCleanup::arm(store);
     let first_done = Arc::new(AtomicBool::new(false));
     let second_done = Arc::new(AtomicBool::new(false));
     let first = spawn_save(Arc::clone(store), left, Arc::clone(&first_done));
+    cleanup.track(&first);
     reached("the first save to reach its hold", || store.is_held()).await;
     let second = spawn_save(Arc::clone(store), right, Arc::clone(&second_done));
+    cleanup.track(&second);
     // The second save has to be at the settings row the first one's lock
     // refuses before the first is released. The hold spent its count when it
     // was armed, so a count of two is the first save's settings row and the
@@ -190,6 +197,9 @@ async fn two_saves_at_once(store: &Arc<EstateStore>) -> Result<(), Box<dyn std::
     store.release_held_write();
 
     let (first, second) = tokio::join!(first, second);
+    // Both saves have run to an end, so no exit path below can leave one
+    // parked, and the cleanup has nothing left to release or abort.
+    cleanup.disarm();
     first??;
     second??;
 
@@ -199,6 +209,59 @@ async fn two_saves_at_once(store: &Arc<EstateStore>) -> Result<(), Box<dyn std::
         "the save that waited for the other to commit did not leave its own whole state"
     );
     Ok(())
+}
+
+/// Releases the held write and aborts the saves still in flight when it
+/// drops, so a failed wait or assertion cannot leave the first save parked in
+/// `crate::write_fault`'s wait with its transaction and the database's write
+/// lock open. Armed before the first save is spawned, each handle is tracked
+/// as its save is spawned, and the cleanup is disarmed once the hold is
+/// released and both saves have been joined: from there no exit path can
+/// leave a save parked. This module is test-only, so no release build carries
+/// the guard or the hold it guards.
+struct HeldWriteCleanup {
+    store: Arc<EstateStore>,
+    aborts: Vec<tokio::task::AbortHandle>,
+    armed: bool,
+}
+
+impl HeldWriteCleanup {
+    fn arm(store: &Arc<EstateStore>) -> Self {
+        Self {
+            store: Arc::clone(store),
+            aborts: Vec::new(),
+            armed: true,
+        }
+    }
+
+    /// Track one save's handle, so the cleanup aborts it if the test fails
+    /// while that save is still in flight.
+    fn track(&mut self, handle: &tokio::task::JoinHandle<Result<(), StoreError>>) {
+        self.aborts.push(handle.abort_handle());
+    }
+
+    /// Stop releasing and aborting, once the hold is released and every save
+    /// has been joined.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for HeldWriteCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // Release before aborting: a save parked in the hold's wait leaves it
+        // on the release, and the abort then cancels the save at its next
+        // await point instead of letting it run the rest of its save while
+        // the test unwinds. Neither call panics, and a drop during unwinding
+        // must not.
+        self.store.release_held_write();
+        for abort in &self.aborts {
+            abort.abort();
+        }
+    }
 }
 
 /// Run one save on its own task, and record that it has finished whatever it
@@ -289,4 +352,72 @@ async fn postgres_estate_save_is_whole_or_not_at_all() {
     refuse_every_position(&store).await.expect("postgres");
     two_saves_at_once(&store).await.expect("postgres");
     store.closer().close().await;
+}
+
+/// The cleanup's own witness, because the two-saves test exercises it only on
+/// its failure paths. A save parked in the hold must not outlive the cleanup:
+/// with a handle tracked, the drop releases and aborts it, and the handle
+/// answers cancellation within the bound; without one tracked, the drop's
+/// release alone lets the save run to its end and commit. A cleanup that lost
+/// either action reddens this test — the first by completing or parking
+/// instead of being cancelled, the second by never answering at all.
+#[tokio::test]
+async fn held_write_cleanup_releases_and_aborts_a_parked_save() {
+    let (dir, store) = sqlite_store().await;
+    let base = store
+        .load_by_region(region(), true)
+        .await
+        .expect("the estate load")
+        .expect("the estate the region maps to");
+
+    store.hold_next_write();
+    let done = Arc::new(AtomicBool::new(false));
+    let handle = spawn_save(Arc::clone(&store), state(&base, 6, 600), Arc::clone(&done));
+    let mut cleanup = HeldWriteCleanup::arm(&store);
+    cleanup.track(&handle);
+    reached("the save to reach its hold", || store.is_held()).await;
+    // The two-saves test's failure path: the cleanup drops while the save is
+    // still parked, so the drop must release and abort it.
+    drop(cleanup);
+    match tokio::time::timeout(std::time::Duration::from_secs(10), handle).await {
+        Err(_elapsed) => panic!("the cleanup left the held save parked: its handle never answered"),
+        Ok(Err(join_error)) => assert!(
+            join_error.is_cancelled(),
+            "the cleanup released the held save but did not abort it"
+        ),
+        Ok(Ok(_)) => panic!(
+            "the cleanup released the held save but did not abort it: the save ran to its end"
+        ),
+    }
+    assert!(
+        !done.load(Ordering::SeqCst),
+        "the aborted save recorded an end it never reached"
+    );
+
+    // The same exit path with no handle tracked, so only the release is left:
+    // it must be enough on its own to let the save run to its end and commit.
+    store.hold_next_write();
+    let second_done = Arc::new(AtomicBool::new(false));
+    let second = spawn_save(Arc::clone(&store), state(&base, 7, 700), Arc::clone(&second_done));
+    let release_only = HeldWriteCleanup::arm(&store);
+    reached("the second save to reach its hold", || store.is_held()).await;
+    drop(release_only);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), second)
+        .await
+        .expect("the released save did not run to its end")
+        .expect("the released save's task did not panic");
+    outcome.expect("the released save answered an error");
+    assert!(
+        second_done.load(Ordering::SeqCst),
+        "the released save did not record its end"
+    );
+    let mut whole = state(&base, 7, 700);
+    sort(&mut whole);
+    let after = read(&store, base.estate_id)
+        .await
+        .expect("the estate the tests wrote");
+    assert_eq!(after, whole, "the released save did not land its whole state");
+
+    store.closer().close().await;
+    dir.assert_removed();
 }
