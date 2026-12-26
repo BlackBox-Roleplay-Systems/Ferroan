@@ -1375,9 +1375,28 @@ pub(super) fn verify_csharp_login_files(
 /// gate would compare a Ferroan run against numbers no C# region produced.
 fn regime_of(directory: &Path) -> Result<Physics, String> {
     let path = directory.join("home/config/RegionServer.ini");
-    let text = fs::read_to_string(&path).map_err(|error| {
+    // The run directory is named on the command line, so the size of what it
+    // holds is not. The ini is read under the bound [`read`] puts on this
+    // extractor's JSON reports, and a file past that bound is refused for its
+    // own size and not reported as a file the run directory does not carry.
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(LIMIT as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| {
+            format!(
+                "the root-arrival extractor reads a C# run directory, and {} carries no region ini to read a physics selection from: {error}",
+                directory.display()
+            )
+        })?;
+    if bytes.len() > LIMIT {
+        return Err(format!(
+            "{} carries a region ini past the root-arrival extractor's {LIMIT}-byte bound",
+            directory.display()
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|error| {
         format!(
-            "the root-arrival extractor reads a C# run directory, and {} carries no region ini to read a physics selection from: {error}",
+            "{} carries a region ini that is not UTF-8: {error}",
             directory.display()
         )
     })?;
@@ -1392,10 +1411,10 @@ fn regime_of(directory: &Path) -> Result<Physics, String> {
         if !startup || line.starts_with([';', '#']) {
             continue;
         }
-        if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "physics" {
-                selected = Some(value.trim().to_ascii_lowercase());
-            }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "physics"
+        {
+            selected = Some(value.trim().to_ascii_lowercase());
         }
     }
     match selected.as_deref() {
@@ -2264,6 +2283,23 @@ mod tests {
         fs::write(&path, "[Startup]\nphysics = ODE\n").unwrap();
         let error = regime_of(&directory).unwrap_err();
         assert!(error.contains("ode"), "{error}");
+        // The directory is named on the command line, so what it holds is not:
+        // the ini is read under the bound this extractor puts on its JSON
+        // reports, and a file past that bound is refused for its own size and
+        // not reported as a file the run directory does not carry.
+        fs::write(&path, vec![b'#'; LIMIT + 1]).unwrap();
+        let error = regime_of(&directory).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "past the root-arrival extractor's {LIMIT}-byte bound"
+            )),
+            "{error}"
+        );
+        // An ini the harness could not have written is refused as itself for the
+        // same reason.
+        fs::write(&path, [0xff, 0xfe, b'=', b'J', b'o', b'l', b't']).unwrap();
+        let error = regime_of(&directory).unwrap_err();
+        assert!(error.contains("is not UTF-8"), "{error}");
         fs::remove_dir_all(&directory).unwrap();
         // A directory that is not a run directory at all is refused by name.
         let missing = crate::repo_root()
