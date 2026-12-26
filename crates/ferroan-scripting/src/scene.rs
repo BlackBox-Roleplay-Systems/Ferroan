@@ -636,8 +636,9 @@ thread_local! {
 /// and the item its script is stored in (Q443: the remote-data bodies key
 /// their channels and events by it, the pin's `m_item.ItemID`). `None` when
 /// either of the first two is absent — a
-/// thread with no bridge installed, or a session with no owner (a restored
-/// script until P4.27c wires its routing) — and no context is installed: a
+/// thread with no bridge installed, or a session with no owner (a restore
+/// outside a region; Q802 wires a region restart's routing) — and no
+/// context is installed: a
 /// scene call there is refused by the entry with its own text, as a call from
 /// a script the region did not start on a part is. The item rides the context
 /// as the thread knows it: a region-start drive carries its item, a rezzed
