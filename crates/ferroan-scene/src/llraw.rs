@@ -139,6 +139,11 @@ pub fn is_llraw_name(filename: &str) -> bool {
 /// pin's exception. Every length under the full square runs out of stream
 /// except the eleven one to eleven bytes under it: there the last cell's
 /// `ReadBytes(11)` short-reads and both sides answer a complete channel.
+///
+/// Every cell goes through the channel's indexer, so a height that is not the
+/// `ClearLand(0f)` base taints its 16 m patch and
+/// [`Heightmap::from_loader_cells`] carries those taints. Here that is a cell
+/// whose two bytes are both non-zero, the product being exact.
 pub fn load_llraw(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     let edge = trimmed_edge(bytes.len())?;
     let side = usize::try_from(edge).map_err(|_| TerrainError::Llraw)?;
@@ -163,7 +168,7 @@ pub fn load_llraw(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
             cells[row * side + column] = value;
         }
     }
-    Ok(Heightmap::from_cells(edge, edge, cells))
+    Ok(Heightmap::from_loader_cells(edge, edge, cells))
 }
 
 /// Encode one heightmap the way `LLRAW.SaveStream` (189-250) writes a stream.
@@ -564,6 +569,26 @@ mod tests {
                 "{name}.raw is not the recorded bytes"
             );
         }
+    }
+
+    /// The taints a `.raw` load leaves on the channel it returns:
+    /// `LLRAW.LoadStream` writes every cell through the channel's indexer, so a
+    /// height that is not the `ClearLand(0f)` base taints its 16 m patch. The
+    /// count is the pin's rule recomputed from the decoded cells — a second
+    /// implementation, not a call into the pass under test — over the
+    /// recording's own 256 by 256 body, whose heights are non-zero
+    /// throughout. That body cannot tell a correct fold from one that taints
+    /// everything; `crate::raw32`'s test carries a sparse body for that.
+    #[test]
+    fn a_load_taints_the_patches_its_non_zero_heights_touched() {
+        let map = load_llraw(&input("body.raw")).unwrap();
+        let tainted = map.tainted_patches();
+        assert!(tainted > 0, "the recording's body is not all zeros");
+        assert_eq!(
+            tainted,
+            crate::height::tainted_patches_from_cells(&map),
+            "the taints are the patches the heights touched"
+        );
     }
 
     #[test]
