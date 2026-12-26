@@ -78,11 +78,18 @@ impl Scene {
     /// row leaves the part's task inventory, its inventory serial steps, the
     /// group's changed flag is stamped and the removal's `ScheduleFullUpdate`
     /// (1494) steps this part's wire CRC once, which the offer below hands
-    /// the viewers. Four of the pin's effects on that path have no Ferroan
+    /// the viewers. Three of the pin's effects on that path have no Ferroan
     /// counterpart and `docs/found/Q452.md` records them: the part's script
     /// map losing the id, the `Scripted` bit coming back off when that was the
-    /// last script (1487), `HasInventoryChanged` (1094) and the
-    /// `TriggerRemoveScript` scene event (1497). The one the row can reach —
+    /// last script (1487) and `HasInventoryChanged` (1094). The fourth, the
+    /// `TriggerRemoveScript` scene event (1497), is Q841's, and it hangs off
+    /// [`ferroan_scene::StoredScene::remove_task_items`] and not off this row:
+    /// that store door is the pin's `RemoveInventoryItem` for all four of its
+    /// callers, so the end of a script item's session is recorded there for
+    /// every way the item leaves a prim and no caller can forget it. The
+    /// frame loop drains the end and the script thread's end command applies
+    /// it, so the script whose item this removed stops as the pin's does.
+    /// The one the row can reach —
     /// `TriggerScriptChangedEvent(Changed.INVENTORY)` (1499) — rides
     /// [`Self::post_part_changed`], which walks the part's items *after* the
     /// removal, so the script that removed its own item does not hear it, as

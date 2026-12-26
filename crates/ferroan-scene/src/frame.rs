@@ -678,6 +678,15 @@ mod scene_push;
 // conversions are `crate::telehub`.
 mod scene_telehub;
 
+// Q841 (P4.20c)'s own module, not a Q795 move: the end of an object's scripts
+// — the drain the frame loop runs over the script ends the store recorded, the
+// two holds the frame thread owns that it releases first, and the post to the
+// script thread — lives in this file's own module, and this file carries the
+// declaration and the loop's two call sites in `run.rs`. The one place a group
+// leaves the scene, `StoredScene::remove_group`, and the second place, a
+// script item leaving a prim's contents, record the ends in `stored_scene`.
+mod script_ends;
+
 #[cfg(test)]
 use inbound::AttachmentList;
 use inbound::Avatar;

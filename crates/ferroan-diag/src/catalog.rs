@@ -1593,6 +1593,14 @@ pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_STAT_DIGITS: &str = "script.stat-digits";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
+/// The script ends waiting for the frame's drain (`script.exit-pending`,
+/// Q841): the groups that left the scene and the script items that left a
+/// prim's contents, recorded by the store and drained by the frame loop in the
+/// iteration they arrived in. The frame never waits for the script thread, so
+/// an end the command queue refused stays on the list and is retried; a hit
+/// here means the thread has taken no command at all while the region kept
+/// removing objects.
+pub const SCRIPT_EXIT_PENDING: &str = "script.exit-pending";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
 pub const SCRIPT_REZZED: &str = "script.rezzed";

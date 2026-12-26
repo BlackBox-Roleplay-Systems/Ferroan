@@ -620,6 +620,38 @@ impl Scene {
         self.end_permissions(local_id, item, ALL_PERMISSIONS);
     }
 
+    /// The same two legs for an object's own departure (Q841), reached with
+    /// the part's local id rather than through an owner.
+    ///
+    /// [`Self::scene_perms_end`] resolves the part through
+    /// `SceneOwner::Part(uuid)` and `local_id_of_uuid`, and by the time the
+    /// frame drains a script end the group has already left the store:
+    /// `StoredScene::remove_group` hid its parts, so the UUID answers no local
+    /// id and the release would return before it wrote anything. The store
+    /// records the part with the item when it records the end, so this takes
+    /// the part directly and the two legs run against the row the pin's
+    /// `ReleaseCoreHoldsOnRemove` (`PhloxEngine.cs` 915-927 at Pin10
+    /// `7dbaf74dd6`) reaches — `sp.UnRegisterControlEventsToScript(localID,
+    /// itemID)` for every root presence that holds the script's controls, then
+    /// the grant the record keeps.
+    ///
+    /// The question goes first, as it does there: `CancelPermissionRequests`
+    /// (`LSLSystemAPI.cs` 837, 3186-3194) runs with no inventory at all, and
+    /// an answer arriving after the object left finds no entry and writes
+    /// nothing.
+    ///
+    /// The order against the script thread's own steps is the pin's: the pin
+    /// releases the core holds inside `DeleteSceneObject`, on the caller's
+    /// thread and before `PostUnloadRequest`, and the frame releases them in
+    /// the iteration the group left and before it posts the end
+    /// ([`Scene::scene_listen_release`] runs beside it, for the same reason).
+    /// [`Self::end_permissions`] documents that `RequestParcelCheck` (3493-3494)
+    /// has no counterpart, and that holds here.
+    pub(super) fn scene_script_end(&mut self, part: u32, item: Uuid) {
+        self.perms_questions.remove(&item);
+        self.end_permissions(part, item, ALL_PERMISSIONS);
+    }
+
     /// One `ScriptQuestion` to one viewer (Q809):
     /// `LLClientView.SendScriptQuestion` (12481-12499 at Pin10), the five
     /// fields the pin fills and the experience block the template's second

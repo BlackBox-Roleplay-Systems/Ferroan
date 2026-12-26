@@ -108,7 +108,7 @@
 
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
@@ -1856,6 +1856,24 @@ pub(crate) struct GroupSpan {
     len: usize,
 }
 
+/// One script the frame has not ended yet (Q841): the local id of the part
+/// that held it and the item's UUID. A group that leaves the scene contributes
+/// one of these per LSL item its parts hold, in the store's own order, and a
+/// script item that leaves or is replaced in a prim's contents contributes one
+/// for itself.
+pub(crate) type ScriptEnd = (u32, Uuid);
+
+/// The most script ends the store will hold for the frame's drain (Q841). The
+/// frame drains the list in the iteration the end arrived in and retries an
+/// entry the script thread's command queue refused, so the list is empty in a
+/// region whose script thread is running; a hit means the thread has taken no
+/// command at all while the region kept removing objects, and `refuse` reports
+/// it through [`ferroan_diag::SCRIPT_EXIT_PENDING`]. The bound is a capacity
+/// and not a rule, and a hit degrades the same way the physics camera's
+/// backlog does: the object has already left, the end of its scripts does not,
+/// and the readout says so.
+pub(crate) const MAX_PENDING_SCRIPT_ENDS: usize = 64;
+
 #[derive(Default)]
 pub(crate) struct StoredScene {
     pub(crate) groups: Arc<Vec<ObjectGroup>>,
@@ -1910,6 +1928,13 @@ pub(crate) struct StoredScene {
     actor_overrides: Mutex<ActorOverrides>,
     /// `DateTime.UtcNow` for `HasGroupChanged` and `IsViewerCachable`.
     clock: viewer_cache::Clock,
+    /// The script ends the store has recorded and the frame has not drained
+    /// yet (Q841). [`Self::remove_group`] is the one place a group leaves the
+    /// scene and it records one entry per LSL item there; a script item that
+    /// leaves or is replaced in a prim's contents records one for itself. The
+    /// frame's loop drains the list, releases what the frame thread owns and
+    /// posts the rest to the script thread (D39).
+    script_pending: Mutex<VecDeque<ScriptEnd>>,
     /// How many times [`Self::take_copy_prepare`] ran. Test builds only: the
     /// take refusal tests read it to prove a refused call copies no group.
     #[cfg(test)]
@@ -2668,6 +2693,7 @@ impl StoredScene {
             bypass_permissions: AtomicBool::new(true),
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
+            script_pending: Mutex::new(VecDeque::new()),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -3237,6 +3263,19 @@ impl StoredScene {
     /// the skip gives. An unknown or removed address is empty for the same
     /// reason, and the two the pin cannot tell apart.
     pub(crate) fn group_script_items(&self, local_id: u32) -> Vec<Uuid> {
+        self.group_script_items_with_parts(local_id)
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect()
+    }
+
+    /// [`Self::group_script_items`]'s walk, carrying the local id of the part
+    /// that holds each item (Q841). The script end needs the part, not only
+    /// the item: the pin releases a taken control through
+    /// `sp.UnRegisterControlEventsToScript(localID, itemID)`
+    /// (`PhloxEngine.cs` 915-927 at Pin10 `7dbaf74dd6`), where `localID` is the
+    /// part's, and the inventory grant the release clears is stored per part.
+    pub(crate) fn group_script_items_with_parts(&self, local_id: u32) -> Vec<(u32, Uuid)> {
         let mut items = Vec::new();
         let Some((_root, parts)) = self.group_parts(local_id) else {
             return items;
@@ -3244,7 +3283,7 @@ impl StoredScene {
         for part in parts {
             for item in &part.items {
                 if item.asset_type == ASSET_TYPE_LSL_TEXT {
-                    items.push(item.item_id);
+                    items.push((part.local_id, item.item_id));
                 }
             }
         }
@@ -8343,6 +8382,8 @@ impl StoredScene {
             .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
         let mut removed = 0usize;
+        // The script items among the rows that leave, Q841's second door.
+        let mut ended: Vec<Uuid> = Vec::new();
         {
             let holder = &mut parts[held];
             for item_id in item_ids {
@@ -8351,8 +8392,11 @@ impl StoredScene {
                     .iter()
                     .position(|item| &item.item_id == item_id)
                 {
-                    holder.items.remove(position);
+                    let gone = holder.items.remove(position);
                     removed += 1;
+                    if gone.asset_type == ASSET_TYPE_LSL_TEXT {
+                        ended.push(gone.item_id);
+                    }
                 }
             }
             if removed == 0 {
@@ -8400,6 +8444,23 @@ impl StoredScene {
         }
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
+        // Q841's second door, and the pin's own place for it:
+        // `RemoveInventoryItem` takes the row out of `m_items` and
+        // `m_scripts` first (`SceneObjectPartInventory.cs` 1477, 1481 at
+        // Pin10 `7dbaf74dd6`) and raises `TriggerRemoveScript` at 1497,
+        // before `TriggerScriptChangedEvent(Changed.INVENTORY)` at 1499.
+        // The end is therefore recorded here, after the removal commits and
+        // ahead of the caller's own changed event, for every way an item
+        // leaves a prim's contents and not for one caller of it: the
+        // `llRemoveInventory` row, the buy worker's non-copy removal, a
+        // script rez consuming its no-copy source and
+        // `iwRemoveLinkInventory`. Every one of them is the pin's
+        // `RemoveInventoryItem`, and every one of them raises the event.
+        // Ferroan holds no script state, so the pin's `ItemLeftItsPrim`
+        // choice between `QueueUnloadDelete` and `QueueUnloadSave`
+        // (`PhloxExecutionScheduler.cs` 1264, 1276, 1294-1301) has one
+        // outcome here (Q274).
+        self.record_script_ends(ended.into_iter().map(|item| (part, item)));
         removed
     }
 
@@ -8528,18 +8589,20 @@ impl StoredScene {
     /// the part, the serial and the wire block, and the group's changed flag,
     /// and only the copy fails to land.
     ///
-    /// Four things the pin runs here have no Ferroan counterpart, and each is
-    /// recorded in docs/found/Q452.md: the exclusive removal stops the
-    /// replaced item's running script (`RemoveScriptInstance`, 1050-1051),
-    /// and Ferroan has no stop path for a replaced item's session; the
-    /// removal takes the `Scripted` bit back when the last script leaves
-    /// (1487), which this add's own bit-setting masks wherever the add lands
-    /// and which has no counterpart on the abort paths the removal now stands
-    /// on, as in [`Self::remove_task_items`]; `HasInventoryChanged` (1094) is
-    /// the pin's scene-side dirty flag, as in [`Self::remove_task_items`];
-    /// and `TriggerScriptChangedEvent(Changed.INVENTORY)` with
+    /// Three things the pin runs here have no Ferroan counterpart, and each
+    /// is recorded in docs/found/Q452.md: the removal takes the `Scripted`
+    /// bit back when the last script leaves (1487), which this add's own
+    /// bit-setting masks wherever the add lands and which has no counterpart
+    /// on the abort paths the removal now stands on, as in
+    /// [`Self::remove_task_items`]; `HasInventoryChanged` (1094) is the pin's
+    /// scene-side dirty flag, as in [`Self::remove_task_items`]; and
+    /// `TriggerScriptChangedEvent(Changed.INVENTORY)` with
     /// `AggregateInnerPerms` (1104-1106) have no delivery or permission
-    /// recompute path yet.
+    /// recompute path yet. The fourth Q452 listed — the exclusive removal
+    /// stopping the replaced item's running script (`RemoveScriptInstance`,
+    /// 1050-1051) — is Q841's, and the end recorded below at the row's own
+    /// removal is its counterpart; Q452's note keeps the gap as it stood
+    /// when Q452 wrote it.
     ///
     /// The handler's check chain resolves the part before the call, so a
     /// hidden, unknown or partless destination here answers
@@ -8573,9 +8636,26 @@ impl StoredScene {
         let part = &mut parts[index];
         let wanted = item.name.clone();
         let mut replaced = false;
+        let mut replaced_script: Option<Uuid> = None;
         if let Some(position) = part.items.iter().position(|i| i.name == wanted) {
-            part.items.remove(position);
+            let gone = part.items.remove(position);
             replaced = true;
+            if gone.asset_type == ASSET_TYPE_LSL_TEXT {
+                replaced_script = Some(gone.item_id);
+            }
+        }
+        // The replacement's own door (Q841). The pin's
+        // `AddInventoryItemExclusive` (`SceneObjectPartInventory.cs`
+        // 1041-1059 at Pin10 `7dbaf74dd6`) runs the removed row's
+        // `RemoveInventoryItem` (1046-1056) — which raises
+        // `TriggerRemoveScript` at 1497 — before the add at 1058, and its
+        // removal commits before the add's gates run, so a replaced script
+        // item's script ends whether the copy lands or the add aborts.
+        // Recorded here for the same reason [`Self::remove_task_items`]
+        // records one: this is the place the row leaves, and a caller of
+        // the add cannot forget it.
+        if let Some(id) = replaced_script {
+            self.record_script_ends(std::iter::once((local_id, id)));
         }
         // The add's gates, in the pin's order. The pin's removal has already
         // committed when they run (1053 before the add at 1058), so an abort
@@ -9168,7 +9248,91 @@ impl StoredScene {
     /// a root in neither `runtime.parts` nor `by_local_id` — needs no entry of
     /// its own: the writer's gate is [`Self::parts_of`], which resolves neither,
     /// so no mark can exist for an id that reaches it.
+    ///
+    /// This is the one place a group leaves the scene, so the end of the
+    /// object's scripts hangs off it and not off its callers (Q841): a delete,
+    /// a take, a return, a group that crosses, an attachment detached and an
+    /// avatar that leaves with its attachments all retire the group here, and
+    /// every way still to come (`llDie`, Q508; the end of a temporary object,
+    /// Q849) goes through the same door. A take copy never reaches it —
+    /// `Scene.Inventory.cs` 2935-2943 passes `permissionToDelete: false` and
+    /// `AsyncSceneObjectGroupDeleter.cs` 85-88 skips `DeleteGroupFromScene` —
+    /// so a copy that stays ends nothing, as the pin's copy ends nothing.
+    ///
+    /// The items are read before the group is hidden, because
+    /// [`Self::group_parts`] answers none for a part already in
+    /// [`Self::removed`], and the end is recorded only when the group really
+    /// went: a child id, an unknown id and a second call return false and
+    /// record nothing, as the pin raises no `OnRemoveScript` for one.
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
+        let items = self.group_script_items_with_parts(root_local_id);
+        if !self.retire_group(root_local_id) {
+            return false;
+        }
+        self.record_script_ends(items.into_iter());
+        true
+    }
+
+    /// Record script ends for the frame's drain (Q841). A list at
+    /// [`MAX_PENDING_SCRIPT_ENDS`] refuses what is left of the batch and
+    /// reports [`ferroan_diag::SCRIPT_EXIT_PENDING`]: the bound is a capacity
+    /// against a script thread that has stopped taking commands, and the
+    /// readout is what says the region has reached it.
+    fn record_script_ends(&self, ends: impl Iterator<Item = ScriptEnd>) {
+        let mut pending = self
+            .script_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for end in ends {
+            if pending.len() >= MAX_PENDING_SCRIPT_ENDS {
+                refuse(
+                    ferroan_diag::SCRIPT_EXIT_PENDING,
+                    Kind::Hard,
+                    MAX_PENDING_SCRIPT_ENDS as u64,
+                    pending.len() as u64 + 1,
+                    "script exit",
+                );
+                continue;
+            }
+            pending.push_back(end);
+        }
+    }
+
+    /// Take every recorded script end, in the order they were recorded, for
+    /// the frame's drain (Q841). Empty in a region whose script thread is
+    /// running, because the drain empties the list every frame.
+    pub(crate) fn take_script_ends(&self) -> Vec<ScriptEnd> {
+        let mut pending = self
+            .script_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        pending.drain(..).collect()
+    }
+
+    /// Put ends the frame could not post back at the front of the list, in the
+    /// order they came out, so the script thread sees them before any end
+    /// recorded since (Q841). These are ends already recorded and counted
+    /// against [`MAX_PENDING_SCRIPT_ENDS`], so a retry does not push the list
+    /// past the bound; what the bound refuses is a *new* end.
+    pub(crate) fn push_script_ends(&self, ends: Vec<ScriptEnd>) {
+        if ends.is_empty() {
+            return;
+        }
+        let mut pending = self
+            .script_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let held = std::mem::take(&mut *pending);
+        pending.extend(ends);
+        pending.extend(held);
+    }
+
+    /// [`Self::retire_group`]'s body, with the script end split out into
+    /// [`Self::remove_group`] so the end cannot be forgotten by a caller.
+    fn retire_group(&self, root_local_id: u32) -> bool {
         let _recount = PhysicalRecount(&self.physical_parts);
         {
             let mut runtime = self.runtime();

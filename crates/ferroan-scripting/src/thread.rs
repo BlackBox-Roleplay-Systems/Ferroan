@@ -1147,6 +1147,19 @@ enum Command {
         id: u64,
         done: Box<dyn FnOnce(bool) + Send>,
     },
+    /// End the held region-start sessions of `items` because their object has
+    /// left the scene or their script item has left a prim's contents (Q841).
+    /// The pin's route is `PhloxEngine.OnRemoveScript` →
+    /// `PostUnloadRequest` → `PhloxExecutionScheduler.DoUnload`, and nothing
+    /// in it saves the script's state: object XML leaving Ferroan carries no
+    /// script state (Q274), so the pin's `QueueUnloadSave` arm and its
+    /// `QueueUnloadDelete` arm are the same outcome here. No reply and no
+    /// completion, as [`Command::PostRemoteData`] carries none: the frame
+    /// never waits for the script thread, and an item the thread does not
+    /// hold is dropped as the pin's `PostScriptEvent` drops one.
+    EndScripts {
+        items: Vec<Uuid>,
+    },
     /// One region frame: fold the measured time and store the frame's
     /// dilation, and its sim FPS when it carries one. The frame does not
     /// wait for it.
@@ -3306,6 +3319,74 @@ fn close_faulted(
         (gone.sink)(RegionNote::Fault(fault.error.to_string()));
     }
     lane.forget(item);
+}
+
+/// End one held session because the object holding it has left the scene, or
+/// because its script item has left or been replaced in a prim's contents
+/// (Q841). The pin's route is `PhloxEngine.OnRemoveScript`
+/// (`PhloxEngine.cs` 843-867 at Pin10 `7dbaf74dd6`) →
+/// `PhloxScriptLoader.PostUnloadRequest` (277-284) → `DoUnload`
+/// (`PhloxExecutionScheduler.cs` 1259-1287), and inside it
+/// `LSLSystemAPI.OnScriptUnloaded` → `ReleaseScriptResources(ScriptEnd.Unload)`
+/// (`LSLSystemAPI.cs` 705-712, 807-839).
+///
+/// Nothing is saved. `DoUnload`'s last step queues a delete for an item that
+/// left its prim and a save for one whose object is only moving (1276-1277),
+/// and Ferroan's object XML carries no script state either way (Q274), so both
+/// arms drop the record here.
+///
+/// The two releases the frame owns — an avatar's taken controls and the
+/// region's listens — are made on the frame thread in the same iteration the
+/// group left, before this post: the place that notices the departure is the
+/// scene's data layer, which cannot reach the frame's state (D39). The pin
+/// makes the same two releases on the scheduler thread, the controls inside
+/// `ReleaseCoreHoldsOnRemove` (915-927) and the listens inside
+/// `ReleaseScriptResources` (810), both ahead of the record going. The rest
+/// runs here in the pin's order: the session leaves the run queue and the
+/// sleep heap (`RemoveFromRunQueue`, 3230-3245), its damage waiters go with
+/// it, the lane drops its outstanding service calls
+/// (`AsyncCommandManager.RemoveScript`, 820), the region's HTTP door forgets
+/// the item's in-flight requests (`StopHttpRequestsInCore`, 833), the run-time
+/// mark is retired (Q510) and the record goes with its posted queue, timer,
+/// delay, touch and throttle state.
+///
+/// Steps with no module installed yet take no step here, as the pin's null
+/// module answers: the pending dataserver (`m_PendingDataserver.Clear()`, 813),
+/// the URL module (`IUrlModule.ScriptRemoved`, 835) and the cancelled
+/// permission requests (`CancelPermissionRequests`, 837). `docs/found/Q841.md`
+/// names them and the row each comes with.
+fn end_session(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    runtime: &SharedRuntime,
+    item: Uuid,
+) {
+    let Some(mut gone) = started.remove(&item) else {
+        // An item the thread does not hold: nothing to end. The pin's
+        // `PostScriptEvent` answers false for one and its unload queue drops
+        // it the same way.
+        return;
+    };
+    // `RemoveFromRunQueue`: the session leaves whatever it was on, so a drive
+    // in flight is not resumed into a record that is about to go.
+    host.forget(gone.held_id);
+    // The damage waiters go with the session, as they do for a faulted one:
+    // the door counts a handler that can no longer finish.
+    signal_damage_waiters(&mut gone);
+    // `StopHttpRequestsInCore` (833): the region's HTTP door forgets the
+    // item's in-flight requests. A region with no HTTP module installed none,
+    // which is the pin's null-module case.
+    if let (Some(local), Some(hook)) = (gone.local, runtime.http_release_hook()) {
+        hook(local, item);
+    }
+    // `AsyncCommandManager.RemoveScript` (820), then the run-time mark the
+    // Time row answers from (Q510).
+    lane.forget(item);
+    runtime.forget(SessionId::Item(item));
+    // `gone` drops here with the record, its posted queue, timer, delay, touch
+    // and throttle state, and its says: an ending script reports nothing, as
+    // the pin's `DoUnload` carries no shout and no note.
 }
 
 /// Fold one drive's minimum event delay observations into the session's
@@ -6157,6 +6238,21 @@ impl ScriptThread {
         self.submit_stats(Command::Derez { id, done })
     }
 
+    /// End the held scripts of `items` (Q841). The frame calls this at the one
+    /// place a group leaves the scene and at the one place a script item
+    /// leaves a prim's contents, and it never waits: the post is the command
+    /// channel's non-blocking send, so a full queue comes back as
+    /// [`StatsError::Backlog`] and the caller keeps the end pending for the
+    /// next frame rather than losing it. An empty `items` posts nothing.
+    pub fn end_scripts(&self, items: &[Uuid]) -> Result<(), StatsError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.submit_stats(Command::EndScripts {
+            items: items.to_vec(),
+        })
+    }
+
     /// Puts `gate` in front of every `os*` name the scripts on this thread
     /// call from now on (Q418, D167, Q345). While `AllowOSFunctions` is false
     /// ([`OsslGate::check`] refuses), a call of an `os*` name that no row has
@@ -8426,6 +8522,12 @@ fn script_main(
                 // the thread never counted has no record to take.
                 rez_starts.remove(&id);
                 done(removed);
+            }
+            Command::EndScripts { items } => {
+                note(&ran);
+                for item in items {
+                    end_session(&mut lane, &mut started, &mut region_host, &runtime, item);
+                }
             }
             Command::RezStartParam { id, reply } => {
                 let _ = reply.send(rez_starts.get(&id).copied());
