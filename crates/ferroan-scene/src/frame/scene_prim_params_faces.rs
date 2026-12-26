@@ -976,3 +976,102 @@ fn push_override_sided(value: Option<bool>, out: &mut Vec<ListValue>) {
         None => push_unset(out),
     }
 }
+
+// The guard the recording cannot see, witnessed against the two functions that
+// carry it and the store between them. Every `PRIM_GLTF_*` case in
+// `prim-params-faces.txt` writes a texture name, a non-nil key or the unset, and
+// `rendermaterial_nil` puts its `NULL_KEY` on PRIM_RENDER_MATERIAL, which is a
+// different rule — so neither mapping runs in the replay. It is witnessed here
+// and not beside the guards in [`crate::prim_params_faces`], because both
+// mappings are in this file.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_types::{PERM_COPY, PERM_MODIFY, PERM_TRANSFER};
+
+    /// A face's render material, set so that `EditFace` keeps the texture: a face
+    /// with none has everything but its transforms cleared (`edit_face`).
+    const MATERIAL: Uuid = Uuid::from_u128(0x5030_00a3);
+
+    /// A six-sided blank part — `blank_part`'s shape is an uncut box — whose face
+    /// 0 carries a render material, and the owner mask the read's name-or-key half
+    /// reads.
+    fn a_part_with_a_material(owner_mask: u32) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.owner_mask = owner_mask;
+        assert!(
+            gltf::set_render_material(&mut part, 0, MATERIAL),
+            "face 0 of a blank part exists, so the material is stored"
+        );
+        part
+    }
+
+    /// `NULL_KEY` on one of the four `PRIM_GLTF_*` texture parameters. The pin
+    /// stores the viewer's null-texture override and not the zero key, because
+    /// `SetTexture` (`GltfMaterialOverride.cs` 86 at Pin10 7dbaf74dd6) drops a
+    /// zero, and it reads that override back as `NULL_KEY` (`LSLSystemAPI.cs`
+    /// 20000-20001 over the write at 20065). The constant is the pin's
+    /// `NullTextureOverride` (`GltfMaterialOverride.cs` 69), all ones.
+    ///
+    /// The full-perm mask is what makes the read's branch load-bearing rather than
+    /// incidental: without it `ConditionalMaterialNameOrUUID` (20002) answers
+    /// `NULL_KEY` for a key the object is not full-perm on anyway, and a dropped
+    /// mapping would pass unnoticed. On a full-perm object it answers the stored
+    /// key's own text, so the assertion below tells the branch apart from its
+    /// absence, and a constant of the wrong bytes — the nil key it stands for,
+    /// which the setter drops — answers the unset empty text instead.
+    #[test]
+    fn a_null_key_texture_stores_the_override_key_and_reads_back_null_key() {
+        let full = PERM_MODIFY | PERM_COPY | PERM_TRANSFER;
+        let mut part = a_part_with_a_material(full);
+        let nil = ListValue::Key(Uuid::nil().to_string().into_bytes());
+
+        // The write, `GltfTexture` 20064-20065: the name resolves to the zero key,
+        // and the zero key is not what gets stored.
+        let GltfTexture::Value(Some(stored)) = read_gltf_texture(&part, &nil) else {
+            panic!("NULL_KEY is a key and parses, so it is a value and not a shout");
+        };
+        assert_eq!(
+            stored,
+            gltf::NULL_TEXTURE_OVERRIDE,
+            "the zero key arrives as the viewer's all-ones override"
+        );
+        assert_eq!(
+            gltf::NULL_TEXTURE_OVERRIDE.to_string(),
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+            "the pin's NullTextureOverride (GltfMaterialOverride.cs 69 at Pin10 \
+             7dbaf74dd6) is those bytes and not something derived from them, and \
+             not the zero key it stands for, which the setter would drop"
+        );
+        assert_eq!(
+            gltf::conditional_material_name_or_uuid(&part, &stored.to_string()),
+            stored.to_string(),
+            "a full-perm object reads a stored non-nil key as its own text, so the \
+             branch below is what answers NULL_KEY"
+        );
+
+        // Stored on the face through the override's own setter, then read back
+        // through the read's texture column (19994-20002).
+        assert!(gltf::edit(
+            &mut part,
+            0,
+            &[gltf::OverrideEdit::Texture(
+                gltf::SLOT_BASE_COLOR,
+                Some(stored)
+            )],
+        ));
+        let written = gltf::get_override(&part, 0);
+        assert_eq!(
+            written.texture(gltf::SLOT_BASE_COLOR),
+            Some(gltf::NULL_TEXTURE_OVERRIDE),
+            "the setter keeps the all-ones key and drops only the nil it stands for"
+        );
+        let mut out = Vec::new();
+        push_override_texture(&written, gltf::SLOT_BASE_COLOR, &part, &mut out);
+        assert_eq!(
+            out,
+            vec![ListValue::Text(Uuid::nil().to_string().into_bytes())],
+            "the override reads back as NULL_KEY (20000-20001), not as the unset"
+        );
+    }
+}
