@@ -19,9 +19,10 @@
 //   - Util.CompareRegionHandles' seven-argument overload
 //     (Source/OpenSim.Framework/Util.cs 484-496), which
 //     EntityTransferModule.RequestTeleportLandmark 1660 calls, over the
-//     identity, edge, outside, negative-loc and signed-promotion cases, plus
-//     the UIntsToLong / RegionHandleToWorldLoc round trips and the three
-//     overloads' signatures read off the compiled assembly;
+//     identity, edge, outside, negative-loc, signed-promotion and
+//     double-sum cases, plus the UIntsToLong / RegionHandleToWorldLoc round
+//     trips and the three overloads' signatures read off the compiled
+//     assembly;
 //   - the two sentences, read out of the pinned source text rather than
 //     executed, because llTeleportAgent needs a script host and
 //     RequestTeleportLandmark a scene, a grid service and a client:
@@ -838,6 +839,23 @@ static class Program
             CompareRow("region-size-y-zero", Handle, 0f, 0f, 0f, Loc, Loc, Size, 0),
             CompareRow("uint-max-x-against-int-max", 0xFFFFFFFF00000000UL, 0f, 0f, 0f, 2147483647, 0, Size, Size),
             CompareRow("uint-max-x-with-a-region-at-the-same-word", 0xFFFFFFFF00000000UL, 0f, 0f, 0f, -1, 0, Size, Size),
+            // The sum is a double and never a float: 487-488 add
+            // (double)handleOffset.X, so no float rounding enters it. The
+            // offset is the largest float below 1, 1 - 2^-24, and the region
+            // sits 255 m west of the handle's word, so the exact sum is
+            // 256 - 2^-24 — inside the 256 m region — while the same sum
+            // rounded to float before the bound is 256 and would refuse. The
+            // pin reads it true and returns (float)px = 256, the edge itself.
+            CompareRow(
+                "double-sum-inside-where-a-float-sum-would-refuse",
+                Handle,
+                1f - 1f / 16777216f,
+                0f,
+                0f,
+                Loc - 255,
+                Loc,
+                Size,
+                Size),
         ];
     }
 

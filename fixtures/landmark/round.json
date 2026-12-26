@@ -2398,6 +2398,28 @@
           "00000000"
         ],
         "regionOffset": "0,0,0"
+      },
+      {
+        "name": "double-sum-inside-where-a-float-sum-would-refuse",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "3f7fffff",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0.99999994,0,0",
+        "regionX": 255745,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "43800000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "256,0,0"
       }
     ],
     "roundTrips": [

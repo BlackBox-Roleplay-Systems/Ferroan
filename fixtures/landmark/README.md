@@ -21,7 +21,7 @@ declared from `landmark_asset.rs`, runs with the ordinary test suite and needs n
 checkout. Floats are compared as the IEEE-754 bit patterns the file carries and not as its
 decimals, because .NET spells an infinity `Infinity` and a subnormal in a notation Rust's
 `Display` does not; the region handle is compared as a decimal too, being an exact integer.
-One part is not replayed through a port — `compareRegionHandles`'s 19 cases and its three
+One part is not replayed through a port — `compareRegionHandles`'s 20 cases and its three
 overload signatures, whose port is `ferroan_client::teleport::compare_region_handles` in
 ferroan-client, which ferroan-scene does not depend on — and a test in that file names the
 section and discloses it rather than the replay dropping it in silence. The section's eight
@@ -41,7 +41,7 @@ in its patch number.
 | `culture` | 3 worlds | `CurrentCulture.Name`, `DefaultThreadCurrentCulture?.Name`, the separators, and the two-argument `float.TryParse` of `"10,5"` and `"1,000"` in each |
 | `decode` | 63 | one `AssetLandmark` walk per recorded asset text |
 | `scalars` | 22 | one row per literal text, each carrying the invariant half, the current-culture half and the reflected `TryParseScalar`, under two worlds |
-| `compareRegionHandles` | 3 + 19 + 8 | the three overload signatures, 19 `(handle, position, region, size)` verdicts and 8 handle round trips |
+| `compareRegionHandles` | 3 + 20 + 8 | the three overload signatures, 20 `(handle, position, region, size)` verdicts and 8 handle round trips |
 | `sourceText` | 3 | the two teleport sentences and their hypergrid twin, read out of the pinned text |
 
 ## decode
@@ -136,7 +136,7 @@ the invariant half refuses and the current-culture half supplies.
 out Vector3)` and `(ulong, Vector3, int, int, int, int, out Vector3)` — read by reflection
 rather than out of the source, so a pin that adds or removes one shows up here.
 
-`cases` is 19 rows. The bounds are `px >= 0 && px < sizeX`, so the upper edge is
+`cases` is 20 rows. The bounds are `px >= 0 && px < sizeX`, so the upper edge is
 exclusive: an offset of 255.5 inside a 256 m region reads and an offset of 256 does not.
 A failure returns `Vector3.Zero` and a success always takes Z from `handleOffset.Z`. The
 arithmetic is C#'s, in which `uint - int` promotes to a signed `long` rather than wrapping,
@@ -147,6 +147,14 @@ against `regionX` -1 reads **false**, because the difference is 4294967296 and n
 than 256; a port that subtracts in `u32` gets 0 and reads true. One grid slot north
 (regionY 256256, offset Y 300) reads true with offset `(0, 44, 5)`, and the same row
 without the offset reads false.
+
+The sum is a `double` and never a `float`: `Util.cs` 487–488 add `(double)handleOffset.X`,
+so no float rounding enters it, and one row holds that. An offset of `1 - 2^-24`, the
+largest float below 1, against `regionX` 255745 and a handle word of 256000 makes the exact
+sum `256 - 2^-24` — inside a 256 m region — and the row reads **true** at offset `(256, 0,
+0)`, the pin's own `(float)px` landing on the exclusive edge. The same sum rounded to a
+float before the bound is `256.0f` and would refuse, so this is the row a port summing in
+`f32` fails and the pin's own verdict answers.
 
 `roundTrips` is 8 pairs through `Util.UIntsToLong` (`Util.cs` 398–401, `((ulong)X << 32) |
 (ulong)Y`) and `Util.RegionHandleToWorldLoc` (426–430, `X = handle >> 32` and

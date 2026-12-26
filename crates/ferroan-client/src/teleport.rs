@@ -249,11 +249,14 @@ pub fn compare_region_handles(
 ) -> Option<[f32; 3]> {
     let hx = (handle >> 32) as u32;
     let hy = handle as u32;
-    // The pin's uint-minus-int promotes to long, so its difference is signed
-    // and its sum is a double (`Util.cs` 487-488). Widening each operand to
-    // `f64` first is the same arithmetic: both are below 2^32, the difference
-    // is an exact integer, and `f64: From<i64>` does not exist to write the pin's
-    // order directly.
+    // The pin's uint-minus-int promotes to long, so its difference is signed,
+    // and its sum is a double and never a float: 487-488 add
+    // `(double)handleOffset.X`. Widening each operand to `f64` first is the same
+    // arithmetic: both are below 2^32, the difference is an exact integer, and
+    // `f64: From<i64>` does not exist to write the pin's order directly. One
+    // fixture row holds the cast: a sum of `256 - 2^-24` reads inside a 256 m
+    // region, where the same sum rounded to a float before the bound is 256 and
+    // refuses.
     let px = f64::from(hx) - f64::from(region_x) + f64::from(position[0]);
     let py = f64::from(hy) - f64::from(region_y) + f64::from(position[1]);
     if px >= 0.0 && px < f64::from(size_x) && py >= 0.0 && py < f64::from(size_y) {
@@ -439,6 +442,12 @@ mod tests {
     /// promotes the `uint` and the `int` to `long` and the sum is a `double`
     /// (`Util.cs` 484-496 at Pin10 `7dbaf74dd6`), a difference below 2^32 is
     /// exact in f64, and the pin's `(float)px` cast is the port's `px as f32`.
+    /// That the sum is a `double` and not a `float` is a claim one recorded row
+    /// can falsify, and `double-sum-inside-where-a-float-sum-would-refuse` is
+    /// the row that holds it: its exact sum `256 - 2^-24` reads inside a 256 m
+    /// region, where the same sum rounded to a float before the bound is 256 and
+    /// refuses. A double sum and a float sum answer every other carryable row
+    /// alike, so without this one the recording would not tell the two apart.
     /// The rows with a negative `regionX`/`regionY` are the ones the `u32`
     /// signature cannot carry — the grid reader refuses a negative `locX`
     /// upstream — and the partition asserts that rule per row instead of
@@ -497,7 +506,7 @@ mod tests {
         let cases = section["cases"].as_array().expect("the cases");
         // The floor the teleport-flags binding test carries, so an emptied or
         // truncated array cannot read as green over no rows.
-        assert!(cases.len() >= 19, "only {} cases recorded", cases.len());
+        assert!(cases.len() >= 20, "only {} cases recorded", cases.len());
         let mut driven = 0;
         for case in cases {
             let name = case["name"]
@@ -585,7 +594,7 @@ mod tests {
         // The vacuity floor: the replay drove at least the rows the fixture
         // carried for this signature when the test was written.
         assert!(
-            driven >= 16,
+            driven >= 17,
             "only {driven} rows are carryable by the signature"
         );
     }

@@ -74,7 +74,7 @@ carries the culture answer in as many words.
   three infinities stay distinguishable from each other.
 - `compareRegionHandles` — `overloads`, the three signatures read off the compiled
   assembly rather than out of the source, with the one the landmark leg calls named;
-  `cases`, 19 rows of `(handle, position, regionX, regionY, sizeX, sizeY)` carrying the
+  `cases`, 20 rows of `(handle, position, regionX, regionY, sizeX, sizeY)` carrying the
   returned bool and the offset vector; `roundTrips`, 8 `UIntsToLong` /
   `RegionHandleToWorldLoc` pairs. Every row goes through the seven-argument overload at
   `Util.cs` 484–496, the one `EntityTransferModule.RequestTeleportLandmark` 1660 calls.

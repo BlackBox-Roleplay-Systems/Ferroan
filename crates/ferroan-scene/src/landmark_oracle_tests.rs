@@ -28,7 +28,7 @@
 //! - Three decode rows are the one measured divergence between this port and
 //!   the pin, and are asserted as such rather than compared row by row:
 //!   `the_landmark_group_separator_divergence_is_read_by_the_pin_and_refused`.
-//! - `compareRegionHandles`' 19 `(handle, position, region, size)` verdicts and
+//! - `compareRegionHandles`' 20 `(handle, position, region, size)` verdicts and
 //!   its three overload signatures answer `Util.CompareRegionHandles`, whose
 //!   port is `ferroan_client::teleport::compare_region_handles`, and
 //!   ferroan-scene does not depend on ferroan-client. Its eight handle round
@@ -895,7 +895,7 @@ fn the_two_landmark_sentences_are_the_ones_ferroan_sends() {
 }
 
 /// The `compareRegionHandles` section is **not** replayed here, and this test
-/// discloses that rather than letting the section go unread: its 19 verdicts and
+/// discloses that rather than letting the section go unread: its 20 verdicts and
 /// its three overload signatures answer `Util.CompareRegionHandles`, whose port
 /// is `ferroan_client::teleport::compare_region_handles`, and ferroan-scene does
 /// not depend on ferroan-client. What this crate can answer from the section is
@@ -928,8 +928,8 @@ fn the_landmark_compare_region_handles_section_is_beyond_this_crate() {
             .contains("seven-argument"),
         "the recording names the overload the landmark leg calls and why"
     );
-    let cases = section["cases"].as_array().expect("the 19 verdicts");
-    assert_eq!(cases.len(), 19, "the recorded verdicts");
+    let cases = section["cases"].as_array().expect("the 20 verdicts");
+    assert_eq!(cases.len(), 20, "the recorded verdicts");
     for case in cases {
         let name = case["name"].as_str().expect("a case name");
         assert!(case["returned"].is_boolean(), "{name}: a recorded verdict");
