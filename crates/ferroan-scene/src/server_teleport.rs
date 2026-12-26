@@ -93,6 +93,45 @@ pub enum ServerTeleport {
         look_at: [f32; 3],
         flags: u32,
     },
+    /// `World.RequestTeleportLandmark` (Q482e): the destination a landmark
+    /// asset names, which `EntityTransferModule.RequestTeleportLandmark`
+    /// (`Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/
+    /// EntityTransferModule.cs` 1638-1668 at Pin10 `7dbaf74dd6`) reduces to
+    /// `RequestTeleportLocation` with `SetLastToTarget | ViaLandmark`. Those
+    /// two are the module's flags and not the caller's, so this variant carries
+    /// no `flags` field and the circuit adds them, as it does for
+    /// [`ServerTeleport::Home`]; the other three variants carry the flags their
+    /// pin caller passes. The
+    /// landmark's own region identifier goes to the grid the way the pin's
+    /// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` takes it — with
+    /// the null scope, not `RegionInfo.ScopeID`, which is what the
+    /// [`ServerTeleport::RegionName`] leg passes — and the lookup leaves the
+    /// loop as `Home` and `RegionName` do, so the frame never blocks on it
+    /// (D6). The landmark's position may be replaced on the way: the pin
+    /// reduces it through `Util.CompareRegionHandles` against the row the grid
+    /// answers, and keeps the landmark's own position when the reduction fails.
+    /// A grid miss is not a refusal of this spec but the pin's
+    /// `SendTeleportFailed("Landmark region not found")`, which the circuit
+    /// sends; [`ServerTeleportRefusal`] has no variant for it.
+    Landmark {
+        /// `AssetLandmark.RegionID` — the destination's universal identifier,
+        /// as the asset's `region_id` line named it. The decode refuses a
+        /// landmark whose `region_id` is absent, unparsable or nil, so this is
+        /// never nil here.
+        region_id: Uuid,
+        /// `AssetLandmark.RegionHandle` — the handle the landmark itself
+        /// carries, and the first argument the pin's `CompareRegionHandles`
+        /// takes. It is **not** the destination: that is the handle the grid's
+        /// row carries, and the two differ for a landmark whose region has
+        /// moved since it was written.
+        region_handle: u64,
+        /// `AssetLandmark.Position`, the position inside the destination the
+        /// landmark names, and the second argument to the same compare. The
+        /// reduction may replace it; when the compare fails the pin keeps this
+        /// one, so it is carried either way.
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
     /// `World.TeleportClientHome`: the agent's stored home region and position
     /// (`GridUserInfo.HomeRegionID`, `HomePosition`, `HomeLookAt`), resolved
     /// by the region's home source when the circuit takes the command.

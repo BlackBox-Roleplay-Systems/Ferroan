@@ -1493,6 +1493,31 @@ pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
     session_event_handlers(session) & TOUCH_BIT != 0
 }
 
+/// The subscription mask one item's script advertises to the region (Q837):
+/// the declared handler bits of [`session_event_handlers`] plus the pin's
+/// one implication — a script that declares `touch()` also subscribes
+/// `touch_start` and `touch_end` (`LSLSystemAPI.MapEventFlag` 19607-19612
+/// at Pin10 `7dbaf74dd6`, applied per state by `SetScriptEventFlags`
+/// 559-570 and aggregated per part by `SceneObjectPart.aggregateScriptEvents`
+/// 5451-5465). The implication is one way and only for the touch trio:
+/// `TOUCH_START` maps to `touch_start` alone and `TOUCH_END` to `touch_end`
+/// alone, so a state with `touch()` and no `touch_start()` still takes the
+/// grab path's first post (`PhloxEngine.cs` 1132-1133's comment). Applying
+/// the implication to a mask that already carries it is idempotent — the
+/// bits are the same bits.
+pub(crate) fn session_subscription_mask(session: &RegionSession) -> u64 {
+    const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
+    const TOUCH_START_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1);
+    const TOUCH_END_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1);
+    let declared = session_event_handlers(session);
+    declared
+        | if declared & TOUCH_BIT != 0 {
+            TOUCH_START_BIT | TOUCH_END_BIT
+        } else {
+            0
+        }
+}
+
 /// Whether the session's script declares the handler one of the four target
 /// events raises (Q466): the pin's `m_scriptListens_atTarget` and its three
 /// siblings (`SceneObjectGroup.cs` 578-581 at Pin10), which

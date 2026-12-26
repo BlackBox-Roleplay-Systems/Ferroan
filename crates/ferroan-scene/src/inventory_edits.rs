@@ -480,31 +480,70 @@ pub const LANDMARK_JOBS: usize = 16;
 /// longest text a viewer writes — the pin's walk reads four lines.
 pub const LANDMARK_TEXT_BYTES: usize = 64 * 1024;
 
-/// One admitted `llRequestInventoryData` fetch. The job rides back with the
-/// answer, so the frame never re-resolves what the call resolved — the rule
-/// `NotecardJob`'s doc states and the notecard drive follows.
+/// One admitted asset fetch the frame owes an answer for (Q448's door, Q482e's
+/// second caller). The job rides back with the answer, so the frame never
+/// re-resolves what the call resolved — the rule `NotecardJob`'s doc states and
+/// the notecard drive follows.
+///
+/// The door reads an asset by identifier and carries no landmark assumption:
+/// the worker fetches whatever [`Self::asset`] names and the frame decides what
+/// the answer is for, which is [`Self::ask`]. The two legs that reach it want
+/// different things back, and one queue serves both under
+/// `region.landmark-fetch-jobs`. The names stay the ones Q448 gave them —
+/// `crates/ferroan-region/entries/landmark-fetch-worker-p4-g6-2-q448.md` is
+/// that row's record and not this one's to edit — so the door reads narrower
+/// than it is, and `crates/ferroan-scene/entries/landmark-asset-q482e.md`
+/// carries the second caller.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LandmarkJob {
-    /// The landmark item's asset id, `landmark.AssetID` (5908).
+    /// The item's asset id: `landmark.AssetID` for the dataserver walk (5908),
+    /// the same column for a teleport leg's landmark item (`LSLSystemAPI.cs`
+    /// 4621 at Pin10).
     pub asset: Uuid,
-    /// The asking script's item, the fan-out's asker.
+    /// The asking script's item, the fan-out's asker and the shout's recipient.
     pub asker: Uuid,
     /// The part the asking script belongs to, which the fan-out walks.
     pub asker_part: u32,
-    /// The query key the call answered, compact.
-    pub query: [u8; 16],
-    /// The name the call asked for, for the log line a refusal carries.
+    /// The name the call asked for, for the log line a refusal carries and for
+    /// the miss's shout.
     pub name: String,
+    /// What the answer is for.
+    pub ask: LandmarkAsk,
+}
+
+/// Which leg an admitted fetch answers, and so what its answer must carry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LandmarkAsk {
+    /// `llRequestInventoryData` (Q448): the query key the call answered,
+    /// compact, which the dataserver fan-out posts the text against.
+    Dataserver { query: [u8; 16] },
+    /// `llTeleportAgent`'s landmark leg (Q482e): the agent to move, and the
+    /// look-at direction the script passed. The pin reads the agent off the
+    /// presence `SlTeleportTarget` resolved and the look-at off its own
+    /// argument (`LSLSystemAPI.cs` 4599 and 4634); the frame holds both, and
+    /// the presence is re-checked after the read the way `Scene.cs` 5461-5463
+    /// re-checks it.
+    Teleport { agent: Uuid, look_at: [f32; 3] },
 }
 
 /// What the region's landmark worker fetched. `Missing` is
 /// `World.AssetService.Get` answering null, an outage included (5916-5917),
-/// and the pin's answer for it is the empty text — not a silence and not a
-/// shout.
+/// and the pin's answer for it differs by leg: the empty text for
+/// `llRequestInventoryData` (5917), and the miss's shout for the teleport leg,
+/// whose own guard is `asset?.Data != null && asset.Data.Length > 0`
+/// (`LSLSystemAPI.cs` 4622).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LandmarkFetch {
-    /// The asset's bytes, for [`parse_landmark_text`] to read.
-    Data(Vec<u8>),
+    /// The asset's own type code and its bytes.
+    ///
+    /// The type code rides with them because the teleport leg type-checks the
+    /// asset as well as the inventory item it found — `asset.Type ==
+    /// (sbyte)AssetType.Landmark` (4622) — and an item of the right name and
+    /// the wrong asset type is the pin's miss, not its hit. The dataserver
+    /// walk type-checks the item and not the asset: its own scan matches the
+    /// item's type and name together (5892) and then parses whatever bytes come
+    /// back.
+    Data { type_code: i8, data: Vec<u8> },
     /// No asset.
     Missing,
 }

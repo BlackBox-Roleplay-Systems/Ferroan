@@ -79,6 +79,7 @@ use crate::state_doc::ParamValue;
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
 };
+use uuid::Uuid;
 
 /// Events one script will still queue. Phlox `MAX_EVENT_QUEUE_DEPTH`.
 pub const EVENT_QUEUE_DEPTH: usize = 64;
@@ -471,7 +472,7 @@ impl ObjectEvent {
 
     /// True for the three touch kinds: the state machine the pin's scheduler
     /// keeps beside the queue (`CheckAndResetTouchWait`,
-    /// `PhloxExecutionScheduler.cs` 1634-1668) acts on them.
+    /// `PhloxExecutionScheduler.cs` 1634-1664) acts on them.
     pub fn is_touch(self) -> bool {
         matches!(self, Self::TouchStart | Self::Touch | Self::TouchEnd)
     }
@@ -520,6 +521,47 @@ impl ObjectPost {
             i32::try_from(self.detect.len()).unwrap_or(i32::MAX)
         }
     }
+}
+
+/// The linkset parts one viewer touch routes through (Q837): the touched
+/// part, and — when the pin's pass rule carries the touch to it — the root.
+/// The pin's `ProcessObjectGrab` walks the same two parts
+/// (`Scene.PacketHandlers.cs` 315-429 at Pin10 `7dbaf74dd6`): the touched
+/// part takes the post when its scripts subscribe the event, and the root
+/// takes it when the touched part did not handle the event or the part
+/// carries `llPassTouches` (`LSLSystemAPI.cs` 11351 writes the flag the
+/// handler reads). Each part's item list is its LSL items in inventory
+/// order, the order the pin's `DrainPrimLane` walks
+/// (`PhloxEngine.cs` 2036-2044), so the posts go out in the pin's order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectTouchRoute {
+    /// The touched part's local id, for the readouts that name the part.
+    /// The gate never reads it: the pin's gate reads the parts'
+    /// subscription masks, and the local id only says which parts they are.
+    pub touched: u32,
+    /// Whether the touched part carries `llPassTouches`. True carries the
+    /// touch to the root as well as the touched part; false stops the walk
+    /// when the touched part handled the event, as the pin's
+    /// `if (!part.PassTouches) return;` does.
+    pub pass_touches: bool,
+    /// The touched part's LSL items in inventory order.
+    pub items: Vec<Uuid>,
+    /// The root part when the touched part is not the root, and `None` when
+    /// they are the same part: the pin's root branch then stands down
+    /// (`partLocalId != rootLocalId`, `Scene.PacketHandlers.cs`), and the
+    /// touched part's own post is the root's.
+    pub root: Option<ObjectTouchPart>,
+}
+
+/// One part of a touch route: the pin's `obj.RootPart` beside the touched
+/// part in `ProcessObjectGrab` (`Scene.PacketHandlers.cs` 315-429 at Pin10
+/// `7dbaf74dd6`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectTouchPart {
+    /// The part's local id, for the readouts that name it.
+    pub local_id: u32,
+    /// The part's LSL items in inventory order.
+    pub items: Vec<Uuid>,
 }
 
 /// The detect records one touch or collision post may carry (Q272).
