@@ -43,6 +43,13 @@
 //! succeeds when the scope job succeeded and every work job was skipped, and
 //! prints the note the job summary carries.
 //!
+//! `cargo xtask ci checks-gate` is the required check `checks (ubuntu-latest)`
+//! (Q831). Q831 split the old single `checks-linux` job into the workspace
+//! check and the container-image build, which now run in parallel. The gate
+//! needs both; it fails when either part failed, was cancelled or timed out,
+//! and passes when a part was skipped because the change is
+//! documentation-only. For a draft no job starts, as before.
+//!
 //! `cargo xtask ci ensure-sqlite` installs the `sqlite3` command when it is
 //! missing and `apt-get` is on `PATH`. When `sqlite3` is already present it
 //! does nothing, which is the Arch runner (no `apt-get`).
@@ -388,6 +395,52 @@ pub(crate) fn gate() -> ExitCode {
     }
 }
 
+/// Evaluate the CI gate: the workspace job always must succeed (it runs the
+/// full or docs-only check); the images job must succeed when the change is
+/// not documentation-only and must be skipped when it is.
+fn evaluate_checks_gate(
+    scope: &str,
+    docs_only: &str,
+    workspace: &str,
+    images: &str,
+) -> Result<(), String> {
+    if scope != "success" {
+        return Err(format!("checks scope result: {scope}"));
+    }
+    if workspace != "success" {
+        return Err(format!("WORKSPACE result: {workspace} (expected success)"));
+    }
+    let expected_images = if docs_only == "true" {
+        "skipped"
+    } else {
+        "success"
+    };
+    if images != expected_images {
+        return Err(format!(
+            "IMAGES result: {images} (expected {expected_images})"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn checks_gate() -> ExitCode {
+    let read = |name: &str| env::var(name).map_err(|_| format!("{name} is not set"));
+    let result = (|| {
+        let scope = read("SCOPE")?;
+        let docs_only = read("DOCS_ONLY")?;
+        let workspace = read("WORKSPACE")?;
+        let images = read("IMAGES")?;
+        evaluate_checks_gate(&scope, &docs_only, &workspace, &images)
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// What `ensure-sqlite` does. Tests call this; they do not run `apt-get`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SqliteInstall {
@@ -514,9 +567,9 @@ fn run_apt(args: &[&str], failure: &str) -> Result<(), String> {
 mod tests {
     use super::{
         COMPILE_JOB, LIVE_JOBS, PROGRAM_READ_FOLDERS, SCRIPT_ORACLE_ROOT, SqliteInstall,
-        compile_result_ok, db_client_install, documentation_only, evaluate, evaluate_for_event,
-        evaluate_pull_request, needs_fold_check, needs_script_oracle_check, paths_are_docs_only,
-        paths_touch_a_folded_document, paths_touch_the_fold_producer,
+        compile_result_ok, db_client_install, documentation_only, evaluate, evaluate_checks_gate,
+        evaluate_for_event, evaluate_pull_request, needs_fold_check, needs_script_oracle_check,
+        paths_are_docs_only, paths_touch_a_folded_document, paths_touch_the_fold_producer,
         paths_touch_the_script_oracle, sqlite_install,
     };
 
@@ -1210,6 +1263,129 @@ mod tests {
         assert_eq!(
             db_client_install(false, false, false),
             Err("mysql and psql are not both installed and apt-get is not available")
+        );
+    }
+
+    #[test]
+    fn the_checks_gate_passes_when_both_jobs_succeed() {
+        assert!(evaluate_checks_gate("success", "false", "success", "success").is_ok());
+    }
+
+    #[test]
+    fn the_checks_gate_fails_when_workspace_fails() {
+        assert!(evaluate_checks_gate("success", "false", "failure", "success").is_err());
+        assert!(evaluate_checks_gate("success", "false", "cancelled", "success").is_err());
+    }
+
+    #[test]
+    fn the_checks_gate_fails_when_images_fails() {
+        assert!(evaluate_checks_gate("success", "false", "success", "failure").is_err());
+        assert!(evaluate_checks_gate("success", "false", "success", "cancelled").is_err());
+    }
+
+    #[test]
+    fn the_checks_gate_passes_when_docs_only_and_images_skipped() {
+        assert!(evaluate_checks_gate("success", "true", "success", "skipped").is_ok());
+    }
+
+    #[test]
+    fn the_checks_gate_fails_when_docs_only_but_images_ran() {
+        assert!(evaluate_checks_gate("success", "true", "success", "success").is_err());
+    }
+
+    #[test]
+    fn the_checks_gate_fails_when_scope_fails() {
+        assert!(evaluate_checks_gate("failure", "false", "success", "success").is_err());
+        assert!(evaluate_checks_gate("cancelled", "false", "success", "success").is_err());
+    }
+
+    /// One job's body: its own lines, from its key up to the next key at the
+    /// same indent. A comment line is not a key, so the comment a job carries
+    /// stays inside it, and the last job's body runs to the end of the file.
+    fn job_body(workflow: &str, job: &str) -> String {
+        let marker = format!("\n  {job}:\n");
+        let start = workflow
+            .find(&marker)
+            .unwrap_or_else(|| panic!("ci.yml has no {job} job"))
+            + marker.len();
+        let mut body = String::new();
+        for line in workflow[start..].lines() {
+            let is_key = match line.strip_prefix("  ") {
+                Some(tail) => {
+                    !tail.starts_with(' ') && !tail.starts_with('#') && tail.ends_with(':')
+                }
+                None => !line.is_empty(),
+            };
+            if is_key {
+                break;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        body
+    }
+
+    #[test]
+    fn the_ci_workflow_gate_needs_both_jobs_and_no_other_job_carries_the_required_name() {
+        let workflow = include_str!("../../.github/workflows/ci.yml");
+        // Exactly one job carries the required name, and it is the gate.
+        let named: Vec<&str> = workflow
+            .lines()
+            .filter(|line| line.trim() == "name: checks (ubuntu-latest)")
+            .collect();
+        assert_eq!(
+            named.len(),
+            1,
+            "the required name must be carried by one job and no other: {named:?}"
+        );
+        let gate = job_body(workflow, "checks-gate");
+        assert!(
+            gate.contains("name: checks (ubuntu-latest)"),
+            "the job carrying the required name is not the gate"
+        );
+        // The gate needs the scope job and both working jobs.
+        let needs = gate
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("needs: [")?.strip_suffix(']'))
+            .expect("the gate job has no needs line");
+        for job in ["scope", "checks-linux", "docker-build"] {
+            assert!(
+                needs.split(", ").any(|n| n == job),
+                "the gate does not need {job}: {needs}"
+            );
+        }
+        // It runs also when a part failed or was cancelled, and not for a
+        // draft, which is the shape the live gate uses.
+        assert!(
+            gate.contains(
+                "if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)"
+            ),
+            "the gate does not run when a part failed, or it runs for a draft"
+        );
+        // The images job needs no database service and builds the images.
+        let images = job_body(workflow, "docker-build");
+        assert!(
+            !images.contains("services:"),
+            "the images job declares a service"
+        );
+        assert!(
+            images.contains("cargo xtask docker build"),
+            "the images job does not build images"
+        );
+        // The workspace job no longer builds images, and keeps the two steps
+        // that check the folded sections where the workspace check is.
+        let workspace = job_body(workflow, "checks-linux");
+        assert!(
+            !workspace.contains("cargo xtask docker build"),
+            "checks-linux still builds container images"
+        );
+        assert!(
+            workspace.contains("cargo xtask fold-entries --check"),
+            "the workspace job lost the fold staleness step"
+        );
+        assert!(
+            workspace.contains("FERROAN_FOLD_REAL_TREE: ${{ steps.scope.outputs.folded }}"),
+            "the workspace job lost the real-tree fold condition"
         );
     }
 }
