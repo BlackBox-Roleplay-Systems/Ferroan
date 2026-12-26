@@ -18,11 +18,13 @@
 //! dropped, the store events `TriggerLandObjectAdded` fires for the ones it
 //! added, and the viewer sends.
 //!
-//! The order is the pin's. `Clear` resets the grid and fires every old parcel's
-//! removal (894); `TriggerIncomingLandDataFromStorage` adds the archive's
-//! parcels and the merge's kept ones, runs its auto-extend and auto-create loop
-//! over whatever cells are left, fires each added parcel (1977) and ends with
-//! the simwide recount. Ferroan's parcel map is immutable and replaced
+//! The order is the pin's. `Clear` resets the grid, stores the default parcel
+//! it sets up (887, through `AddLandObject`'s `TriggerLandObjectAdded` at 825)
+//! and then fires every old parcel's removal (890-895);
+//! `TriggerIncomingLandDataFromStorage` adds the archive's parcels and the
+//! merge's kept ones, runs its auto-extend and auto-create loop over whatever
+//! cells are left, fires each added parcel (1977) and ends with the simwide
+//! recount. Ferroan's parcel map is immutable and replaced
 //! wholesale, so there is no per-parcel event to hang on: the removals go out as
 //! one list read from the map the load replaces, and the stores are queued from
 //! the map it is replaced with, in local id order — which is the order
@@ -136,12 +138,35 @@ impl Scene {
             .collect();
         let next = Arc::new(installed);
         self.parcels = Some(Arc::clone(&next));
-        self.queue_land_removals(removed);
         self.oar_parcels = stores;
-        // Fill what the bound leaves now rather than a frame later: the pin's
-        // adds and their stores are one run, and a load that fits should not
-        // wait a tick to reach the database.
-        self.oar_parcels_tick();
+        // `Clear`'s own order, which is not the join's. `CreateDefaultParcel`
+        // (887) ends in `AddLandObject`'s `TriggerLandObjectAdded` (825), so
+        // the default parcel `Clear` sets up is **stored before** the removal
+        // loop at 890-895 runs, and the parcels
+        // `TriggerIncomingLandDataFromStorage` adds are stored after it
+        // (1977). A map `Clear` set up holds that parcel and nothing else: no
+        // archive parcel was loaded, so the leading fill covers every cell and
+        // `AddLandObject` refuses each kept parcel as an overlap (769-793) —
+        // the refusal the fixture's `merge-no-land` records. So the tick's
+        // first offer is the default parcel's store and the removals follow
+        // it; for every other load the removals lead, as they do here.
+        let setup_default = matches!(
+            &load,
+            crate::parcels::ParcelLoad::Replace {
+                setup_default: true,
+                ..
+            }
+        );
+        if setup_default {
+            self.oar_parcels_tick();
+            self.queue_land_removals(removed);
+        } else {
+            self.queue_land_removals(removed);
+            // Fill what the bound leaves now rather than a frame later: the
+            // pin's adds and their stores are one run, and a load that fits
+            // should not wait a tick to reach the database.
+            self.oar_parcels_tick();
+        }
         // `foreach (ILandObject lo in AllParcels())
         //     lo.SendLandUpdateToAvatarsOverMe();` (1982-1983). Every parcel in
         // the new map, not only the archive's: the auto-create remainder is a
