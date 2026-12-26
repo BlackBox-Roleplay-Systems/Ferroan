@@ -681,9 +681,6 @@ impl fmt::Display for ThreadError {
 
 impl Error for ThreadError {}
 
-/// One posted listen event's body: the channel, the speaker's name bytes,
-/// the sender key and the message bytes (`Command::PostListen`).
-type ListenBody = (i32, Vec<u8>, [u8; 16], Vec<u8>);
 
 /// The registration factory for the damage and health row's two `RunAsync`
 /// calls (Q474): the region frame installs one on the script thread at
@@ -834,24 +831,28 @@ enum Command {
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
     },
     /// Post one listen event to the held region-start session `item`
-    /// (P4.6's stimulus seam: the region's chat delivery posts the events
-    /// its listens match, once the wiring rows land). The body is the
-    /// channel, the listener's name, the sender key and the message.
+    /// (Q836's production seam: the frame's listen delivery posts the event
+    /// every matching registration made, and P4.6's recording drives ride the
+    /// same post). The event is the channel, the listener's name, the sender
+    /// key and the message.
+    ///
+    /// It carries no reply and is never blocked on, as `PostRemoteData` does:
+    /// the frame posts while the script thread sits inside a scene call whose
+    /// answer the frame owes, so a wait for this command's admission would
+    /// deadlock the call in flight (D6, D39). An item the thread does not hold
+    /// is dropped, as the pin's `PostScriptEvent` answers false and the
+    /// scheduler's caller ignores the answer (`PhloxExecutionScheduler.cs`
+    /// 1846-1868 at Pin10).
     PostListen {
         item: Uuid,
-        body: Receiver<ListenBody>,
-        reply: Sender<Result<(), ScheduleError>>,
+        post: ListenPost,
     },
     /// Post one `remote_data` event to the held region-start session
     /// `item` (Q443's pump seam: the frame's XML-RPC pump posts the
     /// module's completed requests and answers, and the open's own body
-    /// posts the channel event). Unlike `PostListen` this carries no reply
-    /// and is never blocked on: the frame posts it while the script thread
-    /// sits inside a scene call whose answer the frame owes, so a wait for
-    /// this command's admission would deadlock the call in flight. An item
-    /// the thread does not hold is dropped, as the pin's `PostScriptEvent`
-    /// answers false and its pump ignores the answer
-    /// (`XmlRequest.cs` 126).
+    /// posts the channel event). An item the thread does not hold is dropped,
+    /// as the pin's `PostScriptEvent` answers false and its pump ignores the
+    /// answer (`XmlRequest.cs` 126).
     PostRemoteData {
         item: Uuid,
         post: RemoteDataPost,
@@ -5391,15 +5392,27 @@ impl ScriptThread {
     }
 
     /// Post one listen event to the held region-start session `item`
-    /// (P4.6's stimulus seam): the region's chat delivery posts the events
-    /// its listens match, once the wiring rows land, and the recording's
-    /// drives are posted this way. The name and the message are the pin's
-    /// chat caps — the 255-byte name destination and the 1,024-byte
-    /// `CapChatBytes` message — and a longer one is refused before the copy
-    /// and reported under `script.chat-name` / `script.chat-bytes`. The
-    /// event joins the session's posted queue under the queue's own
-    /// admission, and the session is runnable for its next drive. An item
-    /// the thread does not hold is refused.
+    /// (Q836's production seam): the frame's listen delivery posts the event
+    /// every matching registration made, and P4.6's recording drives ride the
+    /// same post. The event joins the session's posted queue under the
+    /// queue's own admission, and the session is runnable for its next drive.
+    ///
+    /// Unlike the waits it replaced this never blocks (D6, D39). The frame
+    /// posts while the script thread sits inside a scene call whose answer the
+    /// frame owes, and the command loop only runs between execute calls, so a
+    /// wait for admission would deadlock the call in flight; the send is the
+    /// queue's own `try_send`, a full queue is [`ScheduleError::Backlog`] the
+    /// caller reports, and two lines of one speaker keep their order because
+    /// one command queue is FIFO. An item the thread does not hold is dropped
+    /// on the command loop, as the pin's `PostScriptEvent` answers false.
+    ///
+    /// The name and the message are the engine's own event caps —
+    /// `FERROAN_EXECUTOR_POST_NAME_BYTES` and `FERROAN_EXECUTOR_POST_MESSAGE_BYTES`
+    /// in `ferroan_executor.h` 92-93, which the shim refuses a longer event at —
+    /// and a longer one is refused before the copy and reported under
+    /// `script.chat-name` / `script.chat-bytes`. The pin bounds nothing on the
+    /// listen path; these two are Ferroan's bounds on outside input and the
+    /// only two numbers the engine's own head can carry.
     pub fn post_listen(
         &self,
         item: Uuid,
@@ -5434,18 +5447,16 @@ impl ScriptThread {
                 "listen message exceeds the cap".to_owned(),
             ));
         }
-        let (reply, rx) = mpsc::channel();
-        let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::PostListen {
             item,
-            body: body_rx,
-            reply,
+            post: ListenPost {
+                channel,
+                name: name.to_vec(),
+                key,
+                message: message.to_vec(),
+            },
         })?;
-        // The copy runs only after the command queue admitted it.
-        body_tx
-            .send((channel, name.to_vec(), key, message.to_vec()))
-            .map_err(|_| ScheduleError::Closed)?;
-        rx.recv().map_err(|_| ScheduleError::Closed)?
+        Ok(())
     }
 
     /// Post one `remote_data` event to the held region-start session `item`
@@ -7943,51 +7954,38 @@ fn script_main(
                 };
                 let _ = reply.send(result);
             }
-            Command::PostListen { item, body, reply } => {
-                let result = match body.recv() {
-                    Ok((channel, name, key, message)) => match started.get_mut(&item) {
-                        None => Err(ScheduleError::Engine(
-                            "the item is not held on the script thread".to_owned(),
-                        )),
-                        Some(held) => {
-                            // The pin's admission runs in the queue's own
-                            // rules (the depth, the retain and the overflow
-                            // kinds); a dropped event is reported by the
-                            // queue's bound readout.
-                            let queued = held.posted.push(SessionPost::Listen(ListenPost {
-                                channel,
-                                name,
-                                key,
-                                message,
-                            }));
-                            if queued && !held.state.lane_parked {
-                                // A queued event is what makes the session
-                                // runnable, as the pin's QueueEvent marks
-                                // the script and the scheduler's next
-                                // DoTimeslices drives it. A session the lane
-                                // holds is parked until the answer resumes it
-                                // (P4.21), so the event waits in its posted
-                                // queue and the run queue does not wake it:
-                                // the pin starts an event only for a script in
-                                // `RuntimeState.Status.Waiting` and queues
-                                // every other state's, including one inside a
-                                // syscall
-                                // (`PhloxExecutionScheduler.cs` 1846-1868).
-                                // Waking a parked session instead gives the
-                                // next drive a lane call the lane already took,
-                                // which the take refuses and the drive then
-                                // faults the session with, losing the pending
-                                // answer and this event together. The fired
-                                // timer's admission makes the same check
-                                // (`region_work`).
-                                let _ = region_host.enqueue(held.held_id);
-                            }
-                            Ok(())
-                        }
-                    },
-                    Err(_) => Err(ScheduleError::Closed),
-                };
-                let _ = reply.send(result);
+            Command::PostListen { item, post } => {
+                // The pin's admission runs in the queue's own rules (the depth,
+                // the retain and the overflow kinds); a dropped event is reported
+                // by the queue's bound readout. An item the thread does not hold
+                // loses the event with no readout, as the remote-data post does:
+                // a script the region removed between the match and the post is
+                // the pin's `PostScriptEvent` answering false.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Listen(post));
+                    if queued && !held.state.lane_parked {
+                        // A queued event is what makes the session
+                        // runnable, as the pin's QueueEvent marks
+                        // the script and the scheduler's next
+                        // DoTimeslices drives it. A session the lane
+                        // holds is parked until the answer resumes it
+                        // (P4.21), so the event waits in its posted
+                        // queue and the run queue does not wake it:
+                        // the pin starts an event only for a script in
+                        // `RuntimeState.Status.Waiting` and queues
+                        // every other state's, including one inside a
+                        // syscall
+                        // (`PhloxExecutionScheduler.cs` 1846-1868).
+                        // Waking a parked session instead gives the
+                        // next drive a lane call the lane already took,
+                        // which the take refuses and the drive then
+                        // faults the session with, losing the pending
+                        // answer and this event together. The fired
+                        // timer's admission makes the same check
+                        // (`region_work`).
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
             }
             Command::PostRemoteData { item, post } => {
                 // The pin's pump posts through `PostScriptEvent`, which
