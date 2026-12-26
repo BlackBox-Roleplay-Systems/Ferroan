@@ -36785,6 +36785,7 @@ mod tests {
     mod save_appearance_replay;
     mod scale_replay;
     mod script_accounting_replay;
+    mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
     mod simulator_data_replay;

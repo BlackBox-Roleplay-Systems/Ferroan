@@ -1,0 +1,372 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q509b's script profiler recording against the pin:
+//! `fixtures/script-oracle/script-profiler.txt`, written by
+//! `tools/script-oracle` from a real Phlox engine on the Tranquillity pin,
+//! replayed here on the Ferroan frame through the region-start path — the
+//! entry the production region start runs and the entry the bridge's part
+//! owner serves (D39: the frame owns the scene state, and the script thread
+//! blocks for the answer while this frame thread answers its own request
+//! loop).
+//!
+//! One part, one script, seven verdicts. The script works the two calls the
+//! row ports — `llScriptProfiler` and `llGetSPMaxMemory` (`LSLSystemAPI.cs`
+//! 3151-3162 and 16974-16980 at Pin10 `7dbaf74dd6`) — over the two fields of
+//! the pin's `RuntimeState` they keep (`RuntimeState.cs` 139-151, tags 24 and
+//! 25), and says one verdict per question rather than a figure, because the
+//! two engines count a script's memory by different rules and no stimulus
+//! makes the figures agree: the pin's peak is a high-water mark of
+//! `MemoryInfo.MemoryUsed`, charged the base size at load and a frame per
+//! call, while Ferroan reads the SLua engine's `Script::getUsedMemory()`.
+//! `ScriptProfiler.cs` records the reasoning and
+//! [docs/found/Q509b.md](../../../../../docs/found/Q509b.md) the divergences.
+//!
+//! What the seven carry, in the order the script says them: that the peak is
+//! zero before a script asks for profiling; that it is positive once it has
+//! asked, and that it rises when a call that grows memory is read from inside
+//! its own deepest frame; that turning profiling off does not reset it, a
+//! shallow read still answering the high-water mark; that it stays frozen
+//! while profiling is off, the reading taken after the usage had already risen
+//! past it, which is the line an unconditional fold fails; that a flag which
+//! is neither 0 nor 1 is read by its low bit alone, 3 turning profiling on and
+//! the peak rising again from the reset; and that 2, whose low bit is clear,
+//! turns it off and freezes it once more.
+//!
+//! The stimulus is `DEEP`, a recursion whose innermost frame takes the
+//! reading, and it returns that reading and nothing else, so every comparison
+//! is between two peaks and not between a peak and the sum of the frames'
+//! locals. The depths rise 8, 24, 48, 64 and 80; the deepest is some 5 KB of
+//! pin frames against the 131072 ceiling (`MemoryInfo.cs` 26) that neither
+//! engine passes, so the script cannot be killed for the stimulus it carries.
+//!
+//! `script-profiler.lsl` is the script and the recording's own `script` line
+//! ties it to the file; `script-profiler.sha256` covers the recording. The
+//! asset and item ids are the ones the oracle rez's with, so the replay holds
+//! the same session key the pin's recording was taken under.
+//!
+//! Two things the pin does and this replay cannot show are recorded, not
+//! papered over: the sample at the event boundary before a handler runs is
+//! unobservable from LSL on either side, because the peak's one LSL-visible
+//! reader always folds, and the reset when profiling turns on from off has no
+//! deterministic witness here, because the reading it writes is the usage at
+//! that moment and on Ferroan that reading is inflated by garbage the
+//! collector has not taken. Both are carried by the crate's own tests.
+
+use super::*;
+use ferroan_scripting::RegionNote;
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const PROFILER_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest the replay waits for the frame's say note. The start answer
+/// itself is the region start's own wait; the note rides the same channel.
+const PROFILER_WAIT: Duration = Duration::from_secs(30);
+
+/// The seven verdicts, in the order the oracle's script says them
+/// (`ScriptProfiler.cs` `ScriptProfilerScript`). Each names the question the
+/// line answers, so a mismatch says which one moved.
+const PROFILER_CASES: [&str; 7] = [
+    "sp_before",
+    "sp_on",
+    "sp_rise",
+    "sp_noreset",
+    "sp_frozen",
+    "sp_flag3",
+    "sp_flag2",
+];
+
+/// The recording: the seven said bytes in order and the two keys the oracle
+/// rez's with. The queue the run left is checked in the parser and not held,
+/// because the region start's answer carries no queue of its own to compare
+/// it against.
+struct ProfilerRecording {
+    says: Vec<Vec<u8>>,
+    asset: Uuid,
+    item: Uuid,
+}
+
+/// The recording and its digest, every tie checked: the digest over the
+/// recording, the pin, the engine, the script hash against the file the
+/// recording names, the seven said lines on channel 0 in the design's order,
+/// and the empty queue the run left.
+fn profiler_recording() -> ProfilerRecording {
+    let text = include_str!("../../../../../fixtures/script-oracle/script-profiler.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/script-profiler.sha256");
+    assert_eq!(
+        profiler_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+
+    let mut says: Vec<Vec<u8>> = Vec::new();
+    let mut asset: Option<Uuid> = None;
+    let mut item: Option<Uuid> = None;
+    let mut queue: Option<usize> = None;
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("pin") => {
+                assert_eq!(
+                    words.next(),
+                    Some(PROFILER_PIN),
+                    "script-profiler.txt is not the recording at the pin"
+                );
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            Some("engine") => {
+                assert_eq!(
+                    words.next(),
+                    Some("InWorldz.Phlox"),
+                    "script-profiler.txt was not recorded on the pinned Phlox engine"
+                );
+                assert!(words.next().is_none(), "an engine line has extra words");
+            }
+            Some("script") => {
+                let hash = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a script line has no hash"));
+                assert_eq!(
+                    hash,
+                    &profiler_sha256(profiler_script().as_bytes()),
+                    "script-profiler.txt is not the recording of script-profiler.lsl"
+                );
+                assert!(words.next().is_none(), "a script line has extra words");
+            }
+            Some("asset") => {
+                let key = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an asset line has no key"));
+                assert_eq!(words.next(), Some("item"), "an asset line has no `item`");
+                let item_key = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an asset line has no item key"));
+                asset = Some(profiler_uuid(key, "asset"));
+                item = Some(profiler_uuid(item_key, "item"));
+                assert!(words.next().is_none(), "an asset line has extra words");
+            }
+            Some("said") => {
+                let channel = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a said line has no channel"));
+                assert_eq!(channel, "0", "the recording says on channel {channel}");
+                let bytes = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a said line has no bytes"));
+                assert!(words.next().is_none(), "a said line has extra words");
+                says.push(profiler_hex_decode(bytes));
+            }
+            Some("queue") => {
+                let count = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a queue line has no count"));
+                assert!(words.next().is_none(), "a queue line has extra words");
+                queue = Some(
+                    count
+                        .parse()
+                        .unwrap_or_else(|_| panic!("the queue count is not a number: {count}")),
+                );
+            }
+            other => panic!("script-profiler.txt holds an unexpected line beginning {other:?}"),
+        }
+    }
+    assert_eq!(
+        says.len(),
+        PROFILER_CASES.len(),
+        "the recording holds {} said lines, the design carries {}",
+        says.len(),
+        PROFILER_CASES.len()
+    );
+    assert_eq!(
+        queue,
+        Some(0),
+        "the pin's run left events in the queue, so the recording is not the shape this replays"
+    );
+    ProfilerRecording {
+        says,
+        asset: asset.expect("the recording names no asset"),
+        item: item.expect("the recording names no item"),
+    }
+}
+
+/// The script the recording was taken of.
+fn profiler_script() -> &'static str {
+    include_str!("../../../../../fixtures/script-oracle/script-profiler.lsl")
+}
+
+fn profiler_uuid(text: &str, what: &str) -> Uuid {
+    Uuid::parse_str(text)
+        .unwrap_or_else(|_| panic!("the recording's {what} key is not a uuid: {text}"))
+}
+
+fn profiler_hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+fn profiler_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// ── The scene state the recording replays ─────────────────────────────────
+
+/// The part the replay holds. The oracle's harness rez's into a prim of its
+/// own random key and records no prim line, so the part is the replay's own;
+/// the item and asset are the recording's, so the session the two calls fold
+/// into is keyed by the ids the pin's run held.
+const PROFILER_PART: u128 = 0x509d;
+
+/// The part's owner, in the two forms a stored part carries it. Nothing the
+/// recording reads comes off the owner — the script asks about its own
+/// memory — but the region start takes the scene context from it.
+const PROFILER_OWNER: u128 = 0x2222;
+const PROFILER_OWNER_TEXT: &str = "00000000-0000-0000-0000-000000002222";
+
+/// One stored part for the replay: a blank part carrying the replay's key and
+/// the single running LSL item the oracle rez's into it.
+fn profiler_part(recording: &ProfilerRecording) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(PROFILER_PART);
+    part.name = "Profiler".to_owned();
+    part.shape.scale = [1.0, 1.0, 1.0];
+    part.group_position = [12.5, 40.0, 23.0];
+    let owner = Uuid::from_u128(PROFILER_OWNER);
+    part.owner_id = owner;
+    part.creator_id = PROFILER_OWNER_TEXT.to_owned();
+    part.last_owner_id = owner;
+    part.rezzer_id = owner;
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = recording.item;
+    row.asset_id = recording.asset;
+    row.inv_type = INV_TYPE_LSL;
+    row.running = true;
+    row.name = "script-profiler".to_owned();
+    part.items = vec![row];
+    part
+}
+
+/// A frame holding the one part.
+fn profiler_frame(recording: &ProfilerRecording) -> TerrainFrame {
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![profiler_part(recording)],
+        }]),
+        None,
+        crate::stored_scene::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().unwrap(),
+    )
+    .unwrap();
+    frame
+        .set_allow_god_functions(false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+}
+
+/// One region start of the recorded script through the frame: the answer's
+/// says and the sink's notes. The start is the production path's — the frame's
+/// `StartRegionScript` handler, the script thread's region-start command with
+/// the part's owner as the scene context, and the scene calls answered here,
+/// on the frame thread, in frame order (D39). The two calls the row ports are
+/// not scene calls: they reach the session's run-time record over the script
+/// thread's own drive, which is why the replay has to run one for them to be
+/// installed at all.
+fn start_profiler_script(
+    frame: &TerrainFrame,
+    recording: &ProfilerRecording,
+) -> (Vec<HostSay>, Vec<HostSay>) {
+    let item = RegionScriptItem {
+        item_id: recording.item,
+        part_id: Uuid::from_u128(PROFILER_PART),
+        asset_id: recording.asset,
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(
+            item,
+            profiler_script().as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let says = match outcome {
+        RegionScriptOutcome::Started {
+            says,
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the region start did not finish");
+            says
+        }
+        other => panic!("the script did not start: {other:?}"),
+    };
+    let notes = match rx.recv_timeout(PROFILER_WAIT) {
+        Ok(RegionNote::Says(says)) => says,
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    };
+    (says, notes)
+}
+
+/// Every said line against the recording, byte for byte, each one named by
+/// the question it answers: the answer, the channel and the order are all the
+/// pin's.
+fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
+    assert_eq!(
+        got.len(),
+        recorded.len(),
+        "{what} said {} lines, the pin recorded {}",
+        got.len(),
+        recorded.len()
+    );
+    for ((name, say), want) in PROFILER_CASES.iter().zip(got).zip(recorded) {
+        assert_eq!(say.channel, 0, "the case {name} did not say on channel 0");
+        assert_eq!(
+            &say.message,
+            want,
+            "case {name}: Ferroan says {:?}, the pin recorded {:?}",
+            String::from_utf8_lossy(&say.message),
+            String::from_utf8_lossy(want)
+        );
+    }
+}
+
+/// The one section: the script asks for profiling, grows its memory inside a
+/// call, and reads the peak back at every step the pin's two bodies describe.
+/// A peak folded unconditionally fails `sp_frozen`, a flag compared to 1
+/// rather than masked fails `sp_flag3` and `sp_flag2` in opposite directions,
+/// an off that reset fails `sp_noreset`, and a peak that started non-zero
+/// fails `sp_before`.
+#[test]
+fn the_profiler_recording_matches_the_pin() {
+    let recording = profiler_recording();
+    let frame = profiler_frame(&recording);
+    let (says, notes) = start_profiler_script(&frame, &recording);
+    assert_says("the run", &says, &recording.says);
+    assert_says("the sink", &notes, &recording.says);
+}
