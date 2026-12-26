@@ -467,8 +467,11 @@
 //!
 //! `ci scope` classifies a pull request as documentation-only. `ci gate` is
 //! the required live check: every parallel live job succeeded, or, on a
-//! documentation-only pull request, every one was skipped. `ci ensure-sqlite`
-//! installs the `sqlite3` command with `apt-get` only when it is missing.
+//! documentation-only pull request, every one was skipped. `ci checks-gate`
+//! is the required Linux check (Q831): the workspace check and the
+//! container-image build both succeeded, or the images job was skipped
+//! because the change is documentation-only. `ci ensure-sqlite` installs the
+//! `sqlite3` command with `apt-get` only when it is missing.
 //! `ci ensure-db-clients` does the same for the `mysql` and `psql` commands.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -847,6 +850,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask console-forms
        cargo xtask ci scope
        cargo xtask ci gate
+       cargo xtask ci checks-gate
        cargo xtask ci ensure-sqlite
        cargo xtask ci ensure-db-clients";
     format!("{HEAD}{}{TAIL}", ferroan_bot::register::live_run_help())
@@ -1612,6 +1616,7 @@ fn main() -> ExitCode {
         ["console-forms"] => console_forms::run(),
         ["ci", "scope"] => ci::scope(),
         ["ci", "gate"] => ci::gate(),
+        ["ci", "checks-gate"] => ci::checks_gate(),
         ["ci", "ensure-sqlite"] => ci::ensure_sqlite(),
         ["ci", "ensure-db-clients"] => ci::ensure_db_clients(),
         _ => {
@@ -1935,22 +1940,27 @@ mod tests {
         // re-runs the workflow through ready_for_review, so the required
         // names report for real before a merge. Both workflows list that
         // type. The guard skips a job on a draft pull request and lets every
-        // other event run: in ci.yml it guards scope (the needs edge then
-        // skips the Windows and macOS jobs), the Windows job next to its
-        // docs-only condition, and the Linux job, which has no needs edge;
-        // macOS keeps its schedule- and manual-only condition, which already
-        // excludes drafts. In live.yml it guards scope, the gate and the script
-        // oracle's compile step (Q810), which a pull request starts only for a
-        // diff that touches the tool; the
-        // eleven work jobs instead carry `github.event_name != 'pull_request'
-        // &&`, so a pull request never starts them and the full harness runs
-        // only in the merge queue, on the push a landing produces, nightly or
-        // by hand.
+        // other event run: in ci.yml it guards scope, the Linux workspace job,
+        // which has no needs edge, and the gate, which carries it under
+        // `if: always()` so a draft still starts nothing there; and, next to
+        // its docs-only condition, the Windows job and the images job Q831
+        // split out beside the workspace one. macOS keeps its schedule- and
+        // manual-only condition, which already excludes drafts. In live.yml it
+        // guards scope, the gate and the script oracle's compile step (Q810),
+        // which a pull request starts only for a diff that touches the tool;
+        // the eleven work jobs instead carry `github.event_name !=
+        // 'pull_request' &&`, so a pull request never starts them and the full
+        // harness runs only in the merge queue, on the push a landing produces,
+        // nightly or by hand.
         let draft_guard = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
         for workflow in [&live, &ci] {
             assert!(workflow.contains("types: [opened, synchronize, reopened, ready_for_review]"));
         }
-        assert_eq!(ci.matches(draft_guard).count(), 3);
+        // Five in ci.yml, where Q831's split added the images job beside the
+        // workspace one and a gate above the two; three in live.yml. A job that
+        // loses the guard drops the count and fails here instead of running on
+        // a draft, which is the load Q793 cut.
+        assert_eq!(ci.matches(draft_guard).count(), 5);
         assert_eq!(live.matches(draft_guard).count(), 3);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
