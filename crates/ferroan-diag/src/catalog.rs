@@ -1605,6 +1605,15 @@ pub const EMAIL_REPLY_LINE_BYTES: &str = "email.reply-line-bytes";
 /// out. The reply carries a bound of its own and reports the refusal under this
 /// id, the readout's observed value being the bytes of every line read so far.
 pub const EMAIL_REPLY_BYTES: &str = "email.reply-bytes";
+/// Challenges one `AUTH LOGIN` dialogue answers (Q370b). The LOGIN mechanism
+/// answers the host's first `334` with the configured login and its second with
+/// the password and is then authenticated, so a third challenge is past what it
+/// has to say. MailKit's own driver keeps asking the mechanism while the reply
+/// stays `334` and puts an empty line on the wire for each answer past the two,
+/// never a credential again; Ferroan refuses at the third instead and reports
+/// the refusal under this id, the readout's observed value being the count of
+/// challenges the host sent.
+pub const EMAIL_LOGIN_CHALLENGES: &str = "email.login-challenges";
 pub const SCRIPT_HTTP_URL_BYTES: &str = "script-http.url-bytes";
 pub const SCRIPT_HTTP_REQUEST_BYTES: &str = "script-http.request-bytes";
 pub const SCRIPT_HTTP_HEADER_COUNT: &str = "script-http.header-count";

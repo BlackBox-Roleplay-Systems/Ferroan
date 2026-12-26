@@ -71,6 +71,15 @@ pub const REPLY_LINE_BYTES: usize = 4096;
 /// keeps grow until [`SEND_SECONDS`] runs out.
 pub const REPLY_BYTES: usize = 64 * 1024;
 
+/// Challenges one `AUTH LOGIN` dialogue answers
+/// (`docs/limits/email.login-challenges.md`). The LOGIN mechanism answers the
+/// host's first challenge with the configured login and its second with the
+/// password, so a third challenge is past what the mechanism has to say. The
+/// count is the mechanism's own and not the host's: a host that keeps answering
+/// `334` is refused under [`Failure::AuthTooManyChallenges`] rather than sent
+/// another credential, however many challenges it sends.
+pub const LOGIN_CHALLENGES: usize = 2;
+
 /// Bytes read from the socket at a time.
 const READ_CHUNK: usize = 512;
 
@@ -251,6 +260,7 @@ pub enum Failure {
     Ehlo,
     AuthUnsupported,
     AuthRejected,
+    AuthTooManyChallenges,
     MailFrom,
     RcptTo,
     Data,
@@ -272,6 +282,9 @@ impl Failure {
             Self::Ehlo => "the server refused EHLO",
             Self::AuthUnsupported => "the server advertised no authentication Ferroan supports",
             Self::AuthRejected => "the server refused the login",
+            Self::AuthTooManyChallenges => {
+                "the server kept challenging after the login and the password"
+            }
             Self::MailFrom => "the server refused MAIL FROM",
             Self::RcptTo => "the server refused RCPT TO",
             Self::Data => "the server refused DATA",
@@ -695,6 +708,16 @@ async fn upgrade(reader: &mut Reader, settings: &SmtpSettings) -> Result<Adverti
 /// is a refusal. The pin authenticates only when the login and the password are
 /// both non-empty.
 ///
+/// A host answering `334` past [`LOGIN_CHALLENGES`] is refused under
+/// [`Failure::AuthTooManyChallenges`]: the mechanism has a response for the
+/// login and for the password and for nothing after them, so the number of
+/// challenges answered comes from the mechanism and not from the host.
+/// MailKit's own driver, asked for a response once the mechanism is
+/// authenticated, puts an empty line on the wire and loops while the host keeps
+/// answering `334`;
+/// [D-Q370b-the-login-loop-is-bounded-at-two-challenges](../../../docs/decisions/D-Q370b-the-login-loop-is-bounded-at-two-challenges.md)
+/// records why Ferroan refuses there instead.
+///
 /// Ferroan implements PLAIN and LOGIN only, so a host advertising just one of
 /// the stronger mechanisms is refused under [`Failure::AuthUnsupported`] where
 /// the pin would negotiate it; the crate's entry records that difference.
@@ -723,10 +746,10 @@ async fn authenticate(
         .write_line("AUTH LOGIN".to_owned())
         .await
         .map_err(|_| Failure::Connect)?;
-    // MailKit's challenge loop: a 235 wherever it comes authenticates, a 334
-    // asks for the next response — the login's, then the password's — and any
-    // other code is a refusal.
-    let mut responded = false;
+    // The bound is the mechanism's and not the host's: two challenges answered,
+    // then a refusal whatever the host sends. [`LOGIN_CHALLENGES`] carries the
+    // figure and the divergence it records.
+    let mut challenges = 0;
     loop {
         let reply = reader.read_reply().await?;
         if reply.code == 235 {
@@ -735,13 +758,23 @@ async fn authenticate(
         if reply.code != 334 {
             return Err(Failure::AuthRejected);
         }
-        let bytes = if responded {
-            settings.password.wire().as_bytes()
-        } else {
+        challenges += 1;
+        if challenges > LOGIN_CHALLENGES {
+            refuse(
+                ferroan_diag::EMAIL_LOGIN_CHALLENGES,
+                Kind::Hard,
+                LOGIN_CHALLENGES as u64,
+                challenges as u64,
+                ROUTE,
+            );
+            return Err(Failure::AuthTooManyChallenges);
+        }
+        let bytes = if challenges == 1 {
             settings.login.as_bytes()
+        } else {
+            settings.password.wire().as_bytes()
         };
         respond(reader, bytes).await?;
-        responded = true;
     }
 }
 
@@ -1350,6 +1383,19 @@ mod tests {
         port
     }
 
+    /// What a receiver advertising `AUTH LOGIN` runs the challenge into.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LoginHost {
+        /// Not a LOGIN host: any `AUTH` line gets `235`.
+        None,
+        /// The two challenges the recorded dialogue carries, then the acceptance
+        /// MailKit's loop looks for.
+        Two,
+        /// The two challenges and then a `334` under every further line — the
+        /// host the mechanism's two responses do not cover.
+        Endless,
+    }
+
     /// A receiver on the loopback that speaks enough SMTP to carry one message
     /// through [`dialogue`] and keeps every command line the client sent. Nothing
     /// here reaches a mail server: the address is 127.0.0.1 and every name is under
@@ -1363,15 +1409,14 @@ mod tests {
         /// A receiver advertising `AUTH PLAIN LOGIN` and answering any `AUTH`
         /// command with `235`.
         async fn start() -> Self {
-            Self::start_advertising("AUTH PLAIN LOGIN", false).await
+            Self::start_advertising("AUTH PLAIN LOGIN", LoginHost::None).await
         }
 
         /// A receiver whose `EHLO` reply advertises `advertise` — an empty string
-        /// leaves the reply without an `AUTH` line — and, when `login_flow`,
-        /// answers a bare `AUTH LOGIN` with the two 334 challenges the mechanism
-        /// runs under, recording the responses the client sends under them as the
-        /// commands they are.
-        async fn start_advertising(advertise: &str, login_flow: bool) -> Self {
+        /// leaves the reply without an `AUTH` line — and, by `login`, what a bare
+        /// `AUTH LOGIN` runs into, recording the responses the client sends under
+        /// the challenges as the commands they are.
+        async fn start_advertising(advertise: &str, login: LoginHost) -> Self {
             // The spawned task outlives the argument, so it owns its copy.
             let advertise = advertise.to_owned();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1420,9 +1465,8 @@ mod tests {
                         write.write_all(reply.as_bytes()).await.ok();
                         continue;
                     }
-                    if login_flow && upper == "AUTH LOGIN" {
-                        // The two challenges and the response under each, then the
-                        // acceptance MailKit's loop looks for.
+                    if login != LoginHost::None && upper == "AUTH LOGIN" {
+                        // The two challenges and the response under each.
                         write.write_all(b"334 VXNlciA=\r\n").await.ok();
                         let mut response = Vec::new();
                         if read.read_until(b'\n', &mut response).await.unwrap_or(0) == 0 {
@@ -1439,8 +1483,28 @@ mod tests {
                         seen.lock()
                             .unwrap_or_else(|p| p.into_inner())
                             .push(String::from_utf8_lossy(&response).trim_end().to_owned());
-                        write.write_all(b"235 Ok\r\n").await.ok();
-                        continue;
+                        if login == LoginHost::Two {
+                            // The acceptance MailKit's loop looks for.
+                            write.write_all(b"235 Ok\r\n").await.ok();
+                            continue;
+                        }
+                        // `Endless`: a `334` under every further line, recorded
+                        // like the rest. The fixed transport refuses the third
+                        // challenge and writes nothing more, so this reads one
+                        // line and the connection ends; a client that kept
+                        // answering would be recorded here for as long as it
+                        // wrote, which is the witness the test reads.
+                        loop {
+                            write.write_all(b"334 VXNlciA=\r\n").await.ok();
+                            let mut response = Vec::new();
+                            if read.read_until(b'\n', &mut response).await.unwrap_or(0) == 0 {
+                                break;
+                            }
+                            seen.lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .push(String::from_utf8_lossy(&response).trim_end().to_owned());
+                        }
+                        break;
                     }
                     let reply: &[u8] = if upper.starts_with("AUTH") {
                         b"235 Ok\r\n"
@@ -1513,7 +1577,7 @@ mod tests {
     }
 
     #[test]
-    fn the_six_bounds_are_the_figures_their_limit_files_record() {
+    fn the_seven_bounds_are_the_figures_their_limit_files_record() {
         assert_eq!(
             CONNECT_SECONDS as usize,
             limit_figure(ferroan_diag::EMAIL_CONNECT_SECONDS)
@@ -1529,6 +1593,10 @@ mod tests {
             limit_figure(ferroan_diag::EMAIL_REPLY_LINE_BYTES)
         );
         assert_eq!(REPLY_BYTES, limit_figure(ferroan_diag::EMAIL_REPLY_BYTES));
+        assert_eq!(
+            LOGIN_CHALLENGES,
+            limit_figure(ferroan_diag::EMAIL_LOGIN_CHALLENGES)
+        );
         // The deadlines the transport runs under are that pair, so shortening one in
         // a test below cannot move the production bound.
         let deadlines = Deadlines::default();
@@ -2094,6 +2162,7 @@ mod tests {
             Failure::Ehlo,
             Failure::AuthUnsupported,
             Failure::AuthRejected,
+            Failure::AuthTooManyChallenges,
             Failure::MailFrom,
             Failure::RcptTo,
             Failure::Data,
@@ -2187,7 +2256,7 @@ mod tests {
     /// from the pin's side.
     #[tokio::test]
     async fn a_server_advertising_only_login_gets_the_login_challenge_flow() {
-        let receiver = Receiver::start_advertising("AUTH LOGIN", true).await;
+        let receiver = Receiver::start_advertising("AUTH LOGIN", LoginHost::Two).await;
         let (egress, queue) = Egress::new(settings_on(receiver.addr.port()));
         assert!(egress.submit(&record("recipient@example.com", "hello", "a line\n")));
         let shutdown = Arc::new(Notify::new());
@@ -2224,6 +2293,103 @@ mod tests {
         );
     }
 
+    /// A host answering a third `334` is refused without a third credential and
+    /// without an empty line on the wire: the mechanism has a response for the
+    /// login and for the password and for nothing after them, so the number of
+    /// challenges answered is the mechanism's and not the host's. Driving the
+    /// cached MailKit 4.18.2 binary exactly as `EmailModule.cs` 491-506 drives it
+    /// against such a host gave one login response, one password response and an
+    /// empty line under each further `334`, and refusing where the pin puts that
+    /// empty line is the divergence
+    /// [D-Q370b-the-login-loop-is-bounded-at-two-challenges](../../../docs/decisions/D-Q370b-the-login-loop-is-bounded-at-two-challenges.md)
+    /// records. The witness is the fixed log line, the readout under the id and
+    /// the record of what the receiver saw: the password went out once, nothing
+    /// followed it, and the message never did.
+    #[tokio::test]
+    async fn a_host_answering_a_third_334_is_refused_without_a_third_credential() {
+        let _counters = counters_async().await;
+        let receiver = Receiver::start_advertising("AUTH LOGIN", LoginHost::Endless).await;
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        // This thread's default, set before the worker spawns: the runtime is
+        // current-thread, so the worker is polled here and its lines reach it.
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
+
+        let (egress, queue) = Egress::new(settings_on(receiver.addr.port()));
+        assert!(egress.submit(&record("recipient@example.com", "hello", "a line\n")));
+        let shutdown = Arc::new(Notify::new());
+        let before = hit(ferroan_diag::EMAIL_LOGIN_CHALLENGES, "refuse");
+        let worker = egress.spawn(queue, Arc::clone(&shutdown));
+        wait_for_hit(ferroan_diag::EMAIL_LOGIN_CHALLENGES, "refuse", before, 1).await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let logged = String::from_utf8_lossy(
+                &lines
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone(),
+            )
+            .to_string();
+            if logged.contains(Failure::AuthTooManyChallenges.text()) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the refusal never logged anything: {logged}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        shutdown.notify_waiters();
+        worker
+            .await
+            .expect("the transport task ended without panicking");
+
+        let commands = receiver.commands();
+        let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        let at = commands
+            .iter()
+            .position(|line| line == "AUTH LOGIN")
+            .unwrap_or_else(|| panic!("the receiver saw no bare AUTH LOGIN: {commands:?}"));
+        assert_eq!(
+            commands.get(at + 1).map(String::as_str),
+            Some(encode("operator@example.com").as_str()),
+            "the first challenge response was not the configured login: {commands:?}"
+        );
+        assert_eq!(
+            commands.get(at + 2).map(String::as_str),
+            Some(encode(PASSWORD).as_str()),
+            "the second challenge response was not the configured password: {commands:?}"
+        );
+        // The bound itself: nothing after the password — no repeated credential
+        // and no empty line — and the password exactly once in the whole
+        // dialogue, which is what the pin's own mechanism does.
+        assert_eq!(
+            commands.len(),
+            at + 3,
+            "the client wrote past the mechanism's two responses: {commands:?}"
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|line| *line == &encode(PASSWORD))
+                .count(),
+            1,
+            "the configured password went out more than once: {commands:?}"
+        );
+        assert!(
+            !commands.iter().any(String::is_empty),
+            "an empty line reached the wire where the pin puts one and Ferroan refuses: {commands:?}"
+        );
+        assert!(
+            !commands.iter().any(|line| line.starts_with("MAIL FROM:")),
+            "the refusal came before the message, which never followed: {commands:?}"
+        );
+    }
+
     /// A host advertising no `AUTH` at all is refused before any credential
     /// reaches the wire: the pin's MailKit throws `NotSupportedException` there
     /// and the pin's catch at `EmailModule.cs` 511-514 logs one line, and
@@ -2232,7 +2398,7 @@ mod tests {
     /// for, and then the record of what the receiver did see.
     #[tokio::test]
     async fn a_server_advertising_no_auth_is_refused_without_sending_one() {
-        let receiver = Receiver::start_advertising("", false).await;
+        let receiver = Receiver::start_advertising("", LoginHost::None).await;
         let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
