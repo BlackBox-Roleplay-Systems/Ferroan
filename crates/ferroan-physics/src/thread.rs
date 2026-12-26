@@ -2350,8 +2350,8 @@ impl Physics {
 
     /// `JoltPrim.SetScriptForce` (`JoltPrim.cs` 1873-1888, Pin10) — the
     /// constant force `llSetForce` leaves on a physical prim, and the public
-    /// route Q127 (P3.46) left for the script layer to reach
-    /// [`RegionScene::set_script_force`] through. Q464 (P4.G8.1) is that
+    /// route to it: Q127 (P3.46) left [`RegionScene::set_script_force`]
+    /// `pub(crate)`, so Q464 (P4.G8.1) wrote the route and is its first
     /// caller. The vector is in region axes as of the call: the pin's
     /// `llSetForce` turns a local one by the calling prim's
     /// `GetWorldRotation()` before it hands it over
