@@ -70,13 +70,13 @@ or the `setaccount` call, and neither does Ferroan. The recording is new Ferroan
 code under the same [D13](../docs/DECISIONS.md) exception the listener entry
 records and copies no C# source: `tools/remote-admin-oracle` builds the pinned
 plugin's `CreateUser` against a real pinned `Scene` whose services are recording
-stubs, writes the seventeen cases of
+stubs, writes the nineteen cases of
 [fixtures/remote-admin/create-user.json](../fixtures/remote-admin/create-user.json),
 and [crates/ferroan-region/tests/create_user.rs](../crates/ferroan-region/tests/create_user.rs)
 replays each through `RemoteAdmin::handle` against the recorded reply bytes, posted
 form fields and log lines. The fixture carries no stack trace, spells the random
 principal a `<uuid>` placeholder and drops the wall-clock `Created` second, so it
-does not drift the way the two region fixtures do. The divergences the port
+does not drift the way the region fixtures do. The divergences the port
 carries — `UpdateUserAppearance` 1215 left to Q695, the un-taken request lock, the
 always-present grid service that homes a zero region at the grid's default and then
 this region's, and the `[Modules]` gate Q694b left latent that `create_user.rs` 238

@@ -4006,7 +4006,10 @@ static class Program
     /// that creates the account, the three shapes of the email member, the alias
     /// method name, the position the grid holds no region for and the position
     /// that asks for none, the ways the two check helpers refuse the request,
-    /// and the three ways a service answers false.
+    /// the three ways a service answers false, and the two member types the
+    /// <c>(string)</c> cast at 1194 refuses. Those last two are appended rather
+    /// than set beside the other email shapes so the positions the earlier cases
+    /// hold — which the found record cites — do not move.
     /// </summary>
     static IEnumerable<CreateUserSeed> CreateUserSeeds()
     {
@@ -4134,6 +4137,24 @@ static class Program
             Members = baseMembers,
             Home = home,
             InventoryResult = false,
+        };
+        // The `(string)` cast at 1194 casts the boxed member directly, so a member
+        // the deserializer boxes as anything but a string or a null throws the
+        // runtime's own cast fault — before the scene is read at 1196 and the home
+        // looked up at 1201, which is why both cases record no service call. Two
+        // types are recorded and not one because the fault text names the boxed
+        // type: a second face is what tells a port that derives that text from the
+        // value it was given from one that spells a single type's text for every
+        // case. The empty and nil faces above are the two the cast accepts.
+        yield return new CreateUserSeed
+        {
+            Label = "the email member a boolean boxes is refused by the string cast",
+            Members = baseMembers + Raw("user_email", "<boolean>1</boolean>"),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the email member an integer boxes is refused by the string cast",
+            Members = baseMembers + Raw("user_email", "<i4>5</i4>"),
         };
     }
 

@@ -542,7 +542,7 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
     let cases = recorded["cases"].as_array().expect("the cases");
     // An empty or short section would satisfy every assert below while comparing
     // nothing, so the count is asserted first.
-    assert_eq!(cases.len(), 17, "the fixture carries 17 create-user cases");
+    assert_eq!(cases.len(), 19, "the fixture carries 19 create-user cases");
     let scope: Uuid = recorded["scope_id"]
         .as_str()
         .expect("the scope")

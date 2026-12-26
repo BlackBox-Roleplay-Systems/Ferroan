@@ -681,6 +681,70 @@
         "variant_rfc4122": true,
         "length": 36
       }
+    },
+    {
+      "label": "the email member a boolean boxes is refused by the string cast",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_email\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e426f6f6c65616e2720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+      ],
+      "service_calls": [],
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the email member an integer boxes is refused by the string cast",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_email\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E5\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+      ],
+      "service_calls": [],
+      "generated_principal": null,
+      "principal_shape": null
     }
   ]
 }
