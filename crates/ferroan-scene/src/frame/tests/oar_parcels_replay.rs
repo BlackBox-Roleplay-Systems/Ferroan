@@ -373,14 +373,32 @@ fn cell_at(grid: &[Value], width: usize, x: usize, y: usize) -> i32 {
 /// Q221: a replacing load clears the parcels the region held and installs the
 /// archive's, and both of the pin's events reach the writer — one removal per
 /// parcel `Clear` collected (890-895) and one store per parcel
-/// `TriggerIncomingLandDataFromStorage` added (1976-1978), the adds last.
+/// `TriggerIncomingLandDataFromStorage` added (1976-1978), the removals first.
+///
+/// `replace-over-held` and `merge` are the same archive over the same held
+/// parcels with the two merge flags apart, so this pair is what separates
+/// 1011-1026's two branches. Here `domerge` is false: the archive's parcels
+/// keep the GlobalIDs they came in with, no old parcel is subtracted from, and
+/// the load keeps none of them — which is the assertion the merge test does not
+/// make and this one can.
 #[tokio::test]
 async fn a_replacing_load_clears_the_old_parcels_and_the_events_reach_the_writer() {
     let fixture = fixture();
-    let case = named_case(&fixture, "default");
+    let case = named_case(&fixture, "replace-over-held");
     let input = &case["input"];
+    assert!(
+        !truth(install_record(&case), "setupDefaultParcel"),
+        "the archive held land parcels, so Clear sets no default up"
+    );
     let load = load_archive(&fixture, input).await;
-    let mut scene = scene_with(&Arc::new(starting(&fixture, input)));
+    let map = starting(&fixture, input);
+    let held: Vec<Uuid> = map.parcels().iter().map(|parcel| parcel.id).collect();
+    assert_eq!(
+        held.len(),
+        2,
+        "the seed refuses the row that overlaps one it already holds, as AddLandObject does"
+    );
+    let mut scene = scene_with(&Arc::new(map));
     let known = known(&fixture);
 
     let applied = install(&mut scene, load);
@@ -392,14 +410,26 @@ async fn a_replacing_load_clears_the_old_parcels_and_the_events_reach_the_writer
         "the frame's events are the pin's, in the pin's order"
     );
     assert_eq!(
-        applied.removed,
-        count(&recorded, "removed:"),
-        "one removal per parcel Clear collected"
+        applied,
+        OarParcelApplied {
+            installed: recorded_parcels(&case).len(),
+            removed: held.len(),
+        },
+        "one removal per parcel Clear collected, one store per parcel the install added"
     );
     assert_eq!(
-        applied.installed,
-        count(&recorded, "added:"),
-        "one store per parcel the install added"
+        held.len(),
+        count(&recorded, "removed:"),
+        "and the pin removed exactly the parcels this region held"
+    );
+    let stored: Vec<Uuid> = messages
+        .iter()
+        .filter_map(|message| message.land.as_ref())
+        .map(|land| land.parcel.id)
+        .collect();
+    assert!(
+        !stored.iter().any(|id| held.contains(id)),
+        "and a replace stores nothing the region held before the load: it keeps no parcel"
     );
     assert_eq!(
         scene

@@ -7763,6 +7763,862 @@
     },
     {
       "input": {
+        "name": "replace-over-held",
+        "files": [
+          "local",
+          "group-owned"
+        ],
+        "regionSize": 256,
+        "displacement": null,
+        "rotation": 0,
+        "boundingOrigin": null,
+        "boundingSize": null,
+        "merge": false,
+        "mergeParcels": false,
+        "groupsModule": true,
+        "zeroEstateOwner": false,
+        "existing": [
+          {
+            "tail": "4a",
+            "name": "South strip",
+            "corner": "south"
+          },
+          {
+            "tail": "4b",
+            "name": "West column",
+            "corner": "west"
+          },
+          {
+            "tail": "4c",
+            "name": "North east cell",
+            "corner": "corner"
+          }
+        ]
+      },
+      "expected": {
+        "error": null,
+        "clear": [
+          {
+            "setupDefaultParcel": false
+          }
+        ],
+        "parcels": [
+          {
+            "globalId": "00000000-0000-4000-8000-00000000001a",
+            "localId": 10,
+            "name": "West \u0026 field",
+            "description": "first \u003Cparcel\u003E",
+            "ownerId": "00000000-0000-4000-8000-0000000000a1",
+            "groupId": "00000000-0000-4000-8000-0000000000f1",
+            "isGroupOwned": false,
+            "area": 32768,
+            "auctionId": 7,
+            "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+            "category": 3,
+            "claimDate": 1700000000,
+            "claimPrice": 10,
+            "salePrice": 100,
+            "status": 1,
+            "flags": 1073741825,
+            "landingType": 1,
+            "mediaAutoScale": 1,
+            "mediaId": "00000000-0000-4000-8000-00000000003a",
+            "mediaUrl": "http://media.example/a",
+            "musicUrl": "http://music.example/a",
+            "passHours": 1.5,
+            "passPrice": 25,
+            "snapshotId": "00000000-0000-4000-8000-00000000003b",
+            "dwell": 0,
+            "mediaType": "text/html",
+            "mediaDescription": "media",
+            "mediaWidth": 640,
+            "mediaHeight": 480,
+            "mediaLoop": true,
+            "obscureMedia": true,
+            "obscureMusic": false,
+            "seeAvs": false,
+            "anyAvSounds": false,
+            "groupAvSounds": true,
+            "userLocation": [
+              10.5,
+              20.25,
+              30
+            ],
+            "userLookAt": [
+              1,
+              0,
+              0
+            ],
+            "otherCleanTime": 5,
+            "simwideArea": 0,
+            "environment": false,
+            "environmentVersion": -1,
+            "bitmap": "/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAA=",
+            "access": [
+              {
+                "agentId": "00000000-0000-4000-8000-0000000000a2",
+                "flags": 1,
+                "expires": 0
+              }
+            ]
+          },
+          {
+            "globalId": "00000000-0000-4000-8000-00000000001c",
+            "localId": 12,
+            "name": "North east",
+            "description": "",
+            "ownerId": "00000000-0000-4000-8000-0000000000f1",
+            "groupId": "00000000-0000-4000-8000-0000000000f1",
+            "isGroupOwned": true,
+            "area": 16384,
+            "auctionId": 0,
+            "authBuyerId": "00000000-0000-0000-0000-000000000000",
+            "category": 0,
+            "claimDate": 0,
+            "claimPrice": 0,
+            "salePrice": 0,
+            "status": 0,
+            "flags": 671096907,
+            "landingType": 2,
+            "mediaAutoScale": 0,
+            "mediaId": "00000000-0000-0000-0000-000000000000",
+            "mediaUrl": "",
+            "musicUrl": "",
+            "passHours": 0,
+            "passPrice": 0,
+            "snapshotId": "00000000-0000-0000-0000-000000000000",
+            "dwell": 0,
+            "mediaType": "none/none",
+            "mediaDescription": "",
+            "mediaWidth": 0,
+            "mediaHeight": 0,
+            "mediaLoop": false,
+            "obscureMedia": false,
+            "obscureMusic": false,
+            "seeAvs": true,
+            "anyAvSounds": true,
+            "groupAvSounds": true,
+            "userLocation": [
+              0,
+              0,
+              0
+            ],
+            "userLookAt": [
+              0,
+              0,
+              0
+            ],
+            "otherCleanTime": 0,
+            "simwideArea": 0,
+            "environment": false,
+            "environmentVersion": -1,
+            "bitmap": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8=",
+            "access": []
+          }
+        ],
+        "kept": 0,
+        "install": {
+          "setupDefaultParcel": false,
+          "offered": 2,
+          "events": [
+            "removed:00000000-0000-4000-8000-00000000004a",
+            "removed:00000000-0000-4000-8000-00000000004c",
+            "added:00000000-0000-4000-8000-00000000001a",
+            "added:00000000-0000-4000-8000-00000000001c",
+            "added:random"
+          ],
+          "parcels": [
+            {
+              "globalId": "00000000-0000-4000-8000-00000000001a",
+              "localId": 1,
+              "name": "West \u0026 field",
+              "description": "first \u003Cparcel\u003E",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "groupId": "00000000-0000-4000-8000-0000000000f1",
+              "isGroupOwned": false,
+              "area": 32768,
+              "auctionId": 7,
+              "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+              "category": 3,
+              "claimDate": 1700000000,
+              "claimPrice": 10,
+              "salePrice": 100,
+              "status": 1,
+              "flags": 1073741825,
+              "landingType": 1,
+              "mediaAutoScale": 1,
+              "mediaId": "00000000-0000-4000-8000-00000000003a",
+              "mediaUrl": "http://media.example/a",
+              "musicUrl": "http://music.example/a",
+              "passHours": 1.5,
+              "passPrice": 25,
+              "snapshotId": "00000000-0000-4000-8000-00000000003b",
+              "dwell": 0,
+              "mediaType": "text/html",
+              "mediaDescription": "media",
+              "mediaWidth": 640,
+              "mediaHeight": 480,
+              "mediaLoop": true,
+              "obscureMedia": true,
+              "obscureMusic": false,
+              "seeAvs": false,
+              "anyAvSounds": false,
+              "groupAvSounds": true,
+              "userLocation": [
+                10.5,
+                20.25,
+                30
+              ],
+              "userLookAt": [
+                1,
+                0,
+                0
+              ],
+              "otherCleanTime": 5,
+              "simwideArea": 32768,
+              "environment": false,
+              "environmentVersion": -1,
+              "bitmap": "/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAA=",
+              "access": [
+                {
+                  "agentId": "00000000-0000-4000-8000-0000000000a2",
+                  "flags": 1,
+                  "expires": 0
+                }
+              ]
+            },
+            {
+              "globalId": "00000000-0000-4000-8000-00000000001c",
+              "localId": 2,
+              "name": "North east",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000f1",
+              "groupId": "00000000-0000-4000-8000-0000000000f1",
+              "isGroupOwned": true,
+              "area": 16384,
+              "auctionId": 0,
+              "authBuyerId": "00000000-0000-0000-0000-000000000000",
+              "category": 0,
+              "claimDate": 0,
+              "claimPrice": 0,
+              "salePrice": 0,
+              "status": 0,
+              "flags": 671096907,
+              "landingType": 2,
+              "mediaAutoScale": 0,
+              "mediaId": "00000000-0000-0000-0000-000000000000",
+              "mediaUrl": "",
+              "musicUrl": "",
+              "passHours": 0,
+              "passPrice": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "dwell": 0,
+              "mediaType": "none/none",
+              "mediaDescription": "",
+              "mediaWidth": 0,
+              "mediaHeight": 0,
+              "mediaLoop": false,
+              "obscureMedia": false,
+              "obscureMusic": false,
+              "seeAvs": true,
+              "anyAvSounds": true,
+              "groupAvSounds": true,
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "userLookAt": [
+                0,
+                0,
+                0
+              ],
+              "otherCleanTime": 0,
+              "simwideArea": 16384,
+              "environment": false,
+              "environmentVersion": -1,
+              "bitmap": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8=",
+              "access": []
+            },
+            {
+              "globalId": "random",
+              "localId": 3,
+              "name": "Your Parcel",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000e1",
+              "groupId": "00000000-0000-0000-0000-000000000000",
+              "isGroupOwned": false,
+              "area": 16384,
+              "auctionId": 0,
+              "authBuyerId": "00000000-0000-0000-0000-000000000000",
+              "category": 0,
+              "claimDate": "generated",
+              "claimPrice": 0,
+              "salePrice": 0,
+              "status": 0,
+              "flags": 671096907,
+              "landingType": 2,
+              "mediaAutoScale": 0,
+              "mediaId": "00000000-0000-0000-0000-000000000000",
+              "mediaUrl": "",
+              "musicUrl": "",
+              "passHours": 0,
+              "passPrice": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "dwell": 0,
+              "mediaType": "none/none",
+              "mediaDescription": "",
+              "mediaWidth": 0,
+              "mediaHeight": 0,
+              "mediaLoop": false,
+              "obscureMedia": false,
+              "obscureMusic": false,
+              "seeAvs": true,
+              "anyAvSounds": true,
+              "groupAvSounds": true,
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "userLookAt": [
+                0,
+                0,
+                0
+              ],
+              "otherCleanTime": 0,
+              "simwideArea": 16384,
+              "environment": false,
+              "environmentVersion": -1,
+              "bitmap": "AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAD/////AAAAAP////8AAAAA/////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+              "access": []
+            }
+          ],
+          "grid": [
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              3,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ],
+            [
+              1,
+              32
+            ],
+            [
+              2,
+              32
+            ]
+          ]
+        },
+        "calls": [
+          "GetGroupRecord 00000000-0000-4000-8000-0000000000f1",
+          "GetUserAccount 00000000-0000-4000-8000-0000000000a1",
+          "GetUserAccount 00000000-0000-4000-8000-0000000000a2",
+          "GetUserAccount 00000000-0000-4000-8000-0000000000b1"
+        ]
+      }
+    },
+    {
+      "input": {
         "name": "merge",
         "files": [
           "local",

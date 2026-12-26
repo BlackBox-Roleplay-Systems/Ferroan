@@ -207,7 +207,7 @@ static class Program
         float[] BoundingOrigin = null, float[] BoundingSize = null, bool Merge = false, bool MergeParcels = false,
         bool GroupsModule = true, bool ZeroEstateOwner = false, Existing[] Existing = null);
 
-    // Parcels the region already has, for the merge cases.
+    // Parcels the region already has, for the replace and merge cases.
     static readonly Existing[] RegionParcels = [
         new("4a", "South strip", "south"), new("4b", "West column", "west"), new("4c", "North east cell", "corner"),
     ];
@@ -233,6 +233,13 @@ static class Program
         new("bounding-displaced", ["local", "stranger"], BoundingOrigin: [100f, 0f, 0f], BoundingSize: [40f, 0f, 0f],
             Displacement: [10f, 10f, 0f]),
         new("region-512", ["local", "legacy-512"], RegionSize: 512),
+        // The same archive over the same held parcels with and without the two
+        // merge flags. `domerge` is `m_merge & m_mergeParcels` (904), so only
+        // this pair separates the two branches of 1011-1026: with the flags the
+        // archive's parcels take a new GlobalID and each old parcel loses the
+        // footprint, without them the parcels keep the ids they came in with and
+        // `Clear` simply drops every old one.
+        new("replace-over-held", ["local", "group-owned"], Existing: RegionParcels),
         new("merge", ["local", "group-owned"], Merge: true, MergeParcels: true, Existing: RegionParcels),
         new("merge-no-land", ["no-land"], Merge: true, MergeParcels: true, Existing: RegionParcels),
         new("no-groups-module", ["local", "group-owned", "unknown-group-owned"], GroupsModule: false),
