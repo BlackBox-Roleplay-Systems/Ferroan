@@ -11,7 +11,7 @@
 //! What is in it:
 //!
 //! * `sent` — every inbound packet of the six the module dispatches
-//!   (`LLClientView.cs` 9382–9450), which the scenario sends once each in the
+//!   (`LLClientView.cs` 9382–9448), which the scenario sends once each in the
 //!   order `tools/bot/src/scenario/attach.rs` drives them, in capture order.
 //! * `received` — one list per outbound packet type, each in capture order:
 //!   full and terse `ObjectUpdate`, `KillObject`, `AgentAlertMessage`,
@@ -42,8 +42,8 @@
 //!   framing: a body is zero-decoded before either server's is read, so one
 //!   body arrives under either bit, and the two servers set it differently on
 //!   purpose. The pin zerocodes `ImprovedTerseObjectUpdate` (15) against its
-//!   own template (`LLClientView.cs` 4968–4974, "zero code is not as spec")
-//!   and `RemoveInventoryItem` (270) (`LLClientView.cs` 2935), where Ferroan
+//!   own template (`LLClientView.cs` 4968–4973, "zero code is not as spec")
+//!   and `RemoveInventoryItem` (270) (`LLClientView.cs` 2920), where Ferroan
 //!   takes the bit from the template (`docs/PROTOCOL.md` 117). Those two are
 //!   the only packets this document publishes where the servers differ, and
 //!   the difference is framing rather than content. The **reliable** bit is

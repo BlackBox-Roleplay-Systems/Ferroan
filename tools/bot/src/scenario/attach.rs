@@ -19,21 +19,22 @@
 //!
 //! * 112 calls `CanTakeObject` (`AttachmentsModule.cs` 1479), and the pin's
 //!   handler answers false for an object that is already an attachment
-//!   (`PermissionsModule.cs` 1973, `if (sog.IsAttachment) return false`, under
-//!   the comment "take is not a attachment op"). The 112 therefore needs an
+//!   (`PermissionsModule.cs` 1973–1975, the comment "take is not a attachment
+//!   op" over `if(sog.IsAttachment) return false`). The 112 therefore needs an
 //!   object on the ground, and only 114 puts a worn object back there: 113 and
 //!   397 both end in `DetachSingleAttachmentToInv` (916), which deletes the
-//!   group (933, a zero `FromItemID`) or takes it out of the scene and
-//!   rewrites its item (950, a non-zero one), and never rezzes it.
+//!   group (945, under the zero `FromItemID` test at 932) or takes it out of
+//!   the scene and rewrites its item (970 and 975, a non-zero one), and never
+//!   rezzes it.
 //! * 114 (`DetachSingleAttachmentToGround`) returns without a word for a temp
-//!   attachment (`AttachmentsModule.cs` 845, "As per Linden spec, drop is
+//!   attachment (`AttachmentsModule.cs` 844–846, "As per Linden spec, drop is
 //!   disabled for temp attachs"), so the object it drops must carry a
 //!   `FromItemID`. A rez from inventory sets one
 //!   (`InventoryAccessModule.cs` 1307, `if (isAttachment) so.FromItemID =
 //!   item.ID`, inside `DoPreRezWhenFromItem` at 1154, called from `RezObject`
 //!   at 1035), which is what the 395 and the 396 ask for.
 //! * 113 and 397 take the branch that returns the item to inventory only with a
-//!   non-zero `FromItemID` (950), for that reason.
+//!   non-zero `FromItemID` (970 and 975), for that reason.
 //!
 //! An `AgentAlertMessage` is the only packet the pin sends for a refusal it
 //! reports at all, so every step fails the run on one. The refusals it does
@@ -233,12 +234,15 @@ fn scan(session: &mut Session, known: &mut Known) -> Scan {
 /// and the pin answers each differently. `Client_OnObjectDetach`
 /// (`AttachmentsModule.cs` 1505) looks the group up by local id and does not ask
 /// whether it is an attachment, so a `113` reaches `DetachSingleAttachmentToInv`
-/// (916) either way; there the first guard is `so.AttachedAvatar.NotEqual(sp.UUID)`,
-/// which a group on the ground fails because its `AttachedAvatar` is nil, and the
-/// pin logs a warning and returns without touching it (`SceneObjectGroup.cs`
-/// 437 declares the property, and only the attachment rez sets it, at 1145).
-/// Only the delete takes a ground box away, and the detach is what ends an
-/// attachment: it clears the appearance row and rewrites the item (950).
+/// (916) either way; there the first guard is `so.AttachedAvatar.NotEqual(sp.UUID)`
+/// (918), which a group on the ground fails because its `AttachedAvatar` is the
+/// zero id and not the agent's: `SceneObjectGroup.cs` 435–437 declares the
+/// property under the remark "If we're not attached to an avatar then this is
+/// UUID.Zero", and the one assignment in the pin that gives it an agent's id is
+/// the attachment rez (`AttachmentsModule.cs` 1145). The pin logs a warning at
+/// 920 and returns at 924 without touching it. Only the delete takes a ground box
+/// away, and the detach is what ends an attachment: it clears the appearance row
+/// (970) and rewrites the item (975).
 #[derive(Clone, Copy)]
 enum Wanted {
     /// An attachment the run's own rez asked for.
@@ -634,8 +638,8 @@ async fn wear_and_drive(
 /// by an error: a walk that saw the wrong number of objects, one that never
 /// went quiet, or one the region refused all leave nothing worn behind. Both are
 /// told [`Wanted::Attachment`], since what the arrival rezzes is an attachment
-/// and the detach is what ends one: it takes the object out of the scene and
-/// rewrites its item (`AttachmentsModule.cs` 950), the same end step 4 drives.
+/// and the detach is what ends one: it clears the appearance row and rewrites
+/// the item (`AttachmentsModule.cs` 970 and 975), the same end step 4 drives.
 /// What the two return is used for the count and for nothing else.
 async fn arrive_wearing(session: &mut Session, made: &mut Made) -> Result<usize, String> {
     let mut known = Known::new();
@@ -727,8 +731,9 @@ mod tests {
         assert_eq!(message.object_data.len(), 1);
         assert_eq!(message.object_data[0].object_local_id, 7);
 
-        // The pin ignores `HeaderData` entirely (LLClientView.cs 9396), but the
-        // packet's own block count has to agree with the blocks it carries.
+        // The pin ignores `HeaderData` entirely (LLClientView.cs 9396–9397,
+        // which reads only `ItemID` and `AttachmentPt`), but the packet's own
+        // block count has to agree with the blocks it carries.
         let message = rez_items(
             agent,
             &[(Uuid::from_u128(1), CHEST), (Uuid::from_u128(2), LEFT_HAND)],
@@ -814,9 +819,9 @@ mod tests {
         // the walk cannot read it off the update: both a box and an attachment
         // arrive as a prim object update. The classification is the whole
         // cleanup. Noted as an attachment the box is sent a `113`, which the pin
-        // refuses at `AttachmentsModule.cs` 918 — its `AttachedAvatar` is nil
-        // rather than this agent's — and it stays on the ground; noted as a ground
-        // prim it is sent the delete that takes it away.
+        // refuses at `AttachmentsModule.cs` 918 — its `AttachedAvatar` is the
+        // zero id rather than this agent's — and it stays on the ground; noted
+        // as a ground prim it is sent the delete that takes it away.
         let seen = Scan {
             prims: vec![SeenObject {
                 local_id: 20,
