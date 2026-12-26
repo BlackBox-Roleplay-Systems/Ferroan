@@ -470,6 +470,10 @@ impl Scene {
     /// The impulse stores nothing on the group. A wearer group pushes the
     /// wearer instead (3628-3632, `ScenePresence.PushForce`), and Ferroan has no
     /// route to a presence's push (Q571a), so that branch answers and records.
+    /// A root the worker holds no body for is the group's null actor (3635-3636)
+    /// as well: the impulse is dropped in silence rather than forwarded to the
+    /// seam to be refused and logged, as the two setters' actor gate drops a
+    /// constant force the worker holds no body for.
     pub(super) fn scene_apply_impulse(
         &mut self,
         call: &SceneCall,
@@ -522,6 +526,20 @@ impl Scene {
             // 3628-3632: `avatar?.PushForce(impulse)`. No Ferroan route (Q571a).
             return gone;
         }
+        // The pin's actor test, in the group's non-attachment branch
+        // (`SceneObjectGroup.applyImpulse` 3635-3636): `PhysicsActor pa =
+        // RootPart.PhysActor; if (pa is not null) pa.AddForce(impulse, false);`.
+        // A root the worker holds no body for is the pin's null actor: the impulse
+        // is dropped in silence, not sent to the seam below to answer
+        // `Err(NativeError::Body)` and log where the pin logs nothing. The same
+        // question the setters ask in `set_force_value`, after the turn and in the
+        // branch the wearer test left; an `Err` falls through, as it does there.
+        if let Some(physics) = physics
+            && let Ok(held) = physics.scene_prim_states(&[root])
+            && matches!(held.as_slice(), [None])
+        {
+            return gone;
+        }
         #[cfg(test)]
         self.objects
             .note_script_force_forward(ForceForward::Impulse { root, force });
@@ -557,9 +575,11 @@ impl Scene {
     /// `NativeError::Bounds` and counts nothing, as the pin counts nothing, and
     /// the log line below is the one place the two differ out loud.
     ///
-    /// There is also **no wearer branch**: the group's own method tests
-    /// `!IsAttachment` at 3649 after it has the actor, so a worn group takes the
-    /// flag test at 2341 and then nothing.
+    /// There is also **no wearer branch**: the group's own method runs the actor
+    /// test at 3646 before `!IsAttachment` at 3649, so a worn group -- whose body
+    /// the wear retired to a null actor -- takes the flag test at 2341, the actor
+    /// test, and then nothing. This handler asks the worker that same actor
+    /// question ahead of its own attachment test, in the pin's order.
     pub(super) fn scene_apply_rotational_impulse(
         &mut self,
         call: &SceneCall,
@@ -590,6 +610,19 @@ impl Scene {
         let Some(torque) = self.turn_by_world_rotation(torque, local_id, *flag != 0) else {
             return gone;
         };
+        // The pin's actor test, which the group runs *before* its `!IsAttachment`
+        // test (`SceneObjectGroup.ApplyAngularImpulse` 3646-3649): `PhysicsActor
+        // pa = RootPart.PhysActor; if (pa is not null) { if (!IsAttachment)
+        // pa.AddAngularForce(impulse, false); }`. A root the worker holds no body
+        // for is the pin's null actor: the torque is dropped in silence, ahead of
+        // the attachment test below in the pin's own order. The same question the
+        // setters ask in `set_force_value`; an `Err` falls through, as it does there.
+        if let Some(physics) = physics
+            && let Ok(held) = physics.scene_prim_states(&[root])
+            && matches!(held.as_slice(), [None])
+        {
+            return gone;
+        }
         // 3649: `!IsAttachment`, after the actor test at 3646.
         if attachment {
             return gone;

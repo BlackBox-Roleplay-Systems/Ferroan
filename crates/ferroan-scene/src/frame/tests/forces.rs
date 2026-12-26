@@ -598,6 +598,98 @@ fn a_write_to_a_root_with_no_placed_body_stores_nothing() {
     );
 }
 
+/// The pin's two impulse paths stop on the group's `pa is not null` guard --
+/// `SceneObjectGroup.applyImpulse` 3635-3636 for the linear impulse and
+/// `ApplyAngularImpulse` 3646-3649 for the angular one, the actor test ahead of
+/// its `!IsAttachment` -- so an impulse on a root the worker holds no body for is
+/// dropped in silence and never reaches the seam to answer `Err(NativeError::Body)`
+/// and log where the pin logs nothing. The two setters were given the same gate
+/// (`a_write_to_a_root_with_no_placed_body_stores_nothing`); the impulses carry it
+/// at the pin's position. This retires a *non-attachment* root's body the way
+/// wear-and-lift does, so the actor gate alone stops both impulses -- the
+/// attachment test that catches the worn case's linear impulse
+/// (`a_worn_group_takes_the_force_branch_and_stores_nothing`) has nothing to
+/// catch on a root that is not worn -- then sends both and reads the decision
+/// record: nothing forwarded, no seam taken. An edit puts the body back and the
+/// same impulse forwards, so the gate is asked per call.
+#[test]
+fn an_impulse_on_a_root_with_no_placed_body_reaches_no_worker() {
+    let frame = solo(FORCE_PHYSICS);
+    let root = root_of(&frame, FORCE_PART);
+    // The wear retires the body through the sync, and the lift leaves it retired:
+    // the registry is the scene's own and the worker's answer does not follow it.
+    frame.objects.set_attachment(root, 4);
+    assert!(
+        frame.objects.set_text(root, None, Some("worn".to_owned())),
+        "the description edit stamps the root"
+    );
+    assert_vector(
+        force_answer(&frame, force_call(SCENE_GET_FORCE, SceneArgs::default())),
+        [0.0; 3],
+        "llGetForce on the root whose body the wear retired",
+    );
+    frame.objects.clear_attachment(root);
+    assert!(!frame.objects.is_attachment(root), "the wear is lifted");
+
+    // Both impulses on the body-less root answer the pin's void and forward
+    // nothing: the actor gate stops them where the pin's `pa is not null` does.
+    assert_void(
+        force_answer(
+            &frame,
+            force_call(
+                SCENE_APPLY_IMPULSE,
+                vector_and_flag([30.0, 40.0, 0.0], false),
+            ),
+        ),
+        "llApplyImpulse on a physical root the worker holds no body for",
+    );
+    assert_void(
+        force_answer(
+            &frame,
+            force_call(
+                SCENE_APPLY_ROTATIONAL_IMPULSE,
+                vector_and_flag([1.0, 2.0, 3.0], false),
+            ),
+        ),
+        "llApplyRotationalImpulse on a physical root the worker holds no body for",
+    );
+    assert!(
+        frame.objects.script_force_forwards().is_empty(),
+        "neither impulse reaches the worker: the actor gate stops them"
+    );
+    assert!(
+        frame.objects.script_force_seams().is_empty(),
+        "neither impulse takes a seam"
+    );
+
+    // An edit puts the body back, and the same impulse now forwards: the gate is
+    // asked per call and is not latched by the earlier refusal.
+    assert!(
+        frame
+            .objects
+            .set_text(root, None, Some("worn again".to_owned())),
+        "the second description edit stamps the root"
+    );
+    assert_void(
+        force_answer(
+            &frame,
+            force_call(
+                SCENE_APPLY_IMPULSE,
+                vector_and_flag([30.0, 40.0, 0.0], false),
+            ),
+        ),
+        "llApplyImpulse on the root whose body the edit restored",
+    );
+    assert_eq!(
+        frame.objects.script_force_forwards(),
+        vec![ForceForward::Impulse {
+            root,
+            force: [30.0, 40.0, 0.0],
+        }],
+        "the restored body lets the impulse forward"
+    );
+}
+
 /// A child prim writes and answers the root's pair and carries none of its own.
 /// Both of the pin's writes root-forward before storing (`SceneObjectPart.cs`
 /// 3811-3814, 3825-3828) and both of its reads root-forward in the getter
@@ -984,8 +1076,11 @@ fn an_angular_impulse_carries_no_finite_test_and_no_cap() {
 /// parts make none — so the torque stops at the missing actor (2301-2302) and
 /// stores nothing here for the same reason. `llApplyImpulse`'s flag test
 /// excepts a worn group (2325) and its wearer route has no presence to name;
-/// `llApplyRotationalImpulse` reaches the group's `!IsAttachment` test at 3649
-/// *after* the flag at 2341, so a worn group takes the flag and then nothing.
+/// `llApplyRotationalImpulse`'s flag test (2341) carries no attachment
+/// exception, so a worn physical group passes it and meets the group's actor
+/// test (3646) -- not the `!IsAttachment` test nested inside it at 3649 --
+/// because the wear retired its body to a null actor. Ferroan's impulse gate
+/// asks that actor question ahead of its own attachment test.
 /// The wear is `set_attachment`, the registry write the production door makes,
 /// plus a description edit standing in for the dirty mark the production wear's
 /// seat leaves on the root, so the sync retires the body before the next answer
@@ -1049,8 +1144,9 @@ fn a_worn_group_takes_the_force_branch_and_stores_nothing() {
 
     assert!(
         frame.objects.script_force_forwards().is_empty(),
-        "no worn write reaches the worker: the force takes the wearer branch, \
-         and the torque and both impulses stop at the actor the wear retired"
+        "no worn write reaches the worker: the force and the linear impulse take \
+         the wearer branch, and the torque and the angular impulse stop at the \
+         actor the wear retired"
     );
     assert!(
         frame.objects.script_force_seams().is_empty(),
