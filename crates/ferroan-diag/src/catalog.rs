@@ -19,6 +19,44 @@ pub const HTTP_FIELDS: &str = "http.fields";
 pub const HTTP_LIST_ITEMS: &str = "http.list-items";
 pub const HTTP_BUILT_BYTES: &str = "http.built-bytes";
 pub const HTTP_RESPONSE_BODY: &str = "http.response-bytes";
+/// Silence on an accepted connection before its first request line arrives
+/// (`http.header-timeout`, Q822): the pin's `TimeoutFirstLine`
+/// (`HttpClientContext.cs` 42, Pin10 `7dbaf74dd6`), 10 s, measured from
+/// `LastActivityTimeMS` while `FirstRequestLineReceived` is false
+/// (`ContextTimeoutManager.cs` 267-275). The readout's configured value is the
+/// budget in milliseconds and the observed value is the elapsed milliseconds.
+pub const HTTP_HEADER_TIMEOUT: &str = "http.header-timeout";
+/// Silence on an accepted connection after its first request line and before
+/// its header block ends (`http.request-timeout`, Q822): the pin's
+/// `TimeoutRequestReceived` (`HttpClientContext.cs` 43), 30 s, measured from
+/// `LastActivityTimeMS` while `FullRequestReceived` is false
+/// (`ContextTimeoutManager.cs` 278-286).
+pub const HTTP_REQUEST_TIMEOUT: &str = "http.request-timeout";
+/// Silence on a connection whose header block has ended and whose response has
+/// not been written yet (`http.max-idle`, Q822): the pin's `TimeoutMaxIdle`
+/// (`HttpClientContext.cs` 45), 3 minutes, measured from `LastActivityTimeMS`
+/// (`ContextTimeoutManager.cs` 311-316). This is the bound a slow handler runs
+/// under, so it is the one a grid's own database waits have to fit inside.
+pub const HTTP_MAX_IDLE: &str = "http.max-idle";
+/// Silence on an idle keep-alive connection after its response was written
+/// (`http.idle-timeout`, Q822): the pin's `TimeoutKeepAlive`
+/// (`HttpClientContext.cs` 46, 58-65), which `HttpResponse.Send` overwrites
+/// with `m_keepAlive * 1000` on every keep-alive response
+/// (`HttpResponse.cs` 328-346) from the 60 s default at `HttpResponse.cs` 19,
+/// and clamps at `MAXKEEPALIVE`, 120 s (`HttpClientContext.cs` 21).
+pub const HTTP_IDLE_TIMEOUT: &str = "http.idle-timeout";
+/// Open connections one Ferroan process holds across all of its listeners
+/// (`http.connections`, Q822). The pin caps nothing: `OSHttpListener`'s accept
+/// loop has no connection counter and `HttpContextFactory.m_activeContexts` is
+/// written and removed from but its `Count` is never read
+/// (`HttpListener.cs` 123-209, `HttpContextFactory.cs` 15, 49, 63).
+pub const HTTP_CONNECTIONS: &str = "http.connections";
+/// Open connections one peer address holds on one Ferroan process
+/// (`http.connections-per-peer`, Q822). The pin's only per-client concurrency
+/// bound is `BasicDosProtectorOptions.MaxConcurrentSessions`
+/// (`BasicDOSProtector.cs` 266), which no site in the pin sets above its 0
+/// default, so no per-address bound is active there either.
+pub const HTTP_CONNECTIONS_PER_PEER: &str = "http.connections-per-peer";
 pub const INVENTORY_FETCH_FOLDERS: &str = "inventory.fetch-folders";
 pub const INVENTORY_FETCH_ITEMS: &str = "inventory.fetch-items";
 pub const INVENTORY_FETCH_LLSD: &str = "inventory.fetch-llsd";

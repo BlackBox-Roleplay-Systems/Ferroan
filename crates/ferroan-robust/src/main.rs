@@ -939,6 +939,12 @@ fn run() -> Result<(), String> {
             std::sync::Arc::new(move || meters.diag_lines())
         });
         let metrics = status::metrics_listen(config)?;
+        // One connection budget for the whole process, shared by every listener
+        // below, so the cap is on what this process holds open rather than on
+        // what one port holds open. A region behind a proxy or a NAT arrives on
+        // one address, and the per-address cap is what stops one of them from
+        // taking the total.
+        let budget = ferroan_http::ConnectionBudget::new(ferroan_http::Limits::pin());
         // Every listener is bound before any of them serves, the way the
         // factory creates every server and then starts them all
         // (`GridHttpServerFactory.cs` 86-115): a port already in use refuses
@@ -1006,7 +1012,12 @@ fn run() -> Result<(), String> {
                     served.join(", ")
                 );
             }
-            bound.push(axum_serve(listener, router));
+            bound.push(axum_serve(
+                listener,
+                router,
+                std::sync::Arc::clone(&budget),
+                format!("listener {listen}:{mount}"),
+            ));
         }
         let mut serving = tokio::task::JoinSet::new();
         for job in bound {
@@ -1016,7 +1027,12 @@ fn run() -> Result<(), String> {
             let listener = TcpListener::bind(address)
                 .await
                 .map_err(|error| error.to_string())?;
-            serving.spawn(axum_serve(listener, status::metrics_router(meters)));
+            serving.spawn(axum_serve(
+                listener,
+                status::metrics_router(meters),
+                std::sync::Arc::clone(&budget),
+                "metrics".to_owned(),
+            ));
         }
         while let Some(joined) = serving.join_next().await {
             match joined {
@@ -1028,7 +1044,12 @@ fn run() -> Result<(), String> {
     })
 }
 
-async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), String> {
+async fn axum_serve(
+    listener: TcpListener,
+    router: axum::Router,
+    budget: std::sync::Arc<ferroan_http::ConnectionBudget>,
+    route: String,
+) -> Result<(), String> {
     // The served routes read the caller's address — the profiles wire layer's
     // trust gate extracts the peer the pin's server records for every request
     // (`BaseHttpServer.cs`), and the hypergrid handler reads the extension the
@@ -1037,8 +1058,15 @@ async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), S
     // extracts nothing ignores the extension. The wire-layer replays carry it
     // as `MockConnectInfo`, which only the extractor falls back to; a route
     // that reads the extension itself has to insert it.
+    //
+    // The listener is the one from `ferroan_http::serve`: it admits each
+    // connection against the process-wide budget and serves it under the
+    // pin's four silence budgets, ending a connection that stops answering with
+    // a bare close and no status line, the way `ContextTimeoutManager` does.
+    // `TCP_NODELAY` is set on every accepted socket there too, so this
+    // listener does not need `accepted_nodelay` in front of it.
     axum::serve(
-        ferroan_http::accepted_nodelay(listener),
+        ferroan_http::served(budget, route, listener),
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await
