@@ -867,6 +867,18 @@ enum Command {
         event: RegionEvent,
         reply: Sender<Result<(), ScheduleError>>,
     },
+    /// Reset the region-start session `item` keeps from outside a drive
+    /// (Q850): the pin's queued route, `ProcessResets` applying the viewer's
+    /// reset on the scheduler thread between two slices. The command runs on
+    /// this thread's command loop, which only runs between execute calls, so
+    /// the reset lands where no drive is in flight and the script is resting.
+    /// The reply is the pin's `ResetNow` bool — whether the script was there
+    /// to reset (`PhloxExecutionScheduler.cs` 844) — and an engine refusal
+    /// is the error.
+    RegionReset {
+        item: Uuid,
+        reply: Sender<Result<bool, ScheduleError>>,
+    },
     /// Test-only injection seam (Q630a): write `seconds` as the held
     /// session's engine sleep without the host-glue mark, between drives.
     /// The command loop runs only between execute calls, so the write
@@ -2730,6 +2742,71 @@ fn apply_reset(
     } else {
         let _ = host.enqueue(held.held_id);
     }
+}
+
+/// The outside reset's thread half (Q850): reset the held session `item`
+/// between two drives, on the script thread that owns it, and answer whether
+/// the script was there. This is the pin's queued route — `ProcessResets`
+/// (`PhloxExecutionScheduler.cs` 3019-3031) applies the viewer's reset on the
+/// scheduler thread from `DoWork` (1365), between one slice and the next — and
+/// the answer is `ResetNow`'s own bool: `false` for an item the scheduler does
+/// not run (844), as an item this thread does not hold is here.
+///
+/// The engine half is [`executor::region_reset`], which runs the same
+/// `Script::reset()` the drive's own reset runs, so the order of the pin's
+/// `RuntimeState.Reset` (`RuntimeState.cs` 410-447) exists once and neither
+/// route compiles the script again or copies its source. The scheduler half is
+/// [`apply_reset`], the function both drive reset branches call, so the
+/// throttle, the queue clear's drops, the reset's HTTP release and the
+/// re-queue are one piece of code for both routes.
+///
+/// Three lines a drive's reset branch runs around [`apply_reset`] are not
+/// here, each absent for a reason. A drive hands its ran list and its says
+/// over first because a drive ran something; this reset ran no handler, so the
+/// report's `ran` and `says` are empty and [`hand_ran`] and [`hand_says`]
+/// would hand nothing. [`sync_delay`] folds the floor the drive observed, and
+/// a reset does not change the floor — `RuntimeState.Reset` leaves
+/// `MinEventDelayMs` alone (`RuntimeState.cs` 133) — so the fold has nothing
+/// new to write and [`delay.floor_ms`](DelayState) keeps the reading the last
+/// drive left. The throttle's warning, when this reset is one too many in an
+/// engine-clock second, reaches the sink from inside [`apply_reset`] as it
+/// does from a drive.
+///
+/// Two things this route does that neither drive branch meets. A session that
+/// stopped in a lane host call is parked in the lane's own map, the last drive
+/// having reported `lane_parked`; the reset destroys the frame that call was
+/// made in, so the park goes with it and the answer, when it comes, is dropped
+/// by [`Lane::guard_return`] and counted stale ([`Lane::unpark`]) instead of
+/// resumed onto a fresh instance. And a session the engine refuses — one
+/// inside an execute call, which the command loop's own guarantee excludes and
+/// the shim's `executing` guard is the second line of — is an error that
+/// changes nothing, as every held-session command's refusal is.
+fn reset_held(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    runtime: &SharedRuntime,
+    item: Uuid,
+    now: u64,
+) -> Result<bool, ScheduleError> {
+    let Some(held) = started.get_mut(&item) else {
+        return Ok(false);
+    };
+    // Read before the engine half: the reset's own report carries no park,
+    // and `held.state` is replaced below.
+    let parked = held.state.lane_parked;
+    let (state, _drive) = executor::region_reset(&held.session).map_err(from_exec)?;
+    if parked {
+        lane.unpark(item);
+    }
+    // As both drive reset branches (Q474): the reset destroys a sliced damage
+    // handler, and the pin's `Reset` nulls `RunningEvent` without signalling
+    // it (`RuntimeState.cs` 429), so the completion goes un-signalled and the
+    // door's bound takes it.
+    held.pending_damage = None;
+    apply_reset(held, host, runtime, item, now);
+    held.state = state;
+    Ok(true)
 }
 
 /// The clock ticks one engine sleep of seconds makes, in whole
@@ -5418,6 +5495,32 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
+    /// Reset the region-start session `item` keeps from outside a drive
+    /// (Q850): the pin's queued route, the viewer's reset packet applied on
+    /// the scheduler thread between two slices — `ProcessResets`,
+    /// `PhloxExecutionScheduler.cs` 3019-3031, from `DoWork` 1365 — and not
+    /// its in-call route, which a drive reaches through `ll_reset_script`. The
+    /// command runs on this thread's command loop, which only runs between
+    /// execute calls, so the reset lands with the script resting and no drive
+    /// in flight, the one place the engine's `!mInExecution` holds.
+    ///
+    /// The answer is `ResetNow`'s own bool: `true` when the session was there
+    /// and was reset, `false` when the thread holds no session for `item`, the
+    /// pin's `m_AllScripts.TryGetValue` miss (844). The engine's refusal —
+    /// a session inside an execute call, which this command's own guarantee
+    /// excludes and the shim's guard is the second line of — is the error and
+    /// changes nothing.
+    ///
+    /// Nothing in the region calls this yet. The packet that raises it, the
+    /// `Scene.ProcessScriptReset` route and the running flag the pin's
+    /// `wasStopped` arm reads all belong to the script lifecycle, Q799, which
+    /// waits on this row.
+    pub fn region_reset(&self, item: Uuid) -> Result<bool, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionReset { item, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
     /// Test-only injection seam (Q630a): write `seconds` as the held
     /// session's engine sleep without the host-glue mark — the shape the
     /// engine's slowness punishment has at the engine's `getSleep()`.
@@ -7975,6 +8078,22 @@ fn script_main(
                     item,
                     event,
                     &runtime,
+                ));
+            }
+            Command::RegionReset { item, reply } => {
+                note(&ran);
+                // The pin's queued reset route (Q850): the command loop runs
+                // only between execute calls, so the reset lands between two
+                // drives with the script resting — the one place the pin's
+                // `ProcessResets` applies one, and the one place the engine's
+                // `!mInExecution` holds without the shim's guard being reached.
+                let _ = reply.send(reset_held(
+                    &mut lane,
+                    &mut started,
+                    &mut region_host,
+                    &runtime,
+                    item,
+                    runtime.now_ms(),
                 ));
             }
             Command::InjectUnmarkedSleep {
