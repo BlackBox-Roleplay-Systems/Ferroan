@@ -15409,10 +15409,26 @@ seen = 1
 
     /// The profiler flag's one bit (Q509b): the pin tests
     /// `(flags & PROFILE_SCRIPT_MEMORY) != 0` with the constant 1
-    /// (`SlConst.cs` 305 and `LSLSystemAPI.cs` 3156 at Pin10 `7dbaf74dd6`) and
-    /// refuses nothing, so a flag that is neither 0 nor 1 is read by its low
-    /// bit — 3, 5, -1 and `i32::MAX` turn profiling on, 2, 4, -2 and
+    /// (`SlConst.cs` 305 and `LSL_Constants.cs` 569-570 at Pin10 `7dbaf74dd6`)
+    /// and refuses nothing, so a flag that is neither 0 nor 1 is read by its
+    /// low bit — 3, 5, -1 and `i32::MAX` turn profiling on, 2, 4, -2 and
     /// `i32::MIN` turn it off.
+    ///
+    /// Driven through the entry the C++ shim calls and not through the
+    /// expression alone: the expression's truth table is Rust's own, and what
+    /// the row asks is that the entry apply it. Every case starts from a fresh
+    /// mark, turns profiling on at a usage of 100 and back off again, so the
+    /// peak stands at 100 with the flag clear, and then calls the entry with
+    /// the case's flag and a usage of 50, below the peak standing, so the two
+    /// readings differ in both directions. A flag whose low bit is set
+    /// turns profiling on from off, which resets the peak down to the call's
+    /// own usage; one whose low bit is clear leaves it frozen at 100, the fold
+    /// of a lower usage raising nothing. A case that read the usage above the
+    /// peak would prove neither half: the fold would raise it whatever the
+    /// reset did. The reading is the peak, so the witness does not depend on
+    /// how much memory a call happens to allocate — which the recording's
+    /// flag-2 line cannot do, the deeper call after it landing in the same
+    /// memory bucket as the one before it.
     #[test]
     fn the_profiler_flag_is_read_by_its_low_bit_alone() {
         let cases: &[(c_int, bool)] = &[
@@ -15427,11 +15443,37 @@ seen = 1
             (i32::MIN, false),
             (i32::MAX, true),
         ];
+        let runtime = crate::runtime::SharedRuntime::new(std::time::Instant::now());
+        let session = SessionId::Item(Uuid::from_u128(0x509e));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RenderShoutBridge);
+        // The entry reads the drive's session and the thread's runtime, so
+        // both are installed for the length of the run. The drive's guard
+        // restores whatever the thread ran under before, and the runtime
+        // holds a mark under this test's own session id alone, so a later run
+        // on this thread publishes into no mark of it.
+        crate::scene::install_accounting(&runtime);
         for &(flags, on) in cases {
+            runtime.mark(session, 0);
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                session,
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            // SAFETY: the entry takes two plain integers, keeps nothing past
+            // the call and crosses no pointer; this test's thread is the one
+            // that installed the drive and the runtime it reads, and the
+            // guard above outlives all three calls.
+            unsafe {
+                ferroan_script_profiler(1, 100);
+                ferroan_script_profiler(0, 0);
+                ferroan_script_profiler(flags, 50);
+            }
             assert_eq!(
-                (flags & PROFILE_SCRIPT_MEMORY) != 0,
-                on,
-                "flag {flags} is read as {on} by the pin's bit test"
+                runtime.memory_peak(session, 10),
+                Some(if on { 50 } else { 100 }),
+                "flag {flags} is read as {on} by the pin's bit test at the entry the shim calls"
             );
         }
     }
