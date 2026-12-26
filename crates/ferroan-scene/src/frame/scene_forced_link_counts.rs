@@ -122,11 +122,19 @@
 //!   [`crate::link::plan_lsl_break_all`], [`Scene::run_lsl_delink`],
 //!   [`Scene::commit_parts`], [`Scene::post_part_changed`] and
 //!   [`Scene::offer_scheduled`] — and
-//!   `crates/ferroan-scene/src/frame/tests/forced_link_replay.rs` drives
+//!   `crates/ferroan-scene/src/frame/tests/forced_link_refusals.rs` drives
 //!   `llCreateLink`, `llBreakLink` and `llBreakAllLinks` beside their forced
-//!   twins over the same layouts with the permission granted and compares the
-//!   two, so the claim "the forced call skips the script-permission question
-//!   and nothing else" is witnessed rather than asserted.
+//!   twins over the same layouts, every one of them over an item whose grant
+//!   carries no `PERMISSION_CHANGE_LINKS` bit, and compares the two: the `ll`
+//!   call refuses at its mask gate and changes nothing while the forced call
+//!   acts. That is what witnesses the claim "the forced call skips the
+//!   script-permission question and nothing else" rather than asserting it, and
+//!   the pin recorded all three refusals at
+//!   `fixtures/script-oracle/link-unlink.txt` 44-61, 146-163 and 194-211, the
+//!   two break controls pinning the recording's own error text.
+//!   `frame/tests/forced_link_replay.rs` beside it drives the recording's seven
+//!   forced sections through the region start and the frame's scene-call
+//!   channel, which is a different witness and not this one.
 //! - **The sit order.** [`Scene::identity_sitters`] sorts by agent id where
 //!   the pin orders `m_sittingAvatars` by the order the avatars sat
 //!   (`SceneObjectGroup.cs` 6743-6750's remarks); docs/found/Q495.md records

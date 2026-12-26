@@ -16,6 +16,15 @@
 //! [`Scene::break_link_core`] still run after their gate, and that every one of
 //! their refusals is silent and changes nothing.
 //!
+//! Each of the three writes is driven beside its `ll` twin over the same
+//! layout, and that is the only way the skip can be witnessed at all: a forced
+//! call leaves no trace of the permission question it skipped, so the `ll`
+//! refusal over the same scene is the witness. Every layout here carries an
+//! item whose grant has no `PERMISSION_CHANGE_LINKS` bit, which is the pin's
+//! own test's `PermsMask = 0`, and the pin recorded all three refusals at
+//! `fixtures/script-oracle/link-unlink.txt` 44-61, 146-163 and 194-211; the
+//! two break controls pin the recording's own error text.
+//!
 //! The pin's bodies are `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10
 //! `7dbaf74dd6`: the three writes at 12631-12635, 12638-12642 and 12645-12649,
 //! and the three cores they open — `CreateLinkCore` 6847-6878 whose doc at
@@ -238,12 +247,17 @@ fn fl_refused(
 /// pin's own test's `PermsMask = 0`, and the forced call links anyway.
 ///
 /// The control is the `ll` twin over the same two solos with the same fresh
-/// item, which refuses at the mask gate (6806-6812) and links nothing — Q507's
-/// test at frame.rs 38518-38688 carries that half's answer assertions, and the
-/// structure is the witness here so the two calls are compared against a scene
-/// that really did refuse. The forced call then answers the success the pin's
-/// body owes: `CreateLinkCore`'s own `ScriptSleep(1000)` at 6876 and no shout,
-/// because 12634 calls the core as a statement and drops the string it returns.
+/// item, which refuses at the mask gate (6806-6812) and links nothing, and the
+/// pin recorded that over this very layout at
+/// `fixtures/script-oracle/link-unlink.txt` 44-61 — the call at 50, the shout
+/// at 59 and both parts still solos at 60-61, which is the structure asserted
+/// below. Q507's replay drives that section; Q507's frame test at
+/// frame.rs 38518-38688 is the *edit* gate's witness and names itself as such
+/// at 38512-38514, so the structure is what this case compares on and the two
+/// calls are measured against a scene that really did refuse. The forced call
+/// then answers the success the pin's body owes: `CreateLinkCore`'s own
+/// `ScriptSleep(1000)` at 6876 and no shout, because 12634 calls the core as a
+/// statement and drops the string it returns.
 #[test]
 fn a_forced_create_skips_the_grant_the_ll_call_needs() {
     let owner = fl_owner();
@@ -385,11 +399,40 @@ fn a_forced_create_keeps_the_owner_and_both_roots_modify_checks() {
 /// 0 or 1 will mean root"), so the root refusal fires and the call is silent in
 /// every linkset. Phlox's own `LINK_ROOT` is 1 (`SlConst.cs` 134-138) and that
 /// is the number that delinks the children.
+///
+/// The first case is the control, and it is the half of the row's claim no
+/// recording of a forced call can carry: a forced call leaves no trace of the
+/// permission question it skipped, so the only witness that something was
+/// skipped is the `ll` call refusing over the same layout. The pin recorded
+/// that refusal at `fixtures/script-oracle/link-unlink.txt` 146-163 — the call
+/// at 152, the shout at 161 and both parts still linked at 162-163 — and
+/// Q507's replay drives that section, so the text pinned here is the
+/// recording's own error line decoded and not a second spelling of it.
 #[test]
 fn a_forced_break_needs_no_grant_and_zero_is_silence() {
     let caller = fl_caller();
     let target = fl_target();
     let both = ferroan_types::PERM_ALL_AND_EXPORT;
+
+    // The control: `llBreakLink` over the same pair with the same fresh item
+    // refuses at the mask gate (6888-6893) and delinks nothing, so every
+    // forced case below is compared against a scene that really did refuse.
+    let refused = fl_linked(both, both, Some(0));
+    assert_eq!(
+        fl_call(&refused, caller, SCENE_BREAK_LINK, vec![], vec![2]),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: Some("Script error: llBreakLink: PERMISSION_CHANGE_LINKS not set".to_owned()),
+        },
+        "the ll break whose grant carries no bit refuses at the mask gate with \
+         the pin's own second (6888-6893, link-unlink.txt 161)"
+    );
+    assert_eq!(
+        fl_structure(&refused, &[caller, target]),
+        vec![(caller, 1, caller), (target, 2, caller)],
+        "the ll break delinks nothing (link-unlink.txt 162-163)"
+    );
 
     // 0: the root part, which the core refuses to break this way (6951).
     let frame = fl_linked(both, both, Some(0));
@@ -446,11 +489,42 @@ fn a_forced_break_needs_no_grant_and_zero_is_silence() {
 /// executably at 434-442 with `PermsMask = 0`, `Assert.Empty(r.Errors)` and
 /// `PrimCount == 1`. `BreakAllLinksCore`'s one guard is `PrimCount < 2` (6990),
 /// so a solo runs nothing and answers the bare void.
+///
+/// The first case is the control for the reason the break's is, over the layout
+/// the pin recorded `llBreakAllLinks()` refusing at:
+/// `fixtures/script-oracle/link-unlink.txt` 194-211, the shout at 209 and both
+/// parts still linked at 210-211. Its pause is left out of the assertion
+/// because the frame's chat throttle sets it and the pin's body sets none.
 #[test]
 fn a_forced_break_all_needs_no_grant_and_a_solo_runs_nothing() {
     let caller = fl_caller();
     let target = fl_target();
     let both = ferroan_types::PERM_ALL_AND_EXPORT;
+
+    // The control: `llBreakAllLinks` over the same pair with the same fresh
+    // item refuses at its mask gate (6970-6974) and delinks nothing.
+    let refused = fl_linked(both, both, Some(0));
+    let (value, shout) = match fl_call(&refused, caller, SCENE_BREAK_ALL_LINKS, vec![], vec![]) {
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms: _,
+            shout,
+        } => (value, shout),
+        other => panic!("the ll break-all answers the mask gate's delayed void, got {other:?}"),
+    };
+    assert_eq!(value, SceneValue::Void, "the refusal carries no value");
+    assert_eq!(
+        shout.as_deref(),
+        Some("Script error: llBreakAllLinks: PERMISSION_CHANGE_LINKS not set"),
+        "the refusal carries the pin's own shout (6970-6974, link-unlink.txt \
+         209); the pause is the frame's chat throttle and not the pin's, so it \
+         is not pinned here"
+    );
+    assert_eq!(
+        fl_structure(&refused, &[caller, target]),
+        vec![(caller, 1, caller), (target, 2, caller)],
+        "the ll break-all delinks nothing (link-unlink.txt 210-211)"
+    );
 
     let frame = fl_linked(both, both, Some(0));
     let answer = fl_call(
