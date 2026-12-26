@@ -4128,6 +4128,20 @@ void register_iw(lua_State *L) {
     // trampolines are in the generated include above.
     scene_set(L, "MakeNotecard", iw_make_notecard);
     scene_set(L, "RemoteLoadScriptPin", iw_remote_load_script_pin);
+    // Q562's five of P4.G27.6's nine agent queries — the active group, the
+    // link sitter, the agent list, the appearance parameter and the plus-user
+    // flag — on Q375's, Q558's and Q561's convention: each marker names the
+    // `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched LSL
+    // compiler imports and this function carries the cut name an SLua script
+    // calls. The frame's scene handlers answer all five (D39); the trampolines
+    // are in the generated include above. The row's other four calls reach a
+    // service or an asset and are not bound here.
+    scene_set(L, "ActiveGroup", iw_active_group);
+    scene_set(L, "AvatarOnLink", iw_avatar_on_link);
+    scene_set(L, "GetAgentList", iw_get_agent_list);
+    scene_set(L, "GetAppearanceParam", iw_get_appearance_param);
+    scene_set(L, "IsPlusUser", iw_is_plus_user);
     lua_setglobal(L, "iw");
 }
 
@@ -12442,9 +12456,10 @@ void register_start_reset(lua_State *L, const char *table) {
 // answer the pin's `0,5` (or `0,12` with no store) and its SL names the
 // owner fallback, the divergences `docs/found/Q445.md` records (Q445's
 // review FIX: the pin carries no path that closes a script on these calls).
-// A restored session is the wider gap: the restore path seats no lane body
-// at all until P4.27c wires the host facts its payload does not carry, and
-// its calls fault as they always have. The bodies are per session like
+// A restored session is the wider gap: the routing Q802 wires for a region
+// restart carries the host facts these bodies read, while the rest of the
+// host state the payload does not carry is P4.27b's. The bodies are per
+// session like
 // `llGetNextEmail`'s: the thread registers them under the item at admission
 // (`thread.rs`), because the door each reaches is built from that session's
 // host facts and the experience id is that item's own fact. The
@@ -15196,8 +15211,9 @@ void register_start_perms(lua_State *L, const char *table) {
 // after `register_scene` holds the slot and splits on the host's presence:
 // a session the region frame drives answers from the frame — the binding's
 // scene call, the grant check, the pin's refusal shout and the registration
-// the frame holds — and a session without one, a restored script until
-// P4.27c wires its routing, answers from the session's own record through
+// the frame holds — and a session without one, a restore outside a region
+// (Q802 wires a region restart's routing), answers from the session's own
+// record through
 // the trampolines above. The pin's own order is the one this keeps: the
 // item's grant, then the scene half (`LSLSystemAPI.cs` 3420-3442 reads the
 // mask first and proceeds into the registration after it, 3406-3411 reads
