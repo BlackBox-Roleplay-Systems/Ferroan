@@ -240,10 +240,75 @@ static class Program
             else if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
             {
                 Console.Error.WriteLine($"remote-admin: {name} does not match the pinned C#");
+                if (File.Exists(path))
+                    FirstDifference(path, bytes);
                 failed = true;
             }
         }
         return failed ? 1 : 0;
+    }
+
+    /// <summary>
+    /// On a mismatch, the first line the recorded file and this run's bytes
+    /// differ on, both printed with their line numbers. The byte comparison
+    /// can only name the file; the run that differs by one log line or one
+    /// reply member is chased from that line. Splitting both sides the same
+    /// way keeps the two readings comparable down to a trailing newline.
+    /// </summary>
+    static void FirstDifference(string path, byte[] found)
+    {
+        List<string> expected = SplitLines(File.ReadAllBytes(path), out bool expectedEnds);
+        List<string> actual = SplitLines(found, out bool actualEnds);
+        var name = Path.GetFileName(path);
+        var shared = Math.Min(expected.Count, actual.Count);
+        for (var i = 0; i < shared; i++)
+        {
+            if (string.Equals(expected[i], actual[i], StringComparison.Ordinal))
+                continue;
+            Console.Error.WriteLine($"remote-admin: {name} first differs at line {i + 1}");
+            Console.Error.WriteLine($"  expected {path}, line {i + 1}: {expected[i]}");
+            Console.Error.WriteLine($"  found this run, line {i + 1}: {actual[i]}");
+            return;
+        }
+        if (expected.Count != shared || actual.Count != shared)
+        {
+            var longer = expected.Count > actual.Count ? expected : actual;
+            var side = expected.Count > actual.Count ? "expected" : "found";
+            Console.Error.WriteLine(
+                $"remote-admin: {name} first differs at line {shared + 1}: the {side} has {longer.Count} lines, the other has {shared}");
+            Console.Error.WriteLine($"  {side} line {shared + 1}: {longer[shared]}");
+            return;
+        }
+        if (expectedEnds != actualEnds)
+            Console.Error.WriteLine(
+                $"remote-admin: {name} differs only in its trailing newline (expected ends with one: {expectedEnds})");
+    }
+
+    /// <summary>
+    /// One entry per line of <paramref name="bytes"/> as UTF-8 text, split on
+    /// <c>\n</c> with any <c>\r</c> before it dropped, so a file written on one
+    /// platform reads the same as one written on another. <paramref name="endsWithNewline"/>
+    /// reports whether the text ended with a line break.
+    /// </summary>
+    static List<string> SplitLines(byte[] bytes, out bool endsWithNewline)
+    {
+        var text = Encoding.UTF8.GetString(bytes);
+        var lines = new List<string>();
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\n')
+                continue;
+            var line = text.Substring(start, i - start);
+            if (line.Length != 0 && line[line.Length - 1] == '\r')
+                line = line[..(line.Length - 1)];
+            lines.Add(line);
+            start = i + 1;
+        }
+        if (start < text.Length)
+            lines.Add(text[start..]);
+        endsWithNewline = text.Length != 0 && text[text.Length - 1] == '\n';
+        return lines;
     }
 
     /// <summary>
@@ -3348,43 +3413,59 @@ static class Program
     /// the pin's, so the fixture keeps the <c>[RADMIN]:</c> lines the body and
     /// its two guards write (1266, 1300, 234-235, 248, 255) and nothing else.
     ///
-    /// A line from the catch at 234-235 carries the exception's stack trace
-    /// after its message, and the trace names this file's own line numbers and
-    /// the compiler's closure numbering: it moves when code anywhere above it
-    /// moves, it is not reproducible between builds, and it is not in a reply.
-    /// Ferroan logs the message alone, as Q688 recorded it, so the trace half is
-    /// cut here. The cut is checked against the reply's own <c>error</c> member
-    /// rather than trusted, so a message carrying the trace's own leading spaces
-    /// — or a cut that took too much of one — throws in the recording instead of
-    /// reddening a replay that would read it as an agreement.
+    /// A failure line's trace half is cut by <see cref="RadminLine"/>, as Q688
+    /// recorded it, and Q839 extended the cut to every recording that holds a
+    /// failure line, which is why none of them records a frame now.
     /// </summary>
     static JsonArray RadminLines(
         CapturingLoggerFactory logs, string method, string? error)
     {
         const string prefix = "[RADMIN]: ";
-        var failed = $"{prefix}Method {method} failed.  Exception ";
         var array = new JsonArray();
         foreach (var (level, text) in logs.Lines)
         {
             if (!text.StartsWith(prefix, StringComparison.Ordinal))
                 continue;
-            if (!text.StartsWith(failed, StringComparison.Ordinal))
-            {
-                array.Add(text);
-                continue;
-            }
-            var message = text[failed.Length..];
-            // .NET frames each stack line with three spaces and the word `at`.
-            var trace = message.IndexOf("   at ", StringComparison.Ordinal);
-            if (trace >= 0)
-                message = message[..trace];
-            if (!string.Equals(message, error, StringComparison.Ordinal))
-                throw new InvalidOperationException(
-                    $"the catch line's message half is {message.Length} characters "
-                    + $"and the reply's error member is {error?.Length.ToString() ?? "absent"}");
-            array.Add(failed + message);
+            array.Add(RadminLine(text, method, error));
         }
         return array;
+    }
+
+    /// <summary>
+    /// One captured line for a recording that also holds the reply: the
+    /// method's failure line with its trace half cut, every other line exactly
+    /// as captured.
+    ///
+    /// A line from the pin's catch at 234-235 carries the exception's stack
+    /// trace after its message, and the trace names this file's own line
+    /// numbers and the compiler's closure numbering: it moves when code
+    /// anywhere above it moves, it is not reproducible between builds, and it
+    /// is not in a reply. Ferroan logs the message alone, as Q688 recorded it,
+    /// so the trace half is cut here. Q839 measured the trace moving between
+    /// runs as well: under load the runtime dropped this tool's own frame out
+    /// of the exception's materialized trace, so two recordings of the same
+    /// answer differed by those frames alone (docs/found/Q839.md).
+    ///
+    /// The cut is checked against the reply's own <c>error</c> member rather
+    /// than trusted, so a message carrying the trace's own leading spaces — or
+    /// a cut that took too much of one — throws in the recording instead of
+    /// reddening a replay that would read it as an agreement.
+    /// </summary>
+    static string RadminLine(string text, string method, string? error)
+    {
+        var failed = $"[RADMIN]: Method {method} failed.  Exception ";
+        if (!text.StartsWith(failed, StringComparison.Ordinal))
+            return text;
+        var message = text[failed.Length..];
+        // .NET frames each stack line with three spaces and the word `at`.
+        var trace = message.IndexOf("   at ", StringComparison.Ordinal);
+        if (trace >= 0)
+            message = message[..trace];
+        if (!string.Equals(message, error, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"the catch line's message half is {message.Length} characters "
+                + $"and the reply's error member is {error?.Length.ToString() ?? "absent"}");
+        return failed + message;
     }
 
     /// <summary>One request struct for the method, with or without the password.</summary>
@@ -3532,6 +3613,12 @@ static class Program
 
     /// <summary>The password every create case carries, as the checks require.</summary>
     const string CreatePassword = "s3cret-pass";
+
+    /// <summary>
+    /// The one XML-RPC method the create cases call. <c>CreateCall</c> names it
+    /// in every request body and the pin logs its failures under it.
+    /// </summary>
+    const string CreateMethod = "admin_create_region";
 
     /// <summary>
     /// The region id the cases that pin one carry. Its shape is a version-4
@@ -4109,6 +4196,11 @@ static class Program
         request.Params.Add(null);
         s_heightmapLogs.Lines.Clear();
         var reply = InvokeBody(host.Plugin, request, caller, spec.Body);
+        // The catch at 232-239 writes `e.Message` into the reply's `error`
+        // member beside the log line's trace, so the reply is what proves
+        // the cut in NormalizedLogNode took the message and not part of the
+        // trace or none of it.
+        var replyError = (reply.Value as Hashtable)?["error"] as string;
         var bytes = Serialize(reply);
         string sceneId = scene.RegionInfo.RegionID.ToString();
         string normText = NormalizeCaseText(Encoding.UTF8.GetString(bytes), dir, sceneId);
@@ -4122,7 +4214,7 @@ static class Program
             ["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(normText)),
             ["reply"] = normText,
             ["reply_members"] = NormalizeCaseNode(Members(reply), dir, sceneId),
-            ["logs"] = NormalizedLogNode(s_heightmapLogs, dir, sceneId),
+            ["logs"] = NormalizedLogNode(s_heightmapLogs, dir, sceneId, spec.Method, replyError),
         };
         if (spec.Method.Contains("heightmap", StringComparison.Ordinal))
             node["channel"] = ChannelNode(scene);
@@ -4507,12 +4599,23 @@ static class Program
         return node;
     }
 
-    /// <summary>The captured log lines through the case's normalization.</summary>
-    static JsonNode NormalizedLogNode(CapturingLoggerFactory logs, string caseDir, string sceneId)
+    /// <summary>
+    /// The captured log lines through the case's normalization. A failure
+    /// line carries its message half alone, as Q688 recorded it and Q839
+    /// extended to every recording: the cut is <see cref="RadminLine"/>'s,
+    /// checked against the reply's own error member.
+    /// </summary>
+    static JsonNode NormalizedLogNode(
+        CapturingLoggerFactory logs, string caseDir, string sceneId,
+        string method, string? error)
     {
         var node = new JsonArray();
         foreach ((string level, string text) in logs.Lines)
-            node.Add(new JsonObject { ["level"] = level, ["text"] = NormalizeCaseText(text, caseDir, sceneId) });
+            node.Add(new JsonObject
+            {
+                ["level"] = level,
+                ["text"] = NormalizeCaseText(RadminLine(text, method, error), caseDir, sceneId),
+            });
         return node;
     }
 
@@ -5352,6 +5455,11 @@ static class Program
             s_createLogs.Lines.Clear();
             var ran = new[] { false };
             var reply = InvokeCreate(plugin, request, caller, ran);
+            // The catch at 232-239 writes `e.Message` into the reply's `error`
+            // member beside the log line's trace, so the reply is what proves
+            // the cut in LogNodes took the message and not part of the trace
+            // or none of it.
+            var replyError = (reply.Value as Hashtable)?["error"] as string;
             // Only the random branch's id is normalized: a fixed id the
             // request named is deterministic and stays as written, so the
             // recording compares byte for byte against a port that echoes
@@ -5388,7 +5496,7 @@ static class Program
             recorded["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(replyText));
             recorded["reply"] = replyText;
             recorded["reply_members"] = NormalizeMembers(Members(reply), generatedText, regionsDir);
-            recorded["logs"] = LogNodes(generatedText, regionsDir);
+            recorded["logs"] = LogNodes(generatedText, regionsDir, replyError);
             recorded["estate_calls"] = CallNodes(estates.Calls, generatedText, regionsDir);
             recorded["account_calls"] = CallNodes(accounts.Calls, generatedText, regionsDir);
             recorded["created"] = CreatedNode(application, generatedText, regionsDir);
@@ -5534,8 +5642,13 @@ static class Program
         return array;
     }
 
-    /// <summary>The captured log lines, normalized, with their levels.</summary>
-    static JsonArray LogNodes(string? generated, string regionsDir)
+    /// <summary>
+    /// The captured log lines, normalized, with their levels. A failure line
+    /// carries its message half alone, as Q688 recorded it and Q839 extended
+    /// to every recording: the cut is <see cref="RadminLine"/>'s, checked
+    /// against the reply's own error member.
+    /// </summary>
+    static JsonArray LogNodes(string? generated, string regionsDir, string? error)
     {
         var array = new JsonArray();
         foreach (var (level, text) in s_createLogs.Lines)
@@ -5543,7 +5656,7 @@ static class Program
             array.Add(new JsonObject
             {
                 ["level"] = level,
-                ["text"] = Normalize(text, generated, regionsDir),
+                ["text"] = Normalize(RadminLine(text, CreateMethod, error), generated, regionsDir),
             });
         }
         return array;
@@ -5781,7 +5894,7 @@ static class Program
     /// One create request: the password first, then the case's members.
     /// </summary>
     static byte[] CreateCall(string members) => Encoding.UTF8.GetBytes(
-        "<methodCall><methodName>admin_create_region</methodName><params><param><value><struct>"
+        "<methodCall><methodName>" + CreateMethod + "</methodName><params><param><value><struct>"
         + Str("password", CreatePassword) + members
         + "</struct></value></param></params></methodCall>");
 
@@ -7416,10 +7529,16 @@ static class Program
         request.Params.Add(null);
         s_regionLogs.Lines.Clear();
         string? threw = null;
+        string? replyError = null;
         JsonObject? reply = null;
         try
         {
             var response = InvokeBody(plugin, request, caller, call.Handler);
+            // The catch at 232-239 writes `e.Message` into the reply's `error`
+            // member beside the log line's trace, so the reply is what proves
+            // the cut in the logs below took the message and not part of the
+            // trace or none of it.
+            replyError = (response.Value as Hashtable)?["error"] as string;
             var bytes = Serialize(response);
             reply = new JsonObject
             {
@@ -7442,7 +7561,9 @@ static class Program
             ["request"] = Encoding.UTF8.GetString(body),
             ["threw"] = threw is null ? null : (JsonNode)threw,
             ["logs"] = new JsonArray(
-                s_regionLogs.Lines.Select(line => (JsonNode)line.Text).ToArray()),
+                s_regionLogs.Lines
+                    .Select(line => (JsonNode)RadminLine(line.Text, call.Method, replyError))
+                    .ToArray()),
         };
         if (reply is not null)
         {
