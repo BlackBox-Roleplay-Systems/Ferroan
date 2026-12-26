@@ -143,9 +143,10 @@
 //! here calls them. The upload is [`load_terrain_image`]'s and
 //! [`load_terrain_jpeg`]'s first production caller —
 //! [`crate::terrain_formats::decode_for`] walks the table and the eight image
-//! rows answer them — while the savers still have none, the download naming its
-//! file `terrain.raw` and so reaching only the LLRAW row. As
-//! [`crate::raw32::load_raw32_section`] has none.
+//! rows answer them — while the savers have no row a production name selects:
+//! they are called from [`crate::terrain_formats::save_to_stream`]'s table, and
+//! that function's one production caller, the download, names `terrain.raw`. As
+//! [`crate::raw32::load_raw32_section`] is called by no production path.
 
 use std::io::Cursor;
 

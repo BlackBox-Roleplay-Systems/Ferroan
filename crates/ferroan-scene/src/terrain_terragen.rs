@@ -138,9 +138,11 @@
 //! upload that feed these bytes are P5.18e (Q737) and P5.18g (Q738). Nothing
 //! here calls them. The upload is [`load_terrain_terragen`]'s first production
 //! caller — [`crate::terrain_formats::decode_for`] walks the table and the
-//! `.ter` row answers it — while [`save_terrain_terragen`] still has none, the
-//! download naming its file `terrain.raw` and so reaching only the LLRAW row,
-//! as [`crate::terrain_image`]'s savers do not.
+//! `.ter` row answers it — while [`save_terrain_terragen`] has no row a
+//! production name selects: it is called from
+//! [`crate::terrain_formats::save_to_stream`]'s table, and that function's one
+//! production caller, the download, names `terrain.raw`. The same is true of
+//! [`crate::terrain_image`]'s savers.
 
 use ferroan_diag::{Kind, TERRAIN_TERRAGEN_EDGE, refuse};
 
