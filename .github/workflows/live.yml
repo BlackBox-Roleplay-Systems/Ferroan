@@ -274,6 +274,7 @@ jobs:
           cargo xtask sit-pose verify
           cargo xtask physics-sit verify
           cargo xtask stand-pose verify
+          cargo xtask local-teleport verify
           cargo xtask remote-admin verify
           cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify

@@ -3509,9 +3509,23 @@ impl StoredScene {
     /// group is leaving, and dropping a hidden part's seat would leave the
     /// sitter the pin stands up (`DeleteGroupFromScene` 3014-3032) seated on a
     /// part that has gone.
+    ///
+    /// A stored row that describes nothing — a group a delete left the region
+    /// with, its mark [`Self::remove_group`] writes — falls through to the
+    /// runtime branch instead of answering `None` beside it. [`Self::admit`]
+    /// is the map's only insert, so the row outlives the group, where the
+    /// pin's own map sheds the uuid at the delete (`SceneGraph.cs` 593's
+    /// `m_scenePartsByID.Remove`). A uuid the scene graph holds again under a
+    /// runtime twin — the crossing back Q571i lands, where 356's delete-first
+    /// takes the old dress out and the new group arrives with the same uuid —
+    /// would otherwise answer absent while the runtime layer carries it, and
+    /// the duplicate gate that reads this beside the landing would miss the
+    /// twin it just took and let a second element of the same batch land.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
-        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
-            return self.describe(local_id).map(|facts| facts.root_local_id);
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied()
+            && let Some(facts) = self.describe(local_id)
+        {
+            return Some(facts.root_local_id);
         }
         let runtime = self.runtime();
         let local_id = runtime
@@ -10599,6 +10613,20 @@ impl StoredScene {
         }
         transit.extend(ids);
         Some(start)
+    }
+
+    /// The `CopyAttachments` counterpart's read (Q571i): the worn group as
+    /// the sender serializes it, with the `HasGroupChanged` mark `Pack` 585
+    /// reads (`ChildAgentDataUpdate.cs`). `begin_crossing`'s guards without
+    /// its in-transit marking — a worn attachment is not walking a border,
+    /// and the transit set belongs to the group's own crossing. `None` is a
+    /// missing or hidden root or a child id, as `begin_crossing`'s is.
+    pub(crate) fn crossing_snapshot(&self, root: u32) -> Option<(crate::ObjectGroup, bool)> {
+        if root == 0 || self.hidden(root) || self.root_local(root) != Some(root) {
+            return None;
+        }
+        let group = self.snapshot_group(root)?;
+        Some((group, self.runtime().dirty.contains(&root)))
     }
 
     /// `CrossAsyncCompleted` for a group that stays (`SceneObjectGroup.cs`

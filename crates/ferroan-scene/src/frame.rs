@@ -1304,9 +1304,31 @@ pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 /// A same-region teleport the circuit already accepted. The frame applies the
 /// landing (`TeleportAgentWithinRegion`) and stores the pose. The circuit
 /// sends the packets.
+///
+/// `velocity` is the call's momentum, the pin's `newvel`
+/// (`ScenePresence.LocalTeleport`, `ScenePresence.cs` 1909 at Pin10). The clamp
+/// at the region boundary (1914-1938) zeroes an axis that points outward where
+/// the position is clamped and keeps the one that points inward, and the handler
+/// writes what survives to the pose and to both avatar bodies.
+///
+/// The two doors meet on this one request, and that is deliberate rather than an
+/// oversight. The landing above is `EntityTransferModule.TeleportAgentWithinRegion`
+/// (`EntityTransferModule.cs` 703-776), which zeroes the velocity at 764 and then
+/// reaches `sp.Teleport(position)` at 765 - `TeleportWithMomentum(pos,
+/// Vector3.Zero)` (`ScenePresence.cs` 1838-1841); the clamp and the momentum gate
+/// at 1993-1997 belong to `ScenePresence.LocalTeleport`, whose one caller in the
+/// pin is `Scene.RequestLocalTeleport` (`Scene.cs` 5365-5369), reached only from
+/// the two engines' `osLocalTeleportAgent` (`OSSL_Api.cs` 949,
+/// `LSLSystemAPI.cs` 13129) and not yet bound here. So every caller that exists
+/// today passes zero - which the clamp leaves zero and the gate writes as zero -
+/// and lands as before. A non-zero velocity arrives with the `osLocalTeleportAgent`
+/// binding, which is the parent row P4.G14.1's own line and follows all three of
+/// its parts; whether that binding shares this arm or takes one of its own is its
+/// decision. `docs/found/Q511b.md` records the pair.
 #[derive(Clone, Copy, Debug)]
 pub struct LocalTeleport {
     pub position: [f32; 3],
+    pub velocity: [f32; 3],
     pub look_at: [f32; 3],
     pub half_height: f32,
     pub default_landing: [f32; 3],
@@ -1324,12 +1346,36 @@ pub struct TeleportStored {
     pub flags: u32,
 }
 
+/// One worn attachment as a crossing payload carries it (Q571i): the four
+/// keys `ChildAgentDataUpdate.Pack` writes per entry of `AttachmentObjects`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 574–598 at Pin10
+/// `7dbaf74dd6`) and `Unpack` (892–908) reads back. The scene's own copy of
+/// `ferroan_client::CrossAttachment`; the region's `scene_call` bridges the
+/// two, and the pin's sender reads `GroupPosition` as the attach offset for
+/// a worn group (`AttachmentsModule.cs` 332's comment).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrossAttachment {
+    /// The group as XML v2.
+    pub sog: String,
+    /// The `<ExtraFromItemID>` wrapper; the receiver reads the item id back.
+    pub extra: String,
+    /// The pin's `HasGroupChanged` mark at the send (585): Ferroan's runtime
+    /// dirty mark for the group's root.
+    pub modified: bool,
+    /// `AttachmentObjectStates[i]` (587). Empty from a Ferroan sender — no
+    /// script state to snapshot (P4.22); the receiver drops a non-empty one.
+    pub state: String,
+}
+
 /// The returning `UpdateAgent` for a hop completion.
 #[derive(Clone, Debug)]
 pub struct HopReturn {
     pub position: [f32; 3],
     pub look_at: [f32; 3],
     pub data: ReturnData,
+    /// The attachments worn at departure, which the `Complete` arm lands
+    /// after the pose is stored (`AttachmentsModule.cs` 347–397).
+    pub attachments: Vec<CrossAttachment>,
 }
 
 /// Shipped `[Startup] FrameTime`. The scene constructor's 0.0908 applies only
@@ -2210,6 +2256,9 @@ pub struct Departure {
     pub camera_center: [f32; 3],
     pub head_rotation: [f32; 4],
     pub body_rotation: [f32; 4],
+    /// The attachments worn at departure (`CopyAttachments` 315–345), carried
+    /// out as the returning `UpdateAgent`'s `attach_objects`.
+    pub attachments: Vec<CrossAttachment>,
 }
 
 /// What GridUser's logout reads when a presence leaves: `AbsolutePosition`
@@ -10421,6 +10470,13 @@ fn answer(
             // A teleport sets CrossingFlags to 0, so this is not the
             // border-crossing child pass (ScenePresence.cs 2573–2584).
             let _ = reply.send(avatar.pose);
+            // `CopyAttachments`'s receiver half (347–397): what the departing
+            // region wore lands after the pose, through the frame's own door
+            // and before the `Arrive` that follows. The presences borrow is
+            // dead by here, so the scene takes the arm's answer whole.
+            if !hop.attachments.is_empty() {
+                scene.apply_crossed_attachments(agent, hop.attachments);
+            }
         }
         #[cfg(test)]
         Request::ControlState { agent, reply } => {
@@ -10485,7 +10541,7 @@ fn answer(
             let _ = reply.send(answer);
         }
         Request::Departure { agent, reply } => {
-            let departure = presences.get(&agent).map(|avatar| {
+            let mut departure = presences.get(&agent).map(|avatar| {
                 let view = avatar.body.view();
                 Departure {
                     always_run: view.always_run,
@@ -10494,8 +10550,15 @@ fn answer(
                     camera_center: view.camera_center,
                     head_rotation: view.head_rotation,
                     body_rotation: view.body_rotation,
+                    attachments: Vec::new(),
                 }
             });
+            // `CopyAttachments` 315–345: what the avatar wears answers beside
+            // the camera fields. The presences borrow above is dead by here,
+            // so the scene reads its own attachment list.
+            if let Some(departure) = &mut departure {
+                departure.attachments = scene.crossing_attachments(agent);
+            }
             let _ = reply.send(departure);
         }
         Request::DerezScript { id, reply } => {
@@ -12133,6 +12196,38 @@ fn answer(
             reply,
         } => {
             let position = place_teleport(map, &request);
+            // The pin clamps the call's velocity at the region boundary
+            // (`ScenePresence.cs` 1914-1938) before it feeds the move, and the
+            // clamp reads the request's own position. A non-finite velocity is
+            // refused here rather than written, as `Body::add_new_movement` in
+            // `motion.rs` refuses one already does. What the guard
+            // protects is the stand-in's next step and not the packet:
+            // `step_physics` integrates `physics_velocity` through
+            // `walk::integrate` and `walk::fail_border` in `walk.rs`, whose
+            // border correction doubles the velocity, so an infinity left in one
+            // leaves an infinite position behind and a position does reach the
+            // wire. A `NaN` is quieter - the terse feed's `velocity_moved` is
+            // false for one in `terse.rs`, so the update the pin sends at
+            // 1999 is never queued here. The guard is a finiteness test and not a
+            // bound on the magnitude: `f32::MAX` is finite, so it is written to
+            // all three bodies like an ordinary velocity and the doubling then
+            // overflows to an infinity of its own. The pin sets no magnitude bound
+            // either - the recording's `max-finite` row carries `3.4028235E+38`
+            // back through the clamp unchanged - so bounding one here would
+            // diverge from the reference rather than match it.
+            // `docs/found/Q511b.md` records the gap as open. The clamp keeps a
+            // `NaN`, so the guard runs on the clamped value and not the request's.
+            let clamped = clamp_teleport_velocity(
+                request.velocity,
+                request.position,
+                request.size_x,
+                request.size_y,
+            );
+            let velocity = if clamped.iter().all(|component| component.is_finite()) {
+                clamped
+            } else {
+                [0.0, 0.0, 0.0]
+            };
             let look_at = flatten_look(request.look_at);
             let mut flags = request.flags;
             if let Some(avatar) = scene.presences.get(&agent)
@@ -12140,6 +12235,14 @@ fn answer(
             {
                 flags |= TELEPORT_IS_FLYING;
             }
+            // The Jolt character's carry, read before the pose below takes the
+            // presence mutably. An unplaced seat keeps no momentum, as the pin's
+            // null-conditional `PhysicsActor?.SetMomentum` (1995) does.
+            let carry = scene
+                .characters
+                .get(&agent)
+                .filter(|seat| seat.placed())
+                .map(|seat| seat.handle);
             // `TeleportWithMomentum` stands a sitter up first (`StandUp(false)`,
             // `ScenePresence.cs` 1877-1878), and the pin's `StandUp` releases
             // the object seat and its claim and broadcasts the corrected block
@@ -12163,9 +12266,31 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
-            avatar.pose.velocity = [0.0, 0.0, 0.0];
+            // The pose's velocity is the wire-facing `m_velocity` the pin's gate
+            // writes at 1996, so it takes the survivor first.
+            avatar.pose.velocity = velocity;
+            // `halt_command` zeroes both of the body's velocity fields, so the
+            // momentum is written after it and not before.
             avatar.body.halt_command();
+            // The stand-in integrates `physics_velocity` (`Body::step_physics`
+            // in `motion.rs`), so this is what its next step walks from -
+            // the move the pin's `SetMomentum` (1995) gives the actor. The Jolt
+            // character takes the same velocity through the carry door below.
+            avatar.body.set_step_velocity(velocity);
             avatar.body.clear_contact();
+            if let (Some(physics), Some(handle)) = (physics, carry) {
+                // `SetCharacterCarry` (`JoltPhysicsBackend.cs` 3963-3975 at
+                // Pin10), the door the pin's `PhysicsActor?.SetMomentum` (1995)
+                // reaches through `JoltCharacter.SetMomentum`
+                // (JoltCharacter.cs 378-382) - and the first production caller
+                // in this crate, Q153c having left it to the actor port this row
+                // is. The raw clamped velocity goes, a non-finite one included,
+                // so the worker's own guard refuses and counts it exactly as the
+                // pin's `NonFiniteGuard` does at 380 and keeps the carry it
+                // already holds, rather than this arm dropping the write and
+                // leaving the two bodies disagreeing.
+                let _ = physics.set_scene_character_carry(handle, clamped);
+            }
             // C# sends a terse update here without the thresholds
             // (`ScenePresence.cs` line 1880). Ferroan leaves it to the next
             // frame's test, so a landing under 0.05 m away sends nothing.
@@ -12612,6 +12737,47 @@ fn place_teleport(map: Option<&Heightmap>, request: &LocalTeleport) -> [f32; 3] 
     // NaN stays NaN. The bounds are finite and ordered.
     position[2] = position[2].clamp(MIN_HEIGHT, MAX_HEIGHT);
     position
+}
+
+/// The pin's velocity clamp at the region boundary (`ScenePresence.cs`
+/// 1914-1938 at Pin10). An axis whose position the clamp puts at the region
+/// edge zeroes the velocity component that points outward and leaves the one
+/// that points inward; an axis inside the region keeps both. The clamp reads
+/// the request's own position, as the pin reads `newpos` before
+/// `TestLandRestrictions` (`Scene.cs` 4593-4647; the narrowing at
+/// 4595-4603) narrows it again, and a `NaN` component
+/// survives — `NaN < 0` and `NaN > 0` are both false, so the pin leaves it
+/// here and so does this. Refusing a non-finite velocity is the handler's
+/// finite guard, not this rule.
+fn clamp_teleport_velocity(
+    velocity: [f32; 3],
+    position: [f32; 3],
+    size_x: f32,
+    size_y: f32,
+) -> [f32; 3] {
+    let mut clamped = velocity;
+    // Each axis keeps the pin's two tests in an `if`/`else if` chain, which is
+    // what makes them mutually exclusive. The low arm's inner `if` therefore
+    // stays nested rather than collapsing into its own condition: were it
+    // collapsed, a request whose extent is not above zero would answer the high
+    // arm's test on a position the low arm has already taken, and the pin does
+    // not. The high arms collapse to a single `&&`, which is the same answer -
+    // `clamped` is a local and both tests read only locals.
+    if position[0] <= 0.0 {
+        if clamped[0] < 0.0 {
+            clamped[0] = 0.0;
+        }
+    } else if position[0] >= size_x && clamped[0] > 0.0 {
+        clamped[0] = 0.0;
+    }
+    if position[1] <= 0.0 {
+        if clamped[1] < 0.0 {
+            clamped[1] = 0.0;
+        }
+    } else if position[1] >= size_y && clamped[1] > 0.0 {
+        clamped[1] = 0.0;
+    }
+    clamped
 }
 
 fn flatten_look(mut look_at: [f32; 3]) -> [f32; 3] {
@@ -36220,6 +36386,7 @@ mod tests {
     mod controls_state;
 
     mod creation_replay;
+    mod crossing_attachments;
     mod damage_health_replay;
     mod deed_object;
     mod detach;
@@ -36267,6 +36434,7 @@ mod tests {
     mod link_unlink_replay;
     mod linkset_data_replay;
     mod listen_handles_replay;
+    mod local_teleport_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
@@ -42731,6 +42899,7 @@ mod tests {
     fn local(position: [f32; 3], look_at: [f32; 3]) -> LocalTeleport {
         LocalTeleport {
             position,
+            velocity: [0.0; 3],
             look_at,
             half_height: 0.95,
             default_landing: [128.0, 128.0, 30.0],
@@ -42753,6 +42922,7 @@ mod tests {
                 always_run: false,
                 animations: crate::animation::AnimationTransfer::default(),
             },
+            attachments: Vec::new(),
         }
     }
 
@@ -61586,6 +61756,7 @@ mod tests {
                 agent,
                 request: LocalTeleport {
                     position: [6.0, 2.0, 30.0],
+                    velocity: [0.0; 3],
                     look_at: [1.0, 0.0, 0.0],
                     half_height: 1.0,
                     default_landing: [128.0, 128.0, 23.0],
@@ -75111,6 +75282,7 @@ mod tests {
                     always_run: false,
                     animations: crate::animation::AnimationTransfer::default(),
                 },
+                attachments: Vec::new(),
             },
         );
         assert_eq!(stored.position, [20.0, 30.0, 40.0]);
