@@ -329,7 +329,10 @@ fn after_arrow<'a>(text: &'a str, label: &str, line: &str) -> &'a str {
 /// email is the one field whose presence is itself the record — a `<nil>` email
 /// posts no cell at all — so it is carried as `None` for absent and `Some` for
 /// present, and the service URLs as the recording's sorted `key=value` text, which
-/// the comparison canonicalises against Ferroan's `key*` form.
+/// the comparison canonicalises against Ferroan's `key*` form. The `SetHome` call
+/// carries the two fixed vectors the pin passes at 2606 as well as the user and
+/// the region, because a body that homes the account with other ones would
+/// otherwise be answered the same and answer the recorded reply.
 fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField>) {
     if let Some(rest) = line.strip_prefix("GetRegionByPosition ") {
         let scope = between(rest, "scope=", " x=", label, line);
@@ -442,6 +445,13 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
     } else if let Some(rest) = line.strip_prefix("SetHome ") {
         let user = between(rest, "userID=", " home=", label, line);
         let home = between(rest, "home=", " position=", label, line);
+        // The two vectors the pin passes at 2606, in the invariant spelling the
+        // oracle writes them in. The cell the grid-user client posts wraps the same
+        // text in angle brackets, so the pair is required as written and a body
+        // that homes the account with other ones reddens here rather than being
+        // served the recorded answer all the same.
+        let position = between(rest, "position=(", ") lookAt=", label, line);
+        let look_at = between(rest, "lookAt=(", ") -> ", label, line);
         let outcome = after_arrow(rest, label, line);
         let reply = if outcome == "True" {
             "<ServerResponse><result>Success</result></ServerResponse>".to_owned()
@@ -457,6 +467,8 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
             vec![
                 ("UserID".to_owned(), Some(user.to_owned())),
                 ("RegionID".to_owned(), Some(home.to_owned())),
+                ("Position".to_owned(), Some(format!("<{position}>"))),
+                ("LookAt".to_owned(), Some(format!("<{look_at}>"))),
             ],
         )
     } else if let Some(rest) = line.strip_prefix("CreateUserInventory ") {
@@ -556,9 +568,15 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
         let label = case["label"].as_str().expect("a label");
         let mut replies: Replies = HashMap::new();
         let mut expected: Expected = HashMap::new();
+        // The recording's calls in the order it made them, kept beside the two maps
+        // below: one list serves all five stub services, so this sequence is the
+        // order the pin's body asked for them in, and the maps — keyed by
+        // `(path, METHOD)` — hold the same set whatever order the calls arrived in.
+        let mut recorded_order: Vec<(String, String)> = Vec::new();
         for line in case["service_calls"].as_array().expect("the service calls") {
             let line = line.as_str().expect("a service call line");
             let (path, method, reply, fields) = parse_call(line, label);
+            recorded_order.push((path.clone(), method.clone()));
             replies.insert((path.clone(), method.clone()), reply);
             expected.insert((path, method), fields);
         }
@@ -665,6 +683,20 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
             requests.len(),
             expected.len(),
             "{label}: the calls the recording names, across the four services"
+        );
+        // Then their order, which the count and the maps above cannot see: the
+        // recording's one list is the order the pin asked for the calls in, so a
+        // body that moved the position lookup after the account lookup, or the
+        // default regions somewhere else again, posts the same set of calls and
+        // would be served the same replies. Compared as the sequence of the stub's
+        // two dispatch keys, in the order the stub took the requests.
+        let posted_order: Vec<(String, String)> = requests
+            .iter()
+            .map(|request| (request.path.clone(), field(request, "METHOD").to_owned()))
+            .collect();
+        assert_eq!(
+            posted_order, recorded_order,
+            "{label}: the order the pin made the calls in"
         );
         for request in requests.iter() {
             let method = field(request, "METHOD").to_owned();
