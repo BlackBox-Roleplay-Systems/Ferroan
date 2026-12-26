@@ -2272,7 +2272,7 @@ mod tests {
         assert!(gate.bypasses(stranger, None));
     }
 
-    /// The permissions fixture and its 88 cases, at the revision the pin
+    /// The permissions fixture and its 97 cases, at the revision the pin
     /// stands at. The `IsGod` replay below reads it.
     fn captured_permissions_cases() -> Vec<serde_json::Value> {
         let fixture: serde_json::Value =
@@ -2283,7 +2283,7 @@ mod tests {
             "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
         );
         let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 88);
+        assert_eq!(cases.len(), 97);
         cases.clone()
     }
 
@@ -2366,7 +2366,7 @@ mod tests {
             "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
         );
         let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 88);
+        assert_eq!(cases.len(), 97);
         let agent = Uuid::from_u128(1);
         let land_owner = Uuid::from_u128(9);
         for case in cases {
@@ -2431,7 +2431,7 @@ mod tests {
 
     /// The recording's other flag, `IsGod`, which the god mark reads
     /// (`LandManagementModule.cs` 2398) and the force owner does not (1731
-    /// reads `Permissions.IsGod`). The same 88 cases carry the disagreement
+    /// reads `Permissions.IsGod`). The same 97 cases carry the disagreement
     /// the mark's gate turns on: `grid-god-mode-off` is a grid administrator
     /// at level 200 on the shipped `[Permissions]` section and is recorded
     /// false, against `grid-god-mode-on` and `grid-god-implicit` at the same
