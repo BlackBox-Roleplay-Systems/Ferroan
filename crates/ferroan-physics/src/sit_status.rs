@@ -576,8 +576,11 @@ mod tests {
             local_id: 7,
             position: [0.0, 0.0, 30.0],
         };
-        let mut orphaned = standing.clone();
-        orphaned.local_id = 99;
+        // The fixture's mixed case carries both divergences at once: a
+        // character no presence carries, and presences no character carries.
+        let mut alone = standing.clone();
+        alone.name = "AloneRoot".to_string();
+        alone.local_id = 99;
         let child = ScenePresence {
             is_child: true,
             parent_id: 0,
@@ -592,8 +595,10 @@ mod tests {
             sliding: false,
             velocity_z: 0.0,
         };
-        let orphan = SitCharacter {
-            local_id: 99,
+        // LocalID 100 is carried by no presence in this test, so this is the
+        // pin's GhostChar: it raises the header's count and prints no line.
+        let ghost = SitCharacter {
+            local_id: 100,
             position_z: 3.0,
             supported: false,
             sliding: false,
@@ -608,7 +613,7 @@ mod tests {
             true,
             Some(&[child]),
             4,
-            std::slice::from_ref(&orphan),
+            std::slice::from_ref(&ghost),
         )
         .expect("a report");
         assert!(child_only.contains("sit status (step 4, 1 physics character(s) live):"));
@@ -635,23 +640,35 @@ mod tests {
         assert!(!duplicate.contains("Z=29.000"));
 
         // A character whose id matches no presence raises the header and
-        // prints no line.
+        // prints no line, and a presence whose id matches no character answers
+        // hasCharacter=N and takes the pin's fourth verdict.
         let mixed = sit_status(
             "North",
             false,
             true,
-            Some(&[standing, orphaned]),
+            Some(&[standing, alone]),
             4,
-            &[character, orphan],
+            &[character, ghost],
         )
         .expect("a report");
+        // The header's two is the distinct-id count and not the number of
+        // characters that matched a presence: exactly one root has one.
         assert!(mixed.contains("2 physics character(s) live"));
+        assert_eq!(mixed.matches("hasCharacter=Y").count(), 1, "{mixed}");
+        assert_eq!(mixed.matches("hasCharacter=N").count(), 1, "{mixed}");
         assert_eq!(
             mixed
                 .lines()
                 .filter(|line| line.starts_with("  id="))
                 .count(),
             2
+        );
+        // The unmatched character is counted and printed nowhere, and the
+        // unmatched presence is printed with no character behind it.
+        assert!(!mixed.contains("id=100"), "{mixed}");
+        assert!(
+            mixed.contains("[note: not seated and no character"),
+            "{mixed}"
         );
     }
 
