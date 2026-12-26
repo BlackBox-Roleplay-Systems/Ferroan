@@ -2058,7 +2058,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         &chat,
         &home_log,
         ferroan,
-        (&presence_probe_uri, &griduser_probe, &root, ferroan),
+        (&presence_probe_uri, &griduser_probe, &root, ferroan, login_probe::LoginLeg::First),
         std::sync::Arc::clone(&ledger),
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
@@ -2079,17 +2079,25 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
-            if !ferroan && rust_avatar && row.compare == ferroan_bot::register::Compare::Login {
+            // Q833: the C# arm logs in twice too, so that a Ferroan run's
+            // second login — which arrives at the row the first one's logout
+            // left — is compared with a C# second login and not with a C#
+            // first one. Both legs' observations are snapshotted here, because
+            // the live online file holds only the last one to write it.
+            if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
                 login_capture::snapshot_first_login(&root)?;
-                let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
-                    .map_err(|_| "estate owner id is not a uuid".to_string())?;
-                avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
-                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                if rust_avatar {
+                    let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
+                        .map_err(|_| "estate owner id is not a uuid".to_string())?;
+                    avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
+                }
+                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
+                login_capture::snapshot_second_login(&root)?;
                 report.lines.push_str("\nsecond login: pass");
             }
             let line = runtime.block_on(login_probe::probe(&format!("http://{ADVERTISED}:{home_port}"), &root, ferroan))?;
@@ -2267,21 +2275,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             // the run does capture are compared instead, and the line says
             // so, because a reader must not take the capture check for
             // having run.
-            let online = if rust_avatar {
-                root.join("root-arrival-online-first.json")
-            } else {
-                root.join("root-arrival-online.json")
-            };
-            let line = login_probe::verify_rust_login_position(&online)?;
+            let line = login_probe::verify_rust_login_position(
+                &root.join("root-arrival-online-first.json"),
+            )?;
             report.lines.push('\n');
             report.lines.push_str(&line);
-        } else if rust_avatar {
-            login_probe::verify_csharp_login_files(
-                &root.join("root-arrival-online-first.json"),
-                &root.join("proxy-robust-private-first.cap"),
-            )?;
         } else {
-            login_probe::verify_csharp_login_position(&root)?;
+            // Q833: every C# login run now keeps the first login's pair of
+            // files, so this reads the same two whichever avatar ran it, and
+            // reads the login the fixture is about rather than the relog.
+            login_probe::verify_csharp_first_login(&root)?;
         }
     }
     if compare == ferroan_bot::register::Compare::ParcelTiming {
@@ -2867,14 +2870,14 @@ fn run_bot(
     chat: &str,
     region_log: &Path,
     strict_logout: bool,
-    online: (&str, &str, &Path, bool),
+    online: (&str, &str, &Path, bool, login_probe::LoginLeg),
     ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
     stored_visual_params: Option<&[u8]>,
     console: Option<(&str, &str, &str)>,
 ) -> Result<BotReport, String> {
-    let (private_uri, griduser_uri, directory, ferroan) = online;
+    let (private_uri, griduser_uri, directory, ferroan, leg) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
         .map_err(|_| "the neighbour uuid is not a uuid".to_string())?;
     let mut harness = live::harness(
@@ -3070,9 +3073,15 @@ fn run_bot(
                 ))
             } else if ferroan_bot::register::get(scenario).is_some_and(|row| row.observe_login) {
                 ferroan_bot::scenario::run_login_observed(harness_ref, |arrival| async move {
-                    let mut line =
-                        login_probe::online(private_uri, griduser_uri, directory, ferroan, arrival)
-                            .await?;
+                    let mut line = login_probe::online(
+                        private_uri,
+                        griduser_uri,
+                        directory,
+                        ferroan,
+                        arrival,
+                        leg,
+                    )
+                    .await?;
                     if let Some((region, metrics)) = status {
                         line.push('\n');
                         line.push_str(&status_while_online(region, metrics).await?);

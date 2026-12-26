@@ -375,7 +375,14 @@ pub(super) fn run(
             chat,
             &proc.log,
             true,
-            (&private, &private, root, ferroan),
+            // One login per process here, so the leg is always the first.
+            (
+                &private,
+                &private,
+                root,
+                ferroan,
+                super::login_probe::LoginLeg::First,
+            ),
             std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
             None,
             None,

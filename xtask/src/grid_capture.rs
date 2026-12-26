@@ -275,8 +275,19 @@ pub(super) fn verify_login_set_position(
     Ok(())
 }
 
-pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Value, String> {
+/// The pinned C# arrival marker of one login's `AgentMovementComplete`.
+///
+/// `arrival_index` picks which outgoing arrival of the run it reads. A C#
+/// login run logs in twice since Q833, so the UDP capture holds one arrival
+/// per login and each leg's observation is matched against its own rather
+/// than both against the first.
+pub(super) fn root_arrival_marker(
+    directory: &Path,
+    revision: &str,
+    arrival_index: usize,
+) -> Result<Value, String> {
     use ferroan_protocol::{Msg, msgs::AgentMovementComplete, parse_packet};
+    let mut seen = 0;
     for record in records(&directory.join("capture-udp.cap"))? {
         if record.kind != Kind::UdpOut {
             continue;
@@ -291,11 +302,15 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
             .map_err(|_| "invalid captured root arrival")?;
         let channel =
             crate::arrival_fixtures::pinned_channel(&arrival.sim_data.channel_version, revision)?;
-        return Ok(
-            json!({"channel_version":channel, "arrival_position":arrival.data.position.to_array(), "arrival_look_at":arrival.data.look_at.to_array(), "arrival_handle":arrival.data.region_handle}),
-        );
+        let marker = json!({"channel_version":channel, "arrival_position":arrival.data.position.to_array(), "arrival_look_at":arrival.data.look_at.to_array(), "arrival_handle":arrival.data.region_handle});
+        if seen == arrival_index {
+            return Ok(marker);
+        }
+        seen += 1;
     }
-    Err("root-arrival capture has no outgoing arrival".into())
+    Err(format!(
+        "root-arrival capture holds {seen} outgoing arrival(s), none of them number {arrival_index}"
+    ))
 }
 
 /// The root-arrival wire comparison against `fixtures/root-arrival/`.
@@ -322,7 +337,7 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 /// so a command the run does not run is not a witness of the run. The same
 /// rule is why the C# run's `verify_rust_login_position` is not named at all:
 /// that one this run cannot reach, its only production call site sitting
-/// inside `if compare == Compare::Login && !ferroan` (`grid.rs` 2207–2222),
+/// inside `run_linux`'s `if compare == Compare::Login && !ferroan` post-check,
 /// whereas `live compare griduser` does run, as a later step of the same
 /// `live.yml` job, and is named as where the form comparison lives rather than
 /// as a witness of this run.
@@ -334,10 +349,11 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 /// `--region ferroan` run with it alone keeps both exchanges in the private
 /// capture and still gets both compared here. `--rust griduser` alone does
 /// not: `region_service_rewrites` sends `GridUserServerURI` to the Rust
-/// listener (`grid.rs` 1517, 4732) and `presence_uri` follows the login only
-/// (`grid.rs` 1764), so this is handed `None`, reads the private capture and
-/// refuses on the missing `griduser-setposition` — which is what a name that
-/// went missing there should do.
+/// listener — which `start_region_with` applies and `run_linux` reads to build
+/// the home URI — and `presence_uri` follows the login only, so this is handed
+/// `None`, reads the private capture and refuses on the missing
+/// `griduser-setposition` — which is what a name that went missing there
+/// should do.
 pub(super) fn compare_root_arrival(
     directory: &Path,
     presence_capture: Option<&Path>,
@@ -1658,7 +1674,8 @@ pub(super) fn records(path: &Path) -> Result<Vec<Record>, String> {
 }
 
 /// The first login's GridUser observation. A later login appends another
-/// `setposition` and rewrites the online file. The position check stays here.
+/// `setposition` and rewrites the online file, so the position check and the
+/// fixture generator both read this snapshot and not the live file.
 pub(super) fn snapshot_first_login(directory: &Path) -> Result<(), String> {
     let online = bounded(&directory.join("root-arrival-online.json"), MAX_BODY)?;
     let capture = bounded(&directory.join("proxy-robust-private.cap"), MAX_CAPTURE)?;
@@ -1679,6 +1696,22 @@ pub(super) fn snapshot_first_login(directory: &Path) -> Result<(), String> {
             directory.join("proxy-robust-private-first.cap").display()
         )
     })?;
+    Ok(())
+}
+
+/// The second login's GridUser observation (Q833).
+///
+/// Only the online file is snapshotted. The private capture keeps appending,
+/// so after the relog it holds both legs' `setposition` and
+/// [`verify_login_set_position`] refuses that as ambiguous; the first leg's
+/// snapshot beside it is what the form check reads. The second leg's arrival
+/// is witnessed by the second `AgentMovementComplete` of the UDP capture,
+/// which [`root_arrival_marker`] reads by index.
+pub(super) fn snapshot_second_login(directory: &Path) -> Result<(), String> {
+    let online = bounded(&directory.join("root-arrival-online.json"), MAX_BODY)?;
+    let target = directory.join("root-arrival-online-second.json");
+    fs::write(&target, &online)
+        .map_err(|error| format!("could not write {}: {error}", target.display()))?;
     Ok(())
 }
 
@@ -2522,13 +2555,18 @@ mod tests {
             directory.join("capture-udp.cap"),
         )
         .unwrap();
-        let marker = root_arrival_marker(&directory, PIN8).unwrap();
+        let marker = root_arrival_marker(&directory, PIN8, 0).unwrap();
         assert_eq!(
             marker["channel_version"],
             "OpenSim-NGC Tranquillity Release 1.3.34-alpha+c401bceecd (X64/Unix/DotNet)"
         );
-        let error = root_arrival_marker(&directory, crate::arrival_fixtures::PIN).unwrap_err();
+        let error = root_arrival_marker(&directory, crate::arrival_fixtures::PIN, 0).unwrap_err();
         assert!(error.contains("pinned C# channel/version"), "{error}");
+        // The walk capture holds one login's arrival, so the second leg's
+        // index has nothing to read: a marker that ignored its index would
+        // hand the relog's observation to the first login and pass.
+        let error = root_arrival_marker(&directory, PIN8, 1).unwrap_err();
+        assert!(error.contains("none of them number 1"), "{error}");
         fs::remove_dir_all(directory).unwrap();
     }
 

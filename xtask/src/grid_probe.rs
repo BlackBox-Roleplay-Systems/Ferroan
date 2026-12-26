@@ -49,12 +49,46 @@ const CASES: &[&str] = &[
     "query-legacy",
 ];
 
+/// Which login of one run an observation belongs to (Q833).
+///
+/// Both arms of a `Compare::Login` run log in twice, and the second login
+/// arrives at the row the first one's logout left, so one run writes two
+/// GridUser rows and holds two observations. The fixture carries both and
+/// each leg is compared with its own and not with the other's: a second-login
+/// number read against a first-login baseline reddens a run that agrees with
+/// C# exactly, which is how a Ferroan `--physics jolt` login run failed before
+/// this leg marker existed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoginLeg {
+    First,
+    Second,
+}
+
+impl LoginLeg {
+    /// The fixture block holding this leg's C# observation.
+    fn block(self) -> &'static str {
+        match self {
+            Self::First => "online",
+            Self::Second => "online_second",
+        }
+    }
+
+    /// The word a refusal names this leg by.
+    fn label(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Second => "second",
+        }
+    }
+}
+
 pub async fn online(
     private_uri: &str,
     griduser_uri: &str,
     directory: &Path,
     ferroan: bool,
     arrival: ferroan_bot::scenario::RootArrival,
+    leg: LoginLeg,
 ) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + SERVICE_DEADLINE;
     loop {
@@ -91,6 +125,12 @@ pub async fn online(
                 if ferroan {
                     let baseline =
                         read(&crate::repo_root().join("fixtures/root-arrival/exchanges.json"))?;
+                    let expected = baseline.get(leg.block()).ok_or_else(|| {
+                        format!(
+                            "the root-arrival fixture holds no {} login observation",
+                            leg.label()
+                        )
+                    })?;
                     for key in [
                         "online",
                         "presence_region",
@@ -99,19 +139,23 @@ pub async fn online(
                         "arrival_look_at",
                         "arrival_handle",
                     ] {
-                        if observation[key] != baseline["online"][key] {
+                        if observation[key] != expected[key] {
                             return Err(format!("root-arrival {key} differs from C#"));
                         }
                     }
                     for axis in 0..2 {
-                        if observation["last_position"][axis]
-                            != baseline["online"]["last_position"][axis]
-                        {
-                            return Err("root-arrival XY differs from C#".into());
+                        if observation["last_position"][axis] != expected["last_position"][axis] {
+                            return Err(format!(
+                                "root-arrival {} login XY differs from C#",
+                                leg.label()
+                            ));
                         }
                     }
                 }
-                return Ok("root arrival: Presence and GridUser match the current circuit and region; stored look is zero".into());
+                return Ok(format!(
+                    "root arrival: Presence and GridUser match the current circuit and region; stored look is zero ({})",
+                    leg.label()
+                ));
             }
         }
         if tokio::time::Instant::now() >= deadline {
@@ -1183,10 +1227,18 @@ pub fn generate(directory: &Path) -> Result<String, String> {
     Ok("region parity fixtures: six C# HTTP answers captured".into())
 }
 
-pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), String> {
+/// The stored row of the **first** login against the `setposition` form that
+/// login sent (Q833).
+///
+/// Every C# login run logs in twice, so the run directory holds both legs'
+/// snapshots and the live `root-arrival-online.json` holds the *second*
+/// observation beside a private capture with two `setposition` records — which
+/// `login_capture::verify_login_set_position` refuses as ambiguous. Naming the
+/// first leg's two files is what keeps this check reading the login it is about.
+pub(super) fn verify_csharp_first_login(directory: &Path) -> Result<(), String> {
     verify_csharp_login_files(
-        &directory.join("root-arrival-online.json"),
-        &directory.join("proxy-robust-private.cap"),
+        &directory.join("root-arrival-online-first.json"),
+        &directory.join("proxy-robust-private-first.cap"),
     )
 }
 
@@ -1213,9 +1265,9 @@ pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), Strin
 /// exactly and a run whose Z differed by a ground correction are different
 /// observations and a reader must not take one for the other.
 ///
-/// `--rust avatar` keeps the first login's file, because the relog appends
-/// another report and rewrites `root-arrival-online.json`; the caller names
-/// which one.
+/// The caller names the first login's snapshot, because the relog appends
+/// another report and rewrites `root-arrival-online.json`; since Q833 every
+/// C# login run keeps one, `--rust avatar` included.
 pub(super) fn verify_rust_login_position(online_path: &Path) -> Result<String, String> {
     let online = read(online_path)?;
     let stored: [f32; 3] = serde_json::from_value(online["last_position"].clone())
@@ -1237,8 +1289,9 @@ pub(super) fn verify_rust_login_position(online_path: &Path) -> Result<String, S
 }
 
 /// `setposition` from one capture against one saved GridUser observation.
-/// `--rust avatar` keeps the first login's files, because the relog appends
-/// another report and rewrites `root-arrival-online.json`.
+/// Both files are the first login's snapshots, because the relog appends
+/// another `setposition` to the live capture and rewrites the live online
+/// file; [`verify_csharp_first_login`] names the pair.
 pub(super) fn verify_csharp_login_files(
     online_path: &Path,
     capture_path: &Path,
@@ -1252,21 +1305,25 @@ pub(super) fn verify_csharp_login_files(
 
 pub fn generate_root_arrival(directory: &Path) -> Result<String, String> {
     let pin = crate::live::read_pin()?;
-    let online = read(&directory.join("root-arrival-online.json"))?;
-    require_csharp_revision(&online, &pin)?;
-    verify_csharp_login_position(directory)?;
-    let marker = super::login_capture::root_arrival_marker(directory, &pin)?;
-    for key in ["arrival_position", "arrival_look_at", "arrival_handle"] {
-        if marker[key] != online[key] {
-            return Err(format!(
-                "online {key} does not match the captured C# arrival"
-            ));
-        }
-    }
+    // Q833: the C# login run logs in twice, so the run directory holds two
+    // observations and the generator reads the two snapshots and not the live
+    // file the second login overwrote. Each leg's arrival is matched against
+    // its own `AgentMovementComplete` and not against the first one's.
+    let first = read(&directory.join("root-arrival-online-first.json"))?;
+    let second = read(&directory.join("root-arrival-online-second.json"))?;
+    require_csharp_revision(&first, &pin)?;
+    require_csharp_revision(&second, &pin)?;
+    verify_csharp_first_login(directory)?;
+    let marker = super::login_capture::root_arrival_marker(directory, &pin, 0)?;
+    check_csharp_arrival(&marker, &first, "first")?;
+    let relog = super::login_capture::root_arrival_marker(directory, &pin, 1)?;
+    check_csharp_arrival(&relog, &second, "second")?;
     // The C# baseline: both exchanges are in the private capture, because a
     // C# run posts them to Robust's own port and binds no presence capture
-    // (Q36g2's proxy is a `--region ferroan --rust login` harness only).
-    let root_arrival = json!({"source":"csharp", "revision":pin,"channel_version":marker["channel_version"],"services":super::login_capture::root_arrival_exchanges(directory, None)?,"online":online});
+    // (Q36g2's proxy is a `--region ferroan --rust login` harness only). They
+    // are the first login's, which is the exchange `service_exchanges_in`
+    // selects out of a capture that now holds both legs'.
+    let root_arrival = json!({"source":"csharp", "revision":pin,"channel_version":marker["channel_version"],"services":super::login_capture::root_arrival_exchanges(directory, None)?,"online":first,"online_second":second});
     let target = crate::repo_root().join("fixtures/root-arrival");
     fs::create_dir_all(&target).map_err(|error| error.to_string())?;
     fs::write(
@@ -1278,9 +1335,22 @@ pub fn generate_root_arrival(directory: &Path) -> Result<String, String> {
     )
     .map_err(|error| error.to_string())?;
     Ok(
-        "root-arrival fixtures: two C# HTTP exchanges and online service observation captured"
+        "root-arrival fixtures: two C# HTTP exchanges and both logins' online service observations captured"
             .into(),
     )
+}
+
+/// One leg's stored observation against the `AgentMovementComplete` the region
+/// sent on that leg's circuit.
+fn check_csharp_arrival(marker: &Value, online: &Value, leg: &str) -> Result<(), String> {
+    for key in ["arrival_position", "arrival_look_at", "arrival_handle"] {
+        if marker[key] != online[key] {
+            return Err(format!(
+                "the {leg} login's {key} does not match the captured C# arrival"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1792,7 +1862,14 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         let pin =
             crate::asset_oracle::pinned_revision(include_str!("../../docs/REFERENCES.md")).unwrap();
-        for name in ["region-parity.json", "root-arrival-online.json"] {
+        // Q833: the root-arrival generator reads one snapshot per login, so a
+        // stale report has to be stale in both of them before the refusal it
+        // gets can be read as the pin's rather than a missing file's.
+        for name in [
+            "region-parity.json",
+            "root-arrival-online-first.json",
+            "root-arrival-online-second.json",
+        ] {
             let path = directory.join(name);
             write_observation(&path, false, json!({"online": true})).unwrap();
             let report = read(&path).unwrap();
