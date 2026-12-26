@@ -2928,11 +2928,11 @@ pub(crate) enum Request {
     /// `XmlRpcAccessListClear`, `XmlRpcAccessListAdd` and
     /// `XmlRpcAccessListRemove` (`RemoteAdminPlugin.cs` 1977–2096) assign
     /// `Scene.RegionInfo.EstateSettings.EstateAccess` directly and never reach
-    /// `AddEstateUser` or `RemoveEstateUser`, so this carries none of the
-    /// estate module's cap, skips or ban removal — see
-    /// [`crate::estate::EstateAccessEdit`]. The region resolves the request's
-    /// user names to ids first; the reply is the count the pin's reply carries,
-    /// and the store is Q723's admission.
+    /// `AddEstateUser` or `RemoveEstateUser`, so the pin's route carries none
+    /// of the estate module's cap, skips or ban removal — see
+    /// [`crate::estate::EstateAccessEdit`]. This port carries the cap onto
+    /// the add, D-Q698 recording it; the region resolves user names to ids
+    /// first, the reply is the count the pin's reply carries, and the store is Q723's admission.
     EstateAccessEdit {
         edit: crate::estate::EstateAccessEdit,
         reply: oneshot::Sender<usize>,
@@ -6131,10 +6131,10 @@ impl TerrainFrame {
 
     /// One remote-admin edit of the estate allow list (P5.77b, Q698):
     /// [`Scene::estate_access_edit`], the pin's three direct assignments of
-    /// `EstateSettings.EstateAccess` (1991, 2038, 2087) with none of the estate
-    /// module's cap, skips or ban removal, and Q723's store admission. The
-    /// answer is the count the pin's reply carries. A stopped frame refuses the
-    /// edit.
+    /// `EstateSettings.EstateAccess` (1991, 2038, 2087) with the estate
+    /// module's skips and ban removal absent, its cap carried on the add as
+    /// D-Q698 records, and Q723's store admission. The answer is the count the
+    /// pin's reply carries while the cap holds. A stopped frame refuses it.
     pub fn estate_access_edit(
         &self,
         edit: crate::estate::EstateAccessEdit,

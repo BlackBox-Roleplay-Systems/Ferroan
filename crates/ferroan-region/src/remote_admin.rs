@@ -1978,16 +1978,16 @@ impl RemoteAdmin {
     /// `parts[1]` out of range at 2022. The pin's own mis-parse;
     /// [docs/found/Q698.md](../../../docs/found/Q698.md) records it.
     ///
-    /// 2023–2027 skip a null account, which is both a miss and a failed call:
-    /// the connector's catch hands the pin a null there too
+    /// 2023–2027 skip a null account — a miss and a failed call, the
+    /// connector's catch handing the pin a null there too
     /// (`UserAccountServicesConnector.cs` 364–400). 2029–2037 copy the live
-    /// list, append the ids it does not already hold and count the new ones, so
-    /// an id the request repeats once is counted once. None of `EstateSettings`'s
-    /// own rules runs: no 500 cap, no zero-id skip and no ban row taken away
-    /// with the entry, which is the difference from the estate module's allow
-    /// branch and the reason the frame door this body reaches is
-    /// [`TerrainFrame::estate_access_edit`] and not
-    /// [`TerrainFrame::estate_access_delta`].
+    /// list, append the ids it does not hold and count the new ones, so a
+    /// repeated id counts once. None of `EstateSettings`'s rules runs on the
+    /// pin's route: no 500 cap, no zero-id skip and no ban row taken away
+    /// with the entry, the difference from the estate module's allow branch
+    /// and the reason this body reaches [`TerrainFrame::estate_access_edit`] and not
+    /// [`TerrainFrame::estate_access_delta`]. The cap alone this port carries onto
+    /// that door; D-Q698 records it.
     ///
     /// 2038–2040 assign the array and store the row **inside** 2013's
     /// `Contains("users")`, which closes at 2041, so a request that names no

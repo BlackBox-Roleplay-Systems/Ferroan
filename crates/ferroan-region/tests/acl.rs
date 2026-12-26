@@ -925,6 +925,131 @@ async fn the_recorded_access_list_cases_answer_what_the_pin_answers() {
     );
 }
 
+/// The add door's cap end to end (Q698's fix; the divergence is
+/// [D-Q698-the-remote-admin-add-carries-the-cap](../../../docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md)
+/// and records it): the pin's route grows the list without bound, and this
+/// build carries `AddEstateUser`'s count onto the append. The world is a
+/// frame seeded one id below the cap, the request is the recorded one's shape
+/// with three names and the stub resolves all three: the first append takes
+/// the list to 500, the other two ids are dropped, the reply is the
+/// recorded one-name add's own bytes, and the refusal reports once under
+/// `estate.max-access`.
+#[tokio::test]
+async fn the_access_list_add_drops_what_the_full_list_will_not_take() {
+    let scope: Uuid = "00000000-0000-4000-8000-000000000d02".parse().expect("the scope");
+    let region_id: Uuid = "00000698-0000-4000-8000-000000000001"
+        .parse()
+        .expect("the region id");
+    // One id below the cap's count, the same way the scene crate's own cap
+    // test seeds its full list.
+    let held: Vec<Uuid> = (0..ferroan_scene::ESTATE_ACCESS_LIMIT - 1)
+        .map(|index| Uuid::from_u128(0x20_000 + index as u128))
+        .collect();
+    let principals = [
+        Uuid::from_u128(0xa01),
+        Uuid::from_u128(0xa02),
+        Uuid::from_u128(0xa03),
+    ];
+    let names = ["First One", "Second Two", "Third Three"];
+    let calls: Vec<String> = names
+        .iter()
+        .zip(principals)
+        .map(|(name, principal)| {
+            format!("GetUserAccount name={name} scope={scope} -> found principal {principal}")
+        })
+        .collect();
+    let request = format!(
+        "<methodCall><methodName>admin_acl_add</methodName><params><param><value><struct>\
+         <member><name>password</name><value><string>{PASSWORD}</string></value></member>\
+         <member><name>region_name</name><value><string>Acl Fixture</string></value></member>\
+         <member><name>users</name><value><struct>\
+         <member><name>0</name><value><string>{}</string></value></member>\
+         <member><name>1</name><value><string>{}</string></value></member>\
+         <member><name>2</name><value><string>{}</string></value></member>\
+         </struct></value></member></struct></value></param>\
+         <param><value><string>ignored</string></value></param></params></methodCall>",
+        names[0], names[1], names[2]
+    );
+    let case = serde_json::json!({
+        "label": "the capped add",
+        "method": "admin_acl_add",
+        "account_service": "AclAccountService",
+        "request": request,
+        "reply_members": [],
+        "service_calls": calls,
+        "scenes": [{
+            "estate_id": 1,
+            "estate_name": "Capped Estate",
+            "seeded": held.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        }],
+    });
+    let world = world(&case, scope, region_id, "Acl Fixture").await;
+    let caller = "127.0.0.1".parse().expect("the recorded caller");
+    let before = limit_refusals(ferroan_diag::ESTATE_MAX_ACCESS);
+    let reply = world
+        .admin
+        .handle(request.as_bytes(), caller, false)
+        .await;
+    let Reply::Xml { body, cors: true } = reply else {
+        panic!("the pin's answer is the XML reply");
+    };
+    // The recorded one-name add's reply, byte for byte: the capped request
+    // asks three names and the answer carries the count that fit, the same
+    // member at the same value the recording witnessed.
+    let recorded = fixture();
+    let want = recorded["cases"]
+        .as_array()
+        .expect("the cases")
+        .iter()
+        .find(|row| {
+            row["label"].as_str() == Some("add one name the account service holds")
+        })
+        .and_then(|row| row["reply"].as_str())
+        .expect("the recorded add's reply");
+    assert_eq!(
+        body,
+        want.as_bytes().to_vec(),
+        "the reply the capped add answers"
+    );
+    let (model, _) = world
+        .frame
+        .region_info_state()
+        .expect("the reading's door")
+        .wait()
+        .await
+        .expect("the reading");
+    let mut want_list = held.clone();
+    want_list.push(principals[0]);
+    assert_eq!(
+        model.estate.allowed, want_list,
+        "the seed, then the id that fit: the other two are dropped"
+    );
+    assert_eq!(
+        limit_refusals(ferroan_diag::ESTATE_MAX_ACCESS),
+        before + 1,
+        "the drop reports once under estate.max-access"
+    );
+    if let Some(serving) = world.serving {
+        serving.abort();
+    }
+}
+
+/// Count the refusals one limit id has reported, read from the registry
+/// [`ferroan_diag::refuse`] writes into and [`ferroan_diag::metrics`] renders.
+/// Zero when the registry carries no such row. A caller compares two reads
+/// rather than asserting one value: the registry is process-wide and every
+/// test in this binary shares it, so a delta is the claim that survives a
+/// concurrent refusal while an exact count is not. The same helper is in
+/// `world_map_endpoints.rs` beside this file's.
+fn limit_refusals(limit: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// The log lines, at the levels the pin wrote them, and the debug lines the
 /// recording sorted into their own array.
 fn replay_logs(case: &Value, lines: &Mutex<Vec<u8>>, label: &str) {
