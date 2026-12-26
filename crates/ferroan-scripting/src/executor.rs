@@ -6829,8 +6829,10 @@ pub unsafe extern "C" fn ferroan_get_sp_max_memory(used: c_int) -> c_int {
 }
 
 /// The engine's event-boundary sample, the third of the pin's three sample
-/// points (Q509b): [`SharedRuntime::sample_memory_peak`] at the instant a new
-/// handler starts. The pin folds in `StartEvent`, immediately before it runs
+/// points (Q509b), folding through
+/// [`SharedRuntime::sample_memory_peak`](crate::runtime::SharedRuntime::sample_memory_peak)
+/// at the instant a new handler starts. The pin folds in `StartEvent`,
+/// immediately before it runs
 /// the event's handler — the call commented `// Event boundary` at
 /// `PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6` — and `StartEvent`'s
 /// one call site is the event queue's pop for a script whose run state is
