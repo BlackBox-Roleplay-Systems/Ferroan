@@ -373,6 +373,11 @@ fn region_row(value: &serde_json::Value) -> RegionRow {
                     .unwrap_or_else(|| panic!("the recorded host name is not text"))
                     .to_string()
             }),
+        // The recording renders the endpoint the pin's getter resolved and not
+        // the internal endpoint port the getter resolved it over, so the row
+        // carries no port and [`Store::region_endpoint`] has nothing to
+        // resolve: every recorded region registers a literal address.
+        internal_end_point_port: None,
         http_port: value
             .get("http_port")
             .filter(|port| !port.is_null())
@@ -525,6 +530,16 @@ impl LoginStores for Store {
             .by_uuid
             .get(&region)
             .cloned())))
+    }
+
+    /// The recording carries the endpoint the pin's own getter resolved
+    /// (Util.cs 1835-1883), so a recorded row already answers one and the
+    /// login never reads the getter for it. A row with no host name — the
+    /// `no-endpoint` case — answers the pin's null here, and no call is noted:
+    /// the pin made the read inside a property getter, and the recording's call
+    /// sequence does not carry it.
+    fn region_endpoint(&self, _: &RegionRow) -> LoginFuture<'_, Option<SocketAddr>> {
+        Box::pin(std::future::ready(None))
     }
 
     fn presence_agents(

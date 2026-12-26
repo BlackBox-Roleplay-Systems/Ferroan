@@ -435,6 +435,8 @@ impl TerrainFrame {
             hover_forwarded: Vec::new(),
             #[cfg(test)]
             buoyancy_forwarded: Vec::new(),
+            #[cfg(test)]
+            push_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,

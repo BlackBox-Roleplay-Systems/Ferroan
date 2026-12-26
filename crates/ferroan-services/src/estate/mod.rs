@@ -49,6 +49,8 @@ pub(crate) mod model;
 mod open;
 mod service;
 mod store;
+#[cfg(test)]
+mod store_tests;
 
 pub use http::EstateHttp;
 pub use model::{EstateBan, EstateSettings, FormError, MAX_ESTATE_BANS};
