@@ -1,6 +1,6 @@
 ### Estate restart notice, alert and home targets
 
-Three `crates/ferroan-scene/src/frame.rs` legs carry `ferroan-region`'s estate commands (Q726) and are the scene side of the [region entry](../ferroan-region/entries/estate-restart-home-kick-q726.md).
+Three `crates/ferroan-scene/src/frame.rs` legs carry `ferroan-region`'s estate commands (Q726) and are the scene side of the [region entry](../../ferroan-region/entries/estate-restart-home-kick-q726.md): `restart_notice` is the one Q726 adds, and `estate_alert` and `estate_home_targets` are Q663's estate-handler legs Q726's ladder and home raises ride unchanged.
 
 `restart_notice` is the notice the restart ladder's `DoOneNotice` (`RestartModule.cs` 178–220 at Pin10 `7dbaf74dd6`) sends. It reads the region's own name, walks `root_recipients`, and gives each root an `AvatarPacket::RestartNotice { sim_name, seconds }` — the variant `crates/ferroan-scene/src/avatars.rs` carries and `crates/ferroan-client/src/entity_feed.rs` encodes as the `RegionRestartSeconds` alert whose `ExtraParams` carry the name and the seconds — and it answers the number of roots offered, saturating so a region with every root counted still answers a count. `estate_alert` is the all-roots form the ladder's notices and the row's other alerts ride: the same walk giving each root an `AvatarPacket::AgentAlert`, the pin's `SendNotificationToUsersInRegion` (`DialogModule.cs` 189–195), and the same count back.
 
