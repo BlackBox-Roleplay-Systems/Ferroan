@@ -2378,9 +2378,7 @@ impl Physics {
         force: [f32; 3],
         force_local: bool,
     ) -> Result<bool, NativeError> {
-        self.with_scene(move |scene| {
-            Ok(scene.set_script_force(local, force, force_local))
-        })
+        self.with_scene(move |scene| Ok(scene.set_script_force(local, force, force_local)))
     }
 
     /// `JoltPrim.SetScriptTorque` (`JoltPrim.cs` 1856-1871, Pin10), as
@@ -2397,9 +2395,7 @@ impl Physics {
         torque: [f32; 3],
         torque_local: bool,
     ) -> Result<bool, NativeError> {
-        self.with_scene(move |scene| {
-            Ok(scene.set_script_torque(local, torque, torque_local))
-        })
+        self.with_scene(move |scene| Ok(scene.set_script_torque(local, torque, torque_local)))
     }
 
     /// `JoltPrim.AddForce` for one placed part (`JoltPrim.cs` 2185–2197,

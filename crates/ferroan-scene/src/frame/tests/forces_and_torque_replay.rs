@@ -96,8 +96,7 @@ const FT_AT: [f32; 3] = [100.0, 100.0, 20.0];
 const FT_ROT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The one script all three sections run, the recording's `Inputs`.
-const FT_SCRIPT: &str =
-    include_str!("../../../../../fixtures/script-oracle/forces-and-torque.lsl");
+const FT_SCRIPT: &str = include_str!("../../../../../fixtures/script-oracle/forces-and-torque.lsl");
 
 /// The nineteen markers the script says, in its own call order: the two reads
 /// before anything is stored (`r1`, `r2`), the three forces and the torque pair
@@ -257,12 +256,7 @@ fn ft_recording() -> Vec<Section> {
             }
             "actor" => {
                 require_open(&open, family);
-                open.actor = Some(
-                    words
-                        .next()
-                        .expect("an actor line has no name")
-                        .to_owned(),
-                );
+                open.actor = Some(words.next().expect("an actor line has no name").to_owned());
                 assert!(words.next().is_none(), "an actor line has extra words");
             }
             "script" => {
@@ -280,10 +274,13 @@ fn ft_recording() -> Vec<Section> {
             "said" => {
                 require_open(&open, family);
                 let channel = words.next().expect("a said line has no channel");
-                assert_eq!(channel, "0", "the {} section said on channel {channel}", open.name);
-                open.says.push(ft_hex_decode(
-                    words.next().expect("a said line has no hex"),
-                ));
+                assert_eq!(
+                    channel, "0",
+                    "the {} section said on channel {channel}",
+                    open.name
+                );
+                open.says
+                    .push(ft_hex_decode(words.next().expect("a said line has no hex")));
                 assert!(words.next().is_none(), "a said line has extra words");
             }
             "write" => {
@@ -302,11 +299,7 @@ fn ft_recording() -> Vec<Section> {
                     "torque-stored" => open.torque_stored.is_some(),
                     other => panic!("unknown state half {other:?} in forces-and-torque.txt"),
                 };
-                assert!(
-                    !held,
-                    "the {} section holds two `{half}` lines",
-                    open.name
-                );
+                assert!(!held, "the {} section holds two `{half}` lines", open.name);
                 match half {
                     "force" => open.force = Some(vector),
                     "torque" => open.torque = Some(vector),
@@ -419,16 +412,8 @@ fn finish(sections: &mut Vec<Section>, open: &mut Open) {
         torque: take_vector(open.torque.take(), &name, "state torque"),
     };
     let stored = StoredPair {
-        force: take_vector(
-            open.force_stored.take(),
-            &name,
-            "state force-stored",
-        ),
-        torque: take_vector(
-            open.torque_stored.take(),
-            &name,
-            "state torque-stored",
-        ),
+        force: take_vector(open.force_stored.take(), &name, "state force-stored"),
+        torque: take_vector(open.torque_stored.take(), &name, "state torque-stored"),
     };
     let queue = open
         .queue
@@ -547,7 +532,10 @@ fn ft_frame(name: &str) -> TerrainFrame {
         "linkset" => {
             let mut child = ft_part(FT_CHILD_UUID, 0, true);
             child.parent_id = 1;
-            vec![ft_part(FT_ROOT_UUID, crate::prim_flags::PHYSICS, false), child]
+            vec![
+                ft_part(FT_ROOT_UUID, crate::prim_flags::PHYSICS, false),
+                child,
+            ]
         }
         other => panic!("the recording holds no {other} section to build a frame for"),
     };
@@ -796,10 +784,7 @@ fn replay_section(name: &str) {
         );
     }
     assert_eq!(
-        says
-            .iter()
-            .map(|say| say.channel)
-            .collect::<Vec<_>>(),
+        says.iter().map(|say| say.channel).collect::<Vec<_>>(),
         vec![0; says.len()],
         "the {name} section said on a channel other than zero"
     );

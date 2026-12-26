@@ -212,7 +212,9 @@ use super::{
     QUERY_STATIC, QUERY_TERRAIN, RegionScene, SWEEP_HIT_CAP, convex_radius, identity_quat,
     native_vec, open_query_filter, quarter_turn_x, system_lock, zero_vec,
 };
-use crate::character::{ConstantForce, HoverRequest, MarkerDesc, at_least, hover_height_at, lesser};
+use crate::character::{
+    ConstantForce, HoverRequest, MarkerDesc, at_least, hover_height_at, lesser,
+};
 use oxijolt_sys::*;
 use std::os::raw::c_void;
 use std::sync::Once;
@@ -3375,7 +3377,10 @@ impl RegionScene {
         else {
             return Ok(());
         };
-        let (orientation, mass) = (self.characters[index].orientation, self.characters[index].mass);
+        let (orientation, mass) = (
+            self.characters[index].orientation,
+            self.characters[index].mass,
+        );
         let valid = !self.characters[index].character.is_null();
         if let Some(acceleration) =
             self.characters[index]

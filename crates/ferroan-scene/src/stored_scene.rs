@@ -936,10 +936,18 @@ pub(crate) struct ScriptForces {
 pub(crate) enum ForceForward {
     /// `Physics::set_scene_prim_script_force`, from `llSetForce` or
     /// `llSetForceAndTorque`.
-    Force { root: u32, force: [f32; 3], local: bool },
+    Force {
+        root: u32,
+        force: [f32; 3],
+        local: bool,
+    },
     /// `Physics::set_scene_prim_script_torque`, from `llSetTorque` or
     /// `llSetForceAndTorque`.
-    Torque { root: u32, torque: [f32; 3], local: bool },
+    Torque {
+        root: u32,
+        torque: [f32; 3],
+        local: bool,
+    },
     /// `Physics::add_scene_prim_force`, from `llApplyImpulse`. Its `push` is
     /// the pin's own `false` at `SceneObjectGroup.applyImpulse` 3639, which is
     /// why the variant carries no flag: the group method takes the impulse and
@@ -6299,7 +6307,8 @@ impl StoredScene {
     /// root's, as the pin's root-forwarding getter does: a child prim's own
     /// `m_force` is never written and never read.
     pub(crate) fn root_script_force(&self, local_id: u32) -> [f32; 3] {
-        self.script_forces(local_id).map_or([0.0; 3], |held| held.force)
+        self.script_forces(local_id)
+            .map_or([0.0; 3], |held| held.force)
     }
 
     /// `SceneObjectPart.Torque` (1783-1804) as `llGetTorque` answers it (Q464),
@@ -6307,7 +6316,8 @@ impl StoredScene {
     /// `RootPart.Torque`. The same resolution and the same zero as
     /// [`Self::root_script_force`].
     pub(crate) fn root_script_torque(&self, local_id: u32) -> [f32; 3] {
-        self.script_forces(local_id).map_or([0.0; 3], |held| held.torque)
+        self.script_forces(local_id)
+            .map_or([0.0; 3], |held| held.torque)
     }
 
     fn script_forces(&self, local_id: u32) -> Option<ScriptForces> {
@@ -6352,7 +6362,11 @@ impl StoredScene {
             return false;
         };
         let mut runtime = self.runtime();
-        let mut held = runtime.script_forces.get(&root).copied().unwrap_or_default();
+        let mut held = runtime
+            .script_forces
+            .get(&root)
+            .copied()
+            .unwrap_or_default();
         held.force = force.unwrap_or(held.force);
         held.torque = torque.unwrap_or(held.torque);
         if held.force == [0.0; 3] && held.torque == [0.0; 3] {
