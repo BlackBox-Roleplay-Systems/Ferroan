@@ -1164,6 +1164,20 @@ pub const REGION_ATTACHMENT_WEAR_POSTS: &str = "region.attachment-wear-posts";
 /// runs on its own task (D6), so the hand-off is bounded and a job past the
 /// bound is refused and reported while the map keeps its save flag.
 pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// Decodes the frame has handed off and the region's decode worker has not
+/// taken yet (`region.terrain-decode-jobs`, Q738). One job is one assembled
+/// terrain upload file — at most `xfer-upload.max-bytes` of it — on its way to
+/// the one loader row its name selects. The pin decodes inside the call that
+/// received the last packet (`EstateManagementModule.cs` 1750-1751,
+/// `TerrainModule.LoadFromStream` 450-478) on the thread that received it and
+/// cannot queue; Ferroan's frame thread does no such work (D6), so the decode
+/// runs on its own task and the hand-off is bounded at one job. The region
+/// takes one upload at a time (1838-1855) and frees its place when the file is
+/// complete (1737-1739), before the hand-off, so a second upload can be begun
+/// and finished inside one decode; that is the only way this queue fills, and
+/// the bound refuses and reports it rather than growing. A closed queue — no
+/// worker — abandons the file with its own log line instead.
+pub const REGION_TERRAIN_DECODE_JOBS: &str = "region.terrain-decode-jobs";
 /// Terrain patch `LayerData` packets a viewer's terrain check has produced
 /// and the viewer's circuit has not taken yet (`region.terrain-patches`,
 /// Q624). The pin writes each tainted patch straight out
