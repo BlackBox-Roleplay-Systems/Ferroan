@@ -90,6 +90,13 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+// The two bodies of P4.G23.2 Apparent time (Q547), behind the four scene
+// bindings `osGetApparentTime`, `osGetApparentTimeString` and their two
+// region names. Like Q546's wall clock below, they read no scene state the
+// arithmetic needs — the frame hands over the region's day fraction through
+// Q803's door — and the float answer has no pure-binding route (`Outcome`
+// carries an integer or a text only), so the scene bridge carries it (D181).
+mod apparent_time;
 // The four bindable camera calls of Q480 (P4.G9.6): the two deprecated
 // take-and-release stubs and the two constant getters the frame relays, the
 // row's other eight still blocked on scene state (docs/found/Q480.md).
@@ -301,6 +308,11 @@ pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 // The Pacific wall clock of P4.G23.1 (Q546), public for the same reason: the
 // frame's scene handler relays it and this crate's own tests fix its instants.
 pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
+// The two apparent-time bodies of P4.G23.2 (Q547), public for the same reason
+// again. The sentinel is public with them because the frame's handler is the
+// caller that hands `None` over for a region with no environment module, and
+// the pin's `-1f` is what `None` stands for.
+pub use apparent_time::{NO_ENVIRONMENT_DAY_FRACTION, apparent_time_seconds, apparent_time_string};
 
 // The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
 pub use list_sort::{
