@@ -181,8 +181,10 @@ the call sequence shows; the reply's library sections are the evidence of the
 read. The endpoint the reply's region fields carry is recorded beside the
 region rows that resolve one — `Util.getEndPoint` (`Util.cs` 1835–1883) over a
 registered literal address, the host name the pin's DNS lookup and its 300 s
-cache would serve for anything else, which no Ferroan code performs
-(docs/found/Q36e.md).
+cache would serve for anything else — a lookup Q825 ports into Ferroan's own
+login (`crates/ferroan-services/src/login/endpoint.rs`), and no recorded row
+registers a host name, so no recorded answer moved (docs/found/Q36e.md,
+docs/found/Q825.md).
 
 The god-kill's `grid_instant_message` and the `MessageUrl` welcome download are
 real HTTP sends, so both land on a loopback listener the tool runs and the
@@ -222,3 +224,51 @@ trailing carriage return is trimmed.
 The mode never starts a server or a region, and `verify` fails on a stray file
 in the directory: a fixture the Rust side reads and nothing regenerates would be
 compared against nothing.
+
+## The endpoint mode (Q825)
+
+`cargo xtask login endpoint generate` and `cargo xtask login endpoint verify`
+run the same tool in a third mode, which writes `fixtures/login/endpoint/`
+instead of `fixtures/login/`. Both modes above record what the handler, the
+reply serializer and the service decide; this one calls the pin's
+`Util.getEndPoint(string, int)` (Util.cs 1835–1883) directly. That method is
+where the launch's `sim_ip` and `sim_port` come from —
+`IGridRegion.ExternalEndPoint` (IGridService.cs 473–476) hands the registered
+row's host to it and `LLLoginResponse.FillOutRegionData` (397–413) writes the
+answer, a null leaving both region fields at their defaults while the reply
+still succeeds — and the flow mode reaches it only over a registered literal
+address, so its resolver arm and the any-address nulls are recorded nowhere
+else.
+
+Every row carries the host and port it was asked with, the endpoint
+`getEndPoint` answered, and the facts the pin's own arms read to decide it:
+whether the blank guard took the name (1837–1838), what `IPAddress.TryParse`
+(1844) parsed it to and whether that literal is one of the two any-addresses
+the check at 1846–1847 refuses. The rows are the six any-address spellings,
+the address texts D206 keeps at Rust's stricter parse with the values the
+22 December 2026 measurement in
+[docs/found/Q36g1.md](../../docs/found/Q36g1.md) recorded, a literal the
+`IPEndPoint` constructor answers at the port and one it refuses (1820–1833),
+and a real name no host answers.
+
+`address_list`, the list `Dns.GetHostEntry` (1857) answered, is null in every
+row the mode writes. The row that fills it is the one whose name resolves, and
+that row is asked of the pin, printed in the run log with the list and the
+endpoint the pin's loop at 1870–1876 picked from it, and written into
+`endpoint.json` on no host. A byte-compared fixture answers the same everywhere
+and that row does not: the list is this machine's resolver output, so a host
+whose `localhost` answers one family alone records a different endpoint and one
+that answers both in the other order a different list, and either difference
+reddens `verify` on every host but the one that recorded it. The order the list
+came in is what the preference rule turns on — an IPv4 wins wherever it stands
+in it, and a sorted list destroys the rule — and the rule is witnessed by the
+Rust tests over a list they fix themselves, which every host can do. The
+scope-id row records `fe80::1%nosuchif0` instead of D206's `fe80::1%eth0`
+representative, because .NET resolves a named scope against the machine's
+interfaces and that reddened a byte-compared fixture in Q689; the substitution
+and its reason are in `endpoint/manifest.txt`, which also names the row that is
+not recorded, the revision and the mode.
+
+No row repeats a host, so the pin's static `dnscache` carries no row into
+another. The mode starts no server and loads no plugin, and `verify` fails on
+a stray file in the directory as the flow mode does.

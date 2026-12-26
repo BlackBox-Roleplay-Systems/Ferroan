@@ -194,6 +194,7 @@ jobs:
           cargo xtask estate-access verify
           cargo xtask map-refresh verify
           cargo xtask estate-delta verify
+          cargo xtask telehub verify
       - name: Upload live logs and diagnostic dumps
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -274,6 +275,7 @@ jobs:
           cargo xtask sit-pose verify
           cargo xtask physics-sit verify
           cargo xtask stand-pose verify
+          cargo xtask local-teleport verify
           cargo xtask remote-admin verify
           cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify

@@ -152,6 +152,20 @@ pub(super) fn scene_call_with_address(
                 agent,
                 ferroan_scene::LocalTeleport {
                     position: request.position,
+                    // The client path carries no velocity of its own, and zeroes
+                    // what the presence had. The pin lands a viewer's within-region
+                    // request in `EntityTransferModule.TeleportAgentWithinRegion`
+                    // (`EntityTransferModule.cs` 703-776, from
+                    // `HandleTeleportLocationRequest`, `LLClientView.cs` 10776),
+                    // which sets `sp.Velocity = Vector3.Zero` at 764 and then calls
+                    // `sp.Teleport(position)` at 765 - `TeleportWithMomentum(pos,
+                    // Vector3.Zero)` (`ScenePresence.cs` 1838-1841), whose momentum
+                    // write at 1889 is therefore zero. So this passes zero, as the
+                    // move it stands in for does. The velocity this request now
+                    // carries belongs to the script door, `ScenePresence.LocalTeleport`
+                    // (1909), which `osLocalTeleportAgent` reaches and Ferroan has not
+                    // bound; see `docs/found/Q511b.md`.
+                    velocity: [0.0; 3],
                     look_at: request.look_at,
                     half_height: request.half_height,
                     default_landing: request.default_landing,
@@ -229,6 +243,14 @@ pub(super) fn scene_call_with_address(
             // The login-scene closure routes this call to
             // `ferroan_region::estate_change_info::estate_change_write`, which
             // asks the pin's 11265 gate before the write; the arm keeps the
+            // match exhaustive and refuses if it is reached directly, where
+            // there is no gate to ask and no staff state to ask it with.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::Telehub(_) => {
+            // The same shape for Q743's `telehub`: the login-scene closure
+            // routes it to `ferroan_region::telehub::estate_telehub`, which asks
+            // the pin's 11274 gate before the queue send; the arm keeps the
             // match exhaustive and refuses if it is reached directly, where
             // there is no gate to ask and no staff state to ask it with.
             SceneAnswer::Ready(Err(SceneRefused))
@@ -436,6 +458,14 @@ pub(super) fn scene_call_with_address(
         SceneCall::DetachAttachmentIntoInv(item) => {
             queued(frame.detach_attachment_into_inv(agent, item))
         }
+        // The viewer's two wear requests (395 and 396, Q571e1). The
+        // login-scene closure routes both to `rez_single_attachment_post` and
+        // `rez_multiple_attachments_post`, which ask the frame for the plan its
+        // gates leave and post the rez that plan answers; the arms keep the
+        // match exhaustive and post nothing if they are reached directly, as
+        // `SceneCall::AgentDataUpdateRequest` does for the groups bridge.
+        SceneCall::RezSingleAttachmentFromInv(_, _) => SceneAnswer::Ready(Ok(SceneReply::Applied)),
+        SceneCall::RezMultipleAttachmentsFromInv(_) => SceneAnswer::Ready(Ok(SceneReply::Applied)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
             client_session,
@@ -491,6 +521,18 @@ pub(super) fn scene_call_with_address(
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        // `ObjectOwner` (100, Q757): the header's new owner and group and
+        // every local id the packet listed, in its own order. The gate that
+        // refuses a deed and the walk that answers the asker both run in the
+        // frame, so one post carries the whole request. One post, no answer,
+        // as `Scene.ObjectOwner` (`Scene.Inventory.cs` 3581–3653) returns
+        // nothing and `HandleObjectOwner` (`LLClientView.cs` 11536–11547)
+        // invokes it without waiting.
+        SceneCall::ObjectOwner {
+            owner_id,
+            group_id,
+            local_ids,
+        } => queued(frame.object_owner(agent, owner_id, group_id, local_ids)),
         SceneCall::AgentDataUpdateRequest => {
             // The login-scene closure routes this call to the groups bridge
             // before it reaches the frame; the arm keeps the match exhaustive

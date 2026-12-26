@@ -41,7 +41,8 @@
 //! The estate allowed-groups delta's frame half (Q620): the group branch the
 //! region's gate routes here runs against the live estate model — the cap,
 //! `EstateSettings.AddEstateGroup`'s own skips and the remove — and answers the
-//! branch's alert and the flag that queues the flush's code-2 list.
+//! branch's alert, the flag that queues the flush's code-2 list, and the two
+//! fan-out flags Q719's verdict reduces.
 //!
 //! The pin's worker mutates its one live `EstateSettings` object
 //! (`Scene.RegionInfo.EstateSettings`, `EstateManagementModule.cs` 922) and its
@@ -113,15 +114,19 @@
 //! `[Groups]` with `Enabled = false` at 2709), which is why the leg is
 //! unreachable rather than merely untested.
 //!
-//! The all-estates fan-out is not this row's: bits 1 and 2 (920) make the same
-//! two branches walk `Scene.EstateDataService.GetEstatesByOwner` over the
-//! owner's other estates (1027–1038, 1049–1058), which is Q719's; this branch
-//! runs against this estate alone. Nor is the store swap: the pin's flush
+//! The all-estates fan-out (Q719) rides this branch's flags: bits 1 and 2
+//! (920, `doOtherEstates`) make the pin's worker walk
+//! `Scene.EstateDataService.GetEstatesByOwner` over the owner's other estates
+//! with the same op per estate (1027–1038 add, 1049–1058 remove), and
+//! [`EstateBranchSends::ran_add`] and [`EstateBranchSends::ran_remove`] say
+//! whether each loop would run. The live model stays this branch's alone;
+//! the region's fan-out worker applies the op store-side, one bounded write
+//! per touched estate. Nor is the store swap this branch's: the pin's flush
 //! persists the changed settings (871) before it sends, and Ferroan writes no
-//! store row — the estate store's write path is the P2.0e4.w4 row's and the
-//! reopen P5.16e's (docs/found/Q620.md records it, as Q619.md, Q618.md and
-//! Q617.md record the same for the allow list, the ban lists and the manager
-//! list).
+//! store row for this estate — the estate store's write path is the P2.0e4.w4
+//! row's and the reopen P5.16e's (docs/found/Q620.md records it, as Q619.md,
+//! Q618.md and Q617.md record the same for the allow list, the ban lists and
+//! the manager list).
 
 use super::*;
 
@@ -132,8 +137,9 @@ impl Scene {
     /// live [`crate::region_info::EstateInfo`] the region installed at startup.
     /// The gate has already answered the outer gate (11149), the owner drop
     /// (816–817) and the loop recheck (927–933); what remains reads and writes
-    /// the model, and the answer is the branch's alert and the flag that queues
-    /// the flush's code-2 list — [`EstateBranchSends`].
+    /// the model, and the answer is the branch's alert, the flag that queues
+    /// the flush's code-2 list and the two fan-out flags (Q719) —
+    /// [`EstateBranchSends`].
     ///
     /// The branch reads no permission of the target's, unlike the ban add's
     /// administrator read (1068), so it needs nothing from the gate's
@@ -143,6 +149,14 @@ impl Scene {
     pub(super) fn estate_group_delta(&mut self, delta: &EstateGroupsDelta) -> EstateBranchSends {
         let mut alerts = Vec::new();
         let mut queued = false;
+        // The fan-out flags (Q719): the pin's `doOtherEstates` loops (1027–
+        // 1038 add, 1049–1058 remove) sit inside the structures below, so the
+        // flags say whether each loop would run for the owner's other
+        // estates — that the loop ran, not that a list moved: `changed[...]`
+        // (1036, 1056) is written whatever `AddEstateGroup`'s two skips
+        // stored.
+        let mut ran_add = false;
+        let mut ran_remove = false;
         let mut changed = false;
         let estate = &mut self.region_info.estate;
         if delta.add {
@@ -164,6 +178,9 @@ impl Scene {
                 );
                 alerts.push(GROUP_FULL_ALERT.to_owned());
             } else {
+                // 1027: the pin's fan-out loop runs here, before this
+                // estate's own op (1040) — the flag says the loop ran (Q719).
+                ran_add = true;
                 // `AddEstateGroup` (343–350) at 1040: the zero id and the
                 // duplicate are both skipped, silently, and the cap needs no
                 // re-read — this branch's structure passed it a moment ago on
@@ -182,6 +199,10 @@ impl Scene {
             }
         }
         if delta.remove {
+            // 1049: the pin's fan-out loop runs here too (1049–1058, before
+            // this estate's own op at 1060), with no refusal ahead of it —
+            // the flag says the loop ran (Q719).
+            ran_remove = true;
             // `RemoveEstateGroup` (352–355) at 1060: `List.Remove` takes the
             // first occurrence and a miss is silent. The add's duplicate rule
             // keeps at most one, so the first is the only.
@@ -196,6 +217,8 @@ impl Scene {
         EstateBranchSends {
             alerts,
             queued,
+            ran_add,
+            ran_remove,
             changed,
         }
     }

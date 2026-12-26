@@ -117,10 +117,19 @@ pub enum StoreError {
     /// A value the C# store would throw on, or one past a Ferroan bound.
     #[error("estate store: {0}")]
     Value(&'static str),
+    /// The statement the test refusal named (`crate::write_fault`). Test builds
+    /// only, so no caller of a release build can ever see this variant.
+    #[cfg(test)]
+    #[error("estate store: the write's statement was refused")]
+    Refused,
 }
 
 pub struct EstateStore {
     pool: Pool,
+    /// Stands in for a database that refuses a statement (Q827). Test builds
+    /// only; a release build has no such field.
+    #[cfg(test)]
+    fault: crate::write_fault::WriteFault,
 }
 
 /// One settings value as the stores bind it.
@@ -134,13 +143,87 @@ enum Cell {
     Id(Uuid),
 }
 
+/// The one transaction a whole estate save runs in, on whichever backend the
+/// pool is. Matching on the variant is what picks the SQL and the bind style,
+/// as it does everywhere else in this store. Dropping it without [`commit`]
+/// rolls the save back.
+///
+/// [`commit`]: WriteTxn::commit
+enum WriteTxn {
+    Sqlite(sqlx::Transaction<'static, sqlx::Sqlite>),
+    Mysql(sqlx::Transaction<'static, sqlx::MySql>),
+    Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
+}
+
+impl WriteTxn {
+    async fn commit(self) -> Result<(), StoreError> {
+        match self {
+            WriteTxn::Sqlite(tx) => tx.commit().await?,
+            WriteTxn::Mysql(tx) => tx.commit().await?,
+            WriteTxn::Postgres(tx) => tx.commit().await?,
+        }
+        Ok(())
+    }
+}
+
 impl EstateStore {
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            #[cfg(test)]
+            fault: crate::write_fault::WriteFault::default(),
+        }
     }
 
     pub fn backend(&self) -> Backend {
         self.pool.backend()
+    }
+
+    /// Test builds only: refuse the `at`-th statement of the next write, or
+    /// none with `0`. See `crate::write_fault` for why no database can be
+    /// talked into the refusal instead.
+    #[cfg(test)]
+    pub(crate) fn refuse_statement(&self, at: usize) {
+        self.fault.refuse(at);
+    }
+
+    /// Test builds only: how many statements the last write ran.
+    #[cfg(test)]
+    pub(crate) fn statements_run(&self) -> usize {
+        self.fault.statements_run()
+    }
+
+    /// Test builds only: hold the next write open after its settings row, so a
+    /// second save started while it is held has to wait for it to commit. See
+    /// `crate::write_fault` for why the interleaving is arranged rather than
+    /// waited for.
+    #[cfg(test)]
+    pub(crate) fn hold_next_write(&self) {
+        self.fault.hold();
+    }
+
+    /// Test builds only: whether the held write has reached its hold, and so
+    /// holds the database's write lock.
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        self.fault.is_held()
+    }
+
+    /// Test builds only: let the held write run on.
+    #[cfg(test)]
+    pub(crate) fn release_held_write(&self) {
+        self.fault.hold_release();
+    }
+
+    /// Count one statement of the write and refuse the one the test named, so
+    /// the whole write rolls back (Q827).
+    #[cfg(test)]
+    fn fault_step(&self) -> Result<(), StoreError> {
+        if self.fault.step() {
+            Ok(())
+        } else {
+            Err(StoreError::Refused)
+        }
     }
 
     pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
@@ -334,11 +417,65 @@ impl EstateStore {
         Ok(out)
     }
 
-    /// `StoreEstateSettings`: the settings row, then the bans and the six lists.
+    /// `StoreEstateSettings`: the settings row, then the bans and the six
+    /// lists, in one transaction (Q827).
+    ///
+    /// The pin commits nothing per save on MySQL and PostgreSQL, and on SQLite
+    /// commits the settings row and each list on its own, so a statement
+    /// refused in the middle of a save left an estate with new settings and old
+    /// lists, or with one list deleted and only some of its ids back. Here
+    /// every statement of one save runs on one connection and commits once; a
+    /// refusal rolls the whole save back and the estate is the one it was. The
+    /// pin's only estate transaction is `LinkRegion`'s, and it covers the
+    /// region link alone.
+    /// [D-Q827-the-estate-save-is-one-transaction](../../../../docs/decisions/D-Q827-the-estate-save-is-one-transaction.md)
+    /// records the divergence.
     pub async fn store(&self, es: &EstateSettings) -> Result<(), StoreError> {
         check_write(es)?;
-        match self.backend() {
-            Backend::Sqlite => {
+        let mut tx = self.begin_write().await?;
+        self.write_settings(&mut tx, es).await?;
+        // Test builds only. The settings row is the statement that takes the
+        // database's write lock, so a test can hold the save here and make a
+        // second save wait for it to commit instead of leaving their order to
+        // the scheduler. A release build carries neither the hold nor the
+        // field it reads.
+        #[cfg(test)]
+        self.fault.pause().await;
+        self.save_bans(&mut tx, es).await?;
+        let lists = [
+            &es.managers,
+            &es.access,
+            &es.groups,
+            &es.allowed_experiences,
+            &es.key_experiences,
+            &es.blocked_experiences,
+        ];
+        for (table, ids) in LISTS.iter().zip(lists) {
+            self.save_list(&mut tx, es.estate_id, table, ids).await?;
+        }
+        tx.commit().await
+    }
+
+    /// Open the one transaction the whole save runs in.
+    async fn begin_write(&self) -> Result<WriteTxn, StoreError> {
+        Ok(match self.backend() {
+            Backend::Sqlite => WriteTxn::Sqlite(self.sqlite()?.begin().await?),
+            Backend::Mysql => WriteTxn::Mysql(self.mysql()?.begin().await?),
+            Backend::Postgres => WriteTxn::Postgres(self.postgres()?.begin().await?),
+        })
+    }
+
+    /// The settings row, as the pin's store for each backend writes it: an
+    /// update on SQLite and PostgreSQL, a replace on MySQL.
+    async fn write_settings(
+        &self,
+        tx: &mut WriteTxn,
+        es: &EstateSettings,
+    ) -> Result<(), StoreError> {
+        match tx {
+            WriteTxn::Sqlite(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 let assignments = COLUMNS[1..]
                     .iter()
                     .enumerate()
@@ -350,9 +487,11 @@ impl EstateStore {
                 for cell in &cells(es)[1..] {
                     query = query.bind(text_value(cell));
                 }
-                query.execute(self.sqlite()?).await?;
+                query.execute(&mut **tx).await?;
             }
-            Backend::Mysql => {
+            WriteTxn::Mysql(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 let sql = format!(
                     "replace into estate_settings ({}) values ( {})",
                     COLUMNS.join(","),
@@ -362,9 +501,11 @@ impl EstateStore {
                 for cell in &cells(es) {
                     query = query.bind(text_value(cell));
                 }
-                query.execute(self.mysql()?).await?;
+                query.execute(&mut **tx).await?;
             }
-            Backend::Postgres => {
+            WriteTxn::Postgres(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 let assignments = COLUMNS[1..]
                     .iter()
                     .enumerate()
@@ -379,23 +520,8 @@ impl EstateStore {
                 for cell in &cells(es)[1..] {
                     query = bind_pg(query, cell)?;
                 }
-                query
-                    .bind(signed(es.estate_id)?)
-                    .execute(self.postgres()?)
-                    .await?;
+                query.bind(signed(es.estate_id)?).execute(&mut **tx).await?;
             }
-        }
-        self.save_bans(es).await?;
-        let lists = [
-            &es.managers,
-            &es.access,
-            &es.groups,
-            &es.allowed_experiences,
-            &es.key_experiences,
-            &es.blocked_experiences,
-        ];
-        for (table, ids) in LISTS.iter().zip(lists) {
-            self.save_list(es.estate_id, table, ids).await?;
         }
         Ok(())
     }
@@ -693,57 +819,66 @@ impl EstateStore {
         Ok(ids)
     }
 
-    /// `SaveBanList`. SQLite runs the delete and the inserts in one
-    /// transaction; MySQL and PostgreSQL do not.
-    async fn save_bans(&self, es: &EstateSettings) -> Result<(), StoreError> {
-        match self.backend() {
-            Backend::Sqlite => {
-                let mut tx = self.sqlite()?.begin().await?;
+    /// `SaveBanList`: the delete and the inserts, on the save's transaction
+    /// (Q827). The pin runs this in a transaction on SQLite and not at all on
+    /// MySQL and PostgreSQL.
+    async fn save_bans(&self, tx: &mut WriteTxn, es: &EstateSettings) -> Result<(), StoreError> {
+        match tx {
+            WriteTxn::Sqlite(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 sqlx::query("delete from estateban where EstateID = ?1")
                     .bind(es.estate_id.to_string())
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 for ban in &es.bans {
+                    #[cfg(test)]
+                    self.fault_step()?;
                     sqlx::query("insert into estateban (EstateID, bannedUUID, bannedIp, bannedIpHostMask, bannedNameMask, banningUUID, banTime) values ( ?1, ?2, '', '', '', ?3, ?4 )")
                         .bind(es.estate_id.to_string())
                         .bind(ban.banned_user.to_string())
                         .bind(ban.banning_user.to_string())
                         .bind(ban.ban_time)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                 }
-                tx.commit().await?;
             }
-            Backend::Mysql => {
-                let pool = self.mysql()?;
+            WriteTxn::Mysql(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 sqlx::query("delete from estateban where EstateID = ?")
                     .bind(es.estate_id.to_string())
-                    .execute(pool)
+                    .execute(&mut **tx)
                     .await?;
                 for ban in &es.bans {
+                    #[cfg(test)]
+                    self.fault_step()?;
                     sqlx::query("insert into estateban (EstateID, bannedUUID, bannedIp, bannedIpHostMask, bannedNameMask, banningUUID, banTime) values ( ?, ?, '', '', '', ?, ?)")
                         .bind(es.estate_id.to_string())
                         .bind(ban.banned_user.to_string())
                         .bind(ban.banning_user.to_string())
                         .bind(ban.ban_time)
-                        .execute(pool)
+                        .execute(&mut **tx)
                         .await?;
                 }
             }
-            Backend::Postgres => {
-                let pool = self.postgres()?;
+            WriteTxn::Postgres(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 let id = signed(es.estate_id)?;
                 sqlx::query("delete from estateban where \"EstateID\" = $1")
                     .bind(id)
-                    .execute(pool)
+                    .execute(&mut **tx)
                     .await?;
                 for ban in &es.bans {
+                    #[cfg(test)]
+                    self.fault_step()?;
                     sqlx::query("insert into estateban (\"EstateID\", \"bannedUUID\",\"bannedIp\", \"bannedIpHostMask\", \"bannedNameMask\", \"banningUUID\",\"banTime\" ) values ( $1, $2, '','','', $3, $4 )")
                         .bind(id)
                         .bind(ban.banned_user)
                         .bind(ban.banning_user)
                         .bind(ban.ban_time)
-                        .execute(pool)
+                        .execute(&mut **tx)
                         .await?;
                 }
             }
@@ -751,53 +886,68 @@ impl EstateStore {
         Ok(())
     }
 
-    /// `SaveUUIDList`, with the same transaction split as the bans.
-    async fn save_list(&self, estate_id: u32, table: &str, ids: &[Uuid]) -> Result<(), StoreError> {
-        match self.backend() {
-            Backend::Sqlite => {
-                let mut tx = self.sqlite()?.begin().await?;
+    /// `SaveUUIDList`: the delete and the inserts, on the save's transaction,
+    /// as the bans are (Q827).
+    async fn save_list(
+        &self,
+        tx: &mut WriteTxn,
+        estate_id: u32,
+        table: &str,
+        ids: &[Uuid],
+    ) -> Result<(), StoreError> {
+        match tx {
+            WriteTxn::Sqlite(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 sqlx::query(&format!("delete from {table} where EstateID = ?1"))
                     .bind(estate_id.to_string())
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 let insert = format!("insert into {table} (EstateID, uuid) values ( ?1, ?2 )");
                 for id in ids {
+                    #[cfg(test)]
+                    self.fault_step()?;
                     sqlx::query(&insert)
                         .bind(estate_id.to_string())
                         .bind(id.to_string())
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                 }
-                tx.commit().await?;
             }
-            Backend::Mysql => {
-                let pool = self.mysql()?;
+            WriteTxn::Mysql(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 sqlx::query(&format!("delete from {table} where EstateID = ?"))
                     .bind(estate_id.to_string())
-                    .execute(pool)
+                    .execute(&mut **tx)
                     .await?;
                 let insert = format!("insert into {table} (EstateID, uuid) values ( ?, ? )");
                 for id in ids {
+                    #[cfg(test)]
+                    self.fault_step()?;
                     sqlx::query(&insert)
                         .bind(estate_id.to_string())
                         .bind(id.to_string())
-                        .execute(pool)
+                        .execute(&mut **tx)
                         .await?;
                 }
             }
-            Backend::Postgres => {
-                let pool = self.postgres()?;
+            WriteTxn::Postgres(tx) => {
+                #[cfg(test)]
+                self.fault_step()?;
                 let estate = signed(estate_id)?;
                 sqlx::query(&format!("delete from {table} where \"EstateID\" = $1"))
                     .bind(estate)
-                    .execute(pool)
+                    .execute(&mut **tx)
                     .await?;
                 let insert = format!("insert into {table} (\"EstateID\", uuid) values ( $1, $2 )");
                 for id in ids {
+                    #[cfg(test)]
+                    self.fault_step()?;
                     sqlx::query(&insert)
                         .bind(estate)
                         .bind(*id)
-                        .execute(pool)
+                        .execute(&mut **tx)
                         .await?;
                 }
             }

@@ -35,8 +35,8 @@ jobs:
   # here, so a documentation-only pull request starts no Windows or macOS runner (a job skipped by its condition
   # reports success to its required check). macOS is a secondary platform: it runs nightly and on a manual run, not
   # on pull requests or pushes to main, where a newer push would cancel it. A
-  # draft pull request starts no job at all: the scope, Windows and Linux jobs
-  # carry the draft guard, macOS is schedule- and manual-only anyway, and
+  # draft pull request starts no job at all: the scope, Windows and the three Linux
+  # jobs carry the draft guard, macOS is schedule- and manual-only anyway, and
   # marking the draft ready re-runs the full set through ready_for_review.
   scope:
     name: checks scope
@@ -105,10 +105,15 @@ jobs:
       - name: Check documentation and Rust workspace
         run: cargo xtask check
 
+  # Q831 split the old single `checks-linux` job into the workspace check and
+  # the container-image build, which now run in parallel. The gate job below
+  # carries the required name and fails when either part fails.
   checks-linux:
-    name: checks (ubuntu-latest)
+    name: checks workspace (ubuntu-latest)
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Usual 22-33 min (2-3 classify + 20-30 xtask check); twice the upper
+    # bound, capped at 60 (Q831 measurement, 25 Dec 2026).
     timeout-minutes: 60
     env:
       FERROAN_MYSQL_URL: mysql://ferroan:ferroan@127.0.0.1:3306/ferroan?ssl-mode=disabled
@@ -192,6 +197,53 @@ jobs:
       - name: Check the folded entry sections
         if: steps.scope.outputs.folded == 'true'
         run: cargo xtask fold-entries --check
+
+  # Q831: the container-image build runs beside the workspace check, not after
+  # it, so the two parts of the required Linux check finish in parallel.
+  docker-build:
+    name: checks images (ubuntu-latest)
+    needs: scope
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    # Usual 9-14 min; one run reached 27 (Q831 measurement, 25 Dec 2026).
+    # Twice the usual upper bound with headroom, capped at 45.
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up Rust
+        run: |
+          rustup show
+          rustc --version
+          cargo clippy --version
       - name: Build container images
-        if: steps.scope.outputs.docs_only != 'true'
         run: cargo xtask docker build
+
+  # The required Linux check. Needs both working jobs; runs also when one
+  # failed or was cancelled so the gate reports red. A part skipped because
+  # the change is documentation-only does not make the gate red. For a draft
+  # no job starts, as before.
+  checks-gate:
+    name: checks (ubuntu-latest)
+    needs: [scope, checks-linux, docker-build]
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up Rust
+        run: rustup show
+      - name: Check the CI job results
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          WORKSPACE: ${{ needs.checks-linux.result }}
+          IMAGES: ${{ needs.docker-build.result }}
+        run: cargo xtask ci checks-gate

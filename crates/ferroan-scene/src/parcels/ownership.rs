@@ -192,11 +192,12 @@ pub fn can_deed(ctx: &OwnershipContext<'_>, parcel: &Parcel) -> bool {
     }
     // `client.GetGroupPowers(parcel.LandData.GroupID) & LandDeed == 0`
     // (1192-1193): an absent cache entry answers 0 powers, as `None` does
-    // here.
-    match (ctx.memberships)(parcel.group) {
-        None => false,
-        Some(held) => held & powers::LAND_DEED != 0,
-    }
+    // here. The pin reads the client's connect-time map through
+    // `GetGroupPowers`; the one fold reads the same powers the region pushed
+    // at arrival, and `LandDeed` is a single bit, so the any-bit spelling at
+    // 1192 and the every-bit spelling of `HasGroupPowers` (1878-1882) answer
+    // alike here.
+    super::edit::has_group_powers(ctx.memberships, parcel.group, powers::LAND_DEED)
 }
 
 /// `PermissionsModule.GenericParcelOwnerPermission` (1138-1153): the parcel
@@ -211,24 +212,15 @@ fn generic_parcel_owner_permission(
     if parcel.owner == ctx.agent {
         return true;
     }
-    if parcel.group_owned && is_group_member(ctx, parcel.group, group_powers) {
+    if parcel.group_owned
+        && super::edit::has_group_powers(ctx.memberships, parcel.group, group_powers)
+    {
         return true;
     }
     if allow_estate_manager && ctx.estate_staff {
         return true;
     }
     ctx.administrator
-}
-
-/// `PermissionsModule.IsGroupMember` (530-544), the same fold
-/// [`super::edit`] makes for the edit's powers: `powers` of 0 asks for no
-/// power and any membership answers; otherwise the held powers must carry
-/// every asked bit.
-fn is_group_member(ctx: &OwnershipContext<'_>, group: Uuid, powers: u64) -> bool {
-    match (ctx.memberships)(group) {
-        None => false,
-        Some(held) => (held != 0 && powers == 0) || (held & powers) == powers,
-    }
 }
 
 /// `ClientOnParcelAbandonRequest` (1750-1772) behind its gate (1759): the
