@@ -199,13 +199,15 @@ async fn run_backup_writer(
 /// `LandManagementModule.Clear` (874-897) gives the **opposite** order — the
 /// default parcel is stored at 888 and `TriggerLandObjectRemoved` fires for every
 /// old parcel at 891-895 — and Q221 / P2.0e4.6b wires it, so this phase now sees
-/// both. An OAR install queues its removals and then its stores through the same
-/// two flushes, and a merge-kept parcel's `GlobalID` is in both lists: `Clear`
-/// removed it and `LoadParcels`' merge (1014-1026) re-offered it to the handler
-/// that adds it back, so behind a full channel the two arrive on one message and
-/// the order inside it is what leaves its row stored. Unlike a join's master and
-/// slaves these sets overlap. `queue_land_removals` has two callers today, the
-/// join in `frame/scene_parcel_join.rs` and `Scene::oar_parcels_install`.
+/// both. An OAR install goes through the same two flushes in the order its load
+/// selects — stores then removals when `Clear` set up a default parcel and
+/// nothing else, removals then stores otherwise. A merge-kept parcel's
+/// `GlobalID` is in both lists: `Clear` removed it and `LoadParcels`' merge
+/// (1014-1026) re-offered it to the handler that adds it back, so behind a full
+/// channel the two arrive on one message and the order inside it is what leaves
+/// its row stored. Unlike a join's master and slaves these sets overlap.
+/// `queue_land_removals` has two callers today, the join in
+/// `frame/scene_parcel_join.rs` and `Scene::oar_parcels_install`.
 /// docs/found/Q224.md records the tests. The phase's glue is row-tested at the
 /// foot of this file, over a temp copy of the persist fixture and a live writer
 /// task.
