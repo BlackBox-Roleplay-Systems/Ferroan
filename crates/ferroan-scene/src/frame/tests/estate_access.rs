@@ -33,7 +33,8 @@
 use super::*;
 use crate::estate::{
     ALLOW_FULL_ALERT, BAN_ADMIN_ALERT, BAN_ALREADY_ALERT, BAN_FULL_ALERT, BAN_NOT_LIST_ALERT,
-    ESTATE_ACCESS_LIMIT, EstateAccessListDelta, EstateBansDelta, EstateDeltaSend,
+    ESTATE_ACCESS_LIMIT, EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateFanOut,
+    EstateGroupsDelta,
 };
 use crate::estate_store::EstateBan;
 use crate::region_info::EstateInfo;
@@ -561,6 +562,7 @@ fn the_allow_delta_alone_sends_the_pair_through_the_request_door() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                fan_out: None,
                 groups: None,
                 alert: None,
                 access: Some(EstateAccessListDelta {
@@ -637,6 +639,7 @@ fn the_allow_and_ban_delta_in_one_request_runs_in_the_pins_order() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                fan_out: None,
                 groups: None,
                 alert: None,
                 access: Some(EstateAccessListDelta {
@@ -686,6 +689,198 @@ fn the_allow_and_ban_delta_in_one_request_runs_in_the_pins_order() {
     assert!(model.estate.allowed.is_empty());
     assert_eq!(model.estate.bans.len(), 1);
     assert_eq!(model.estate.bans[0].banned, STRANGER);
+}
+
+/// The host's Unix second now. The verdict's stamp is the one field no
+/// recording carries — the fixture's `bans=` forms exclude it exactly because
+/// no recording can pin one, as [docs/found/Q719.md] records — and the wall
+/// clock cell belongs to the frame thread this side cannot reach, so a bracket
+/// around the request is the whole of what is available. It witnesses that the
+/// verdict carries a reading taken while it ran, and that `unix_seconds` scales
+/// it to seconds: nanos would not fit an `i32` at all.
+///
+/// [docs/found/Q719.md]: ../../../../../docs/found/Q719.md
+fn host_second() -> i32 {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    i32::try_from(seconds).unwrap_or(i32::MAX)
+}
+
+/// The verdict the arm answers (Q719), read off the reply rather than off the
+/// packets and the model: the gate's facts passed through untouched, the six
+/// flags reduced from the three branches' own `ran_add`/`ran_remove`, and the
+/// three reads the pin takes at request time (922–923, 938, 1114) off the live
+/// model after the branches ran. The two tests above drop the verdict and
+/// `ferroan-region`'s fan-out tests build their own, so nothing else here
+/// witnesses this construction: a frame that read one branch's flag for
+/// another's, or reduced the flags before the branches ran, would leave the
+/// suite green.
+#[test]
+fn the_frame_answers_a_verdict_carrying_the_facts_and_the_six_flags() {
+    let frame = TerrainFrame::start_region(
+        None,
+        Some(crate::parcels::test_parcel_cover(Uuid::from_u128(1), 0)),
+    )
+    .unwrap();
+    let requester = Uuid::from_u128(7);
+    let (_, feed, _) = attach(&frame, requester);
+    feed.take_avatar_packets(usize::MAX);
+    frame
+        .set_region_info_model(crate::region_info::RegionInfoModel {
+            estate: EstateInfo {
+                estate_id: ESTATE_ID,
+                owner: OWNER,
+                managers: vec![MANAGER],
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let facts = EstateFanOut {
+        agent: requester,
+        target: STRANGER,
+        is_admin: false,
+        manager_add: true,
+        manager_remove: false,
+    };
+    let before = host_second();
+    let verdict = frame
+        .estate_access_delta(
+            requester,
+            EstateDeltaSend {
+                fan_out: Some(facts.clone()),
+                groups: Some(EstateGroupsDelta {
+                    invoice: INVOICE,
+                    target: ADDED,
+                    add: true,
+                    remove: true,
+                }),
+                alert: None,
+                access: Some(access_delta(true, true, STRANGER)),
+                bans: Some(EstateBansDelta {
+                    invoice: INVOICE,
+                    target: STRANGER,
+                    add: true,
+                    remove: false,
+                    target_is_admin: false,
+                    need_reply: true,
+                }),
+                managers: None,
+            },
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let after = host_second();
+
+    assert_eq!(
+        verdict.fan_out,
+        Some(facts),
+        "the gate's facts ride through to the worker untouched (925, 927)"
+    );
+    assert!(verdict.access_add, "bit 4 past no refusal (972–984)");
+    assert!(verdict.access_remove, "bit 8 has no refusal (997–1006)");
+    assert!(verdict.group_add, "bit 16 past the group cap (1027–1038)");
+    assert!(verdict.group_remove, "bit 32 has no refusal (1049–1058)");
+    assert!(
+        verdict.ban_add,
+        "bit 64 past the three refusals (1097–1121)"
+    );
+    assert!(!verdict.ban_remove, "bit 128 was not carried");
+    assert_eq!(verdict.estate_id, ESTATE_ID, "923 reads this estate's id");
+    assert_eq!(
+        verdict.owner, OWNER,
+        "938 reads the owner whose estates the walk starts from"
+    );
+    assert!(
+        verdict.now >= before && verdict.now <= after,
+        "1114's stamp is this delta's one host reading, in seconds"
+    );
+}
+
+/// A refused add beside a found row, which is the pair that tells a flag read
+/// off the branch apart from one read off the bit: the cap (962–970) takes the
+/// allow add's loop while the allow remove's runs whatever the cap did (997–
+/// 1006 sits outside its `else`), and the ban add's is taken by the duplicate
+/// (1084–1092) while the ban remove's runs on the row it finds (1177, so
+/// 1179–1188). The delta carries neither modifier bit, so the gate attached no
+/// facts and the worker has nothing to walk.
+#[test]
+fn the_verdict_records_a_refused_add_and_a_found_row_apart() {
+    let frame = TerrainFrame::start_region(
+        None,
+        Some(crate::parcels::test_parcel_cover(Uuid::from_u128(1), 0)),
+    )
+    .unwrap();
+    let requester = Uuid::from_u128(7);
+    let (_, feed, _) = attach(&frame, requester);
+    feed.take_avatar_packets(usize::MAX);
+    frame
+        .set_region_info_model(crate::region_info::RegionInfoModel {
+            estate: EstateInfo {
+                estate_id: ESTATE_ID,
+                owner: OWNER,
+                managers: vec![MANAGER],
+                allowed: full_list(),
+                bans: seeded_bans(&[STRANGER]),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let verdict = frame
+        .estate_access_delta(
+            requester,
+            EstateDeltaSend {
+                fan_out: None,
+                groups: None,
+                alert: None,
+                access: Some(access_delta(true, true, STRANGER)),
+                bans: Some(EstateBansDelta {
+                    invoice: INVOICE,
+                    target: STRANGER,
+                    add: true,
+                    remove: true,
+                    target_is_admin: false,
+                    need_reply: true,
+                }),
+                managers: None,
+            },
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    assert!(
+        !verdict.access_add,
+        "the cap takes the add's loop (962–970)"
+    );
+    assert!(
+        verdict.access_remove,
+        "997–1006 sits outside the cap's `else`, so the remove's loop runs whatever it did"
+    );
+    assert!(
+        !verdict.group_add && !verdict.group_remove,
+        "the delta carries no group row"
+    );
+    assert!(
+        !verdict.ban_add,
+        "the duplicate takes the add's loop (1084–1092)"
+    );
+    assert!(verdict.ban_remove, "1177 found the row, so 1179–1188 runs");
+    assert_eq!(
+        verdict.fan_out, None,
+        "neither modifier bit, so the gate attached no facts"
+    );
+    assert_eq!(verdict.estate_id, ESTATE_ID);
+    assert_eq!(verdict.owner, OWNER);
 }
 
 /// One viewer feed read back as a single sequence: every alert and every
@@ -961,6 +1156,7 @@ fn the_recorded_access_rows_replay_through_the_frame() {
             ..Default::default()
         };
         let send = EstateDeltaSend {
+            fan_out: None,
             groups: None,
             alert: None,
             access: (bits & (4 | 8) != 0).then_some(EstateAccessListDelta {

@@ -168,6 +168,13 @@ impl LoginStores for Stores {
         Box::pin(std::future::ready(Err(Failure)))
     }
 
+    /// Q832's paths answer a wrong password and are refused at the gate long
+    /// before the destination decision, so this read never runs; it answers the
+    /// pin's null as the one read on the seam that is not a store read.
+    fn region_endpoint(&self, _: &RegionRow) -> LoginFuture<'_, Option<SocketAddr>> {
+        Box::pin(std::future::ready(None))
+    }
+
     fn presence_agents(
         &self,
         _users: &[String],

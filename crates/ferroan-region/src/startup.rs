@@ -81,6 +81,14 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
     // start arms a channel at `false`, so a request made with no start running
     // is dropped and never fires on a start that did not ask for it.
     let restart = ferroan_region::region_restart::arm();
+    // Q692: this start's process-end request, armed beside the restart's and for
+    // the same reason. `XmlRpcShutdownMethod` 614–620 arms a timer whose
+    // `Elapsed` handler is `m_application.Shutdown()` (627–630), so the pin's
+    // process ends on a deadline the request set; here the deadline is held by
+    // `crate::region_lifecycle`'s one worker and this is the door it fires. A
+    // request that arrives while no start is armed is dropped rather than
+    // answered by the next one, exactly as the restart's is.
+    let end = ferroan_region::region_lifecycle::arm();
     let (log_guard, terrain, region_settings) = stage_config(&mut config).await?;
     // Q445: the fifth element is the services holder — the strong `Arc` the
     // installed doors' weak references upgrade. Holding it to the end of the
@@ -176,6 +184,8 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         ferroan_region::region_stop::STOP_BOUND,
     )));
     let mut environment_store_drive = None;
+    let mut estate_fanout_drive = None;
+    let mut estate_fanout_jobs = None;
     let (mut region_write_drive, mut estate_write_drive) = stage_estate(
         &config,
         &mut simulation,
@@ -189,6 +199,8 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         region_info_inbox,
         region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
+        &mut estate_fanout_jobs,
     )
     .await?;
     let (
@@ -244,6 +256,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
         &mut estate_write_drive,
         &mut give_drive,
         &mut remote_load_drive,
@@ -272,7 +285,9 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut shutdown,
         &mut http,
         estate_handler,
+        estate_fanout_jobs,
         restart,
+        end,
     )
     .await?;
     stage_shutdown(
@@ -296,6 +311,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
         &mut estate_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
@@ -666,16 +682,31 @@ async fn stage_listeners(
         frame: terrain.clone(),
         stop: Arc::clone(stop_slot),
     };
-    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
-    // through its scene, so all three are the configuration's own reads:
-    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
-    // (RegionInfo.cs 703, whose shipped default is the zero id) and
-    // `[GridUserService] GridUserServerURI`, the last behind the client the
-    // region already builds for startup registration below.
+    // The services the remote-admin user bodies post to: the two the P5.76a1
+    // body reads (Q694a) and the authentication service P5.76a2 adds (Q694b).
+    // The pin reaches all of them through its scene, so every one is the
+    // configuration's own read: `[UserAccountService] UserAccountServerURI`,
+    // `[RegionInfo] ScopeID` (RegionInfo.cs 703, whose shipped default is the
+    // zero id), `[GridUserService] GridUserServerURI` — the last behind the
+    // client the region already builds for startup registration below — and
+    // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
+    // pin's scene holding no authentication module and so carries no client.
     let admin_services = || ferroan_region::remote_admin::AdminServices {
         accounts_uri: config.user_account_server_uri.clone(),
         scope_id: config.scope_id,
         grid_user: GridUserClient::new(&config.grid_user_server_uri),
+        auth: (!config.authentication_server_uri.is_empty()).then(|| {
+            ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
+        }),
+    };
+    // The two `[Startup]` keys `XmlRpcRestartMethod` reads at 272 and 341
+    // (Q692). The pin reads both from `m_configSource` at the moment of the
+    // request; `RegionConfig` resolves them once with the rest of the
+    // configuration, because a listener is built from the configuration alone
+    // and the row's range is the plugin's and not `RestartModule`'s.
+    let admin_startup = || ferroan_region::remote_admin::RestartStartup {
+        restart_shuts_down: config.restart_shuts_down,
+        skip_delay_on_empty_region: config.skip_delay_on_empty_region,
     };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
@@ -689,7 +720,8 @@ async fn stage_listeners(
             RemoteAdmin::new(&config.remote_admin)?
                 .with_create_context(create_context.clone())
                 .with_region(admin_region())
-                .with_services(admin_services()),
+                .with_services(admin_services())
+                .with_startup(admin_startup()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -707,7 +739,8 @@ async fn stage_listeners(
                     RemoteAdmin::new(&config.remote_admin)?
                         .with_create_context(create_context.clone())
                         .with_region(admin_region())
-                        .with_services(admin_services()),
+                        .with_services(admin_services())
+                        .with_startup(admin_startup()),
                 ),
                 *address,
                 *port,
@@ -1720,7 +1753,11 @@ async fn stage_workers(
 /// The estate rows and the frame's installs: the parcel
 /// administrator, the region values, the region-info model, the
 /// terrain row, the handshake builder, the write worker, the
-/// environment worker and the water height.
+/// environment worker, the estate fan-out worker (Q719) and the
+/// water height. The fan-out worker needs no frame — the verdict
+/// carries everything it walks — so it starts from the store this
+/// stage already reads, and hands its drive and queue back through
+/// the two out-parameters for `serve` to carry on.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_estate(
@@ -1736,6 +1773,8 @@ async fn stage_estate(
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_jobs: &mut Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
 ) -> Result<
     (
         Option<tokio::task::JoinHandle<()>>,
@@ -1759,6 +1798,38 @@ async fn stage_estate(
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!("ferroan-region: estate tables were not read: {error}");
+                }
+            }
+            // The fan-out worker's own pool (Q719): the estate access above is
+            // the frame's install and not a pool the walk can hold, so this
+            // opens the store the way `build_create_context` does for the
+            // create row — a second connection, held for the process. The
+            // worker needs no frame: the verdict carries everything it walks,
+            // so it starts here, before the frame's installs, and no job can
+            // be admitted until the circuits serve after every stage below.
+            // Without a pool the queue stays `None` and a delta with the
+            // do-other-estates bits changes this estate alone.
+            match ferroan_scene::open_create_pool(connection, kind).await {
+                Ok(Some(pool)) => {
+                    let (jobs, inbox) = mpsc::channel(ferroan_region::estate_fanout::FANOUT_QUEUE);
+                    *estate_fanout_drive = Some(
+                        ferroan_region::estate_fanout::spawn_fanout_worker(pool, inbox),
+                    );
+                    *estate_fanout_jobs = Some(jobs);
+                }
+                Ok(None) => {
+                    tracing::warn!(
+                        "ferroan-region: the configured estate store is a SQLite file \
+                         that is not on disk ({connection}); estate deltas with the \
+                         do-other-estates bits will change only this estate"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate store was not opened for the fan-out \
+                         worker: {error}; estate deltas with the do-other-estates bits \
+                         will change only this estate"
+                    );
                 }
             }
         }
@@ -2264,6 +2335,7 @@ async fn stage_register(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2396,6 +2468,13 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
+        // An estate fan-out walk in flight dies here with its worker (Q719):
+        // an estate's read or write is abandoned, the queued jobs' pending
+        // verdicts drop, and the owner's other estates keep the rows they had.
+        if let Some(task) = estate_fanout_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // The estate writer is abandoned here and not drained (Q723). A start
         // that failed to register serves no viewer, so no estate change was ever
         // announced to one, and the rows still queued go with every other
@@ -2494,15 +2573,26 @@ async fn stage_register(
 /// `a_signal_that_stands_with_a_restart_request_wins_it` drives the select the
 /// region runs, and not a copy of it.
 ///
+/// Q692 adds a third arm to that pair and it goes **between** the two, because
+/// the row's own rule orders them: "a pending shutdown ends with the process".
+/// A shutdown request that stands with a restart request ends the process and
+/// does not start the region again, and a restart request that stands with one
+/// loses to it. Both answers are `(None, false)` — the region runs its stop
+/// either way and [`end_of_stop`] maps a `false` to `RegionEnd::ShutDown`, which
+/// is what the binary's loop leaves on — so what the arm decides is only which
+/// of the three fires, never what the process then does.
+///
 /// The restart receiver is taken **by value** and not borrowed, so it is dropped
 /// when this function returns and the wait for an end is the whole of its life.
 /// That is what makes `ferroan_region::region_restart::request` answer `false`
 /// for a start that has left its wait: the send finds no receiver however full
 /// the process-wide slot is, and no statement in `stage_circuits` has to run for
 /// the answer to follow. `region_restart::disarm` is then the `requested`
-/// readout's close and not the caller's.
+/// readout's close and not the caller's, and [`ferroan_region::region_lifecycle`]
+/// 's end door is armed and closed by the same two calls for the same reason.
 async fn wait_for_an_end(
     mut shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    mut end: tokio::sync::watch::Receiver<bool>,
     mut restart: tokio::sync::watch::Receiver<bool>,
 ) -> (Option<Result<(), RunError>>, bool) {
     tokio::select! {
@@ -2515,6 +2605,26 @@ async fn wait_for_an_end(
             ),
             false,
         ),
+        ended = end.changed() => {
+            // Q692: `XmlRpcShutdownMethod`'s timer fired. The caller of the
+            // shutdown has its answer already — `success` true was written at
+            // 622 before the timer was armed at 614 — so as with the restart
+            // below, the region runs its stop and only the answer differs, and
+            // here the answer is the one a signal gives.
+            //
+            // A closed channel reads as a request and not as none, and not
+            // because the read is preferred: the pair this function returns
+            // carries the dispatch outcome and whether a restart was asked for,
+            // and an end request is `(None, false)` whatever the channel said,
+            // so there is no third answer to give an error. The case does not
+            // arise. `serve` arms the door before it stages anything and
+            // `region_lifecycle::disarm` closes it after this wait has returned,
+            // so the sender outlives every park on it; a test that wants the arm
+            // idle holds a live sender and not a dropped one, which is what the
+            // `idle_end` helper below now returns.
+            let _ = ended;
+            (None, false)
+        },
         asked = restart.changed() => {
             // The caller of the restart has its answer already:
             // `region_restart::request` answered when it sent, the way the
@@ -2530,8 +2640,8 @@ async fn wait_for_an_end(
 }
 
 /// The circuit dispatch's spawn, the wait for the first of the
-/// shutdown signal, the HTTP server, a restart request or the
-/// dispatcher to end, and the logout drain.
+/// shutdown signal, the HTTP server, a process-end request, a restart
+/// request or the dispatcher to end, and the logout drain.
 ///
 /// The third element of the answer is whether a restart was requested (Q819).
 /// It is separate from the dispatch outcome on purpose: a requested restart is
@@ -2539,6 +2649,8 @@ async fn wait_for_an_end(
 /// only the answer the binary acts on afterwards. A request that stands
 /// alongside a shutdown signal is dropped with the signal, because the operator
 /// asked the process to end and starting the region again would ignore that.
+/// Q692's process-end request stands between the two: it is dropped by a signal
+/// for the same reason, and it drops a restart request that stands with it.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_circuits(
@@ -2552,7 +2664,9 @@ async fn stage_circuits(
     shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
     restart: tokio::sync::watch::Receiver<bool>,
+    end: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(Result<(), RunError>, Option<Arc<TerrainFrame>>, bool), RunError> {
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
@@ -2569,6 +2683,7 @@ async fn stage_circuits(
         region_info_jobs.clone(),
         caps.clone(),
         estate_handler,
+        estate_fanout,
     ));
     let mut circuits_consumed = false;
     let mut restart_requested = false;
@@ -2585,11 +2700,13 @@ async fn stage_circuits(
                 Err(error) => Err(RunError::Task(error)),
             }
         },
-        // Q819: the two ways this start is asked to end without a failure, a
-        // shutdown signal and a restart request, are waited on in one branch
-        // and biased, so a signal that stands with a request wins it and the
-        // process ends instead of starting the region again.
-        end = wait_for_an_end(shutdown, restart) => {
+        // Q819 and Q692: the three ways this start is asked to end without a
+        // failure — a shutdown signal, a process-end request and a restart
+        // request — are waited on in one branch and biased in that order, so a
+        // signal that stands with a request wins it and the process ends
+        // instead of starting the region again, and a process-end request wins
+        // over a restart request for the reason the row gives.
+        end = wait_for_an_end(shutdown, end, restart) => {
             let (ended, requested) = end;
             restart_requested = requested;
             match ended {
@@ -2609,6 +2726,10 @@ async fn stage_circuits(
     // process when the answer was a shut down. The next start arms a channel of
     // its own.
     ferroan_region::region_restart::disarm();
+    // Q692: the end door closes with it, for the reason the one above gives —
+    // `requested` would otherwise go on reading an end against a start that has
+    // already answered through the whole of the stop.
+    ferroan_region::region_lifecycle::disarm();
     shutdown.abort();
     simulation.stop_accepting();
     let _ = stop_circuits.send(true);
@@ -2689,6 +2810,7 @@ async fn stage_shutdown(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2805,6 +2927,16 @@ async fn stage_shutdown(
     // the row behind it is the store's to write and this is the one window,
     // which the pin has no, in which the two can disagree.
     if let Some(task) = environment_store_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The estate fan-out worker goes with it (Q719): a walk in flight — an
+    // estate's read or write — is abandoned the way the environment worker's
+    // is, and the queued jobs' pending verdicts drop, which the frame's arms
+    // answer with nothing. The pin has no shutdown walk either: its delta
+    // worker dies with the process mid-batch, and the estates the flush had
+    // not reached stay as they were.
+    if let Some(task) = estate_fanout_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -2935,6 +3067,22 @@ mod tests {
         handle
     }
 
+    /// A process-end request that never arrives (Q692), so the arm it feeds is
+    /// not ready when the select is entered and the tests below keep witnessing
+    /// Q819's pair alone.
+    ///
+    /// The sender comes back and every caller has to hold it. A channel whose
+    /// sender is gone is **closed**, and a `watch` receiver on a closed channel
+    /// answers `changed()` at once rather than parking, so dropping the sender
+    /// here would make the end arm ready on the first poll and every round below
+    /// would take it: the signal's rounds would still pass on the bias, and the
+    /// "no signal standing" round at the end of Q819's test would read a restart
+    /// as an end and fail. The pair is the honest idle state — armed, and with
+    /// nothing asked of it — which is also what `serve` holds while it waits.
+    fn idle_end() -> (watch::Sender<bool>, watch::Receiver<bool>) {
+        watch::channel(false)
+    }
+
     /// Yield until `handle`'s task has completed, and say so if it has not.
     ///
     /// A bounded loop and not a fixed number of yields, because the number a
@@ -2980,7 +3128,8 @@ mod tests {
             // is entered, so `restart.changed()` is ready without a poll.
             sender.send_modify(|asked| *asked = true);
 
-            let (outcome, requested) = wait_for_an_end(&mut shutdown, restart).await;
+            let (_end_sender, end) = idle_end();
+            let (outcome, requested) = wait_for_an_end(&mut shutdown, end, restart).await;
             assert!(
                 outcome.is_some(),
                 "round {round} took the restart arm while a shutdown signal \
@@ -3013,7 +3162,8 @@ mod tests {
             Ok::<(), std::io::Error>(())
         });
         sender.send_modify(|asked| *asked = true);
-        let (outcome, requested) = wait_for_an_end(&mut shutdown, restart).await;
+        let (_end_sender, end) = idle_end();
+        let (outcome, requested) = wait_for_an_end(&mut shutdown, end, restart).await;
         assert!(
             outcome.is_none(),
             "a request with no signal standing ended the region instead of \
@@ -3030,6 +3180,92 @@ mod tests {
             0,
             "the restart arm left the read end alive after the wait returned"
         );
+    }
+
+    /// Q692: a process-end request that stands with a restart request ends the
+    /// process and does not start the region again.
+    ///
+    /// That is the row's own rule — a pending shutdown ends with the process —
+    /// and it is why [`wait_for_an_end`] puts the end arm **between** the signal
+    /// and the restart in its bias. The rounds and the read-end check are Q819's
+    /// test's: over `ROUNDS` of them the restart arm winning once is
+    /// `1/2^ROUNDS` under the bias and close to certain without it, and the
+    /// receiver count is the structural half, because `wait_for_an_end` takes
+    /// both receivers by value and drops them whichever arm fired.
+    ///
+    /// The answer is `(None, false)`, the pair a signal gives and not the one a
+    /// restart gives: [`end_of_stop`] maps a `false` to `RegionEnd::ShutDown`,
+    /// which is what the binary's loop leaves on. The pin reaches the same place
+    /// by a different road — `shutdownTimer_Elapsed`'s `m_application.Shutdown()`
+    /// (627–630) ends the process outright — and the difference is that here the
+    /// region runs its stop first, which is what Q819's restart arm does too.
+    #[tokio::test]
+    async fn a_process_end_request_stands_with_a_restart_request_and_wins_it() {
+        const ROUNDS: usize = 64;
+        // One pending signal task for every round: `wait_for_an_end` takes it by
+        // mutable reference, so the same handle serves all of them and no round
+        // leaks one.
+        let mut shutdown = tokio::spawn(async {
+            std::future::pending::<()>().await;
+            Ok::<(), std::io::Error>(())
+        });
+        for round in 0..ROUNDS {
+            let (end_sender, end) = watch::channel(false);
+            let (restart_sender, restart) = watch::channel(false);
+            // Both requests stand when the select is entered, so both arms are
+            // ready without a poll and the pick is the bias and not an unready
+            // arm.
+            end_sender.send_modify(|asked| *asked = true);
+            restart_sender.send_modify(|asked| *asked = true);
+
+            let (outcome, requested) = wait_for_an_end(&mut shutdown, end, restart).await;
+            assert!(
+                outcome.is_none(),
+                "round {round} took the signal's arm while a process-end request \
+                 stood, so the nested select is no longer biased"
+            );
+            assert!(
+                !requested,
+                "round {round} recorded a restart while a process-end request \
+                 stood, so the end arm no longer outranks it"
+            );
+            assert_eq!(
+                restart_sender.receiver_count(),
+                0,
+                "round {round} left the restart read end alive after the wait \
+                 returned, so a request arriving there would be answered by a \
+                 start that has already answered"
+            );
+        }
+
+        // The other direction, so the rounds above are not witnessed by an arm
+        // that never fires: an end request with nothing standing beside it is
+        // the process ending, and the answer is the one the binary leaves on.
+        let (end_sender, end) = watch::channel(false);
+        let (restart_sender, restart) = watch::channel(false);
+        end_sender.send_modify(|asked| *asked = true);
+        let (outcome, requested) = wait_for_an_end(&mut shutdown, end, restart).await;
+        assert!(
+            outcome.is_none(),
+            "a process-end request with nothing standing beside it ended the \
+             region with a failure: {outcome:?}"
+        );
+        assert!(
+            !requested,
+            "a process-end request was recorded as a restart"
+        );
+        assert_eq!(
+            end_of_stop(requested),
+            RegionEnd::ShutDown,
+            "the binary's loop would start the region again over a process-end \
+             request"
+        );
+        assert_eq!(
+            restart_sender.receiver_count(),
+            0,
+            "the end arm left the restart read end alive after the wait returned"
+        );
+        shutdown.abort();
     }
 
     /// Q819: the two answers a start that ran its stop to its end gives, driven
@@ -3060,6 +3296,68 @@ mod tests {
             RegionEnd::ShutDown,
             "a start that took no request answered as if one had, so the binary \
              runs the region a second time over a stop nobody asked to repeat"
+        );
+    }
+
+    /// Q694b: `stage_listeners`' `admin_services` closure hands the
+    /// authentication client over, and carries none when the configured key is
+    /// empty.
+    ///
+    /// A source-structure witness, in the shape `main.rs`'s
+    /// `serve_hands_the_loaded_frame_to_the_remote_admin` uses for the same
+    /// reason: the closure is a local of a stage that takes thirty arguments and
+    /// binds the region's listeners, so neither it nor `serve` is reachable from
+    /// this crate's tests. `crates/ferroan-region/src/authentication.rs` builds
+    /// its own client from a literal and replays the recording against that, so
+    /// every one of those tests stays green with this closure replaced by
+    /// `auth: None` — and a region shipping without a client answers the pin's
+    /// `no authentication module loaded` (`RemoteAdminPlugin.cs` 1560-1565) from
+    /// every body P5.76a3 and P5.76a5 write over it, with no test the less able
+    /// to see it. The mutation this reddens is the closure's own.
+    ///
+    /// The two needles are read off the closure's own text and not off the whole
+    /// stage, and each carries the field's name so a comment naming the key
+    /// cannot satisfy either: the first is the guard attached to the field, the
+    /// second the client built from that key. Each is killed by a mutation the
+    /// other survives — `auth: None` reddens the first and leaves the second's
+    /// text gone with it, and a client built from another key reddens only the
+    /// second.
+    #[test]
+    fn stage_listeners_hands_the_authentication_client_over() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        let at = stage
+            .find("let admin_services = ||")
+            .expect("the stage builds the admin services");
+        let end = stage[at..]
+            .find("};\n")
+            .map(|offset| at + offset + 3)
+            .expect("the closure's close");
+        // Whitespace-insensitive, as `main.rs`'s frame witness is: the two
+        // assertions below are substrings of one squashed run, so a reflow of
+        // the closure cannot move either.
+        let closure: String = stage[at..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            closure.contains("auth:(!config.authentication_server_uri.is_empty())"),
+            "`admin_services` does not guard `auth` on the configured key being \
+             empty, so either the region ships no authentication client whatever \
+             the ini says or a region with no key gets one posting to a relative \
+             address — `new Uri` refuses it before any socket is opened, the face \
+             `fixtures/remote-admin/user-exists.json`'s empty-URI case records — \
+             instead of the pin's no-module answer"
+        );
+        assert!(
+            closure.contains("AuthClient::new(&config.authentication_server_uri)"),
+            "`auth` is not built from `[AuthenticationService] AuthenticationServerURI`, \
+             so the client posts somewhere the configuration does not name"
         );
     }
 }
