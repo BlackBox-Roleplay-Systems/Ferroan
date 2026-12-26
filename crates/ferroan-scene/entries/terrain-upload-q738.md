@@ -46,7 +46,7 @@ and 462 merges it, so a loader that throws never reaches the merge, and a broken
 cut-off file leaves the old ground exactly as it was on both sides. The pin's four
 catches answer two alerts here, and the reasoning is in the file: only the image family's
 null decode is an `IOException` (1756-1762), `LLRAW`'s `EndOfStreamException` is a
-`SystemException` and a `TerrainException` (468, 477) reaches 1777-1782 all the same, and
+`SystemException` and a `TerrainException` (468, 477) reaches 1777-1781 all the same, and
 the two security catches (1763-1776) answer file-system and code-access failures a
 `MemoryStream` load does not reach — in the pin as much as here — so their text carries
 no constant. `apply_terrain_decoded` then merges at 462's three zero arguments, calls

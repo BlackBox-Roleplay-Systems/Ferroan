@@ -23,9 +23,11 @@ real (260) packet through the closure `src/circuit_dispatch.rs` installs, and
 `a_direct_terrain_upload_call_is_refused_by_the_dispatcher`, which reaches the arm with no
 gate above it. The second route is the viewer's `SendXferPacket`, which the pin hands to
 `OnXferReceive` and the download machine never subscribes: `SceneCall::XferUploadPacket`
-carries no gate, because `HandleSendXferPacket` (10354-10358) runs none, and
-`Inbound::XferAbort` runs the download machine's `abort_xfer` and the upload's
-`abort_terrain_upload` in order, each answering only its own id.
+carries no gate, because `HandleSendXferPacket` (10354-10358) runs none, and it carries the
+agent the circuit received the packet on, because 1845 subscribes the upload's handler on
+that one client and the frame therefore answers a packet only for the viewer the region's
+single place belongs to. `Inbound::XferAbort` runs the download machine's `abort_xfer` and
+the upload's `abort_terrain_upload` in order, each answering only its own id.
 
 The decode worker is this crate's, `src/terrain_decode.rs`: one `tokio::spawn`ed task,
 started once at `src/startup.rs` 1291-1296 beside the store worker and aborted in both
