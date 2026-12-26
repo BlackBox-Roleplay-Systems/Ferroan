@@ -6,11 +6,13 @@
 //! Each test serves under budgets shortened from the pin's, so the file runs in
 //! a couple of seconds; [`ferroan_http::serve::tests`] pins the production
 //! figures themselves. What every test here asserts is the shape the pin has:
-//! the budget is a *silence* budget measured from the marks the pin stamps
-//! `LastActivityTimeMS` on — the accept, a request line, the end of a header
-//! block and a byte written, and not from every byte read
-//! (`HttpClientContext.cs` 161-197, 452-453, `ContextTimeoutManager.cs` 322) —
-//! a connection that stops answering is closed with no status line at all
+//! the budget is a *silence* budget measured from a mark and not from every
+//! byte read, where the pin stamps `LastActivityTimeMS` at the accept, a
+//! request line, at request completion and on a byte written and leaves it
+//! alone for a header block or a body (`HttpClientContext.cs` 161-197, 453,
+//! `ContextTimeoutManager.cs` 322) and this build stamps the header block's
+//! blank line in place of request completion; a connection that stops
+//! answering is closed with no status line at all
 //! (`ContextTimeoutManager.cs` 233-254 into `HttpClientContext.Disconnect`,
 //! which flushes only on `Success`), and a connection that has been served comes
 //! back to the pin's max-idle budget on its next request line.

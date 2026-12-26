@@ -78,9 +78,12 @@
 //!
 //! A connection walks four phases and the phase decides both the budget and the
 //! limit id a stop is reported under. Every budget is a *silence* budget: it
-//! runs from the last mark the pin stamps `LastActivityTimeMS` on — the accept,
-//! the end of a request line, the end of a header block, and every byte written
-//! — and not from every byte read.
+//! runs from a mark and not from every byte read. The pin stamps
+//! `LastActivityTimeMS` at the accept, the request line, at request completion
+//! and on every byte written, and leaves it alone for a header block or a
+//! body; this build stamps the header block's blank line in place of request
+//! completion, the one mark the two differ on, and that divergence is
+//! recorded below.
 //!
 //! | phase | entered when | measured from | budget | pin |
 //! | --- | --- | --- | --- | --- |
@@ -595,12 +598,15 @@ impl AsyncRead for TimedIo {
             Poll::Ready(Ok(())) => {
                 let filled = buf.filled();
                 if filled.len() > before {
-                    // The clock moves on the two marks the pin stamps a read on
-                    // and on nothing else. Header and body bytes leave
-                    // `LastActivityTimeMS` where it is (`HttpClientContext.cs`
-                    // 161-183), so a client that drips an incomplete request
-                    // line is closed on the first-line budget measured from the
-                    // accept however steadily it keeps dripping.
+                    // The clock moves on the two read marks and on nothing
+                    // else: a request line ending, and the header block's blank
+                    // line, which stands in for the pin's request completion and
+                    // is that same mark for a bodyless request. Header and body
+                    // bytes leave `LastActivityTimeMS` where it is
+                    // (`HttpClientContext.cs` 161-183), so a client that drips
+                    // an incomplete request line is closed on the first-line
+                    // budget measured from the accept however steadily it keeps
+                    // dripping.
                     match this.scan.feed(&filled[before..]) {
                         ScanMark::None => {}
                         ScanMark::Line => {
