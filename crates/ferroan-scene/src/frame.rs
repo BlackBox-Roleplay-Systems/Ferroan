@@ -396,6 +396,15 @@ pub use oar_objects::{
     OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
     OarObjectState, OarObjectsRefusal,
 };
+// Q221: the frame half of an OAR load's parcels — the install behind
+// `oar_parcels_install` and the bounded store drain its adds need. Its own file
+// per this file's busy-file rule, and beside Q219b's because the two are the
+// two halves of one archive load. `frame.rs` carries the `mod` line, the
+// re-export below, the `oar_parcels` field on `Scene`, the `OarParcelsInstall`
+// variant and its arm, and the one tick call site, and adds no import: the
+// module reaches this file's through `use super::*`.
+mod oar_parcels;
+pub use oar_parcels::OarParcelApplied;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -3339,6 +3348,17 @@ pub(crate) enum Request {
     OarObjectsStart {
         job: crate::oar::OarObjectsJob,
         reply: oneshot::Sender<Result<(), OarObjectsRefusal>>,
+    },
+    /// A resolved OAR parcel load handed to the frame thread to install
+    /// (Q221). The archive was read and resolved off it, by
+    /// `crate::parcels::load_parcels`, and this is the pin's `Clear` and
+    /// `TriggerIncomingLandDataFromStorage` over that answer: the map swap, the
+    /// removals and the stores the two events queue, and the viewer sends.
+    /// `reply` carries what the install did; the stores reach the database over
+    /// the following frames and are not part of it.
+    OarParcelsInstall {
+        load: crate::parcels::ParcelLoad,
+        reply: oneshot::Sender<OarParcelApplied>,
     },
     /// One typed object chat line (Q364): the caller blocks on `reply`, and
     /// the frame thread resolves the part, applies the API cut and returns the
@@ -11141,6 +11161,13 @@ fn answer(
             // reader's queue and the answer goes back with it, so the frame
             // never waits on the walk and never reads an archive (Q219b).
             scene.oar_objects_admit(job, reply);
+        }
+        Request::OarParcelsInstall { load, reply } => {
+            // `LandChannel.Clear` and `TriggerIncomingLandDataFromStorage` over
+            // a load the region already resolved (Q221). The archive is not
+            // read here: `load_parcels` did that off this thread, and what is
+            // left is the swap, the two queues and the sends.
+            scene.oar_parcels_install(load, reply);
         }
         Request::ObjectChat {
             source,
@@ -36728,6 +36755,7 @@ mod tests {
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
             land_queue: crate::persist::LandQueue::default(),
+            oar_parcels: std::collections::VecDeque::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -61339,6 +61367,7 @@ mod tests {
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
             land_queue: crate::persist::LandQueue::default(),
+            oar_parcels: std::collections::VecDeque::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,

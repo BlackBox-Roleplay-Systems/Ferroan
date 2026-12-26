@@ -62,6 +62,7 @@ pub mod returning;
 pub mod set_home;
 pub(crate) mod vector_text;
 
+pub(crate) use oar::installed_oar;
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
 pub(crate) use owners::object_owners;
@@ -964,7 +965,14 @@ impl ParcelMap {
         let unclaimed = self.cells.iter().filter(|id| **id == 0).count();
         if unclaimed > 0 {
             let id = if self.parcels.len() == 1 {
-                // D80: the area and the final live cell map agree.
+                // D80: the area and the final live cell map agree. The pin's
+                // auto-extend branch (`LandManagementModule.cs` 1923-1945) grows
+                // the live grid and the stored bytes alike are left alone: 1944
+                // sets `LandObject.LandBitmap` and not `LandData.Bitmap`, and
+                // `ForceUpdateLandInfo`, the only thing that syncs the two
+                // (`LandObject.cs` 1188-1192), is not called on this branch. So
+                // the parcel it grows keeps the bitmap its row or its archive
+                // arrived with, and a store write returns those bytes (Q221).
                 self.parcels[0].area = (self.cells.len() * 16) as i32;
                 1
             } else {
@@ -975,7 +983,11 @@ impl ParcelMap {
                 // A generated parcel has no land row and so no stored bitmap;
                 // its store write answers [`Self::cells_bitmap`] instead of the
                 // writer's whole-region fallback, which would claim the cells
-                // the rows beside it own (Q224).
+                // the rows beside it own (Q224). The pin's auto-create branch
+                // (1953-1958) reaches the same bytes the other way:
+                // `SetLandBitmap` syncs `LandData.Bitmap` from the live grid
+                // (`LandObject.cs` 1342-1346) before `AddLandObject` fires the
+                // add that stores it.
                 self.parcels.push(parcel);
                 id
             };
