@@ -89,7 +89,7 @@
 //! `agent-queries.sha256` covers the recording.
 
 use super::*;
-use ferroan_scripting::RegionNote;
+use ferroan_scripting::{RegionNote, SceneArgs};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const AGENT_QUERIES_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -730,6 +730,163 @@ fn the_agent_queries_match_the_phlox_recording() {
         assert_says("scopes", &scopes.cases, &says, &scopes.says);
         assert_says("scopes sink", &scopes.cases, &notes, &scopes.says);
     }
+}
+
+/// The bound tests' four presences' id base, distinct from every recorded id
+/// above, and the four positions they stand at. The positions keep the four
+/// apart the way a region's presences are; no filter the region-scope walk runs
+/// reads one.
+const AGENT_QUERIES_BOUND_BASE: u128 = 0x0562_0200;
+const BOUND_AT: [[f32; 3]; 4] = [RESIDENT_AT, WEST_AT, MIDDLE_AT, EAST_AT];
+
+/// The four presences the two bound tests seat, the parameter counts each is
+/// sent against, and the two totals those products reach. Four presences over
+/// 5,000 converted details are 20,000 answers, and the encoder's charge passes
+/// `script.scene-list-bytes`' 1,048,576 at the 12,788th of them — inside the
+/// third agent's batch, so the two batches before it are already accumulated in
+/// the walk's counters when the refusal fires. Four over 2,500 are 10,000
+/// answers at 820,000, under the budget by 228,576.
+const BOUND_PRESENCES: usize = 4;
+const BOUND_OVER_DETAILS: usize = 5_000;
+const BOUND_UNDER_DETAILS: usize = 2_500;
+
+/// The details parameter list the two bound tests send: every other element a
+/// code whose answer is the agent's own 36-byte dashed key text
+/// (`DETAIL_OWNER`), every other a code whose answer is the pose vector and
+/// carries no bytes (`DETAIL_POS`). Both of the walk's accumulators therefore
+/// grow as it goes, and the refusal lands where the two together cross the
+/// budget — the 12,788th answer — rather than where the element count alone
+/// would, the 16,385th.
+fn bound_details(count: usize) -> Vec<ListValue> {
+    (0..count)
+        .map(|index| {
+            if index % 2 == 0 {
+                ListValue::Int(Scene::DETAIL_OWNER)
+            } else {
+                ListValue::Int(Scene::DETAIL_POS)
+            }
+        })
+        .collect()
+}
+
+/// The frame the two bound tests run on: no parts and no parcels, and four
+/// seated presences. The region scope reads no land and the zero corners make
+/// the box inert, so the walk's only work is the details leg and the three
+/// filters a seated, non-child, non-god presence passes.
+fn bound_frame() -> TerrainFrame {
+    let frame = agent_queries_frame(None, Vec::new());
+    for index in 0..BOUND_PRESENCES {
+        seat(
+            &frame,
+            Uuid::from_u128(AGENT_QUERIES_BOUND_BASE + index as u128),
+            BOUND_AT[index],
+        );
+    }
+    frame
+}
+
+/// One `iwGetAgentList` on the frame's request channel — the bridge's own
+/// shape — and the answer the frame's loop gave, as the position and
+/// prim-params replays' helpers do. The call bypasses the bridge's encoder, so
+/// the charge this walk runs is the only one in the path.
+fn bound_agent_list(frame: &TerrainFrame, details: Vec<ListValue>) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func: SCENE_GET_AGENT_LIST_IW,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(Uuid::nil()),
+                item: None,
+                args: SceneArgs {
+                    ints: vec![Scene::AGENT_LIST_REGION],
+                    vectors: vec![[0.0; 3], [0.0; 3]],
+                    lists: vec![details],
+                    ..SceneArgs::default()
+                },
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(AGENT_QUERIES_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// The per-agent charge over `script.scene-list-bytes`, driven past the budget
+/// on the frame rather than from a recording: the widest scene the harness holds
+/// is the recording's six presences, whose details answer is orders of magnitude
+/// under the budget, so no captured case reaches this arm and a walk that never
+/// charged, charged nothing of the batch it had just appended, or charged each
+/// agent's batch against a fresh zero would answer the whole list here and pass
+/// every recorded case.
+///
+/// The refusal's readout is part of the witness, as the prim-params getter
+/// walk's is: the charge that stops the walk reports on `script.scene-list-bytes`
+/// itself and the `Failed` arm adds no second readout, so one over-budget call
+/// leaves one report. The counter is process-global, so this test and the
+/// control below take the crate's limits lock in turn with the prim-params tests
+/// that also drive a refusing walk.
+#[test]
+fn the_agent_list_answer_refuses_past_the_list_budget() {
+    let frame = bound_frame();
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_SCENE_LIST_BYTES,
+    );
+    let answer = bound_agent_list(&frame, bound_details(BOUND_OVER_DETAILS));
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("scene list answer is past its budget".into()),
+        "the over-budget agent list is not the encoder's refusal"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_SCENE_LIST_BYTES
+        ) - before,
+        1,
+        "the over-budget agent list did not report the refusal on its id"
+    );
+}
+
+/// The refusal's control: the same walk one detail-short of the budget answers
+/// in full — four presences over 2,500 converted details, 10,000 answers at
+/// 820,000 of the 1,048,576 — and reports nothing on the id. A charge that
+/// refused everything, or a walk that stopped at the first agent whose batch
+/// crossed, fails this beside the test above.
+#[test]
+fn the_agent_list_answer_answers_under_the_list_budget() {
+    let frame = bound_frame();
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_SCENE_LIST_BYTES,
+    );
+    let answer = bound_agent_list(&frame, bound_details(BOUND_UNDER_DETAILS));
+    let items = match &answer {
+        SceneAnswer::Value(SceneValue::List(items)) => items,
+        other => panic!("the under-budget agent list did not answer: {other:?}"),
+    };
+    assert_eq!(
+        items.len(),
+        BOUND_PRESENCES * BOUND_UNDER_DETAILS,
+        "the under-budget agent list is not the whole product"
+    );
+    assert!(
+        items
+            .iter()
+            .all(|item| matches!(item, ListValue::Text(_) | ListValue::Vector(_))),
+        "the under-budget agent list holds something the details leg does not build"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_SCENE_LIST_BYTES
+        ) - before,
+        0,
+        "the under-budget agent list reported a refusal on the id"
+    );
 }
 
 /// A hex byte string, as the recording's `said` lines hold it.
