@@ -69,10 +69,10 @@ impl Scene {
     /// host answers zero, the host's absolute position takes the offset, the
     /// three coordinates are cast and asked of the wind module, and the vertical
     /// part is dropped last. The host's position resolves through `part_pose`,
-    /// which is the port of `AbsolutePosition` (`stored_scene.rs` 1620-1631) and
-    /// answers `None` for a hidden part as well as a gone one; a script's host
-    /// is never hidden while it runs, and the pin meets a hidden part as a null
-    /// one.
+    /// which reaches `part_pose_of` — the port of `AbsolutePosition`
+    /// (`stored_scene.rs` 1620-1636) — and answers `None` for a hidden part as
+    /// well as a gone one; a script's host is never hidden while it runs, and
+    /// the pin meets a hidden part as a null one.
     pub(super) fn scene_wind(&mut self, call: &SceneCall) -> SceneAnswer {
         // 10145: `if (World == null || m_host == null) return Vector3.Zero;`.
         // The pin answers a vector here and throws nowhere, so a gone host is a
@@ -99,7 +99,7 @@ impl Scene {
         ];
         // 10152: `windMod.WindSpeed((int)pos.X, (int)pos.Y, (int)pos.Z)`. The
         // module takes the region's integers and adds the weather volumes' wind
-        // at that point (`WindModule.cs` 556-561 and 579-592 at Pin10, ported
+        // at that point (`WindModule.cs` 556-561 and 579-590 at Pin10, ported
         // at `wind.rs` 581-591 and 619-629), so the cast is what puts an
         // outside-the-region offset outside the region for the volumes too.
         let mut wind = self.wind.wind_speed(
