@@ -455,7 +455,10 @@ impl Drop for HeldReporter {
 /// reads is the whole delivery's and cannot run past the bound it is reported
 /// under; the connect's deadline is the shorter of the two in production, so a
 /// connect that stalls is refused under [`CONNECT_SECONDS`] before the send's can
-/// fire.
+/// fire. Both refusals read their observed figure from this one `started`: the
+/// connect's is the connect's own elapsed, which is what
+/// `docs/limits/email.connect-seconds.md` and the catalog's comment for that id
+/// both promise the readout carries.
 async fn deliver(settings: &SmtpSettings, queued: &Queued, deadlines: Deadlines) {
     let started = Instant::now();
     // A configured port outside [0, 65535] cannot be connected to. The pin starts
@@ -473,11 +476,12 @@ async fn deliver(settings: &SmtpSettings, queued: &Queued, deadlines: Deadlines)
         {
             Err(_) => {
                 let configured = deadlines.connect.as_millis();
+                let elapsed = started.elapsed().as_millis();
                 refuse(
                     ferroan_diag::EMAIL_CONNECT_SECONDS,
                     Kind::Hard,
                     u64::try_from(configured).unwrap_or(u64::MAX),
-                    u64::try_from(configured).unwrap_or(u64::MAX),
+                    u64::try_from(elapsed).unwrap_or(u64::MAX),
                     ROUTE,
                 );
                 return;
@@ -1689,6 +1693,54 @@ mod tests {
         );
     }
 
+    /// The connect refusal reads a measured elapsed figure in its observed slot,
+    /// the way the send branch reads the whole delivery's, which is what
+    /// `docs/limits/email.connect-seconds.md` and the catalog's comment for the
+    /// id both promise the readout carries.
+    ///
+    /// A source-structure witness, in the shape the queue-counting witness above
+    /// uses, because no behavioural assertion can tell the two slots apart: the
+    /// figure's own test asserts the readout's observed figure is no less than
+    /// the bound, and both the measured elapsed and the configured bound satisfy
+    /// that — a timer fires no earlier than its deadline, and the microseconds
+    /// between `started` and the timer truncate away at the test's millisecond
+    /// resolution on an idle machine. A paused clock would separate them and
+    /// bring the flake family with it. The needle reddens the mutations that
+    /// put the configured bound back in the observed slot or swap the two
+    /// figures' slots.
+    #[test]
+    fn the_connect_refusal_reads_a_measured_elapsed_figure() {
+        let source = include_str!("smtp.rs");
+        let (_, after_deliver) = source.split_once("async fn deliver(").expect("deliver");
+        let body: String = after_deliver
+            .split_once("async fn dialogue(")
+            .map(|(before, _)| before)
+            .expect("dialogue follows deliver")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let id = body
+            .find("ferroan_diag::EMAIL_CONNECT_SECONDS,Kind::Hard,")
+            .expect("the connect refusal's id and kind");
+        let configured = body[id..]
+            .find("u64::try_from(configured)")
+            .expect("the connect refusal's limit slot");
+        let observed = body[id..]
+            .find("u64::try_from(elapsed)")
+            .expect("the connect refusal's observed slot");
+        let route = body[id..]
+            .find("ROUTE")
+            .expect("the connect refusal's route");
+        assert!(
+            configured < observed && observed < route,
+            "the connect refusal reports the configured bound where the elapsed \
+             belongs — its own route ends the call before any elapsed figure is \
+             read, or the two slots carry each other's figure — and \
+             docs/limits/email.connect-seconds.md and the catalog's comment for \
+             the id both promise the readout carries the elapsed milliseconds"
+        );
+    }
+
     /// The region's close ends the worker with mail still queued, and that mail is
     /// dropped and counted rather than delivered after the region is gone.
     ///
@@ -1772,7 +1824,10 @@ mod tests {
     /// kernel answers that with a refusal in milliseconds, which is the
     /// `Failure::Connect` line below rather than this bound. [`CONNECT_SECONDS`]
     /// against its own limit file is pinned above, so shortening one here cannot
-    /// move the production bound.
+    /// move the production bound. The readout is asserted here as well as
+    /// counted: its configured figure is the bound and its observed figure the
+    /// measured elapsed, which is no less than the bound because a timer fires
+    /// no earlier than its deadline.
     #[tokio::test]
     async fn a_connect_past_its_deadline_is_refused_and_reported() {
         let _counters = counters_async().await;
@@ -1797,6 +1852,25 @@ mod tests {
         let before = hit(ferroan_diag::EMAIL_CONNECT_SECONDS, "refuse");
         let worker = egress.spawn(queue, Arc::clone(&shutdown));
         wait_for_hit(ferroan_diag::EMAIL_CONNECT_SECONDS, "refuse", before, 1).await;
+        let report = ferroan_diag::render();
+        let observed = report
+            .lines()
+            .find_map(|line| {
+                line.split_once("limit email.connect-seconds hard refuse configured=200 observed=")?
+                    .1
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .unwrap_or_else(|| {
+                panic!("the connect refusal left no readout carrying its figure: {report}")
+            });
+        assert!(
+            observed >= 200,
+            "the connect refusal reports {observed} ms against its own 200 ms bound"
+        );
         shutdown.notify_waiters();
         worker
             .await
