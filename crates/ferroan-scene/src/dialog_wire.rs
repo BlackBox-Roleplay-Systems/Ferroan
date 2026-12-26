@@ -704,10 +704,11 @@ mod tests {
     }
 
     /// The bounds inside the packets the recording carries no case for: a name
-    /// and a url past 255, and a group-owned flag true. The recording cuts the
-    /// message and a label but carries no long name, no long url and no group
-    /// owner, so those three fields' bounds are witnessed here and nowhere
-    /// else.
+    /// past 255 on both `ScriptDialog` senders, the load URL's message and url
+    /// past 255, and a group-owned flag true. The recording cuts the message
+    /// and a label, and its one text-box case carries short names, so it has no
+    /// long name, no long url and no group owner; those fields' bounds are
+    /// witnessed here and nowhere else.
     #[test]
     fn the_bounds_bind_where_the_recording_carries_no_case() {
         let long = "a".repeat(600);
@@ -739,6 +740,30 @@ mod tests {
             dialog.buttons.is_empty(),
             "3272-3280: an empty walk writes a zero count and no blocks"
         );
+
+        let wide = "a".repeat(600);
+        let text_box = text_box_dialog(&TextBoxRequest {
+            avatar: Uuid::nil(),
+            message: String::new(),
+            channel: 0,
+            object_name: wide.clone(),
+            object_id: Uuid::nil(),
+            owner_id: Uuid::nil(),
+            owner_first: wide.clone(),
+            owner_last: wide,
+        });
+        assert_eq!(
+            text_box.data.object_name.len(),
+            MAX_NAME_BYTES,
+            "13461: the object name cuts at 254 text bytes and the NUL"
+        );
+        assert_eq!(
+            text_box.data.first_name.len(),
+            MAX_NAME_BYTES,
+            "13463: the resolved pair cuts on the rule the dialog's names take"
+        );
+        assert_eq!(text_box.data.last_name, text_box.data.first_name);
+        assert_eq!(text_box.data.last_name[254], 0, "13464: and its terminator");
 
         let url = load_url(&UrlRequest {
             avatar: Uuid::nil(),
