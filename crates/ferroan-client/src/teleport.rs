@@ -519,4 +519,75 @@ mod tests {
             "the sweep reached a cell the two overloads part on"
         );
     }
+
+    /// The flag pair the landmark leg sends, measured out of the pin's own
+    /// compiled enum rather than read off a comment (Q482e). The circuit's
+    /// landmark cases take their expected `TeleportFlags` from these two
+    /// constants, so nothing else in the tree compares their value with the
+    /// pin and a drifted bit would leave every one of them green. Unlike the
+    /// estate handler's `ViaLocation`, whose call site carries the bare
+    /// literal 16, the pin's `RequestTeleportLandmark` passes enum members and
+    /// no number, so the reflection recording is the only witness of the pair's
+    /// value; it covers the whole enum, of which these are two members.
+    #[test]
+    fn the_landmark_flag_constants_are_the_pins_measured_members() {
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/estate-handler/teleport-flags.json"
+        ))
+        .expect("the teleport flags fixture is JSON");
+        assert!(
+            document["revision"]
+                .as_str()
+                .is_some_and(|revision| revision.len() == 40),
+            "the fixture carries the pin it was measured at"
+        );
+        // `Type.FullName` keeps the nesting separator .NET uses for a nested
+        // type, so the member is `Constants+TeleportFlags` inside
+        // `OpenSim.Framework`.
+        assert_eq!(
+            document["enum"].as_str(),
+            Some("OpenSim.Framework.Constants+TeleportFlags"),
+            "the fixture measures the enum the teleport flags come from"
+        );
+        assert_eq!(
+            document["underlying_type"].as_str(),
+            Some("System.UInt32"),
+            "the pin's enum is unsigned, as the packet field it feeds is"
+        );
+        let members = document["members"].as_array().expect("the members array");
+        // The count guard the estate handler's own binding test carries, so an
+        // emptied or truncated array cannot read as green over no rows: the
+        // pin's enum holds twenty-two members at this revision.
+        assert!(
+            members.len() >= 22,
+            "only {} members recorded",
+            members.len()
+        );
+        let measured = |name: &str| -> u64 {
+            let member = members
+                .iter()
+                .find(|recorded| recorded["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the pin's enum has no {name}"));
+            member["value"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name} records no number"))
+        };
+        assert_eq!(
+            u64::from(VIA_LANDMARK),
+            measured("ViaLandmark"),
+            "the landmark leg's ViaLandmark is not the pin's measured member"
+        );
+        assert_eq!(
+            u64::from(SET_LAST_TO_TARGET),
+            measured("SetLastToTarget"),
+            "the landmark leg's SetLastToTarget is not the pin's measured member"
+        );
+        // The two members are distinct bits, so the pair the leg ORs is neither
+        // one alone and a constant that shadowed the other's bit fails above.
+        assert_ne!(
+            measured("ViaLandmark"),
+            measured("SetLastToTarget"),
+            "the pin's two members are no longer distinct bits"
+        );
+    }
 }
