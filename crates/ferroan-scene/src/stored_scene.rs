@@ -17057,3 +17057,70 @@ mod local_prim_cap_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod contact_subscription_tests {
+    use super::*;
+
+    /// One part in its own group, the shape the culling crate's tests build,
+    /// with the three fields [`scene_prim`] reads for the subscription: the
+    /// `CollisionSoundType` column, the part's own `m_flags` and the volume
+    /// detect column. `update_prim_flags` writes the group's flags on every
+    /// part, so a real part and its root carry the same PHYSICS bit and this
+    /// passes the part as its own root.
+    fn part(collision_sound_type: i8, flags: u32, volume_detect: bool) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(1);
+        part.local_id = 1;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.shape.state = 0;
+        part.collision_sound_type = collision_sound_type;
+        part.flags = flags;
+        part.volume_detect = volume_detect;
+        part
+    }
+
+    /// The subscription the placed part's actor carries.
+    fn wants(collision_sound_type: i8, flags: u32, volume_detect: bool) -> bool {
+        let part = part(collision_sound_type, flags, volume_detect);
+        scene_prim(&part, &part, true, 0.0)
+            .expect("a collidable part with a shape gets an actor")
+            .wants_contact_events
+    }
+
+    /// `hassound`, the half of `UpdatePhysicsSubscribedEvents`' subscribe rule
+    /// Ferroan carries (`SceneObjectPart.cs` 5423 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): a part wants contact events
+    /// when `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
+    /// PrimFlags.Physics) != 0`. Every expected value below is read off that
+    /// rule and not off the expression it tests, and each case moves one field
+    /// from the first, because this derivation is the only production source of
+    /// the flag the physics bodies carry and a region of physical parts
+    /// subscribes all of them by it. A dropped conjunct, an inverted one, a
+    /// volume detect read from the column alone when the `JointLP2P` bit is the
+    /// one stored, or the physics bit read off the root instead of the part
+    /// answers differently here than it does in a region, and nothing above the
+    /// crate sees the difference: the physics tests set the flag by hand.
+    #[test]
+    fn a_part_wants_contact_events_when_the_pins_hassound_rule_says_so() {
+        // A physical part with a collision sound and no detector: the rule's
+        // three conjuncts all hold.
+        assert!(wants(0, PHYSICS, false));
+        // `CollisionSoundType < 0` is what clearing the sound leaves behind
+        // (`LSL_Api.cs` 5756-5769 at Pin10), and the rule's first conjunct is
+        // the sound type, so the part wants nothing.
+        assert!(!wants(-1, PHYSICS, false));
+        // The physics bit clear: the rule reads `m_flags`, so a part that is
+        // not physical wants nothing even with a sound type.
+        assert!(!wants(0, 0, false));
+        // Volume detect by the column: `VolumeDetectActive` is true and the
+        // rule's first conjunct refuses it.
+        assert!(!wants(0, PHYSICS, true));
+        // Volume detect by the `JointLP2P` bit alone. The column and the bit
+        // are the same flag after a load and [`crate::prim_flags::volume_on`]
+        // reads both, so a part stored with only the bit is a detector too.
+        assert!(!wants(0, PHYSICS | VOLUME_DETECT, false));
+    }
+}
