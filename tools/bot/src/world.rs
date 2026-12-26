@@ -544,7 +544,7 @@ pub fn plane_in_object_data(data: &[u8]) -> Option<[u8; 16]> {
     if data.len() != 76 {
         return None;
     }
-    Some(data[0..16].try_into().ok()?)
+    data[0..16].try_into().ok()
 }
 
 /// The 16 collision-plane bytes of a terse avatar block, exactly as they came.
@@ -558,7 +558,7 @@ pub fn terse_plane(data: &[u8]) -> Option<[u8; 16]> {
     if data.len() < 22 || data[5] == 0 {
         return None;
     }
-    Some(data[6..22].try_into().ok()?)
+    data[6..22].try_into().ok()
 }
 
 pub fn is_j2c(bytes: &[u8]) -> bool {

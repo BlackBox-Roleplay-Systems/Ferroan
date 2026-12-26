@@ -740,8 +740,10 @@ mod tests {
              other scenario reaches the bound by accident"
         );
 
-        let mut armed = ObservedAvatar::default();
-        armed.pose_samples = Some(PoseSamples::new());
+        let mut armed = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
         armed.record(&full, OWNER, WALKER).unwrap();
         armed.record(&terse, OWNER, WALKER).unwrap();
         let (samples, dropped) = armed
@@ -767,8 +769,10 @@ mod tests {
         }
         let mut bytes = Vec::new();
         build_packet(&stranger, 1, false, false, &[], &mut bytes);
-        let mut nobody = ObservedAvatar::default();
-        nobody.pose_samples = Some(PoseSamples::new());
+        let mut nobody = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
         nobody
             .record(&parse_packet(&bytes).unwrap(), OWNER, WALKER)
             .unwrap();

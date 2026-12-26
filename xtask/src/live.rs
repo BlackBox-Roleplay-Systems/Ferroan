@@ -2603,7 +2603,7 @@ pub(crate) fn require_pose_owner(
         let found = [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN]
             .iter()
             .filter(|line| text.contains(*line))
-            .map(|line| *line)
+            .copied()
             .collect::<Vec<_>>();
         Err(format!(
             "a Ferroan run with physics did not log the owner of the pose it resolved for {region}: this start's log names {} and `{owner}` is what its ini resolves to",
