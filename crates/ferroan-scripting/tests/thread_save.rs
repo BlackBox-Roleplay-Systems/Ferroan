@@ -703,22 +703,26 @@ fn a_save_that_crossed_its_bound_answers_when_the_drive_in_flight_returns() {
     };
 
     // The bound ran out and the drive is still in flight, so the save is still
-    // waiting on a reply the loop has not come to.
-    assert!(
-        answer_rx
-            .recv_timeout(Duration::from_millis(1_000))
-            .is_err(),
-        "the save answered while its drive was still in flight"
-    );
+    // waiting on a reply the loop has not come to. The reading is taken here,
+    // with the drive standing in the bridge, and asserted after the release.
+    let answered_while_parked = answer_rx.recv_timeout(Duration::from_millis(1_000)).is_ok();
 
     // Release the bridge: the drive finishes, the start's completion runs on
     // the worker, and the command loop takes the save queued behind it and
-    // answers it.
+    // answers it. The release comes before the assertion because `ScriptThread`
+    // joins its thread when it is dropped, and this thread is dropped before
+    // the gate sender declared above it: a failure taken with the gate still
+    // held would hang the run instead of reporting it.
     gate_tx.send(()).unwrap();
     done_rx
         .recv_timeout(WAIT)
         .expect("the start's completion ran once the drive finished")
         .expect("the start ran");
+
+    assert!(
+        !answered_while_parked,
+        "the save answered while its drive was still in flight"
+    );
 
     match answer_rx.recv_timeout(WAIT) {
         Ok(BoundedSave::SavedAfterBound(entries)) => {
