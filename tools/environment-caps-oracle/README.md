@@ -136,9 +136,10 @@ permission check and a request. Four paths of the two have no record either.
 The `day_name` arm at 602-604, which names the frame from the request instead of
 taking the null path. `m_DefaultEnv.Clone()` at 587, reached only when neither
 the region nor the parcel holds a cell. The two 404s at 596 and 610, which the
-null-asset and the deserialize-failure arms answer. And the refusal 767 makes of
-a body that is not an LLSD array, the rig recording only the array form 767
-accepts.
+null-asset arm answers and 608's catch answers for a body that will not parse,
+a fetch that throws, or the daycycle read throwing out of 426. And the refusal
+767 makes of a body that is not an LLSD array, the rig recording only the array
+form 767 accepts.
 
 OpenSim-NGC/OpenSim-Tranquillity @ `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 
@@ -163,3 +164,8 @@ FERROAN_REF=/path/to/reference \
 a SHA-256 over the document; `verify` rebuilds it and requires the same bytes,
 printing `environment-caps fixture differs: <digest>` when they are not. The
 committed fixture is what the Rust tests' expected values come from.
+
+`dotnet build` and `dotnet run` write `bin/` and `obj/` into every project they
+build, and this one project-references `OpenSim.Framework.csproj`, so the
+read-only reference checkout takes them too; Q569f found that once. `cargo xtask`
+writes nothing there, and the build disk takes every Rust target.

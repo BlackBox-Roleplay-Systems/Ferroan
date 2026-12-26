@@ -60,9 +60,9 @@
 // The two setters store an object the handler built rather than one a slot
 // answers, so `store_cap_environment` takes it by value and the module's
 // `get_region_environment` fallback (1007-1010) is not read on either store.
-// The presence tests are the pin's null test alone: `sp.IsChildAgent` and
-// `sp.IsNPC` (518, 736) are not state the frame's presence map holds, and
-// `sp.Environment` (742) has no counterpart at all. The module's
+// Both setters' presence tests carry all three of the pin's disjuncts (518,
+// 736), applied by the frame's `seatable_presence`; the two gets keep the null
+// test alone (461, 683), as the pin does. `sp.Environment` (742) has none. The module's
 // `m_cachedbytes`/`m_cachedWLbytes` memoisation (455-457, `InvalidateCaches`
 // 459-466) is not modelled, as Q569b records for the same omission.
 // `Retry-After` (464, 686) has no counterpart: `CapAnswer` carries no header
@@ -527,11 +527,11 @@ impl EnvironmentCaps {
                 cell,
             } => (region, local_id, cell.map(|cell| *cell)),
             // 518-574, each refusal with the message the pin's own `goto Error`
-            // set before it. 518 is the only one whose presence test the frame
-            // can complete: `sp.IsChildAgent` and `sp.IsNPC` are not state its
-            // presence map holds. The two gets have no such half-test to share —
-            // 461 and 683 read the null alone — so this is the setter's own
-            // gap and not one the frame answers anywhere.
+            // set before it. 518 is the presence test and all three of its
+            // disjuncts, applied by the frame's `seatable_presence`; the two gets
+            // have no such test to share — 461 and 683 read the null alone — so a
+            // child agent and an NPC are refused here and read as present to a
+            // get, which is the pin's own split.
             refusal => {
                 let message = match refusal {
                     EnvironmentCapsWrite::Absent => COULD_NOT_LOCATE,
@@ -622,11 +622,14 @@ impl EnvironmentCaps {
             };
             if evmap.contains_key("day_asset") && !evmap.contains_key("day_cycle") {
                 // 590-612, the day-asset arm: the one place either setter reads
-                // a second service. Its two 404s — 596-597 for an asset that is
-                // null, carries no data or carries an empty one, 610-611 for a
-                // body that will not parse or a fetch that throws — and the
-                // unbound state `bind_assets` documents each answer here and
-                // nothing after.
+                // a second service. Its 404s — 596-597 for an asset that is null,
+                // carries no data or carries an empty one, 610-611 for a body that
+                // will not parse, a fetch that throws, or the daycycle read
+                // throwing out of 604 and 606 — and the unbound state `bind_assets`
+                // documents each answer here and nothing after, so neither of the
+                // stores at 619 and 625 runs on a read that threw. A `false` flag is not
+                // a refusal: 416-433's refused water, sky or unknown `type` falls
+                // out of the `try` and 619 stores it.
                 if let Err(answer) = self.day_asset(evmap, &mut environment).await {
                     return answer;
                 }
@@ -827,9 +830,12 @@ impl EnvironmentCaps {
 
     /// 590-612: the day-asset arm, and the `Result` that says whether the caller
     /// may go on. The `Err` is one of the pin's two 404s — 596-597 for an asset
-    /// that is null, carries no data or carries an empty one, 610-611 for a
-    /// body that will not parse or a fetch that throws — or the unbound state
-    /// [`EnvironmentCaps::bind_assets`] documents. Each has answered already.
+    /// that is null, carries no data or carries an empty one, 610-611 for a body
+    /// that will not parse, a fetch that throws, or the daycycle read throwing out
+    /// of 604 and 606 — or the unbound state [`EnvironmentCaps::bind_assets`]
+    /// documents. Each has answered already. The `Ok` is the module discarding
+    /// [`ViewerEnvironment::from_asset_osd`]'s flag: a `false` there is 416-433's
+    /// refused water, sky or unknown `type`, and 619 stores it all the same.
     async fn day_asset(
         &self,
         evmap: &ferroan_llsd::Map,
@@ -856,8 +862,9 @@ impl EnvironmentCaps {
         let document = match client.get_asset(id).await {
             Ok(Some(bytes)) if !bytes.is_empty() => bytes,
             Ok(_) => return Err(status(StatusCode::NOT_FOUND, Vec::new())),
-            // 602-610's catch, which the port logs where the pin's catch logs
-            // nothing: a fetch that fails is the same 404 as one that misses.
+            // 596-597's 404, which the port logs where the pin logs nothing:
+            // 593's `Get` answers an `AssetBase` or null and has no error arm,
+            // so a fetch that failed answers the miss a null asset answers.
             Err(error) => {
                 tracing::warn!(
                     error = %error,
@@ -866,18 +873,24 @@ impl EnvironmentCaps {
                 return Err(status(StatusCode::NOT_FOUND, Vec::new()));
             }
         };
-        // 603: `OSDParser.Deserialize(asset.Data)`. `parse_body` answering `None`
-        // is the throw at 603 or the `Unknown` a truncated body gives, and both
-        // take the same 404 at 607-610.
+        // 601: `OSDParser.Deserialize(asset.Data)`. `parse_body` answering `None`
+        // is the throw at 601 or the `Unknown` a truncated body gives, and both
+        // take the same 404 at 608-611.
         let Some(osd) = parse_body(&document) else {
             return Err(status(StatusCode::NOT_FOUND, Vec::new()));
         };
-        // 604-608: `day_name` when it is a string and `null` otherwise. An
+        // 602-606: `day_name` when it is a string and `null` otherwise. An
         // absent key leaves `TryGetValue`'s `out` at the default null, so the
         // two agree, and `FromAssetOSD`'s `IsNullOrWhiteSpace` test at 435 then
         // declines to rename for an empty one.
         let name = evmap.get("day_name").and_then(as_text);
-        environment.from_asset_osd(name, &osd);
+        // 604 and 606's call, whose throw 608-611 catches into the same 404 and
+        // whose flag the module discards. Only the `Err` stops here, and it stops
+        // before the caller's store, so the cell the request meant to replace is
+        // the cell that stays.
+        environment
+            .from_asset_osd(name, &osd)
+            .map_err(|_| status(StatusCode::NOT_FOUND, Vec::new()))?;
         Ok(())
     }
 }
@@ -1197,6 +1210,7 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::response::IntoResponse;
     use ferroan_db::{Backend, Pool};
     use ferroan_scene::{
         AvatarLook, AvatarPacket, DeleteRights, EnvironmentModule, ObjectStoreKind, Presence,
@@ -1542,6 +1556,21 @@ mod tests {
         gate: StaffGate,
         environment: EnvironmentModule,
     ) -> Arc<EnvironmentCaps> {
+        wired_with_assets(frame, store, gate, environment, None)
+    }
+
+    /// [`wired`] with the asset service [`EnvironmentCaps::bind_assets`]
+    /// installs, for a test that reads the day-asset arm. The service goes in
+    /// here and not beside the call, because `bind_assets` is a one-shot
+    /// `OnceLock::set` and [`wired`] has already spent it on `None` by the time
+    /// a caller holds the cap.
+    fn wired_with_assets(
+        frame: Arc<TerrainFrame>,
+        store: Option<ObjectStore>,
+        gate: StaffGate,
+        environment: EnvironmentModule,
+        assets: Option<AssetClient>,
+    ) -> Arc<EnvironmentCaps> {
         let caps = Arc::new(EnvironmentCaps::new(
             Some(frame),
             store,
@@ -1552,7 +1581,7 @@ mod tests {
             Arc::new(tokio::sync::Mutex::new(environment)),
         );
         caps.bind_gate(gate);
-        caps.bind_assets(None);
+        caps.bind_assets(assets);
         caps
     }
 
@@ -1569,12 +1598,19 @@ mod tests {
         }
     }
 
+    /// The estate command held by `owner` alone.
+    fn gate_for(owner: Uuid) -> StaffGate {
+        gate_holding(owner, &[])
+    }
+
     /// A `RegionConfig` with no `[Permissions]` section, which
     /// `StaffPermissions::read` answers `Enforce` for — the default module
     /// loads and `serverside_object_permissions` defaults to true — so
     /// `can_issue_estate_command` is the owner-or-manager test below and not
-    /// the bypass every agent takes.
-    fn gate_for(owner: Uuid) -> StaffGate {
+    /// the bypass every agent takes. `managers` are the extra holders, for a
+    /// test whose second agent has to reach 735 and not stop at 729's
+    /// `CanIssueEstateCommand` first; the owner stays the one the config names.
+    fn gate_holding(owner: Uuid, managers: &[Uuid]) -> StaffGate {
         let base = "http://127.0.0.1:9000";
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID={owner}\n"
@@ -1589,7 +1625,7 @@ mod tests {
         let mut gate = StaffGate::from_config(&config);
         gate.apply_store(ferroan_scene::EstateAccess {
             owner: Some(owner),
-            managers: Vec::new(),
+            managers: managers.to_vec(),
             tax_free: false,
             allow_environment_override: false,
             allow_landmark: true,
@@ -1970,6 +2006,276 @@ mod tests {
         );
         assert!(answer.body.is_empty(), "the 501 carries no body");
         assert_stored_untouched(&caps, "the day-asset arm stored nothing").await;
+        drop(hold);
+    }
+
+    /// The two day assets the arm below fetches, and the third id the mock serves
+    /// nothing for. The pin's 593-601 reads `asset.Data` and tests no type code,
+    /// so the mock's own code is not observable and 0 stands for it.
+    const THROWING_ASSET: Uuid = Uuid::from_u128(0x569f_0000_0000_4000_8000_0000_0000_00aa);
+    const WHOLE_ASSET: Uuid = Uuid::from_u128(0x569f_0000_0000_4000_8000_0000_0000_00bb);
+
+    /// A `daycycle` whose one `frames` entry is a bare integer, so
+    /// `ViewerDaycycle.cs` 202's `kvp.Value as OSDMap` answers null and 203
+    /// dereferences it. That is 426's throw and the only one of 416-433's three
+    /// branches: water and sky answer `false` from 144-151's and 169-176's own
+    /// `try`/`catch`, and an unknown `type` falls out of the `if` chain.
+    fn throwing_daycycle() -> Vec<u8> {
+        b"<llsd><map><key>type</key><string>daycycle</string><key>frames</key>\
+          <map><key>Dawn</key><integer>1</integer></map></map></llsd>"
+            .to_vec()
+    }
+
+    /// A whole day cycle of the shape `ViewerDaycycle.cs` 192-304 admits: one
+    /// water frame under `Dawn`, the document's own `name`, and one keyframe in
+    /// `tracks[0]`, the four tracks after it left empty so 258's and 282's
+    /// `track.Count > 0` add nothing to the sky's lists.
+    fn whole_daycycle() -> Vec<u8> {
+        b"<llsd><map><key>type</key><string>daycycle</string>\
+          <key>frames</key><map><key>Dawn</key><map><key>type</key><string>water</string>\
+          <key>scale_above</key><real>0.75</real></map></map>\
+          <key>name</key><string>AssetCycle</string>\
+          <key>tracks</key><array><array><map><key>key_keyframe</key><real>0.25</real>\
+          <key>key_name</key><string>Dawn</string></map></array>\
+          <array></array><array></array><array></array><array></array></array>\
+          </map></llsd>"
+            .to_vec()
+    }
+
+    /// The mock asset service the `notecard_drive` and `region_scripts` tests
+    /// build, over both ids above and one document each. Every other id is a 404,
+    /// which 594-597 would answer as its own.
+    async fn mock_day_asset_server(documents: Vec<(Uuid, Vec<u8>)>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let served = Arc::new(documents);
+        let app = axum::Router::new().route(
+            "/assets/{id}",
+            axum::routing::get(
+                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let served = Arc::clone(&served);
+                    async move {
+                        let Ok(asset) = Uuid::parse_str(&id) else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        let Some(data) = served
+                            .iter()
+                            .find(|(held, _)| *held == asset)
+                            .map(|(_, data)| data)
+                        else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        let asset = ferroan_services::Asset {
+                            id: asset,
+                            name: "day".to_owned(),
+                            description: String::new(),
+                            type_code: 0,
+                            local: false,
+                            temporary: false,
+                            creator_id: Uuid::nil().to_string(),
+                            flags: 0,
+                            data: data.clone(),
+                            upload_attempts: 0,
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                            ferroan_services::encode_asset(&asset),
+                        )
+                            .into_response()
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        base
+    }
+
+    fn asset_client(base: &str) -> AssetClient {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        AssetClient::new(base, http).unwrap()
+    }
+
+    /// The body 584-590 routes to the day-asset arm: an `environment` map
+    /// carrying `day_asset` and no `day_cycle`, with the `day_name` 602-606 reads.
+    fn day_asset_request(id: Uuid, day_name: &str) -> CapExchange {
+        let body = format!(
+            "<llsd><map><key>environment</key><map><key>day_asset</key><string>{id}</string>\
+             <key>day_name</key><string>{day_name}</string></map></map></llsd>"
+        );
+        request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body.into_bytes())
+    }
+
+    /// 604-611's third 404, and the one the review found: an asset that parses and
+    /// whose `daycycle` read throws. `ViewerEnvironment.cs` 426 lets the throw out
+    /// of `FromOSD`, 608's catch answers 404 at 610 and `return`s at 611 — before
+    /// 619's store — so the environment the request named is the one that stays.
+    /// The port copies before it reads, so a 404 here leaves the slot as it was
+    /// and does not reproduce the pin's in-place wipe of the live object.
+    ///
+    /// The second half is the contrast that makes the first a claim about the
+    /// throw and not about the arm: the same service serving a whole day cycle
+    /// answers 200 and stores, so the 404 is what the `Err` buys and not what any
+    /// day asset buys. 425's fresh cycle is why the stored one is the asset's and
+    /// not the seed's, and 435-436's rename is why it carries the request's own
+    /// `day_name` and not the document's.
+    #[tokio::test]
+    async fn the_day_asset_arm_answers_404_when_the_daycycle_read_throws() {
+        let (dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let base = mock_day_asset_server(vec![
+            (THROWING_ASSET, throwing_daycycle()),
+            (WHOLE_ASSET, whole_daycycle()),
+        ])
+        .await;
+        let caps = wired_with_assets(
+            frame,
+            Some(store_in(&dir)),
+            gate_for(VIEWER),
+            environment,
+            Some(asset_client(&base)),
+        );
+
+        let answer = caps.handle(day_asset_request(THROWING_ASSET, "Dawn")).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_FOUND,
+            "PUT: 610-611 answers 404 for the throw 426 lets reach 608"
+        );
+        assert!(answer.body.is_empty(), "PUT: the catch sets no body");
+        assert_stored_untouched(&caps, "the throw stored nothing").await;
+
+        let answer = caps.handle(day_asset_request(WHOLE_ASSET, "Dawn")).await;
+        assert_eq!(answer.status, StatusCode::OK, "PUT: 652-653");
+        assert_eq!(answer.body, PIN_EXT_SUCCESS, "PUT: 665-673");
+        let stored = slot(&caps).await.to_osd();
+        let cycle = stored
+            .as_map()
+            .and_then(|map| map.get("day_cycle"))
+            .and_then(Llsd::as_map)
+            .unwrap_or_else(|| panic!("the stored environment is a day cycle"));
+        assert_eq!(
+            cycle.get("name"),
+            Some(&Llsd::String("Dawn".to_owned())),
+            "435-436 renamed the cycle to the request's own day_name, not the \
+             document's AssetCycle"
+        );
+        let frames = cycle
+            .get("frames")
+            .and_then(Llsd::as_map)
+            .unwrap_or_else(|| panic!("the stored cycle holds frames"));
+        assert_eq!(
+            frames.len(),
+            1,
+            "425 replaced the seed's cycle with the asset's"
+        );
+        assert!(
+            frames.contains_key("Dawn"),
+            "the frame the asset named is the one held, and the seed's `dawn` is not"
+        );
+        drop(hold);
+    }
+
+    /// A created NPC (Q628's `AddNpc`), which `ScenePresence.cs` 137 turns into
+    /// `IsNPC` and which is a **root** presence, so the child half of the
+    /// predicate does not reach it and `PresenceType::Npc` is the disjunct that
+    /// does.
+    const NPC: Uuid = Uuid::from_u128(0x569f_0000_0000_4000_8000_0000_0000_0003);
+
+    /// 518's and 736's second and third disjuncts end to end, over presences the
+    /// map holds. `MakeChildAgent` (1789) downgrades the root the login seated
+    /// and the create seats a root NPC, so neither is the missing entry 461 and
+    /// 683 do refuse: both are admitted to a get and refused by a setter, which
+    /// is the split the pin's own two tests make.
+    ///
+    /// The settings half needs the gate to admit each agent, because 729's estate
+    /// command runs before 735 — so the NPC is the owner and the viewer its
+    /// manager — while the extended half needs none, 518 being first. Neither
+    /// setter stores on the way past, which is the whole of 521's `goto` and
+    /// 739's `return`, and each answer is the one its null-presence twin already
+    /// carries: 520-521's message on a 200, and the bodyless 404.
+    #[tokio::test]
+    async fn a_child_agent_and_an_npc_are_refused_by_both_setters_and_store_nothing() {
+        let (dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        frame
+            .create_npc(ferroan_scene::npc::NpcCreate {
+                agent_id: Some(NPC),
+                first_name: "Seam".to_owned(),
+                last_name: "Npc".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                owner: VIEWER,
+                sense_as_agent: false,
+                group_title: String::new(),
+                group_id: Uuid::nil(),
+                appearance: ferroan_scene::npc::NpcAppearance {
+                    visual_params: vec![7, 7],
+                    texture: vec![8],
+                    height: 1.9,
+                    hover: 0.0,
+                },
+            })
+            .expect("a running frame takes the create")
+            .wait()
+            .await
+            .expect("the frame answered")
+            .expect("the shipped [NPC] section leaves the module on and the cap at 40");
+        // 1789: the same session's root, downgraded.
+        frame.make_child(VIEWER).unwrap().wait().await.unwrap();
+        let caps = wired(
+            Arc::clone(&frame),
+            Some(store_in(&dir)),
+            gate_holding(NPC, &[VIEWER]),
+            environment,
+        );
+        let (extended, _) = recorded_bytes("setmap ", &[("cell", "single")]);
+        let (settings, _) = recorded_bytes("setwl ", &[("cell", "single")]);
+
+        for agent in [VIEWER, NPC] {
+            let answer = caps
+                .handle(request(
+                    EXT_ENVIRONMENT_CAP,
+                    "PUT",
+                    "",
+                    agent,
+                    extended.clone(),
+                ))
+                .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::OK,
+                "{agent} PUT: 652-653 and 673"
+            );
+            assert_eq!(
+                answer.body,
+                pin_ext_failure(COULD_NOT_LOCATE),
+                "{agent} PUT: 518 refuses a child agent and an NPC and 520-521 carries this"
+            );
+
+            let answer = caps
+                .handle(request(
+                    ENVIRONMENT_SETTINGS_CAP,
+                    "POST",
+                    "",
+                    agent,
+                    settings.clone(),
+                ))
+                .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::NOT_FOUND,
+                "{agent} POST: 738 answers 404 and 739's return leaves 796-806 unrun"
+            );
+            assert!(answer.body.is_empty(), "{agent} POST: no body on a 404");
+        }
+        assert_stored_untouched(&caps, "neither setter stored").await;
         drop(hold);
     }
 

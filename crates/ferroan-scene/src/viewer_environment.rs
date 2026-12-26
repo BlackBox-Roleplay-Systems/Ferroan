@@ -767,9 +767,21 @@ impl ViewerEnvironment {
     /// caller: it fetches the `day_asset` the request named, deserializes it, and
     /// hands it here with the request's `day_name` when that key is a string
     /// (603-604) or `null` when it is not or absent (605-606). The module reads
-    /// neither answer — the call at 604 and 606 discards the flag — so what the
-    /// flag gates is 435-436, and the `false` this answers for a body the readers
-    /// refuse is the pin's exception at 426 caught into a 404 at 608-611.
+    /// neither answer — the calls at 604 and 606 discard the flag — so what the
+    /// flag gates is 435-436 alone.
+    ///
+    /// The `Err` is the pin's exception and its `false` is not. `DayCycle.FromOSD`
+    /// returns `void`, and its two failures are `NullReferenceException`s: a
+    /// `frames` entry that is not a map (`ViewerDaycycle.cs` 202-203, on
+    /// `v.TryGetValue`) and a track element that is not a map (238-239, on
+    /// `d.TryGetValue`). 426 lets the throw reach 599's `try` and 608's `catch`,
+    /// which answers 404 with no body and `return`s before 619's store, so 427's
+    /// `ok = true` is reached only on a read that did not throw. The two replace
+    /// branches are the other kind of nothing: `replaceWaterFromOSD` and
+    /// `replaceSkyFromOSD` answer `false` without throwing (416-420 and 429-433),
+    /// the module discards that flag, and 619 stores all the same. An unknown
+    /// `type` is the same store. Only the daycycle failure is the throw, and
+    /// turning every `false` into the 404 would refuse those three.
     ///
     /// 409-413 is the shape guard: a body that is not a map, and a map with no
     /// `type`, both answer `false` without touching the cycle. `type` is read with
@@ -795,11 +807,14 @@ impl ViewerEnvironment {
     /// `water` (416-420) and `sky` (429-433) go to the two replace methods on the
     /// **existing** cycle; `daycycle` (423-428) replaces it with a fresh one and
     /// reads the same folded entries through `DayCycle::apply_osd`, the read
-    /// [`Self::cycle_from_osd`] 425-426 makes, then answers `ok = true` at 427. A
-    /// document whose frame bodies the readers refuse therefore leaves the fresh
-    /// empty cycle 425 built and `ok` false, because 427 never ran — the pin
-    /// throws out of 426 instead and the module's `catch` answers 404, and this
-    /// signature carries no `Result` to carry it in.
+    /// [`Self::cycle_from_osd`] 425-426 makes, and answers `ok = true` at 427.
+    /// 425 replaces the field *before* 426 reads it, so the pin's object already
+    /// holds the fresh empty cycle when 608 catches. The 404 does not carry it
+    /// anywhere: 611 `return`s before 619's store, and 587 gave the handler a
+    /// clone of the seed or of the default, so no stored cell ever holds the
+    /// wipe. This port does not reproduce it — the fresh cycle is built in a
+    /// local and takes the field only on a read that answers, so a `daycycle`
+    /// whose frames or tracks the readers refuse leaves the cycle as it was.
     ///
     /// 435-436 writes the **original** `name` argument to `Cycle.Name`, and only
     /// when it is neither `null` nor whitespace, so the `"Water"` and `"Sky"` the
@@ -811,28 +826,41 @@ impl ViewerEnvironment {
     ///
     /// 438's `InvalidateCaches()` is not modelled, for the reason
     /// [`Self::from_wlosd`] gives.
-    pub fn from_asset_osd(&mut self, name: Option<&str>, osd: &Llsd) -> bool {
+    ///
+    /// `Result<bool, ()>` is [`Self::cycle_from_osd`]'s shape and takes
+    /// [`Self::apply_osd`]'s reasoning: the pin answers a `bool` and throws, and
+    /// has no error value to put in the `Err`. The `Err` is the only arm the
+    /// caller outside this crate must not store on.
+    //
+    // The allow is `apply_osd`'s, and its own comment gives the reason.
+    #[allow(clippy::result_unit_err)]
+    pub fn from_asset_osd(&mut self, name: Option<&str>, osd: &Llsd) -> Result<bool, ()> {
         let body = osd_from_llsd(osd);
         let Osd::Map(entries) = &body else {
-            return false;
+            return Ok(false);
         };
         let Some(tmp) = field(entries, "type") else {
-            return false;
+            return Ok(false);
         };
         let kind = as_string(tmp);
         let mut ok = false;
         if kind == "water" {
             ok = self.cycle.replace_water_from_osd(name, osd);
         } else if kind == "daycycle" {
-            self.cycle = DayCycle::new();
-            ok = self.cycle.apply_osd(entries).is_ok();
+            // 425-426, in the order the document above gives: the fresh cycle is
+            // read first and takes the field only once the read answers, so the
+            // throw this models leaves the cycle the caller holds alone.
+            let mut cycle = DayCycle::new();
+            cycle.apply_osd(entries).map_err(|_| ())?;
+            self.cycle = cycle;
+            ok = true;
         } else if kind == "sky" {
             ok = self.cycle.replace_sky_from_osd(name, osd);
         }
         if ok && let Some(text) = name.filter(|text| !text.trim().is_empty()) {
             self.cycle.name = Some(text.to_owned());
         }
-        ok
+        Ok(ok)
     }
 
     /// `ViewerEnvironment.ToWLOSD`, 123-129: the legacy WindLight array, with
@@ -1039,8 +1067,9 @@ impl ViewerEnvironment {
     // the pin has no error value to put in it: `FromOSD` returns `void` and its
     // one failure is the throw the module catches. `clippy::result_unit_err`
     // asks for a custom error type, which would be a value the pin does not have,
-    // so the lint is allowed here — the only `pub fn` in this file whose error is
-    // not `FrameError` — and nowhere else.
+    // so the lint is allowed here and at [`Self::from_asset_osd`], whose `Err` is
+    // the same throw out of 426, and at no third `pub fn`: every other `Result`
+    // one answers carries a `FrameError`.
     #[allow(clippy::result_unit_err)]
     pub fn apply_osd(&mut self, body: &Llsd) -> Result<(), ()> {
         let folded = osd_from_llsd(body);
@@ -4916,8 +4945,9 @@ mod tests {
     /// on purpose — a branch that cleared the side it does not own shows here.
     fn asset_result(name: Option<&str>, body: &Llsd) -> (Vec<String>, Vec<String>, Option<String>) {
         let mut environment = seeded();
-        assert!(
+        assert_eq!(
             environment.from_asset_osd(name, body),
+            Ok(true),
             "a well-formed water or sky asset reads"
         );
         (
@@ -4944,7 +4974,10 @@ mod tests {
     #[test]
     fn a_water_day_asset_replaces_the_water_frames_and_the_water_track() {
         let mut environment = seeded();
-        assert!(environment.from_asset_osd(Some("Dawn"), &asset_water()));
+        assert_eq!(
+            environment.from_asset_osd(Some("Dawn"), &asset_water()),
+            Ok(true)
+        );
         assert_eq!(environment.cycle.water_frames.len(), 1, "152 cleared it");
         let (key, water) = &environment.cycle.water_frames[0];
         assert_eq!(key, "Dawn", "153 keyed the frame by the argument");
@@ -4996,7 +5029,10 @@ mod tests {
             }]),
             "the seeded slot the assertion below is sensitive to"
         );
-        assert!(environment.from_asset_osd(Some("Dusk"), &asset_sky()));
+        assert_eq!(
+            environment.from_asset_osd(Some("Dusk"), &asset_sky()),
+            Ok(true)
+        );
         assert_eq!(environment.cycle.sky_frames.len(), 1, "177 cleared it");
         let (key, sky) = &environment.cycle.sky_frames[0];
         assert_eq!(key, "Dusk");
@@ -5040,7 +5076,10 @@ mod tests {
     #[test]
     fn a_daycycle_day_asset_replaces_the_whole_cycle() {
         let mut environment = seeded();
-        assert!(environment.from_asset_osd(Some("Ignored"), &asset_daycycle()));
+        assert_eq!(
+            environment.from_asset_osd(Some("Ignored"), &asset_daycycle()),
+            Ok(true)
+        );
         assert_eq!(
             environment
                 .cycle
@@ -5081,8 +5120,70 @@ mod tests {
         // With a blank argument 435's `!IsNullOrWhiteSpace` never runs, so the
         // name the cycle read out of the document stands.
         let mut environment = seeded();
-        assert!(environment.from_asset_osd(None, &asset_daycycle()));
+        assert_eq!(
+            environment.from_asset_osd(None, &asset_daycycle()),
+            Ok(true)
+        );
         assert_eq!(environment.cycle.name, Some("AssetCycle".to_owned()));
+    }
+
+    /// 426's throw, which reaches `EnvironmentModule.cs` 608's `catch` and 610-611's
+    /// 404: a `frames` entry that is not a map is `ViewerDaycycle.cs` 202-203's
+    /// `NullReferenceException` on `v.TryGetValue`, and a track element that is not
+    /// a map is the same at 238-239. Both are the `Err`, and neither is one of the
+    /// `false` answers 416-433 gives for a refused water, sky or unknown `type`,
+    /// which the module stores all the same.
+    ///
+    /// The cycle the caller holds is left alone, which the pin does not do: 425
+    /// replaces `Cycle` before 426 reads it, so the pin's object holds a fresh
+    /// empty one when 611 `return`s. Nothing observable follows — 611 returns
+    /// before 619's store and 587 gave the handler a clone of the seed or of the
+    /// default — and the wipe is not reproduced.
+    #[test]
+    fn a_daycycle_asset_that_throws_leaves_the_cycle_the_caller_holds_alone() {
+        // 203's throw: a `frames` entry that is not a map.
+        let mut bad_frame = Map::new();
+        bad_frame.insert("Dawn".to_owned(), Llsd::Integer(1));
+        // 239's throw: a well-formed `frames` and a `tracks[0]` whose one
+        // element is a bare boolean, so the frames read succeeds and the track
+        // is what refuses.
+        let mut good_frame = Map::new();
+        good_frame.insert("type".to_owned(), Llsd::String("water".to_owned()));
+        let mut good_frames = Map::new();
+        good_frames.insert("Dawn".to_owned(), Llsd::Map(good_frame));
+
+        let throwing = |frames: Map, tracks: Vec<Llsd>| {
+            let mut body = Map::new();
+            body.insert("type".to_owned(), Llsd::String("daycycle".to_owned()));
+            body.insert("frames".to_owned(), Llsd::Map(frames));
+            if !tracks.is_empty() {
+                body.insert("tracks".to_owned(), Llsd::Array(tracks));
+            }
+            Llsd::Map(body)
+        };
+
+        for (name, body) in [
+            (
+                "a frames entry that is not a map (ViewerDaycycle.cs 203)",
+                throwing(bad_frame, Vec::new()),
+            ),
+            (
+                "a track element that is not a map (ViewerDaycycle.cs 239)",
+                throwing(good_frames, vec![Llsd::Array(vec![Llsd::Boolean(true)])]),
+            ),
+        ] {
+            let mut environment = seeded();
+            let before = environment.clone();
+            assert_eq!(
+                environment.from_asset_osd(Some("Dawn"), &body),
+                Err(()),
+                "{name} is the throw 426 lets reach 608"
+            );
+            assert_eq!(
+                environment, before,
+                "{name} took 425's wipe with it, which this port does not reproduce"
+            );
+        }
     }
 
     /// 416-434's three-way test and 413's `AsString`: a type that is none of
@@ -5108,8 +5209,9 @@ mod tests {
             body.insert("type".to_owned(), kind.clone());
             let mut environment = seeded();
             let before = environment.clone();
-            assert!(
-                !environment.from_asset_osd(Some("Dawn"), &Llsd::Map(body)),
+            assert_eq!(
+                environment.from_asset_osd(Some("Dawn"), &Llsd::Map(body)),
+                Ok(false),
                 "the type {kind:?} is not one of the three"
             );
             assert_eq!(environment, before, "the type {kind:?} touched the cell");
@@ -5134,8 +5236,9 @@ mod tests {
         ] {
             let mut environment = seeded();
             let before = environment.clone();
-            assert!(
-                !environment.from_asset_osd(Some("Dawn"), &body),
+            assert_eq!(
+                environment.from_asset_osd(Some("Dawn"), &body),
+                Ok(false),
                 "a {body:?} body is not a day asset"
             );
             assert_eq!(environment, before, "a {body:?} body touched the cell");
@@ -5236,14 +5339,17 @@ mod tests {
         );
 
         // And through the entry point, where 419 and 432 hand each body to its
-        // own reader and the cycle keeps everything.
+        // own reader and the cycle keeps everything. The answer is `Ok(false)`
+        // and not `Err(())`: 416-433 returns without throwing, so the module
+        // stores the seed whatever these two answered, and a port that read the
+        // `false` as the throw would refuse both stores.
         let mut environment = seeded();
         let before = environment.clone();
-        assert!(!environment.from_asset_osd(Some("Dawn"), &water));
+        assert_eq!(environment.from_asset_osd(Some("Dawn"), &water), Ok(false));
         assert_eq!(environment, before);
         let mut environment = seeded();
         let before = environment.clone();
-        assert!(!environment.from_asset_osd(Some("Dusk"), &sky));
+        assert_eq!(environment.from_asset_osd(Some("Dusk"), &sky), Ok(false));
         assert_eq!(environment, before);
     }
 
