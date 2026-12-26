@@ -36252,6 +36252,7 @@ mod tests {
     mod estate_flag_write;
     mod estate_groups;
     mod forces;
+    mod forces_and_torque_replay;
     mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
