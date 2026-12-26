@@ -8,15 +8,32 @@
 //! stand the two written fields decide.
 //!
 //! The rig is the raw [`Scene`] [`object_scene`] builds, as [`super::ossl_health`]
-//! builds its own, because all ten handlers are [`Scene`] methods and the frame's
-//! dispatch arms add nothing they read: `object_scene` admits the group the pin's
-//! `m_host` stands in for and hands out the local ids in part order, the
-//! presence is the pin's `ScenePresence`, and the sit and the stand are driven
-//! through [`Scene::handle_agent_request_sit`] and [`Scene::stand_up_presence`],
-//! the two the NPC module's `Sit` and `Stand` reach. No script thread is
-//! installed, so a write lands inside the call and the next line of a test reads
-//! it back — which is what makes the sit and the stand below witness the write
-//! and not a queued one.
+//! builds its own, and every call below goes through `Scene::scene_call` — the
+//! frame's own dispatch, the match this row added its ten arms to — so what these
+//! tests witness is the wiring and not a copy of it standing beside the original
+//! and never read against it. All ten handlers are [`Scene`] methods and the
+//! arms add nothing they read beyond reaching them: `object_scene` admits the
+//! group the pin's `m_host` stands in for and hands out the local ids in part
+//! order, the presence is the pin's `ScenePresence`, and the sit and the stand
+//! are driven through [`Scene::handle_agent_request_sit`] and
+//! [`Scene::stand_up_presence`], the two the NPC module's `Sit` and `Stand`
+//! reach.
+//!
+//! No script thread is installed here, and the depth that leaves is carried by
+//! a file in another crate rather than left open.
+//! `crates/ferroan-scripting/tests/sit_range_bindings.rs` rez's one Lua script
+//! that calls all ten names in the markers' id order, each with operands no
+//! other call's could be confused with, and compares every `SceneCall` its
+//! recording bridge keeps — the id and the whole argument block — against the
+//! operands the ten `.cpp` fragments read off the stack, so a wrong slot, a
+//! wrong kind or a count a fragment never set fails there instead of passing
+//! everywhere. [`super::sit_ranges_replay`] reads the recording and compares
+//! its lines but runs no LSL, so the fifty-four `said` lines stay bound by
+//! their count and by the source's hash; the binding test reaches the same ten
+//! names from the other end, and neither reaches a run that says the recording's
+//! lines through Ferroan's own compiler. What is installed below lands a write
+//! inside the call, so the next line of a test reads it back, which is what
+//! makes the sit and the stand witness the write and not a queued one.
 //!
 //! The recording these mirror is `fixtures/script-oracle/sit-ranges.txt`, made at
 //! Pin10 from the pin's own bodies; the Rust compare is
@@ -215,25 +232,21 @@ fn link_stand_call(link: i32, offset: [f32; 3]) -> SceneArgs {
     }
 }
 
-/// The call `frame.rs`'s arm raises for `func`, so a test that names all ten ids
-/// reaches the handler it names. Dispatching on the id and not on the caller is
-/// what makes the name in a loop mean the call; the arms are in the name order
-/// `frame.rs` lists them, and the `other` arm is the one the frame's match
-/// carries.
+/// The shipping path: `frame.rs`'s own `scene_call`, the match the region's
+/// scene-call handler reaches through and the one this row added ten arms to.
+///
+/// This file used to carry its own copy of those ten arms, which made every
+/// test here a witness of the handlers and not of the wiring: an arm swapped
+/// for a neighbour's, or a handler reached under the wrong id, would have
+/// passed all of them, because the copy and the original would have disagreed
+/// and neither would have been read against the other. `ossl_health_replay.rs`
+/// 784 and `move_hover_buoyancy.rs` 163 already call the real one, so this is
+/// the shape the neighbours carry and not a new one. The `None, None` pair is
+/// the direct-call path the method's own document names -- no heightmap for a
+/// call that does not sample the ground, no physics worker for a call that does
+/// not read the actors -- which is every one of the ten.
 fn dispatch(scene: &mut Scene, request: &SceneCall) -> SceneAnswer {
-    match request.func {
-        SCENE_GET_SIT_TARGET_POS => scene.scene_os_get_sit_target_pos(request),
-        SCENE_GET_SIT_TARGET_ROT => scene.scene_os_get_sit_target_rot(request),
-        SCENE_SET_SIT_ACTIVE_RANGE => scene.scene_os_set_sit_active_range(request),
-        SCENE_SET_LINK_SIT_ACTIVE_RANGE => scene.scene_os_set_link_sit_active_range(request),
-        SCENE_SET_STAND_TARGET => scene.scene_os_set_stand_target(request),
-        SCENE_SET_LINK_STAND_TARGET => scene.scene_os_set_link_stand_target(request),
-        SCENE_GET_SIT_ACTIVE_RANGE => scene.scene_os_get_sit_active_range(request),
-        SCENE_GET_LINK_SIT_ACTIVE_RANGE => scene.scene_os_get_link_sit_active_range(request),
-        SCENE_GET_STAND_TARGET => scene.scene_os_get_stand_target(request),
-        SCENE_GET_LINK_STAND_TARGET => scene.scene_os_get_link_stand_target(request),
-        other => panic!("not one of the ten sit-range and stand-target ids: {other}"),
-    }
+    scene.scene_call(request, None, None)
 }
 
 /// The answer `func` over `owner` gives with the arguments `args` carries.
