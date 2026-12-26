@@ -162,6 +162,26 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
     // does not serve until after. The registry is the same one the chain above
     // was built from and the module the same `Arc` the frame holds.
     environment_caps.bind(caps.clone(), simulation.environment());
+    // Q569f: the two handles the setters read that the gets and the delete do
+    // not. The estate gate is the region's own and the same one the estate row's
+    // cap binds in `stage_estate`, because both setters ask
+    // `CanIssueEstateCommand` (554, 729) and the pin asks the scene's
+    // permissions module; the asset service is `SetExtEnvironmentSettings` 593's
+    // day-environment fetch, which the pin takes from `m_scene.AssetService`
+    // (`RegionLoaded` 137-142, where a null one disables the whole module). It
+    // is built here rather than shared with the stages above because those build
+    // one inside an `if let Some(frame)` and this cap outlives all of them; the
+    // builder, the redirect policy and the timeout are the ones every other site
+    // in this file uses, and an unset `asset_server_uri` answers `None`, which
+    // is the pin's null service and leaves the day-asset arm's 501 to say so.
+    environment_caps.bind_gate(simulation.staff_gate());
+    let environment_assets = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok()
+        .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    environment_caps.bind_assets(environment_assets);
     // Q690: attach the region's stop. `kick` is left out because the sender that
     // flips the circuits watch ends `stage_circuits`'s dispatch task and with it
     // the process, and the remote-admin listener is what answers the call that
@@ -844,13 +864,18 @@ async fn stage_caps(
         config.groups.clone(),
     ));
     // EnvironmentModule.OnRegisterCaps (352-369) registers the two environment
-    // names on the region's own event, and both reads go through the frame the
-    // same way the media capability's does, so this sits before it. The delete's
-    // row write and viewer walk need the object store, which is the region's own
-    // and the same one the terrain and estate writers open per job.
+    // names on the region's own event, and every handler goes through the frame
+    // the same way the media capability's does, so this sits before it. The
+    // delete's and the setters' row write and viewer walk need the object store,
+    // which is the region's own and the same one the terrain and estate writers
+    // open per job. The name is the region's own and what the pin's three
+    // failure messages interpolate: `caps.RegionName` at 662 and `m_scene.Name`
+    // at 769-771, 790 and 802, the two being one string here as
+    // `docs/found/Q569f.md` records.
     let environment_caps = Arc::new(ferroan_region::environment_caps::EnvironmentCaps::new(
         terrain.clone(),
         config.object_store.clone(),
+        config.name.clone(),
     ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.

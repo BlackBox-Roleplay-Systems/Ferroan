@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>EnvironmentCapsOracle</AssemblyName>
     <RootNamespace>Ferroan.EnvironmentCapsOracle</RootNamespace>
-    <Description>The three environment cap reply bodies the pinned ViewerEnvironment serializes and the two LLSDxmlEncode2 bodies EnvironmentModule builds, from the pinned libraries.</Description>
+    <Description>The environment cap reply bodies the pinned ViewerEnvironment serializes, the two LLSDxmlEncode2 bodies EnvironmentModule builds, and the request bodies the two cap setters read and what they leave stored, from the pinned libraries.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -27,10 +27,10 @@
   </Target>
 
   <!-- ViewerEnvironment, DayCycle, SkyData and WaterData are what the three
-       serializing methods reach; the LLSD XML serializer and LLSDxmlEncode2
-       come from the UtopiaSkye.OpenMetaverse 1.2.9 assemblies the pin
-       references, so the recorded bytes are the pinned ones and not a Ferroan
-       round trip. -->
+       serializing methods and the two cap setters reach; the LLSD XML
+       serializer and LLSDxmlEncode2 come from the UtopiaSkye.OpenMetaverse
+       1.2.9 assemblies the pin references, so the recorded bytes are the
+       pinned ones and not a Ferroan round trip. -->
   <ItemGroup>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/OpenSim.Framework.csproj">
       <Private>true</Private>

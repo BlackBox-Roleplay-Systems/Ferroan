@@ -35,73 +35,94 @@
 //       default reply 481-487 and `ToCapBytes` 490; GetEnvironmentSettings
 //       676-719: the presence test 682-688, the estate gate and the positional
 //       lookup 694-700, the `GetRegionEnvironment` fallback 701 and
-//       `ToCapWLBytes` 703; Initialise 76-92: the gate both names sit behind)
+//       `ToCapWLBytes` 703; Initialise 76-92: the gate both names sit behind;
+//      SetExtEnvironmentSettings 508-674: the presence test 518-522, the query
+//       read 524-547, the two arms 552-577, the map branch 583-632 with its
+//       day-asset arm 590-612, the array branch 634-654, the catch 656-663 and
+//       the `Error:` body 665-673; SetEnvironmentSettings 721-807: the estate
+//       gate 729-733, the presence test 735-740, the two positional refusals
+//       742-753, the ENV-1 boundary test 758-774, the store and the refresh
+//       776-781, the catch 787-794 and the `Error:` body 796-806)
 //   Source/OpenSim.Framework/ViewerEnvironment.cs
 //     (ToCapBytes 468-492, ToCapWLBytes 494-511 and DefaultToOSD 551-570)
 //   Source/OpenSim.Framework/LLSDxmlEncode.cs
 //     (Start 53-61, AddMap 81-84, AddEndMap 86-89, AddArray 97-100,
-//      AddEndArray 102-105, AddElem(string, bool) 434-444 and
-//      AddElem(string, UUID) 656-670)
+//      AddEndArray 102-105, AddElem(string, bool) 434-444,
+//      AddElem(string, UUID) 656-670, AddElem(string, string) 672-686 and
+//      EscapeToXML 764-791)
 //   Source/OpenSim.Framework.Servers.HttpServer/SimpleStreamHandler.cs
 //     (Handle 76-104: the `catch` that answers a throw with a 500)
 //   OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: the scene reads the two gets make and the parcel clear the
 // delete runs live in `ferroan-scene` (the frame runs on its own thread, D6),
-// and the light-share push the two refreshes ask for is
-// `crate::light_share_push`. The module's `m_cachedbytes`/`m_cachedWLbytes`
-// memoisation (455-457, `InvalidateCaches` 459-466) is not modelled, as
-// Q569b records for the same omission. `Retry-After` (464, 686) has no counterpart:
-// `CapAnswer` carries no header field. The module's two write methods
-// (`SetEnvironmentSettings` 721-807 and `SetExtEnvironmentSettings` 508-674) are
-// not this row's: the pin routes `POST` and `PUT` to them, stores the cell and
-// answers 200, and this port answers 405, which is the pin's own
-// status for a method its switch does not route and a divergence on a route the
-// pin has. D-Q569f records it.
+// and the light-share push the refreshes ask for is `crate::light_share_push`.
+// The two setters store an object the handler built rather than one a slot
+// answers, so `store_cap_environment` takes it by value and the module's
+// `get_region_environment` fallback (1007-1010) is not read on either store.
+// The presence tests are the pin's null test alone: `sp.IsChildAgent` and
+// `sp.IsNPC` (518, 736) are not state the frame's presence map holds, and
+// `sp.Environment` (742) has no counterpart at all. The module's
+// `m_cachedbytes`/`m_cachedWLbytes` memoisation (455-457, `InvalidateCaches`
+// 459-466) is not modelled, as Q569b records for the same omission.
+// `Retry-After` (464, 686) has no counterpart: `CapAnswer` carries no header
+// field. D-Q569f records the seam this row took.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Q569f's region half (P5.80f): the two environment capabilities a viewer
-//! registers, the three handlers they route to, and the bodies they answer.
+//! registers, the five handlers they route to, and the bodies they answer.
 //!
 //! The pin registers both names in `EnvironmentModule.OnRegisterCaps`
 //! (352-369), one `SimpleStreamHandler` per agent under a random path, and
 //! Ferroan grants the names in `caps_policy` and dispatches on
 //! [`CapExchange::name`] instead — the two splits being one, since a grant is
 //! per name and a dispatch is per name here. What each name routes to differs:
-//! `processEnv` (372-388) takes `GET` and sends everything else to a 405, while
-//! `processExtEnv` (390-410) takes `GET`, `PUT`, `POST` and `DELETE` and 405s
-//! the rest. Of the module's five handlers this row delivers the two gets and
-//! the delete; its two write methods, which the pin routes to its own setters
-//! and answers 200, answer 405 here — a divergence on a route the pin has — and
-//! [`docs/found/Q569f.md`](../../../docs/found/Q569f.md) carries the seam.
+//! `processEnv` (372-388) takes `POST` and `GET` and sends everything else to a
+//! 405, while `processExtEnv` (390-410) takes `PUT`, `POST`, `GET` and `DELETE`
+//! and 405s the rest. All five of the module's handlers are here, and the 405
+//! that remains is the pin's own for a method neither switch routes — `OPTIONS`
+//! on both names, and `PUT` on `EnvironmentSettings`, which 374-387 sends to the
+//! default arm while 392-409 sends `PUT` on the other name to the setter.
 //!
-//! The three handlers read state on three threads. The presence, the estate
+//! The five handlers read state on three threads. The presence, the estate
 //! gate and the parcel cell belong to the frame ([`ferroan-scene`]'s
 //! `environment_caps`), the region environment and `regionID` to the module the
-//! region's cap layer already holds, and the delete's row write and viewer walk
-//! to the light-share push. A get therefore costs one frame round trip and one
-//! guard, and a delete one frame round trip plus the store and the walk.
+//! region's cap layer already holds, and the row writes and viewer walks to the
+//! light-share push. A get therefore costs one frame round trip and one guard, a
+//! delete one frame round trip plus the store and the walk, and a setter one
+//! frame round trip for its gates plus the store and the walk.
 //!
-//! Nothing here reads a request body: the two gets take no body and the delete
-//! takes only its query, so the size and depth bounds a body needs belong to
-//! the writes and are owed with them.
+//! The two gets and the delete read no request body; the two setters do, and
+//! both are bounded by bounds that were already there. The body is `region.cap-body-bytes`,
+//! 8 MiB, charged under the cap-name route by `ferroan_client`'s caps listener
+//! before this module sees it, and the day environment the extended setter
+//! fetches at 593 is `asset.remote-body`, 16 MiB, reported by
+//! `crate::remote_asset`'s own read. Neither owes a new limit id, and
+//! [`docs/found/Q569f.md`](../../../docs/found/Q569f.md) records what the two
+//! setters do that this port cannot say.
 
 use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsRegistry};
 use ferroan_config::Config;
-use ferroan_llsd::to_xml;
+use ferroan_llsd::{Llsd, to_xml};
 use ferroan_scene::{
     SharedEnvironment, TerrainFrame, ViewerEnvironment,
-    environment_caps::{EnvironmentCapsParcel, EnvironmentCapsRead},
+    environment_caps::{
+        EnvironmentCapsParcel, EnvironmentCapsQuery, EnvironmentCapsRead,
+        EnvironmentCapsRegionWrite, EnvironmentCapsWrite,
+    },
 };
 use ferroan_services::parse_i32;
 use uuid::Uuid;
 
 use crate::config::ObjectStore;
 use crate::light_share_push;
+use crate::region_info_write::parse_body;
+use crate::remote_asset::AssetClient;
+use crate::staff::StaffGate;
 
 /// `OnRegisterCaps` 356: the region's environment cap, whose `GET` answers the
 /// environment of the parcel the asking viewer stands on.
@@ -145,7 +166,7 @@ pub fn grant(grants: &mut CapGrantSet, config: &Config) {
     grants.grant(EXT_ENVIRONMENT_CAP, CapTarget::Local);
 }
 
-/// What one region's delete needs to reach past the frame: the object store the
+/// What one region's writes need to reach past the frame: the object store the
 /// region's row is written to, and the module and registry the light-share push
 /// closes over.
 struct Runtime {
@@ -165,16 +186,28 @@ struct Runtime {
 pub struct EnvironmentCaps {
     frame: Option<Arc<TerrainFrame>>,
     store: Option<ObjectStore>,
+    name: String,
+    gate: Arc<OnceLock<StaffGate>>,
+    assets: Arc<OnceLock<Option<AssetClient>>>,
     runtime: OnceLock<Runtime>,
 }
 
 impl EnvironmentCaps {
-    /// A capability with the region's frame and object store and no module yet.
-    /// `bind` supplies the module and the registry.
-    pub fn new(frame: Option<Arc<TerrainFrame>>, store: Option<ObjectStore>) -> Self {
+    /// A capability with the region's frame, object store and name and no
+    /// module yet. `bind` supplies the module and the registry.
+    ///
+    /// `name` is the region's own, `RegionConfig::name` — the one string the
+    /// pin's three failure messages interpolate, from two of its fields:
+    /// `caps.RegionName` at 662 and `m_scene.Name` at 769, 790 and 802. Both
+    /// name the region and Ferroan has one, so the two collapse and
+    /// [docs/found/Q569f.md](../../../docs/found/Q569f.md) records it.
+    pub fn new(frame: Option<Arc<TerrainFrame>>, store: Option<ObjectStore>, name: String) -> Self {
         Self {
             frame,
             store,
+            name,
+            gate: Arc::new(OnceLock::new()),
+            assets: Arc::new(OnceLock::new()),
             runtime: OnceLock::new(),
         }
     }
@@ -183,6 +216,39 @@ impl EnvironmentCaps {
     /// `regionID` need. Called once, from `serve`, after `stage_workers`.
     pub fn bind(&self, caps: CapsRegistry, environment: SharedEnvironment) {
         let _ = self.runtime.set(Runtime { caps, environment });
+    }
+
+    /// The staff gate the two setters' `CanIssueEstateCommand` reads
+    /// (`EnvironmentModule.cs` 554 and 729), bound once at startup beside the
+    /// estate row's own bind as `EstateChangeInfoCaps::bind_gate` is.
+    ///
+    /// An unbound gate refuses the region arm of `SetExtEnvironmentSettings` and
+    /// all of `SetEnvironmentSettings` with the 501 the unbound module above
+    /// answers, and not with a right the cap cannot check. The pin cannot be in
+    /// that state: `CanIssueEstateCommand` is `Scene.Permissions`' own
+    /// (`SceneBase.cs` 168-169, built unconditionally at `Scene.cs` 1277) and
+    /// the module holds its scene from `AddRegion` 108-116. The parcel arm of
+    /// the extended setter needs no gate — its right is
+    /// `CanEditParcelProperties` at 571, which the frame answers — and it
+    /// serves unbound.
+    pub fn bind_gate(&self, gate: StaffGate) {
+        let _ = self.gate.set(gate);
+    }
+
+    /// The asset service `SetExtEnvironmentSettings` 593 fetches the day
+    /// environment through, bound once at startup as the region's other asset
+    /// clients are.
+    ///
+    /// `None` is `m_scene.AssetService` null, which `RegionLoaded` 137-142
+    /// answers by disabling the whole module and returning before it subscribes
+    /// — so the pin registers neither cap and a viewer's write meets the caps
+    /// layer's 404, not this handler. Ferroan grants the two names in
+    /// `caps_policy` without reading the asset service, so the closest honest
+    /// answer here is the 501 above: the write needs a dependency this region
+    /// does not have. The two gets and the delete read no asset and serve
+    /// unbound, as they do today.
+    pub fn bind_assets(&self, assets: Option<AssetClient>) {
+        let _ = self.assets.set(assets);
     }
 
     /// The capability handler for the region's caps chain.
@@ -214,15 +280,19 @@ impl EnvironmentCaps {
         match exchange.method.as_str() {
             "GET" if extended => self.get_ext(frame, runtime, &exchange).await,
             "DELETE" if extended => self.delete(frame, runtime, &exchange).await,
+            // 393-396: `PUT` and `POST` alike reach `SetExtEnvironmentSettings`
+            // 508-674, which stores a cell on the parcel the query named or on
+            // the region. The guard is what keeps a `PUT` on `EnvironmentSettings`
+            // out of it: `processEnv` 372-388 routes that verb to its 405.
+            "PUT" | "POST" if extended => self.set_ext(frame, runtime, &exchange).await,
             "GET" => self.get(frame, runtime, exchange.agent_id).await,
-            // `processEnv` 372-388 routes `POST` to `SetEnvironmentSettings`
-            // and `processExtEnv` 390-410 routes `PUT` and `POST` to
-            // `SetExtEnvironmentSettings`. Neither setter is this row's, and
-            // the answer they fall to here is the pin's own for a method its
-            // switch does not route (382-386, 404-408): a 405 with no body and
-            // nothing stored. That is a divergence and not a claim about a
-            // route the pin has — the pin would answer its setter — and
-            // `docs/found/Q569f.md` carries it with the rest of the seam.
+            // 374-377: `processEnv` routes `POST` to `SetEnvironmentSettings`
+            // 721-807 and 405s every other verb.
+            "POST" => self.set(frame, runtime, &exchange).await,
+            // 382-386 and 404-408, the two switches' own default: a 405 with no
+            // body and nothing stored. `OPTIONS` reaches it on both names and
+            // `PUT` on `EnvironmentSettings` alone, which is the pair that
+            // witnesses the two dispatchers routing different verb sets.
             _ => status(StatusCode::METHOD_NOT_ALLOWED, Vec::new()),
         }
     }
@@ -405,6 +475,404 @@ impl EnvironmentCaps {
         // 439-446: the success body, on every path this handler has.
         status(StatusCode::OK, success_body(region_id))
     }
+
+    /// `SetExtEnvironmentSettings` 508-674: store a cell on one parcel, or on
+    /// the region, from a body that is either the `environment` map a viewer
+    /// builds or a whole WindLight array.
+    ///
+    /// The gates run on the frame thread in the pin's order — presence 518, the
+    /// two query values 524-546, then the arm's right at 554 or 571 — and the
+    /// body is not read until they have answered, because the pin's `try`
+    /// begins at 579 and every refusal before it is a `goto Error` that jumps
+    /// over it. The store then splits the way the pin's does: `StoreOnRegion`
+    /// 619 for the region, `lchannel.StoreEnvironment` 625 for the parcel.
+    async fn set_ext(
+        &self,
+        frame: &Arc<TerrainFrame>,
+        runtime: &Runtime,
+        exchange: &CapExchange,
+    ) -> CapAnswer {
+        let region_id = runtime.environment.lock().await.region_id();
+        let query = ext_query(exchange);
+        // 554 is reached only on the region arm, and 518 and 524-546 answer
+        // before it, so the gate is read here for that arm alone and the frame
+        // is told `true` for the other two outcomes: it answers the presence and
+        // the query first and never consults the flag. An unbound gate refuses
+        // this arm with the 501 `bind_gate` documents, and the parcel arm serves.
+        let estate = match query {
+            EnvironmentCapsQuery::Parsed {
+                parcel,
+                track: _,
+            } if parcel == REGION_PARCEL => match self.gate.get() {
+                Some(gate) => gate.can_issue_estate_command(exchange.agent_id),
+                None => {
+                    return status(StatusCode::NOT_IMPLEMENTED, Vec::new());
+                }
+            },
+            _ => true,
+        };
+        let pending = match frame.environment_caps_write(exchange.agent_id, query, estate) {
+            Ok(pending) => pending,
+            Err(error) => return internal(error, "the frame would not take the write"),
+        };
+        let gate = match pending.wait().await {
+            Ok(gate) => gate,
+            Err(error) => {
+                return internal(error, "the frame could not read the presence");
+            }
+        };
+        let (region, local_id, cell) = match gate {
+            EnvironmentCapsWrite::Open {
+                region,
+                local_id,
+                cell,
+            } => (region, local_id, cell.map(|cell| *cell)),
+            // 518-574, each refusal with the message the pin's own `goto Error`
+            // set before it. 518 is the only one whose presence test the frame
+            // can complete: `sp.IsChildAgent` and `sp.IsNPC` are not state its
+            // presence map holds. The two gets have no such half-test to share —
+            // 461 and 683 read the null alone — so this is the setter's own
+            // gap and not one the frame answers anywhere.
+            refusal => {
+                let message = match refusal {
+                    EnvironmentCapsWrite::Absent => COULD_NOT_LOCATE,
+                    EnvironmentCapsWrite::Decode => FAILED_TO_DECODE,
+                    EnvironmentCapsWrite::Track => TRACK_NOT_SUPPORTED,
+                    EnvironmentCapsWrite::Estate => INSUFFICIENT_ESTATE,
+                    EnvironmentCapsWrite::Parcel => NO_PARCEL,
+                    EnvironmentCapsWrite::Right => NO_PARCEL_RIGHT,
+                    EnvironmentCapsWrite::Open { .. } => COULD_NOT_PROCESS,
+                };
+                // 665-673: 200 with the failure body, on every one of them.
+                return status(StatusCode::OK, ext_failure_body(message));
+            }
+        };
+        // 581: `OSDParser.Deserialize(httpRequest.InputStream)`. The body arrives
+        // already read and bounded — `region.cap-body-bytes`, 8 MiB, reported by
+        // `ferroan_client`'s caps listener for the route the cap is granted
+        // under — so no new limit id is owed for it and the row's clause on an
+        // outside read is met by the bound that was already there.
+        let Some(tree) = parse_body(&exchange.body) else {
+            // 582 and 634 both fail on a body that is neither an `OSDMap` nor an
+            // `OSDArray`. `Deserialize` answers a bare `OSD` of
+            // `OSDType.Unknown` for a truncated or non-LLSD body rather than
+            // throwing, which 758-766's ENV-1 note records for the other setter
+            // and which is the one parser, so neither branch runs, `success`
+            // stays false and the answer is 511's initialiser and not 662's.
+            return status(StatusCode::OK, ext_failure_body(COULD_NOT_PROCESS));
+        };
+        if let Llsd::Map(map) = &tree {
+            // 585: `map.TryGetValue("environment", out env)`. A map with no such
+            // key runs neither branch and answers the same initialiser.
+            let Some(env) = map.get("environment") else {
+                return status(StatusCode::OK, ext_failure_body(COULD_NOT_PROCESS));
+            };
+            // 589-590: `OSDMap evmap = env as OSDMap` answers null for an
+            // `environment` that is not a map and 590 dereferences it, so a
+            // non-map `environment` throws and 656 catches it. The port
+            // reproduces the throw as this failure body and not as a 500: a
+            // viewer that sends one is told the settings were not saved either
+            // way, and [docs/found/Q569f.md](../../../docs/found/Q569f.md)
+            // carries it as the pin's own null dereference.
+            let Some(evmap) = env.as_map() else {
+                return status(StatusCode::OK, ext_failure_body(&threw_ext(&self.name)));
+            };
+            // 559 and 576 handed the object over and 587 fills it from a
+            // `Clone()` of the default when it is null. The pin's two assignments
+            // copy a **reference**, so `FromOSD` below mutates the row or the
+            // cell in place and 239 re-assigns the same object; this port holds
+            // values, so the seed is a copy and the store keeps its own, which is
+            // the sharing divergence
+            // `EnvironmentModule::store_on_region`'s document in `ferroan-scene`
+            // already records for Q569c and which no caller of either setter can
+            // observe.
+            let seeded = if region {
+                // 559: `VEnv = m_scene.RegionEnvironment`, the module's raw slot
+                // and not the `GetRegionEnvironment()` 1007-1010 fallback the two
+                // gets read. The two answer the same object whenever a row exists
+                // and the same default when one does not, so the difference is
+                // only that 587's `Clone()` makes a copy of the default and the
+                // getter would hand over the live one.
+                runtime.environment.lock().await.region_environment().cloned()
+            } else {
+                cell
+            };
+            let mut environment = match seeded {
+                Some(environment) => environment,
+                None => {
+                    // 587: `VEnv ??= m_DefaultEnv.Clone()`. A null `m_DefaultEnv`
+                    // is the pre-`RegionLoaded` state 151-170 cannot leave the
+                    // module in, and 587's null dereference would land in 656's
+                    // catch, so the answer is the failure body and not a 500.
+                    let held = runtime.environment.lock().await;
+                    match held.default_environment() {
+                        Some(default) => default.clone_via_osd(),
+                        None => {
+                            return status(StatusCode::OK, ext_failure_body(&threw_ext(&self.name)));
+                        }
+                    }
+                }
+            };
+            if evmap.contains_key("day_asset") && !evmap.contains_key("day_cycle") {
+                // 590-612, the day-asset arm: the one place either setter reads
+                // a second service. Its two 404s — 596-597 for an asset that is
+                // null, carries no data or carries an empty one, 610-611 for a
+                // body that will not parse or a fetch that throws — and the
+                // unbound state `bind_assets` documents each answer here and
+                // nothing after.
+                if let Err(answer) = self.day_asset(evmap, &mut environment).await {
+                    return answer;
+                }
+            } else if environment.apply_osd(env).is_err() {
+                // 615: `VEnv.FromOSD(env)` — the outer `env` and not `evmap`, so
+                // a key the map branch does not read still reaches the cycle. A
+                // refusal throws inside the pin's `try` and 656 catches it.
+                return status(StatusCode::OK, ext_failure_body(&threw_ext(&self.name)));
+            }
+            // 617-631: the store, then 630's refresh, then `success = true`.
+            if region {
+                // 619: `StoreOnRegion(VEnv)`, and the object handed over is the
+                // one the handler built and not a slot the module reads back,
+                // which is why
+                // [`light_share_push::store_cap_environment`] takes it by value.
+                // The store is a database round trip and the refresh's spec
+                // carries two closures only the region can build, so both run
+                // here rather than through the frame's store worker the way
+                // Q462's two script setters do; the pin's store completes before
+                // its 200 and so does this one.
+                if let Err(error) = light_share_push::store_cap_environment(
+                    frame,
+                    &runtime.caps,
+                    &runtime.environment,
+                    environment,
+                    self.store.as_ref(),
+                )
+                .await
+                {
+                    return internal(error, "the region environment could not be stored");
+                }
+            } else {
+                // 625: `lchannel.StoreEnvironment(VEnv)`, the frame's own write
+                // and the value-carrying twin of the delete's clear. 2163's
+                // version comparison decides 2165's `UpdateLandObject` and 2166's
+                // walk, and the frame has already run both; nothing here reads
+                // the answer, because 630's refresh is unconditional on this arm
+                // and not gated the way the delete's 435 is inside 432's `if`.
+                match frame.environment_caps_store_parcel(local_id, environment) {
+                    Ok(pending) => match pending.wait().await {
+                        Ok(_) => {}
+                        Err(error) => {
+                            return internal(error, "the parcel environment could not be stored");
+                        }
+                    },
+                    Err(error) => {
+                        return internal(error, "the parcel environment could not be stored");
+                    }
+                }
+                if let Err(answer) = refresh(frame, runtime, false).await {
+                    return answer;
+                }
+            }
+            // 665-673: the map branch falls out of the `try` and answers here,
+            // with `success` and nothing else — no `messageID` and no `regionID`,
+            // which 646-653's early body does carry.
+            return status(StatusCode::OK, ext_success_body());
+        }
+        if tree.is_array() {
+            // 634-654: a fresh environment, `FromWLOSD`, `StoreOnRegion`, and
+            // 646-653's early return. The object is new whatever the slot held,
+            // so this arm reads no seed and 587 is not reached.
+            let mut fresh = ViewerEnvironment::new();
+            if fresh.from_wlosd(&tree).is_err() {
+                // 637's throw, caught at 656. 634's test is that the body *is* an
+                // array; a malformed one still throws inside `FromWLOSD`.
+                return status(StatusCode::OK, ext_failure_body(&threw_ext(&self.name)));
+            }
+            if let Err(error) = light_share_push::store_cap_environment(
+                frame,
+                &runtime.caps,
+                &runtime.environment,
+                fresh,
+                self.store.as_ref(),
+            )
+            .await
+            {
+                return internal(error, "the region environment could not be stored");
+            }
+            // 641's `WindlightRefresh(0)` ran inside the store, with the pin's
+            // default `forRegion`.
+            return status(StatusCode::OK, ext_array_success_body(region_id));
+        }
+        // 582 and 634 both failed: the body is neither a map nor an array, and
+        // `success` is still the 510 initialiser's false.
+        status(StatusCode::OK, ext_failure_body(COULD_NOT_PROCESS))
+    }
+
+    /// `SetEnvironmentSettings` 721-807: store the region's environment from a
+    /// whole WindLight array, the legacy `EnvironmentSettings` POST.
+    ///
+    /// Its gate order is the extended setter's turned round at the front — the
+    /// estate command at 729 before the presence at 735 — and that order is
+    /// observable: an agent with no right and no presence is told about the
+    /// right here and about the avatar at 520 there. One of its four refusals
+    /// has no counterpart — 742's `sp.Environment` is not state this port's
+    /// presence map holds — and [docs/found/Q569f.md](../../../docs/found/Q569f.md)
+    /// records it beside the 404 at 736-740, which is the one refusal of either
+    /// setter that carries no body.
+    async fn set(
+        &self,
+        frame: &Arc<TerrainFrame>,
+        runtime: &Runtime,
+        exchange: &CapExchange,
+    ) -> CapAnswer {
+        let region_id = runtime.environment.lock().await.region_id();
+        // 729: `CanIssueEstateCommand(agentID, false)`, the `ownerCommand`
+        // argument's `false` being [`StaffGate::can_issue_estate_command`] and
+        // not its owner form.
+        match self.gate.get() {
+            Some(gate) if gate.can_issue_estate_command(exchange.agent_id) => {}
+            Some(_) => {
+                return status(
+                    StatusCode::OK,
+                    region_outcome_body(region_id, false, Some(INSUFFICIENT_ESTATE)),
+                );
+            }
+            None => {
+                return status(StatusCode::NOT_IMPLEMENTED, Vec::new());
+            }
+        }
+        // 735-753. 748's lookup is the viewer's own position, resolved the way
+        // the gets' `AtPosition` arm resolves it.
+        let pending = match frame.environment_caps_region_write(exchange.agent_id) {
+            Ok(pending) => pending,
+            Err(error) => return internal(error, "the frame would not take the write"),
+        };
+        let gate = match pending.wait().await {
+            Ok(gate) => gate,
+            Err(error) => {
+                return internal(error, "the frame could not read the presence");
+            }
+        };
+        if let EnvironmentCapsRegionWrite::Cell = gate {
+            // 748-752: the parcel the viewer stands on carries a cell of its
+            // own, so the region's cannot be written under it.
+            return status(
+                StatusCode::OK,
+                region_outcome_body(region_id, false, Some(PARCEL_HAS_CELL)),
+            );
+        }
+        if let EnvironmentCapsRegionWrite::Absent = gate {
+            // 736-740: a 404 with no body, and the `return` leaves 796-806's
+            // error block unrun — the one refusal of either setter that is not
+            // a 200.
+            return status(StatusCode::NOT_FOUND, Vec::new());
+        }
+        // 756: `OSDParser.Deserialize(request.InputStream)`, bounded as above by
+        // `region.cap-body-bytes`.
+        //
+        // 758-766's ENV-1 note is why the test below is at the boundary and not
+        // inside the cycle: `Deserialize` answers `OSDType.Unknown` for a
+        // truncated or non-LLSD body rather than throwing, so without it a
+        // malformed request reached `FromWLOSD` and was stopped only because the
+        // day cycle dereferenced a null array and threw — and that throw was the
+        // sole thing keeping 779's `StoreOnRegion` from writing a fresh default
+        // over the region's real environment. `parse_body` answering `None` is
+        // that `Unknown`, so both refusals take one path and the pin's
+        // `env.Type` distinction at 771 survives only in its log line.
+        let Some(tree) = parse_body(&exchange.body).filter(|tree| tree.is_array()) else {
+            tracing::warn!(
+                "the environment settings body was not the LLSD array a WindLight setting is"
+            );
+            return status(
+                StatusCode::OK,
+                region_outcome_body(region_id, false, Some(&wrong_format(&self.name))),
+            );
+        };
+        // 776-777: a fresh environment and the whole array into it. The pin
+        // replaces `m_scene.RegionEnvironment` at 779 whatever it held, so no
+        // seed is read and the default's own slots are untouched.
+        let mut environment = ViewerEnvironment::new();
+        if environment.from_wlosd(&tree).is_err() {
+            // 777's throw, caught at 787-794.
+            return status(
+                StatusCode::OK,
+                region_outcome_body(region_id, false, Some(&threw_region(&self.name))),
+            );
+        }
+        // 779: `StoreOnRegion(VEnv)`, then 781's `WindlightRefresh(0)` with the
+        // pin's default `forRegion`, which the store runs.
+        if let Err(error) = light_share_push::store_cap_environment(
+            frame,
+            &runtime.caps,
+            &runtime.environment,
+            environment,
+            self.store.as_ref(),
+        )
+        .await
+        {
+            return internal(error, "the region environment could not be stored");
+        }
+        // 796-806: the success body, the same block every refusal above answers
+        // from, and with 646-653 one of the two bodies of these two handlers
+        // that carries `messageID`.
+        status(StatusCode::OK, region_outcome_body(region_id, true, None))
+    }
+
+    /// 590-612: the day-asset arm, and the `Result` that says whether the caller
+    /// may go on. The `Err` is one of the pin's two 404s — 596-597 for an asset
+    /// that is null, carries no data or carries an empty one, 610-611 for a
+    /// body that will not parse or a fetch that throws — or the unbound state
+    /// [`EnvironmentCaps::bind_assets`] documents. Each has answered already.
+    async fn day_asset(
+        &self,
+        evmap: &ferroan_llsd::Map,
+        environment: &mut ViewerEnvironment,
+    ) -> Result<(), CapAnswer> {
+        // 592: `string id = tmp.AsString()`. A `day_asset` that is not a string
+        // answers the module's documented `OSD.AsString` model — the empty
+        // string for an undef, an array or a map, and the rendered number or
+        // boolean otherwise (`viewer_environment.rs`'s `as_string`) — and
+        // Ferroan's asset service takes a `Uuid` and not the text, so every one
+        // of those forms and every string that is not a uuid names no asset and
+        // takes the miss at 594-600. The fetch is bounded by `asset.remote-body`,
+        // 16 MiB, which is the bound the row names for an outside read and the
+        // reason no new limit id is owed for it.
+        let Some(text) = evmap.get("day_asset").and_then(as_text) else {
+            return Err(status(StatusCode::NOT_FOUND, Vec::new()));
+        };
+        let Ok(id) = Uuid::parse_str(text) else {
+            return Err(status(StatusCode::NOT_FOUND, Vec::new()));
+        };
+        let Some(client) = self.assets.get().and_then(|assets| assets.as_ref()) else {
+            return Err(status(StatusCode::NOT_IMPLEMENTED, Vec::new()));
+        };
+        let document = match client.get_asset(id).await {
+            Ok(Some(bytes)) if !bytes.is_empty() => bytes,
+            Ok(_) => return Err(status(StatusCode::NOT_FOUND, Vec::new())),
+            // 602-610's catch, which the port logs where the pin's catch logs
+            // nothing: a fetch that fails is the same 404 as one that misses.
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "the day environment asset could not be fetched"
+                );
+                return Err(status(StatusCode::NOT_FOUND, Vec::new()));
+            }
+        };
+        // 603: `OSDParser.Deserialize(asset.Data)`. `parse_body` answering `None`
+        // is the throw at 603 or the `Unknown` a truncated body gives, and both
+        // take the same 404 at 607-610.
+        let Some(osd) = parse_body(&document) else {
+            return Err(status(StatusCode::NOT_FOUND, Vec::new()));
+        };
+        // 604-608: `day_name` when it is a string and `null` otherwise. An
+        // absent key leaves `TryGetValue`'s `out` at the default null, so the
+        // two agree, and `FromAssetOSD`'s `IsNullOrWhiteSpace` test at 435 then
+        // declines to rename for an empty one.
+        let name = evmap.get("day_name").and_then(as_text);
+        environment.from_asset_osd(name, &osd);
+        Ok(())
+    }
 }
 
 /// One frame read end to end, and the 500 a frame this region has stopped
@@ -499,11 +967,10 @@ fn parcelid(exchange: &CapExchange) -> i32 {
 /// zero-id branch is the one `tools/parcel-id-oracle` recorded for the same
 /// encoder.
 fn success_body(region: Uuid) -> Vec<u8> {
-    let mut out = String::with_capacity(128);
-    out.push_str("<llsd><map><key>messageID</key><uuid /><key>regionID</key>");
-    push_uuid(&mut out, region);
-    out.push_str("<key>success</key><boolean>1</boolean></map></llsd>");
-    out.into_bytes()
+    // The same four encoder calls `SetEnvironmentSettings` 796-806 makes with
+    // `success` true and no `fail_reason`, so the two bodies are one builder and
+    // not two literals that can drift apart.
+    region_outcome_body(region, true, None)
 }
 
 /// `LLSDxmlEncode.AddElem(string, UUID)` 662-663: the zero id is a
@@ -518,6 +985,194 @@ fn push_uuid(out: &mut String, value: Uuid) {
         out.push_str(&value.to_string());
         out.push_str("</uuid>");
     }
+}
+
+/// The eight strings the two setters write into `message` (511-573) and
+/// `fail_reason` (727-751), each verbatim and each reached by a `goto Error`
+/// that answers 200 with the failure body. The three the pin interpolates a
+/// region name into are below, as functions.
+const COULD_NOT_PROCESS: &str = "Could not process request";
+const COULD_NOT_LOCATE: &str = "Could not locate your avatar";
+const FAILED_TO_DECODE: &str = "Failed to decode request";
+const TRACK_NOT_SUPPORTED: &str = "Environment Track not supported";
+const INSUFFICIENT_ESTATE: &str = "Insufficient estate permissions, settings has not been saved.";
+const NO_PARCEL: &str = "Could not locate requested parcel";
+const NO_PARCEL_RIGHT: &str = "No permission to change parcel environment";
+const PARCEL_HAS_CELL: &str = "The parcel where you are has own environment set. You need a updated viewer to change environment";
+
+/// 662's `String.Format`, on `caps.RegionName`.
+fn threw_ext(name: &str) -> String {
+    format!("ExtEnvironment Set for region {name} has failed, settings not saved.")
+}
+
+/// 793's `String.Format`, on `m_scene.Name`.
+fn threw_region(name: &str) -> String {
+    format!("Environment Set for region {name} has failed, settings not saved.")
+}
+
+/// 772's `String.Format`, on `m_scene.Name`.
+fn wrong_format(name: &str) -> String {
+    format!("Environment settings for region {name} were not in the expected format, settings not saved.")
+}
+
+/// 524-546: the two query values `SetExtEnvironmentSettings` reads and the
+/// three refusals they carry.
+///
+/// The pin's `Query` is a `Hashtable` built by its own HTTP layer, so 524's
+/// `Count > 0` and both `ContainsKey` tests cannot fail the way
+/// [`parcelid`]'s `parse_query_string` can here; an unparseable query reads as
+/// no keys at all, which takes the region arm exactly as an absent `parcelid`
+/// does at 455. [`parcelid`] is not reused because the two disagree on a
+/// garbage value: the delete's 457 lets a failed `TryParse` write `0` and stay
+/// in the parcel arm, and this setter's 528 and 536 refuse it and `goto Error`,
+/// so the same `?parcelid=zz` deletes parcel `0` and refuses to write anything.
+fn ext_query(exchange: &CapExchange) -> EnvironmentCapsQuery {
+    if exchange.query.is_empty() {
+        return EnvironmentCapsQuery::Parsed {
+            parcel: REGION_PARCEL,
+            track: -1,
+        };
+    }
+    let Ok(query) = ferroan_http::parse_query_string(&exchange.query) else {
+        tracing::warn!("the environment cap's query would not parse");
+        return EnvironmentCapsQuery::Parsed {
+            parcel: REGION_PARCEL,
+            track: -1,
+        };
+    };
+    let mut parcel = REGION_PARCEL;
+    if let Some(ferroan_http::Field::Str(text)) = query.get("parcelid") {
+        // 528: `Int32.TryParse((string)Query["parcelid"], out parcel)`. The
+        // cast at 528 is Ferroan's `Field::Str` and not a cast that can throw,
+        // so a `name[]` term reads as an absent key as it does at the pin.
+        match parse_i32(text) {
+            Some(value) => parcel = value,
+            None => return EnvironmentCapsQuery::Decode,
+        }
+    }
+    let mut track = -1;
+    if let Some(ferroan_http::Field::Str(text)) = query.get("trackno") {
+        // 536, the same refusal for the same reason.
+        match parse_i32(text) {
+            Some(value) => track = value,
+            None => return EnvironmentCapsQuery::Decode,
+        }
+    }
+    if track != -1 {
+        // 542: the pin supports no track, and says so rather than ignoring it.
+        return EnvironmentCapsQuery::Track;
+    }
+    EnvironmentCapsQuery::Parsed { parcel, track }
+}
+
+/// `OSDMap.TryGetValue`'s string read at 592 and 602: the value when it is an
+/// LLSD string and nothing when it is not. A non-string `day_asset` renders to
+/// text that names no asset under the `OSD.AsString` model
+/// [`ViewerEnvironment::from_asset_osd`]'s own document gives, and a
+/// non-string `day_name` is the `null` 605-606's `else` answers, so both reads
+/// agree on this shape rather than needing a second one.
+fn as_text(value: &Llsd) -> Option<&str> {
+    match value {
+        Llsd::String(text) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// `EscapeToXML` (`LLSDxmlEncode.cs` 764-791): the five substitutions and
+/// nothing else. There is no `'` case and a backslash is written `&apos;`,
+/// which is not what that entity names; the pin's own bytes carry it and a
+/// viewer reading `fail_reason` reads them back, so this does not correct it.
+fn push_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\\' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+/// `AddElem(string, string)` 672-686: an empty or null value is a
+/// self-closing element, and the key is appended raw at 674-676 and so is
+/// never escaped. Every key below is a literal, so only the value is read.
+fn push_string_elem(out: &mut String, key: &str, value: &str) {
+    out.push_str("<key>");
+    out.push_str(key);
+    out.push_str("</key>");
+    if value.is_empty() {
+        out.push_str("<string />");
+    } else {
+        out.push_str("<string>");
+        push_escaped(out, value);
+        out.push_str("</string>");
+    }
+}
+
+/// `AddMap`/`AddEndMap` (81-90) inside `Start`/`EndToBytes`: the one wrapper
+/// every body here is built in.
+fn map_body(inner: impl FnOnce(&mut String)) -> Vec<u8> {
+    let mut out = String::with_capacity(192);
+    out.push_str("<llsd><map>");
+    inner(&mut out);
+    out.push_str("</map></llsd>");
+    out.into_bytes()
+}
+
+/// 665-673, `SetExtEnvironmentSettings`' `Error:` block, and the only body the
+/// map branch of that handler answers with: `success` and, when it is false,
+/// `message`. Neither `messageID` nor `regionID` is in it — 646-653's early
+/// body is, and that one only.
+fn ext_failure_body(message: &str) -> Vec<u8> {
+    map_body(|out| {
+        push_bool_elem(out, "success", false);
+        push_string_elem(out, "message", message);
+    })
+}
+
+/// 665-673 with `success` true: the map branch's own fall-out, reached from 631.
+fn ext_success_body() -> Vec<u8> {
+    map_body(|out| push_bool_elem(out, "success", true))
+}
+
+/// 646-653: the array branch's early return, and the only body of either
+/// setter that carries `messageID` and `regionID` without going through
+/// [`region_outcome_body`]'s failure key.
+fn ext_array_success_body(region: Uuid) -> Vec<u8> {
+    map_body(|out| {
+        out.push_str("<key>messageID</key>");
+        push_uuid(out, Uuid::nil());
+        out.push_str("<key>regionID</key>");
+        push_uuid(out, region);
+        push_bool_elem(out, "success", true);
+    })
+}
+
+/// 796-806, `SetEnvironmentSettings`' `Error:` block: `messageID`, `regionID`,
+/// `success`, and `fail_reason` when it is false.
+fn region_outcome_body(region: Uuid, success: bool, fail_reason: Option<&str>) -> Vec<u8> {
+    map_body(|out| {
+        out.push_str("<key>messageID</key>");
+        push_uuid(out, Uuid::nil());
+        out.push_str("<key>regionID</key>");
+        push_uuid(out, region);
+        push_bool_elem(out, "success", success);
+        if let Some(reason) = fail_reason {
+            push_string_elem(out, "fail_reason", reason);
+        }
+    })
+}
+
+/// `AddElem(string, bool)` 434-444: `<boolean>1</boolean>` and
+/// `<boolean>0</boolean>`, with the key raw.
+fn push_bool_elem(out: &mut String, key: &str, value: bool) {
+    out.push_str("<key>");
+    out.push_str(key);
+    out.push_str("</key><boolean>");
+    out.push(if value { '1' } else { '0' });
+    out.push_str("</boolean>");
 }
 
 fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
@@ -546,6 +1201,11 @@ mod tests {
     /// was given.
     const REGION: Uuid = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
     const REGION_TEXT: &str = "11111111-1111-1111-1111-111111111111";
+    /// The region's own name, the one string the two setters' four failure
+    /// messages interpolate (`caps.RegionName` at 662 and `m_scene.Name` at 769,
+    /// 790 and 802). [`module`] builds the module over the same one, so a body
+    /// the tests compare is built from the name the rig's module carries.
+    const TEST_REGION: &str = "Q569f seam";
     const VIEWER: Uuid = Uuid::from_u128(0x569f_0000_0000_4000_8000_0000_0000_0001);
     /// A viewer the frame has no presence for.
     const STRANGER: Uuid = Uuid::from_u128(0x569f_0000_0000_4000_8000_0000_0000_0002);
@@ -630,9 +1290,16 @@ mod tests {
     }
 
     /// One region's one parcel, carrying `text` at version 3, over a 256 m
-    /// region.
+    /// region and owned by the region itself.
     fn cover(text: &str) -> ParcelMap {
-        let mut map = test_parcel_cover(REGION, 0);
+        cover_owned_by(text, REGION)
+    }
+
+    /// [`cover`] with the owner 571's `CanEditParcelProperties` reads. The two
+    /// gets and the delete ask no such question, so [`cover`] names the region
+    /// and a write test that has to be allowed in names the viewer.
+    fn cover_owned_by(text: &str, owner: Uuid) -> ParcelMap {
+        let mut map = test_parcel_cover(owner, 0);
         let mut parcel = map.parcels()[0].clone();
         parcel.environment = Some(text.to_owned());
         parcel.environment_version = 3;
@@ -656,12 +1323,128 @@ mod tests {
         }
     }
 
+    /// [`exchange`] carrying `body`, which is what the two setters' 581 and 756
+    /// deserialise. The listener bounds it at `region.cap-body-bytes` before the
+    /// handler reads it, so a test hands over the bytes a viewer would have sent
+    /// and not a length the bound would have refused.
+    fn request(name: &str, method: &str, query: &str, agent: Uuid, body: Vec<u8>) -> CapExchange {
+        CapExchange {
+            body,
+            ..exchange(name, method, query, agent)
+        }
+    }
+
+    /// The bytes a recorded line carries, and the length beside it.
+    fn recorded_bytes(kind: &str, pairs: &[(&str, &str)]) -> (Vec<u8>, usize) {
+        let (bytes, length) = body(&record(kind, pairs));
+        assert_eq!(length, bytes.len(), "{kind}{pairs:?}: the recorded length");
+        (bytes, length)
+    }
+
+    /// 665-673, `SetExtEnvironmentSettings`' `Error:` block, written out from
+    /// the pin's own lines and not from [`ext_failure_body`]. A body compared
+    /// against the builder that produced it witnesses nothing, so each of the
+    /// four shapes below is a literal here.
+    fn pin_ext_failure(message: &str) -> Vec<u8> {
+        format!(
+            "<llsd><map><key>success</key><boolean>0</boolean><key>message</key>\
+             <string>{message}</string></map></llsd>"
+        )
+        .into_bytes()
+    }
+
+    /// 665-673 with `success` true, the map branch's own fall-out from 631.
+    const PIN_EXT_SUCCESS: &[u8] =
+        b"<llsd><map><key>success</key><boolean>1</boolean></map></llsd>";
+
+    /// 646-653: the array branch's early return, the one body of the extended
+    /// setter that carries `messageID` and `regionID`.
+    fn pin_ext_array_success() -> Vec<u8> {
+        format!(
+            "<llsd><map><key>messageID</key><uuid /><key>regionID</key>\
+             <uuid>{REGION_TEXT}</uuid><key>success</key><boolean>1</boolean></map></llsd>"
+        )
+        .into_bytes()
+    }
+
+    /// 796-806, `SetEnvironmentSettings`' `Error:` block: `messageID`,
+    /// `regionID`, `success`, and `fail_reason` only when it is false.
+    fn pin_region_outcome(success: bool, fail_reason: Option<&str>) -> Vec<u8> {
+        let mut out = format!(
+            "<llsd><map><key>messageID</key><uuid /><key>regionID</key>\
+             <uuid>{REGION_TEXT}</uuid><key>success</key><boolean>{}",
+            if success { 1 } else { 0 }
+        );
+        out.push_str("</boolean>");
+        if let Some(reason) = fail_reason {
+            out.push_str(&format!("<key>fail_reason</key><string>{reason}</string>"));
+        }
+        out.push_str("</map></llsd>");
+        out.into_bytes()
+    }
+
+    /// A stored environment against the tree the rig recorded for the write
+    /// that produced it, on every key the record witnesses, and on
+    /// `env_version` alone by the rule 234-235 states. `StoreOnRegion`
+    /// increments the module's counter and writes it into the object before
+    /// serialising, while the rig records the tree `FromOSD` left rather than
+    /// the one the store wrote, so the two differ on that one key by exactly
+    /// the increment — which is what [`assert_stored`] measures rather than
+    /// skips.
+    /// The tree the rig's cell `name` holds, which is what a parcel seeded with
+    /// that cell seeds a write from and what the region's slot holds after
+    /// [`loaded_cell_module`].
+    fn cell_tree(name: &str) -> Llsd {
+        ViewerEnvironment::from_osd_string(&cell(name))
+            .expect("the fixture's cell parses")
+            .to_osd()
+    }
+
+    fn assert_stored(
+        before: &Llsd,
+        stored: &ViewerEnvironment,
+        kind: &str,
+        pairs: &[(&str, &str)],
+        what: &str,
+    ) {
+        let (want, _) = recorded_bytes(kind, pairs);
+        let recorded = parse_body(&want)
+            .unwrap_or_else(|| panic!("{what}: the recorded tree parses"))
+            .as_map()
+            .unwrap_or_else(|| panic!("{what}: the record is a map"))
+            .clone();
+        let got = stored
+            .to_osd()
+            .as_map()
+            .unwrap_or_else(|| panic!("{what}: the stored tree is a map"))
+            .clone();
+        assert_eq!(got.len(), recorded.len(), "{what}: the key count");
+        for (key, value) in &recorded {
+            if key == "env_version" {
+                continue;
+            }
+            assert_eq!(got.get(key), Some(value), "{what}: {key}");
+        }
+        let version = |tree: &ferroan_llsd::Map| match tree.get("env_version") {
+            Some(Llsd::Integer(value)) => *value,
+            other => panic!("{what}: env_version is {other:?}"),
+        };
+        let before = before
+            .as_map()
+            .unwrap_or_else(|| panic!("{what}: the pre-write tree is a map"));
+        assert_eq!(
+            version(&got),
+            version(before).wrapping_add(1),
+            "{what}: 234-235 stamped the counter over the document"
+        );
+    }
+
     /// An enabled module over the rig's region, as the region's loader leaves
     /// it after `Initialise` 76-92. It holds no environment: a fresh module's
     /// two slots are null until the default asset or the stored row fills them,
     /// and neither is reachable without an asset service and a pool.
     fn module() -> EnvironmentModule {
-        let mut module = EnvironmentModule::new(REGION, "Q569f seam".to_owned());
+        let mut module = EnvironmentModule::new(REGION, TEST_REGION.to_owned());
         module.initialise(Some("localhost"));
         assert!(module.enabled(), "the cap gate enables on localhost");
         module
@@ -734,14 +1517,78 @@ mod tests {
     }
 
     /// A cap wired the way `serve` leaves it: the region's frame, no object
-    /// store, and the module and registry `bind` installs after `stage_workers`.
+    /// store, the module and registry `bind` installs after `stage_workers`, the
+    /// staff gate that admits [`VIEWER`] and **no asset service**, which is the
+    /// one dependency [`EnvironmentCaps::bind_assets`] can leave out and the
+    /// day-asset arm is the only reader of.
     fn bound(frame: Arc<TerrainFrame>) -> Arc<EnvironmentCaps> {
-        let caps = Arc::new(EnvironmentCaps::new(Some(frame), None));
-        caps.bind(
-            registry(VIEWER),
-            Arc::new(tokio::sync::Mutex::new(module())),
-        );
+        wired(frame, None, gate_for(VIEWER), module())
+    }
+
+    /// [`bound`] over the module the caller loaded, so a setter test can hold
+    /// the slot the write reads and the row it writes.
+    fn wired(
+        frame: Arc<TerrainFrame>,
+        store: Option<ObjectStore>,
+        gate: StaffGate,
+        environment: EnvironmentModule,
+    ) -> Arc<EnvironmentCaps> {
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(frame),
+            store,
+            TEST_REGION.to_string(),
+        ));
+        caps.bind(registry(VIEWER), Arc::new(tokio::sync::Mutex::new(environment)));
+        caps.bind_gate(gate);
+        caps.bind_assets(None);
         caps
+    }
+
+    /// An `ObjectStore` over the temp dir a [`loaded_cell_module`] or a
+    /// [`seeded_store`] made, so a test holds the module's slot and the row the
+    /// setter writes from one handle.
+    fn store_in(dir: &ferroan_testkit::TempDir) -> ObjectStore {
+        ObjectStore {
+            connection: format!(
+                "Data Source={};Version=3",
+                dir.path().join("store.db").display()
+            ),
+            kind: ObjectStoreKind::Sqlite,
+        }
+    }
+
+    /// A `RegionConfig` with no `[Permissions]` section, which
+    /// `StaffPermissions::read` answers `Enforce` for — the default module
+    /// loads and `serverside_object_permissions` defaults to true — so
+    /// `can_issue_estate_command` is the owner-or-manager test below and not
+    /// the bypass every agent takes.
+    fn gate_for(owner: Uuid) -> StaffGate {
+        let base = "http://127.0.0.1:9000";
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .expect("the fixture server config parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture region config parses");
+        let config = crate::config::RegionConfig::from_configs(&server, &regions)
+            .expect("the fixture region config builds");
+        let mut gate = StaffGate::from_config(&config);
+        gate.apply_store(ferroan_scene::EstateAccess {
+            owner: Some(owner),
+            managers: Vec::new(),
+            tax_free: false,
+            allow_environment_override: false,
+            allow_landmark: true,
+            allow_set_home: true,
+            allow_voice: true,
+            block_dwell: false,
+            reset_home_on_teleport: false,
+            deny_minors: false,
+            deny_anonymous: false,
+        });
+        gate
     }
 
     /// Assert one answer against one recorded body and the length beside it.
@@ -841,30 +1688,27 @@ mod tests {
         (dir, module)
     }
 
-    /// **The decision D-Q569f records, as a measurement.** The two write verbs
-    /// answer the pin's own unrouted-method 405 — `processEnv` 382-386 and
-    /// `processExtEnv` 404-408 — with no body and the layer's default content
-    /// type, and they store nothing: the cell on the parcel the query named is
-    /// still there afterwards and the module still holds no region row. A
-    /// half-written environment is the one outcome the row forbids, and the
-    /// 405 is what leaves none.
+    /// 372-388 and 390-410 route five verbs and no others, so what is left over
+    /// is the pin's own 405 with no body: `PUT` on `EnvironmentSettings`, which
+    /// `processEnv` does not match, and `OPTIONS` on both names, which neither
+    /// switch routes. Nothing is stored on the way past.
     ///
-    /// The pin would answer its setters here, so this is a divergence and not a
-    /// claim about the pin; `docs/found/Q569f.md` carries it with the bounds the
-    /// writes will owe.
+    /// The three verbs the first-pass review flagged are **not** in this list
+    /// any more. `EnvironmentSettings` POST and `ExtEnvironment` PUT and POST
+    /// reach `SetEnvironmentSettings` 721-807 and `SetExtEnvironmentSettings`
+    /// 508-674, and each of those answers in the tests below.
     #[tokio::test]
-    async fn the_write_verbs_answer_the_pins_unrouted_method() {
+    async fn the_verbs_neither_switch_routes_answer_the_pins_405() {
         let text = cell("single");
         let frame = frame_with(Some(cover(&text)), true).await;
         let caps = bound(Arc::clone(&frame));
         for (name, method) in [
-            (ENVIRONMENT_SETTINGS_CAP, "POST"),
-            (EXT_ENVIRONMENT_CAP, "PUT"),
-            (EXT_ENVIRONMENT_CAP, "POST"),
+            (ENVIRONMENT_SETTINGS_CAP, "PUT"),
+            (ENVIRONMENT_SETTINGS_CAP, "OPTIONS"),
             (EXT_ENVIRONMENT_CAP, "OPTIONS"),
         ] {
             let answer = caps
-                .handle(exchange(name, method, "parcelid=1", VIEWER))
+                .handle(request(name, method, "parcelid=1", VIEWER, Vec::new()))
                 .await;
             assert!(answer.handled, "{name} {method} is this cap's, not a miss");
             assert_eq!(
@@ -876,11 +1720,10 @@ mod tests {
             assert_eq!(answer.content_type, DEFAULT_MIME, "{name} {method}");
         }
 
-        // 424-428 and 222-248 ran nothing: the region's row is still empty and
-        // the parcel still holds the cell the request named. The cell is read
-        // through the frame thread and compared byte for byte, because
+        // The cell the query named a parcel is still the cell it was seeded
+        // with. It is read through the frame thread because
         // `TerrainFrame::parcels()` answers the **load-time** map an edit never
-        // moves and would hold the seeded cell whatever the four verbs did.
+        // moves and would hold the seeded cell whatever the three verbs did.
         let hold = seated(&frame, VIEWER).await;
         let facts = frame
             .environment_caps_read(VIEWER, EnvironmentCapsParcel::Id(1))
@@ -890,30 +1733,439 @@ mod tests {
             .expect("the frame answered");
         let environment = facts
             .parcel_environment
-            .expect("the cell the four verbs left behind");
-        let (recorded, length) = body(&record(
+            .expect("the cell the three verbs left behind");
+        let (recorded, _) = recorded_bytes(
             "cap ",
             &[("cell", "single"), ("region", REGION_TEXT), ("parcel", "1")],
-        ));
+        );
         assert_eq!(
             to_xml(&environment.to_cap_bytes(REGION, 1)),
             recorded,
-            "the writes stored nothing on the parcel"
+            "the three verbs stored nothing on the parcel"
         );
-        assert_eq!(length, recorded.len(), "the recorded length is the body's");
         drop(hold);
-        let runtime = caps.runtime.get().expect("the cap was bound");
-        assert!(
-            runtime
-                .environment
-                .lock()
-                .await
-                .get_region_environment()
-                .is_none(),
-            "the writes stored nothing on the region"
-        );
     }
 
+    /// `SetExtEnvironmentSettings` 508-674 on the region arm, over both verbs
+    /// 394-397 routes to it: the map the rig recorded for this very write goes
+    /// in, 665-673's `success` comes out, and the module's slot afterwards holds
+    /// the tree the rig recorded for the mutation. 559 seeds the slot and 619
+    /// stores it, and the row is written because the cap holds an
+    /// [`ObjectStore`].
+    #[tokio::test]
+    async fn the_extended_setter_stores_the_recorded_environment_on_the_region_arm() {
+        let (dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = wired(frame, Some(store_in(&dir)), gate_for(VIEWER), environment);
+        let (body, _) = recorded_bytes("setmap ", &[("cell", "single")]);
+        for method in ["PUT", "POST"] {
+            let before = slot(&caps).await.to_osd();
+            let answer = caps
+                .handle(request(EXT_ENVIRONMENT_CAP, method, "", VIEWER, body.clone()))
+                .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::OK,
+                "{method}: 652-653 answers 200, not the 405 the review found"
+            );
+            assert_eq!(answer.body, PIN_EXT_SUCCESS, "{method}: 665-673");
+            assert_stored(
+                &before,
+                &slot(&caps).await,
+                "storeosd ",
+                &[("input", "setmap"), ("cell", "single")],
+                &format!("{method}: the region arm's write"),
+            );
+        }
+        drop(hold);
+    }
+
+    /// 619 with the store the region has, which is the arm's whole point: 238's
+    /// write lands in the row and 239's assignment fills the module's slot from
+    /// the object the handler built rather than from one it read back. The row is
+    /// read through a second pool on the same file, because the handler closed
+    /// its own as [`ObjectStore`] hands it over.
+    #[tokio::test]
+    async fn the_extended_setter_region_arm_writes_the_row_when_a_store_is_configured() {
+        let (_dir, environment) = loaded_cell_module().await;
+        let store = store_in(&_dir);
+        let connection = store.connection.clone();
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = wired(frame, Some(store), gate_for(VIEWER), environment);
+        let (body, _) = recorded_bytes("setmap ", &[("cell", "single")]);
+        let answer = caps
+            .handle(request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "PUT: 652-653");
+        assert_eq!(answer.body, PIN_EXT_SUCCESS, "PUT: 665-673");
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .expect("the store the handler wrote opens");
+        let row = load_region_environment(&pool, REGION)
+            .await
+            .expect("the row reads");
+        pool.close().await;
+        let stored = slot(&caps).await;
+        assert!(
+            !row.is_empty(),
+            "238 wrote the row a region arm with a store owes"
+        );
+        assert_eq!(
+            row,
+            stored.to_osd_string(),
+            "the row is the object 239 assigned, in the notation 238 serialises"
+        );
+        drop(hold);
+    }
+
+    /// 634-653, the array arm: a body that is an `OSDArray` rather than a map
+    /// takes 636's **fresh** environment, so 638 replaces the region's rather
+    /// than merging into it, and the answer is 646-653's early body — the one
+    /// body of these two handlers that carries `messageID` and `regionID` and
+    /// has no `fail_reason` key at all.
+    #[tokio::test]
+    async fn the_extended_setters_array_arm_replaces_the_region_environment() {
+        let (dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = wired(frame, Some(store_in(&dir)), gate_for(VIEWER), environment);
+        let (body, _) = recorded_bytes("setwl ", &[("cell", "single")]);
+        let before = slot(&caps).await.to_osd();
+        let answer = caps
+            .handle(request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "PUT: 652-653");
+        assert_eq!(answer.body, pin_ext_array_success(), "PUT: 646-653");
+        assert_stored(
+            &before,
+            &slot(&caps).await,
+            "storeosd ",
+            &[("input", "setwl"), ("cell", "single")],
+            "the array arm's write",
+        );
+        drop(hold);
+    }
+
+    /// `SetEnvironmentSettings` 721-807, the legacy POST: 776-779's fresh
+    /// environment and the whole array into it, 781's refresh inside the store,
+    /// and 796-806's block with `messageID`, `regionID` and `success` and no
+    /// `fail_reason`.
+    #[tokio::test]
+    async fn the_settings_setter_stores_the_whole_array() {
+        let (dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = wired(frame, Some(store_in(&dir)), gate_for(VIEWER), environment);
+        let (body, _) = recorded_bytes("setwl ", &[("cell", "single")]);
+        let before = slot(&caps).await.to_osd();
+        let answer = caps
+            .handle(request(ENVIRONMENT_SETTINGS_CAP, "POST", "", VIEWER, body))
+            .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::OK,
+            "POST: 806 answers 200, not the 405 the review found"
+        );
+        assert_eq!(
+            answer.body,
+            pin_region_outcome(true, None),
+            "POST: 796-806"
+        );
+        assert_stored(
+            &before,
+            &slot(&caps).await,
+            "storeosd ",
+            &[("input", "setwl"), ("cell", "single")],
+            "the settings setter's write",
+        );
+        drop(hold);
+    }
+
+    /// 562-577 and 623-630, the parcel arm: 571's right is the parcel's own
+    /// owner, 576 seeds from the cell the land channel holds with no estate gate
+    /// in front of it, and 625 writes through the frame rather than through an
+    /// [`ObjectStore`].
+    ///
+    /// The witness is the tree the rig recorded for this write and not the
+    /// parcel's get body. The two differ on one key, `absorption_config[0]'s
+    /// constant_term`, and the difference is the pin's own: 576 hands over the
+    /// parsed cell and 615 runs `FromOSD` over the recorded map, whose sky
+    /// reader takes `absorption_config[1]` into `abscoefA` a second time, so the
+    /// stored cell carries the second coefficient and the cell the rig parsed
+    /// from the column does not. `docs/tranquillity-bugs/` owes that its own
+    /// file and this test carries it as measured.
+    #[tokio::test]
+    async fn the_extended_setters_parcel_arm_stores_the_cell_the_rig_recorded() {
+        let text = cell("single");
+        let frame = frame_with(Some(cover_owned_by(&text, VIEWER)), true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = bound(Arc::clone(&frame));
+        let (body, _) = recorded_bytes("setmap ", &[("cell", "single")]);
+        let answer = caps
+            .handle(request(
+                EXT_ENVIRONMENT_CAP,
+                "PUT",
+                "parcelid=1",
+                VIEWER,
+                body,
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "PUT: 652-653");
+        assert_eq!(answer.body, PIN_EXT_SUCCESS, "PUT: 665-673");
+        let facts = frame
+            .environment_caps_read(VIEWER, EnvironmentCapsParcel::Id(1))
+            .expect("a running frame")
+            .wait()
+            .await
+            .expect("the frame answered");
+        let environment = facts
+            .parcel_environment
+            .expect("the cell the write stored");
+        assert_stored(
+            &cell_tree("single"),
+            &environment,
+            "storeosd ",
+            &[("input", "setmap"), ("cell", "single")],
+            "the parcel arm's write",
+        );
+        drop(hold);
+    }
+
+    /// 590-612's day-asset arm, and the one dependency [`bind_assets`] can leave
+    /// out: an `environment` map carrying `day_asset` and no `day_cycle` reads
+    /// 592's id and asks 593's asset service, which a region with none has. The
+    /// pin cannot be in that state — `RegionLoaded` 137-142 disables the module
+    /// and registers neither cap — so the answer is the 501 the unbound module
+    /// gives and not one of 596-597's 404s, which need a service that answered.
+    #[tokio::test]
+    async fn the_day_asset_arm_answers_501_without_an_asset_service() {
+        let (dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = wired(frame, Some(store_in(&dir)), gate_for(VIEWER), environment);
+        let body = b"<llsd><map><key>environment</key><map><key>day_asset</key><string>\
+                      00000000-0000-0000-0000-000000000000</string></map></map></llsd>".to_vec();
+        let answer = caps
+            .handle(request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body))
+            .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_IMPLEMENTED,
+            "the asset service is unbound"
+        );
+        assert!(answer.body.is_empty(), "the 501 carries no body");
+        assert_stored_untouched(&caps, "the day-asset arm stored nothing").await;
+        drop(hold);
+    }
+
+    /// 518-574 and 656-673: every refusal the extended setter can reach is a 200
+    /// with 665-673's body and the message the pin's own `goto Error` set before
+    /// it, and none of them stores. The order is the pin's — the presence at 518,
+    /// then the two query reads at 524-546, then the arm's own 554 or 571 — and
+    /// the body is the same for all of them, which is why 543's `Open` arm is
+    /// unreachable and carries the initialiser's message.
+    #[tokio::test]
+    async fn the_extended_setters_refusals_are_200_with_the_pins_message() {
+        let text = cell("single");
+        let frame = frame_with(Some(cover(&text)), true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = bound(Arc::clone(&frame));
+        let (body, _) = recorded_bytes("setmap ", &[("cell", "single")]);
+        // 571's right test over `cover`, whose parcel belongs to the region and
+        // not to the viewer: the frame answers `Right`, and 573's message is the
+        // one refusal of the two arms the estate gate cannot produce. 589's null
+        // `evmap` throws at 590 and 656 catches it, so the seventh case carries
+        // 662's message and not a `COULD_NOT_PROCESS` of its own.
+        let threw = threw_ext(TEST_REGION);
+        let cases: &[(Uuid, &str, &str, Vec<u8>, &str)] = &[
+            (STRANGER, "PUT", "", body.clone(), COULD_NOT_LOCATE),
+            (VIEWER, "PUT", "parcelid=zz", body.clone(), FAILED_TO_DECODE),
+            (VIEWER, "PUT", "trackno=0", body.clone(), TRACK_NOT_SUPPORTED),
+            (VIEWER, "PUT", "parcelid=99", body.clone(), NO_PARCEL),
+            (VIEWER, "PUT", "parcelid=1", body.clone(), NO_PARCEL_RIGHT),
+            (
+                VIEWER,
+                "PUT",
+                "",
+                b"<llsd><map><key>other</key></map></llsd>".to_vec(),
+                COULD_NOT_PROCESS,
+            ),
+            (
+                VIEWER,
+                "PUT",
+                "",
+                b"<llsd><map><key>environment</key><integer>1</integer></map></llsd>".to_vec(),
+                threw.as_str(),
+            ),
+            (VIEWER, "PUT", "", b"not llsd".to_vec(), COULD_NOT_PROCESS),
+        ];
+        for (agent, method, query, body, message) in cases {
+            let answer = caps
+                .handle(request(EXT_ENVIRONMENT_CAP, method, query, *agent, body.clone()))
+                .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::OK,
+                "{agent} {method} {query:?}: 652-653 and 673"
+            );
+            assert_eq!(
+                answer.body,
+                pin_ext_failure(message),
+                "{agent} {method} {query:?}: 665-673 carries {message:?}"
+            );
+        }
+        drop(hold);
+    }
+
+    /// 554 with a gate that refuses: the region arm's one refusal the frame
+    /// cannot make on its own, and the reason `bind_gate` documents an unbound
+    /// gate as a 501 rather than a right the cap cannot check.
+    #[tokio::test]
+    async fn the_extended_setter_region_arm_answers_the_pins_estate_refusal() {
+        let (_dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = wired(frame, None, gate_for(STRANGER), environment);
+        let (body, _) = recorded_bytes("setmap ", &[("cell", "single")]);
+        let answer = caps
+            .handle(request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "PUT: 673");
+        assert_eq!(
+            answer.body,
+            pin_ext_failure(INSUFFICIENT_ESTATE),
+            "556: the estate command the agent does not hold"
+        );
+        drop(hold);
+    }
+
+    /// 729-753 and 796-806, `SetEnvironmentSettings`' four refusals. Its gate
+    /// order is the extended setter's turned round at the front — the estate
+    /// command at 729 before the presence at 735 — so an agent with no right and
+    /// no presence is told about the right here and about the avatar at 520
+    /// there, and that order is observable. 736-740's 404 is the one refusal of
+    /// either setter that carries no body, because its `return` leaves 796-806
+    /// unrun.
+    #[tokio::test]
+    async fn the_settings_setters_refusals_keep_the_pins_order_and_its_404() {
+        let text = cell("single");
+        let frame = frame_with(Some(cover_owned_by(&text, VIEWER)), true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = bound(Arc::clone(&frame));
+        let (body, _) = recorded_bytes("setwl ", &[("cell", "single")]);
+
+        // 729 before 735: a stranger with no estate command is told about the
+        // command and not about the avatar, which is the opposite of 520's order.
+        let stranger = caps
+            .handle(request(
+                ENVIRONMENT_SETTINGS_CAP,
+                "POST",
+                "",
+                STRANGER,
+                body.clone(),
+            ))
+            .await;
+        assert_eq!(stranger.status, StatusCode::OK, "POST: 806");
+        assert_eq!(
+            stranger.body,
+            pin_region_outcome(false, Some(INSUFFICIENT_ESTATE)),
+            "731: the estate command the agent does not hold"
+        );
+
+        // 748-752: the parcel the seated viewer stands on carries a cell of its
+        // own, so the region's cannot be written under it.
+        let seated_answer = caps
+            .handle(request(
+                ENVIRONMENT_SETTINGS_CAP,
+                "POST",
+                "",
+                VIEWER,
+                body.clone(),
+            ))
+            .await;
+        assert_eq!(seated_answer.status, StatusCode::OK, "POST: 806");
+        assert_eq!(
+            seated_answer.body,
+            pin_region_outcome(false, Some(PARCEL_HAS_CELL)),
+            "751: the parcel's own environment"
+        );
+
+        // 767-773: a body that is not the array a WindLight setting is, over a
+        // region whose parcel holds no cell so that 748-752 does not answer
+        // first. 758-766's ENV-1 note is why this is one path and not two —
+        // `Deserialize` answers `OSDType.Unknown` for a body that is not LLSD at
+        // all, so the pin's `env.Type` distinction at 771 survives only in its
+        // log line.
+        let plain = frame_with(None, true).await;
+        let plain_hold = seated(&plain, VIEWER).await;
+        let open = bound(Arc::clone(&plain));
+        for body in [
+            b"<llsd><map><key>success</key></map></llsd>".to_vec(),
+            b"not llsd".to_vec(),
+        ] {
+            let answer = open
+                .handle(request(
+                    ENVIRONMENT_SETTINGS_CAP,
+                    "POST",
+                    "",
+                    VIEWER,
+                    body.clone(),
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "POST: 806");
+            assert_eq!(
+                answer.body,
+                pin_region_outcome(false, Some(&wrong_format(TEST_REGION))),
+                "772: the body was not an array"
+            );
+        }
+        drop(plain_hold);
+
+        // 736-740: a viewer the frame has no presence for, and the one refusal
+        // that is not a 200.
+        let bare = frame_with(None, true).await;
+        let unseated = wired(bare, None, gate_for(VIEWER), module());
+        let answer = unseated
+            .handle(request(ENVIRONMENT_SETTINGS_CAP, "POST", "", VIEWER, body))
+            .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_FOUND,
+            "POST: 738 answers 404 and 739's return leaves 796-806 unrun"
+        );
+        assert!(answer.body.is_empty(), "POST: no body on a 404");
+        drop(hold);
+    }
+
+    /// The module's region slot, read through the runtime `bind` installed, for
+    /// the two assertions a stored write owes: what it held before and what it
+    /// holds after.
+    async fn slot(caps: &Arc<EnvironmentCaps>) -> ViewerEnvironment {
+        caps.runtime
+            .get()
+            .expect("the cap was bound")
+            .environment
+            .lock()
+            .await
+            .region_environment()
+            .expect("the module's region slot")
+            .clone()
+    }
+
+    /// The slot is still what it was: a refusal at 518-574 or at 593's fetch is
+    /// a `goto Error` that jumps over 619's store, and a handler that wrote
+    /// before it refused would leave a half-written environment behind.
+    async fn assert_stored_untouched(caps: &Arc<EnvironmentCaps>, what: &str) {
+        let stored = slot(caps).await;
+        let (want, _) = recorded_bytes("osd ", &[("cell", "single")]);
+        assert_eq!(
+            to_xml(&stored.to_osd()),
+            want,
+            "{what}: the slot still holds the loaded cell"
+        );
+    }
     /// 352-369 registers the two names and nothing else, so a third name is not
     /// this handler's and the chain falls through to the next service rather
     /// than meeting a status of its own.
@@ -938,8 +2190,8 @@ mod tests {
     #[tokio::test]
     async fn an_unwired_region_answers_501_on_every_verb() {
         let frame = frame_with(None, false).await;
-        let unbound = Arc::new(EnvironmentCaps::new(Some(frame), None));
-        let bare = Arc::new(EnvironmentCaps::new(None, None));
+        let unbound = Arc::new(EnvironmentCaps::new(Some(frame), None, TEST_REGION.to_string()));
+        let bare = Arc::new(EnvironmentCaps::new(None, None, TEST_REGION.to_string()));
         for caps in [bare, unbound] {
             for (name, method) in [
                 (ENVIRONMENT_SETTINGS_CAP, "GET"),
@@ -1090,7 +2342,7 @@ mod tests {
         let (_dir, environment) = loaded_cell_module().await;
         let frame = frame_with(None, true).await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -1124,7 +2376,7 @@ mod tests {
         let frame = frame_with(Some(map), true).await;
         let (_dir, environment) = loaded_cell_module().await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -1183,7 +2435,11 @@ mod tests {
         let connection = store.connection.clone();
         let frame = frame_with(None, true).await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), Some(store)));
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(Arc::clone(&frame)),
+            Some(store),
+            TEST_REGION.to_string(),
+        ));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -1254,7 +2510,11 @@ mod tests {
         };
         let frame = frame_with(None, true).await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), Some(broken)));
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(Arc::clone(&frame)),
+            Some(broken),
+            TEST_REGION.to_string(),
+        ));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -1376,7 +2636,7 @@ mod tests {
         let frame = frame_with(Some(cover(&text)), true).await;
         let (_dir, _store, environment) = seeded_store().await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -1433,7 +2693,7 @@ mod tests {
         let frame = frame_with(Some(cover(&text)), true).await;
         let (_dir, _store, environment) = seeded_store().await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),

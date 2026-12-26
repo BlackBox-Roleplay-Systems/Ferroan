@@ -2,11 +2,11 @@
 
 `cargo`-free companion to Q569f (P5.80f), the `EnvironmentSettings` and
 `ExtEnvironment` capabilities. It records the reply bodies the pinned C#
-answers, so the three handlers this row delivers are compared against the
-pinned libraries and not a Ferroan round trip. The Rust it witnesses is
-`crates/ferroan-region/src/environment_caps.rs`, which answers the three
-bodies, and `crates/ferroan-scene/src/viewer_environment.rs`, whose six test
-cases replay this fixture.
+answers and the request bodies the two cap setters read, so the handlers are
+compared against the pinned libraries and not a Ferroan round trip. The Rust it
+witnesses is `crates/ferroan-region/src/environment_caps.rs`, which answers the
+three reply bodies, and `crates/ferroan-scene/src/viewer_environment.rs`, whose
+Q569f test cases replay this fixture.
 
 Unlike the other oracles under `tools/`, it reaches the pin's own source
 through a project reference, so `ViewerEnvironment`, `DayCycle`, `SkyData` and
@@ -51,6 +51,69 @@ What it records, and where each piece comes from:
   region id and the zero id, because `AddElem(string, UUID)` (656-670) answers
   a self-closing `<uuid />` for the zero and a full element otherwise.
 
+The seven kinds below are what the two setters read and leave stored, which
+`SetExtEnvironmentSettings` (508-674) and `SetEnvironmentSettings` (721-807)
+reach. None of the seven is a prefix of another or of a kind the fixture already
+carried, so the reader's `starts_with` on a kind and its trailing space — the
+rule `crates/ferroan-region/src/environment_caps.rs` gives for `cap` against
+`capcache` — tells each of them apart.
+
+- **`setmap`, `setnov` and `setwl`.** The three request bodies the setters read,
+  each keyed on `cell`. `setmap` is what 581-589 takes: one key, `environment`,
+  holding that cell's own `ToOSD`. `setnov` is the same with `env_version` out of
+  the inner map, the input that reaches `FromOSD`'s `++version` (353-354) instead
+  of the assignment at 352. `setwl` is the array form 634 and 767 take whole —
+  the cell's own `ToWLOSD(nil, region)`, the same bytes the `wlosd` record above
+  holds, emitted under its own kind so a test keys on one name per handler rather
+  than on one record serving two.
+- **`assetdoc`.** One day-asset document per `type` `FromAssetOSD` (407-440)
+  branches on — `water` (416), `daycycle` (423) and `sky` (429) — plus
+  `unknown`, the water document with `type` replaced by a value none of the three
+  names, so the `false` 415 initialises and 439 returns, having changed nothing,
+  has bytes behind it. Keyed on `name`. Each is built from the pin's own type and
+  serialized with that type's `ToOSD` — `WaterData.ToOSD` ViewerWater.cs 124-143,
+  `DayCycle.ToOSD` ViewerDaycycle.cs 306-375, `SkyData.ToOSD` ViewerSky.cs
+  262-324 — and not written as an LLSD literal, with its fields moved off the
+  type's defaults so a document that is read differs from one that is not. The
+  rig takes the null `day_name` path 602-606 leaves, so the frame each replace
+  method names is its own fallback at ViewerDaycycle.cs 142-143 and 167-168: the
+  recorded `input=sky` body carries one sky frame keyed `Sky`, while the recorded
+  `input=water` body carries its water element at `array[3]`, which
+  `DayCycle.ToWLOSD` (117-137) writes without a name and so leaves the frame's
+  `Water` key out of the record.
+- **`storeosd` and `storewl`.** What each input leaves stored, keyed on `input`
+  and `cell`, `input` being one of the three setter kinds and the four `assetdoc`
+  names above: the cell's `ToOSD` and its `ToWLOSD(nil, region)` after the
+  mutation ran. Without them a port that
+  parses a body and then stores the *original* cell would pass. Every witness is
+  taken off the recorded bytes re-deserialized rather than off the tree the rig
+  built, because 581 and 756 deserialize a request; the walk is 581, 582, 584 and
+  589 in order for the map form and the shape test 634 and 767 make for the array
+  form, and each mutation runs on a cell loaded again, which is what 559 and 576
+  hand 615 when the region already holds one. `ToWLOSD` alone cannot witness
+  `setnov`, 123-129 carrying only the cycle and not the version, which is why
+  `storeosd` sits beside it.
+- **`cloneosd`.** `Clone()` (542-549), keyed on `cell`. It is `ToOSD` into a
+  fresh `ViewerEnvironment` and back through `FromOSD` and not a bitwise copy, so
+  the clone's version comes from 352's assignment and its cycle from a second
+  `DayCycle.FromOSD`; it is recorded so the port's `clone_via_osd` has a tree to
+  compare against.
+
+Two classes of the new records carry a divergence the pin has, recorded as the
+pin answers and not as it should. `cloneosd` and the four `storeosd` records for
+`setmap` and `setnov` are not the `osd` tree: `SkyData.FromOSD` reads
+`absorption_config`'s second element into `abscoefA` again at ViewerSky.cs 335
+and never into `abscoefB`, so a sky that has been through one `FromOSD` answers
+`absorption_config[0]` with the document's second coefficient and
+`absorption_config[1]` with the type's own default. `storewl input=setwl` is not
+`setwl` either: a cell whose water track is empty answers `DayCycle.ToWLOSD`
+129-136's else branch with an empty map, which `DayCycle.FromWLOSD` 100-109 then
+hands to `WaterData.FromWLOSD` (ViewerWater.cs 51-69), and that indexes twelve
+absent keys and assigns each the OSD default, `normalMap` among them, in place of
+`WaterData`'s own. Whether the port reproduces either is a decision AGENTS.md
+section 1 owes its own file under `docs/tranquillity-bugs/`, and this rig takes no
+position on it.
+
 `LLSDxmlEncode2`'s `Start`, `AddMap`, `AddArray`, `AddElem`, `AddEndMap`,
 `AddEndArray` and `EndToBytes` live in the binary-only `UtopiaSkye.OpenMetaverse.StructuredData`
 1.2.9 assembly, which carries no line numbers to cite; the pin's own
@@ -65,8 +128,17 @@ here: the 405 both dispatchers answer on a method their switch does not route
 (382-386, 404-408), the 500 `Handle` 98-101 gives a throw, the 503 the two
 presence tests answer and the 501 an unwired region answers are cited from
 source and witnessed by Ferroan tests only. `docs/found/Q569f.md` records the
-omission. Nor does it record the two deferred setters, so `FromAssetOSD`
-(407-440) and the day-asset fetch are absent.
+omission. The two setters are no longer deferred, and `FromAssetOSD` (407-440)
+with the day-asset documents the setter fetches for it is recorded above, but
+the reply bodies they answer with are not: `EnvironmentModule` builds those with
+`LLSDxmlEncode2` at 646-651 and 797-805, and each needs a scene, a presence, a
+permission check and a request. Four paths of the two have no record either.
+The `day_name` arm at 602-604, which names the frame from the request instead of
+taking the null path. `m_DefaultEnv.Clone()` at 587, reached only when neither
+the region nor the parcel holds a cell. The two 404s at 596 and 610, which the
+null-asset and the deserialize-failure arms answer. And the refusal 767 makes of
+a body that is not an LLSD array, the rig recording only the array form 767
+accepts.
 
 OpenSim-NGC/OpenSim-Tranquillity @ `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 
