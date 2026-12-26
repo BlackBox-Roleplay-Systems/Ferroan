@@ -25,14 +25,15 @@
 //! The set is per process because the collision is. `cargo test` runs the test
 //! binaries of a workspace one after another, so two of them are never up at
 //! the same time; a port some third process holds is outside what a handout in
-//! this process can see, and the tests that start a process retry a start the
-//! child refuses rather than trusting a port that answers from elsewhere.
+//! this process can see. What a file does with the number it is handed is its
+//! own: `service_ports.rs` retries a start its child refuses rather than
+//! trusting a port that answers from elsewhere, and the other files that start
+//! the process poll the port they drew.
 //!
-//! The module is included by `#[path]` in each test file that starts the
-//! `ferroan-robust` binary, the way
-//! `crates/ferroan-scripting/tests/rot_harness/mod.rs` is shared by the two
-//! rotation tests. Each binary that includes it gets its own set, which is the
-//! scope the collision has.
+//! The module is included by `#[path]` in each test file that asks this folder
+//! for a port, the way `crates/ferroan-scripting/tests/rot_harness/mod.rs` is
+//! shared by the two rotation tests. Each binary that includes it gets its own
+//! set, which is the scope the collision has.
 
 use std::collections::HashSet;
 use std::net::TcpListener;
