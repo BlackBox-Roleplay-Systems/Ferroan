@@ -28,10 +28,24 @@
 //! its own deepest frame; that turning profiling off does not reset it, a
 //! shallow read still answering the high-water mark; that it stays frozen
 //! while profiling is off, the reading taken after the usage had already risen
-//! past it, which is the line an unconditional fold fails; that a flag which
-//! is neither 0 nor 1 is read by its low bit alone, 3 turning profiling on and
-//! the peak rising again from the reset; and that 2, whose low bit is clear,
-//! turns it off and freezes it once more.
+//! past it; that a flag which is neither 0 nor 1 is read by its low bit alone,
+//! 3 turning profiling on and the peak rising again from the reset; and that
+//! 2, whose low bit is clear, turns it off and freezes it once more.
+//!
+//! Which line a wrong implementation fails was measured by mutating each and
+//! re-running, not assumed. Three of the seven carry it: a peak folded
+//! unconditionally fails `sp_before`, the first line that moves; a fold that
+//! turns on with profiling and never turns off again fails `sp_frozen`; and a
+//! flag compared against 1 rather than masked fails `sp_flag3`. Three the
+//! recording does not carry, because this engine's used memory neither grows
+//! between the two depths `sp_flag2` compares nor falls when a call unwinds —
+//! both measured, the second at a figure equal to the peak the deep call had
+//! already taken — so a flag read as any non-zero value answers `sp_flag2` as
+//! the bit test does, and a reset at the shallow read after a deep one writes
+//! the peak the fold had already taken, which leaves `sp_noreset` standing
+//! under both. The crate's own test at the entry the shim calls supplies the
+//! usages by hand and carries those three: the any-non-zero at flag 2, the
+//! dropped reset at flag 1 and the reset that fires on every call at flag 0.
 //!
 //! The stimulus is `DEEP`, a recursion whose innermost frame takes the
 //! reading, and it returns that reading and nothing else, so every comparison
@@ -46,12 +60,15 @@
 //! the same session key the pin's recording was taken under.
 //!
 //! Two things the pin does and this replay cannot show are recorded, not
-//! papered over: the sample at the event boundary before a handler runs is
+//! papered over. The sample at the event boundary before a handler runs is
 //! unobservable from LSL on either side, because the peak's one LSL-visible
-//! reader always folds, and the reset when profiling turns on from off has no
-//! deterministic witness here, because the reading it writes is the usage at
-//! that moment and on Ferroan that reading is inflated by garbage the
-//! collector has not taken. Both are carried by the crate's own tests.
+//! reader always folds, so a boundary sample and a read-side fold answer
+//! alike; the crate's tests carry the sample's folding and not its placement.
+//! The reset when profiling turns on from off has no witness here either, for
+//! the reason above: this engine's used memory does not fall within a run, so
+//! the usage at that moment equals the peak the fold had already taken and the
+//! reset writes it over itself. The crate's test at the entry the shim calls
+//! supplies the usages by hand and carries it.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -358,10 +375,11 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
 
 /// The one section: the script asks for profiling, grows its memory inside a
 /// call, and reads the peak back at every step the pin's two bodies describe.
-/// A peak folded unconditionally fails `sp_frozen`, a flag compared to 1
-/// rather than masked fails `sp_flag3` and `sp_flag2` in opposite directions,
-/// an off that reset fails `sp_noreset`, and a peak that started non-zero
-/// fails `sp_before`.
+/// Mutated and re-run, a peak folded unconditionally fails `sp_before` — the
+/// first line that moves — a fold that turns on with profiling and never turns
+/// off again fails `sp_frozen`, and a flag compared against 1 rather than
+/// masked fails `sp_flag3`. The three this recording does not carry, and the
+/// crate's test at the entry the shim calls does, are in this file's header.
 #[test]
 fn the_profiler_recording_matches_the_pin() {
     let recording = profiler_recording();
