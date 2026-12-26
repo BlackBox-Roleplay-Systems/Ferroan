@@ -52,9 +52,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
-    CapsRegistry, DIALOG_SESSION_GROUP_START, GroupChatPacket, HandshakeConfig, LandLayer,
-    NameSource, RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneRefused, SceneReply,
-    TerrainHeightsMessage, TerrainTextureMessage, UserName,
+    CapsRegistry, GroupChatPacket, HandshakeConfig, LandLayer, NameSource, RegionTerrainMessage,
+    SceneAgentData, SceneAnswer, SceneRefused, SceneReply, TerrainHeightsMessage,
+    TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -4080,7 +4080,10 @@ mod tests {
     /// dialog switch builds from the viewer's packet.
     fn group_start_packet(by: Uuid, group: Uuid) -> GroupChatPacket {
         GroupChatPacket {
-            dialog: DIALOG_SESSION_GROUP_START,
+            // Fully qualified: only this test module reads the constant, and a
+            // crate-root `use` for it is dead in the non-test build of the
+            // binary, which `-D warnings` refuses.
+            dialog: ferroan_client::DIALOG_SESSION_GROUP_START,
             from_agent: by,
             to_agent: by,
             session: group,
