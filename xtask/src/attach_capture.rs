@@ -1,0 +1,1595 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The attach scenario's two recordings, compared by packet type.
+//!
+//! A C# run writes `attach/attach.json` under the run directory. A Ferroan run
+//! builds the same document from its own capture and requires it to equal
+//! `fixtures/attach/attach.json`, naming the first line that differs and
+//! leaving its own document beside the error.
+//!
+//! What is in it:
+//!
+//! * `sent` — every inbound packet of the six the module dispatches
+//!   (`LLClientView.cs` 9382–9450), which the scenario sends once each in the
+//!   order `tools/bot/src/scenario/attach.rs` drives them, in capture order.
+//! * `received` — one list per outbound packet type, each in capture order:
+//!   full and terse `ObjectUpdate`, `KillObject`, `AgentAlertMessage`,
+//!   `ClearFollowCamProperties`, `UpdateCreateInventoryItem` and
+//!   `RemoveInventoryItem`. Grouping by type rather than keeping one flat list
+//!   is deliberate: the pin schedules a `267` against a `16` inside one step at
+//!   a few milliseconds' difference, and two runs of this scenario at the same
+//!   pin put the same two packets 15 ms apart in opposite orders. Where two
+//!   types interleave is therefore not a fact about either server; the order
+//!   inside one type is.
+//!
+//! The window opens at the first inbound attachment packet, so the arrival's
+//! initial object data is not in it, and closes at the first `DeRezObject`
+//! (291) behind the six, which is the scenario putting its objects away. What
+//! follows that is cleanup rather than the module's business, and it is also
+//! where the capture's tail — the part that depends on how long the run waits
+//! before it logs out — would otherwise reach the comparison.
+//!
+//! Every entry carries `type` (the template number), `flags` (the reliable
+//! bit), `len` (the masked body's length, after zero-decoding) and either
+//! `body` as hex or `sha256`.
+//!
+//! What is left out, and why:
+//!
+//! * **Times.** A capture's `time_ms` is when the proxy saw the datagram.
+//! * **Sequence numbers, acks and the zerocode bit.** The first two are per
+//!   circuit, and flow control rather than content. The zerocode bit is
+//!   framing: a body is zero-decoded before either server's is read, so one
+//!   body arrives under either bit, and the two servers set it differently on
+//!   purpose. The pin zerocodes `ImprovedTerseObjectUpdate` (15) against its
+//!   own template (`LLClientView.cs` 4968–4974, "zero code is not as spec")
+//!   and `RemoveInventoryItem` (270) (`LLClientView.cs` 2935), where Ferroan
+//!   takes the bit from the template (`docs/PROTOCOL.md` 117). Those two are
+//!   the only packets this document publishes where the servers differ, and
+//!   the difference is framing rather than content. The **reliable** bit is
+//!   published, because a packet the pin sends reliably and Ferroan sends
+//!   unreliably is a real difference.
+//! * **Ids.** Item, object, transaction, folder, asset, sound and session ids
+//!   are drawn per run, and a rez from inventory builds a fresh group under a
+//!   fresh random uuid (`AttachmentsModule.cs` 1303, where
+//!   `RezSingleAttachmentFromInventoryInternal` calls `RezObject`). Each becomes
+//!   its order of first appearance, so a body keeps the relations between ids
+//!   without keeping any one number. Local ids do the same.
+//! * **`RegionHandle` and time dilation.** The handle is drawn per region boot
+//!   and the dilation is the physics window's ratio, which drops below 1
+//!   whenever a heartbeat runs late.
+//! * **`CreationDate`.** A wall clock, in `UpdateCreateInventoryItem`.
+//! * **The two CRCs.** An `ObjectUpdate` block's CRC is the part's
+//!   `PseudoCRC`, seeded from `DateTime.UtcNow.Ticks` and incremented on every
+//!   mutation (`SceneObjectPart.cs` 463; written into the block at
+//!   `LLClientView.cs` 7717). A `267` block's CRC is a checksum of the ids in
+//!   that same block (`LLClientView.cs` 2908–2915). Neither carries anything
+//!   the ids and the clock do not.
+//! * **Avatar blocks.** An avatar's own `ObjectUpdate` block and terse block
+//!   carry its position and velocity, which follow each side's frame timing.
+//!   `PCode.Avatar` is read once, by [`Walk::avatar_locals`], which registers
+//!   every local id that ever carried it in the whole capture. The window then
+//!   drops a block by that id alone, full and terse alike, and a packet left
+//!   without a block goes with them.
+//!
+//! A decoded `omitted_trailing_blocks` is neither published nor masked: the
+//! generated encoder reads it only to drop the trailing count byte of an *empty*
+//! block list (`crates/ferroan-protocol/build.rs` 804–829), and a packet left
+//! without a block goes before it reaches that.
+//!
+//! Everything else is compared byte for byte. Every datagram is re-encoded from
+//! its decoded message before it is published, so one that does not re-encode is
+//! refused rather than compared, and retransmissions are skipped as each
+//! circuit's own. A body of at most [`LITERAL`] masked bytes is published as its
+//! hex and a larger one as its SHA-256, which keeps the fixture a digest plus
+//! representative literal cases rather than a dump.
+//!
+//! `ObjectUpdateCompressed` (13) and `ObjectUpdateCached` (14) are refused
+//! rather than skipped. The harness's region turns the viewer object cache off
+//! (`xtask/src/grid.rs` 380, `[ClientStack.LindenUDP] SupportViewerObjectsCache
+//! = false`), so a run that produced one is not a run this comparison read.
+//!
+//! The capture is read whole through `records`, which bounds it at
+//! `MAX_CAPTURE` (64 MiB) and takes its complete prefix; no field of a decoded
+//! message is indexed without a length check first. The two id maps and the
+//! avatar set are keyed by what a datagram carries rather than by its bytes, so
+//! they carry a bound of their own, [`MAX_TOKENS`] (limit `live.attach-tokens`),
+//! checked once per datagram before it is decoded in both passes over the file.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ferroan_capture::{Kind, Record};
+use ferroan_protocol::msgs::{
+    AgentAlertMessage, ClearFollowCamProperties, DeRezObject, DetachAttachmentIntoInv,
+    ImprovedTerseObjectUpdate, KillObject, ObjectAttach, ObjectDetach, ObjectDrop, ObjectUpdate,
+    ObjectUpdateCached, ObjectUpdateCompressed, RemoveInventoryItem, RezMultipleAttachmentsFromInv,
+    RezSingleAttachmentFromInv, UpdateCreateInventoryItem,
+};
+use ferroan_protocol::{IncomingPacket, Msg, MsgId, PacketFlags, Writer, parse_packet};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::login_capture::{object_cross::decode_original, records};
+
+const FILE: &str = "attach.json";
+/// A masked body at or below this many bytes is published as its hex; a larger
+/// one as its SHA-256.
+const LITERAL: usize = 64;
+/// The harness account in published bodies.
+const ACCOUNT: Uuid = Uuid::from_u128(100);
+/// Item, object, transaction, folder, asset, sound and session ids become this
+/// plus their order of first appearance.
+const UUID_BASE: u128 = 0xa771_0000_0000_0000_0000_0000_0000_0000;
+/// Local ids become this plus their order of first appearance.
+const LOCAL_BASE: u32 = 0x1c0d_0000;
+/// `PCode.Avatar`.
+const PCODE_AVATAR: u8 = 47;
+/// The one header bit this comparison publishes: whether the datagram is
+/// reliable. The zerocode bit is framing, not content, and the two servers
+/// disagree about it by design — see the module doc.
+const PUBLISHED: u8 = PacketFlags::RELIABLE;
+/// Where a terse block's local id sits: the first four bytes, little endian
+/// (`crates/ferroan-scene/src/terse.rs` 377 for an avatar and 441 for a prim).
+const LOCAL_AT: usize = 4;
+/// The packet the scenario sends to put its objects away. The first one behind
+/// the module's six closes the window: what follows is cleanup, not the module.
+const CLEANUP: MsgId = DeRezObject::ID;
+/// How many distinct ids [`Tokens`] may register in all three of its maps
+/// together (limit `live.attach-tokens`). The capture is already bounded at
+/// `capture.file-bytes`, but that bound is on bytes and these maps are keyed by
+/// the ids a datagram carries, so without this they grow with the smallest
+/// datagram the format allows rather than with anything a run produces. The
+/// recording's window registers a handful; a live run's whole capture registers
+/// tens. The check runs once per datagram, before it is decoded, so the maps
+/// reach this bound and no more than one datagram's own ids past it.
+const MAX_TOKENS: usize = 100_000;
+
+/// The module's six client packets, in the order the scenario sends them.
+const SENT: [MsgId; 6] = [
+    RezSingleAttachmentFromInv::ID,
+    ObjectDetach::ID,
+    RezMultipleAttachmentsFromInv::ID,
+    DetachAttachmentIntoInv::ID,
+    ObjectDrop::ID,
+    ObjectAttach::ID,
+];
+
+/// What an attachment path sends back, and what this comparison reads of it.
+const RECEIVED: [MsgId; 7] = [
+    ObjectUpdate::ID,
+    ImprovedTerseObjectUpdate::ID,
+    KillObject::ID,
+    AgentAlertMessage::ID,
+    ClearFollowCamProperties::ID,
+    UpdateCreateInventoryItem::ID,
+    RemoveInventoryItem::ID,
+];
+
+/// The two the harness's region cannot produce with the viewer object cache
+/// off. A run that produced one is refused rather than compared without it.
+const FORBIDDEN: [MsgId; 2] = [ObjectUpdateCompressed::ID, ObjectUpdateCached::ID];
+
+pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
+    let udp = records(&root.join("capture-udp.cap"))?;
+    let (document, line) = select(&udp)?;
+    let text = serde_json::to_string_pretty(&document).map_err(|error| error.to_string())? + "\n";
+    if ferroan {
+        let path = fixture_dir().join(FILE);
+        let stored = fs::read_to_string(&path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        if stored != text {
+            let mine = root.join("attach-ferroan.json");
+            fs::write(&mine, &text).map_err(|error| error.to_string())?;
+            return Err(format!(
+                "attach: the Ferroan capture differs from the C# fixture, {}; this run's document is {}",
+                first_difference(&stored, &text),
+                mine.display()
+            ));
+        }
+        return Ok(format!(
+            "attach: {line}, matching the C# fixture with ids, times, the sequence and the ack bits, the region handle, the time dilation, the creation date, the two CRCs and the avatar's own blocks masked"
+        ));
+    }
+    let dir = root.join("attach");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    fs::write(dir.join(FILE), &text).map_err(|error| error.to_string())?;
+    Ok(format!("attach: fixture in {}, {line}", dir.display()))
+}
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/attach")
+}
+
+/// The template number of a message id, as the fixture records it.
+fn number(id: MsgId) -> u32 {
+    match id {
+        MsgId::High(n) | MsgId::Medium(n) => u32::from(n),
+        MsgId::Low(n) => u32::from(n),
+    }
+}
+
+/// The first line two documents differ on, for the error a mismatch reports.
+/// Both texts come from [`extract`], which ends every document with a newline,
+/// so two that agree line for line yet are unequal differ at the end only.
+fn first_difference(stored: &str, mine: &str) -> String {
+    let (want, got): (Vec<&str>, Vec<&str>) = (stored.lines().collect(), mine.lines().collect());
+    for (index, (want, got)) in want.iter().zip(got.iter()).enumerate() {
+        if want != got {
+            return format!(
+                "the first difference is at line {}: the fixture has {}, this run has {}",
+                index + 1,
+                want.trim(),
+                got.trim()
+            );
+        }
+    }
+    if want.len() == got.len() {
+        return format!(
+            "the two agree on all {} lines and differ only at the end, {} bytes against {}",
+            want.len(),
+            stored.len(),
+            mine.len()
+        );
+    }
+    format!(
+        "the fixture has {} lines and this run has {}",
+        want.len(),
+        got.len()
+    )
+}
+
+/// Ids and local ids by order of first appearance, and the local ids that
+/// belong to an avatar.
+#[derive(Default)]
+struct Tokens {
+    uuids: BTreeMap<Uuid, Uuid>,
+    locals: BTreeMap<u32, u32>,
+    avatars: BTreeSet<u32>,
+}
+
+impl Tokens {
+    /// The account becomes [`ACCOUNT`]; every other uuid becomes its order of
+    /// first appearance. A nil id stays nil.
+    fn uuid(&mut self, id: Uuid) -> Uuid {
+        if id.is_nil() {
+            return id;
+        }
+        let next = self.uuids.len() as u128;
+        *self
+            .uuids
+            .entry(id)
+            .or_insert_with(|| Uuid::from_u128(UUID_BASE + next))
+    }
+
+    fn local(&mut self, id: u32) -> u32 {
+        if id == 0 {
+            return id;
+        }
+        let next = self.locals.len() as u32;
+        *self
+            .locals
+            .entry(id)
+            .or_insert_with(|| LOCAL_BASE.wrapping_add(next))
+    }
+
+    fn is_avatar(&self, id: u32) -> bool {
+        self.avatars.contains(&id)
+    }
+
+    /// Refuse past [`MAX_TOKENS`] distinct ids in all three maps together.
+    ///
+    /// Called once per datagram before it is decoded, so a capture that
+    /// registers more than the bound is refused rather than read to the end.
+    fn room(&self) -> Result<(), String> {
+        let registered = self.uuids.len() + self.locals.len() + self.avatars.len();
+        if registered <= MAX_TOKENS {
+            return Ok(());
+        }
+        ferroan_diag::refuse(
+            ferroan_diag::LIVE_ATTACH_TOKENS,
+            ferroan_diag::Kind::Hard,
+            MAX_TOKENS as u64,
+            registered as u64,
+            "attach comparator token maps",
+        );
+        Err(format!(
+            "the capture registers {registered} distinct ids, past {} ({MAX_TOKENS}); this \
+             comparison does not read a capture that large",
+            ferroan_diag::LIVE_ATTACH_TOKENS
+        ))
+    }
+}
+
+/// One published datagram.
+struct Published {
+    r#type: u32,
+    flags: u8,
+    body: Vec<u8>,
+}
+
+impl Published {
+    fn value(&self) -> Value {
+        let mut entry = json!({
+            "type": self.r#type,
+            "flags": self.flags,
+            "len": self.body.len(),
+        });
+        if self.body.len() <= LITERAL {
+            entry["body"] = json!(hex(&self.body));
+        } else {
+            entry["sha256"] = json!(hex(&Sha256::digest(&self.body)));
+        }
+        entry
+    }
+}
+
+/// The walk: which local ids are the avatar's, then the packets in order.
+struct Walk {
+    tokens: Tokens,
+    owner: Uuid,
+}
+
+impl Walk {
+    /// The local ids of every avatar block in the whole capture, before the
+    /// window opens. A decode failure here is skipped rather than fatal: this
+    /// pass only decides which blocks to leave out, and the window's own reads
+    /// are strict.
+    fn avatar_locals(&mut self, udp: &[Record]) -> Result<(), String> {
+        for record in udp.iter().filter(|record| record.kind == Kind::UdpOut) {
+            self.tokens.room()?;
+            let Ok(packet) = parse_packet(&record.bytes) else {
+                continue;
+            };
+            if packet.id != ObjectUpdate::ID || packet.resent() {
+                continue;
+            }
+            let Ok(update) = packet.decode::<ObjectUpdate>() else {
+                continue;
+            };
+            for block in &update.object_data {
+                if block.p_code == PCODE_AVATAR {
+                    self.tokens.avatars.insert(block.id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn alias(&mut self, id: Uuid) -> Uuid {
+        if id == self.owner {
+            ACCOUNT
+        } else {
+            self.tokens.uuid(id)
+        }
+    }
+
+    fn publish(&self, packet: &IncomingPacket, body: Vec<u8>) -> Published {
+        Published {
+            r#type: number(packet.id),
+            flags: packet.flags & PUBLISHED,
+            body,
+        }
+    }
+
+    fn sent(&mut self, packet: &IncomingPacket, record: &Record) -> Result<Published, String> {
+        let body = if packet.id == RezSingleAttachmentFromInv::ID {
+            let mut message = decode_original::<RezSingleAttachmentFromInv>(packet, &record.bytes)?;
+            message.agent_data.agent_id = self.alias(message.agent_data.agent_id);
+            message.agent_data.session_id = self.tokens.uuid(message.agent_data.session_id);
+            message.object_data.item_id = self.tokens.uuid(message.object_data.item_id);
+            message.object_data.owner_id = self.alias(message.object_data.owner_id);
+            body(&message)
+        } else if packet.id == ObjectDetach::ID {
+            let mut message = decode_original::<ObjectDetach>(packet, &record.bytes)?;
+            message.agent_data.agent_id = self.alias(message.agent_data.agent_id);
+            message.agent_data.session_id = self.tokens.uuid(message.agent_data.session_id);
+            for block in &mut message.object_data {
+                block.object_local_id = self.tokens.local(block.object_local_id);
+            }
+            body(&message)
+        } else if packet.id == RezMultipleAttachmentsFromInv::ID {
+            let mut message =
+                decode_original::<RezMultipleAttachmentsFromInv>(packet, &record.bytes)?;
+            message.agent_data.agent_id = self.alias(message.agent_data.agent_id);
+            message.agent_data.session_id = self.tokens.uuid(message.agent_data.session_id);
+            message.header_data.compound_msg_id = self.tokens.uuid(message.header_data.compound_msg_id);
+            for block in &mut message.object_data {
+                block.item_id = self.tokens.uuid(block.item_id);
+                block.owner_id = self.alias(block.owner_id);
+            }
+            body(&message)
+        } else if packet.id == DetachAttachmentIntoInv::ID {
+            let mut message = decode_original::<DetachAttachmentIntoInv>(packet, &record.bytes)?;
+            message.object_data.agent_id = self.alias(message.object_data.agent_id);
+            message.object_data.item_id = self.tokens.uuid(message.object_data.item_id);
+            body(&message)
+        } else if packet.id == ObjectDrop::ID {
+            let mut message = decode_original::<ObjectDrop>(packet, &record.bytes)?;
+            message.agent_data.agent_id = self.alias(message.agent_data.agent_id);
+            message.agent_data.session_id = self.tokens.uuid(message.agent_data.session_id);
+            for block in &mut message.object_data {
+                block.object_local_id = self.tokens.local(block.object_local_id);
+            }
+            body(&message)
+        } else if packet.id == ObjectAttach::ID {
+            let mut message = decode_original::<ObjectAttach>(packet, &record.bytes)?;
+            message.agent_data.agent_id = self.alias(message.agent_data.agent_id);
+            message.agent_data.session_id = self.tokens.uuid(message.agent_data.session_id);
+            for block in &mut message.object_data {
+                block.object_local_id = self.tokens.local(block.object_local_id);
+            }
+            body(&message)
+        } else {
+            return Err(format!(
+                "packet {} is in the sent set and has no reader",
+                number(packet.id)
+            ));
+        };
+        Ok(self.publish(packet, body))
+    }
+
+    fn received(
+        &mut self,
+        packet: &IncomingPacket,
+        record: &Record,
+    ) -> Result<Option<Published>, String> {
+        let body = if packet.id == ObjectUpdate::ID {
+            let mut update = decode_original::<ObjectUpdate>(packet, &record.bytes)?;
+            update.region_data.region_handle = 0;
+            update.region_data.time_dilation = u16::MAX;
+            // One rule, not two. `Walk::avatar_locals` has already registered
+            // every local id that carried `PCode.Avatar` anywhere in the
+            // capture, and it reads a strict superset of what this arm reads, so
+            // a block reaching here with that p_code is in the set already and a
+            // second test of the p_code could drop nothing the first did not.
+            update.object_data.retain(|block| !self.tokens.is_avatar(block.id));
+            if update.object_data.is_empty() {
+                return Ok(None);
+            }
+            for block in &mut update.object_data {
+                block.id = self.tokens.local(block.id);
+                // The pin's block CRC is `SceneObjectPart.PseudoCRC`, seeded from
+                // `DateTime.UtcNow.Ticks` and incremented on every mutation
+                // (SceneObjectPart.cs:463, 3248; written into the block at
+                // LLClientView.cs:7717). It is a time, so it leaves with the ids.
+                block.crc = 0;
+                block.full_id = self.tokens.uuid(block.full_id);
+                block.parent_id = self.tokens.local(block.parent_id);
+                block.owner_id = self.alias(block.owner_id);
+                block.sound = self.tokens.uuid(block.sound);
+                for blob in [
+                    &mut block.object_data,
+                    &mut block.texture_entry,
+                    &mut block.texture_anim,
+                    &mut block.name_value,
+                    &mut block.text,
+                    &mut block.text_color,
+                    &mut block.media_url,
+                    &mut block.ps_block,
+                    &mut block.extra_params,
+                    &mut block.data,
+                ] {
+                    scan(blob, &self.tokens);
+                }
+            }
+            body(&update)
+        } else if packet.id == ImprovedTerseObjectUpdate::ID {
+            let mut update = decode_original::<ImprovedTerseObjectUpdate>(packet, &record.bytes)?;
+            for block in &update.object_data {
+                if block.data.len() < LOCAL_AT {
+                    return Err(format!(
+                        "a terse block carries {} bytes, below the {} a local id needs",
+                        block.data.len(),
+                        LOCAL_AT
+                    ));
+                }
+            }
+            update.region_data.region_handle = 0;
+            update.region_data.time_dilation = u16::MAX;
+            update
+                .object_data
+                .retain(|block| !self.tokens.is_avatar(local_at(&block.data)));
+            if update.object_data.is_empty() {
+                return Ok(None);
+            }
+            for block in &mut update.object_data {
+                let local = local_at(&block.data);
+                block.data[..LOCAL_AT].copy_from_slice(&self.tokens.local(local).to_le_bytes());
+                scan(&mut block.data, &self.tokens);
+                scan(&mut block.texture_entry, &self.tokens);
+            }
+            body(&update)
+        } else if packet.id == KillObject::ID {
+            let mut kill = decode_original::<KillObject>(packet, &record.bytes)?;
+            for block in &mut kill.object_data {
+                block.id = self.tokens.local(block.id);
+            }
+            body(&kill)
+        } else if packet.id == AgentAlertMessage::ID {
+            let mut alert = decode_original::<AgentAlertMessage>(packet, &record.bytes)?;
+            alert.agent_data.agent_id = self.alias(alert.agent_data.agent_id);
+            scan(&mut alert.alert_data.message, &self.tokens);
+            body(&alert)
+        } else if packet.id == ClearFollowCamProperties::ID {
+            let mut clear = decode_original::<ClearFollowCamProperties>(packet, &record.bytes)?;
+            clear.object_data.object_id = self.tokens.uuid(clear.object_data.object_id);
+            body(&clear)
+        } else if packet.id == UpdateCreateInventoryItem::ID {
+            let mut created = decode_original::<UpdateCreateInventoryItem>(packet, &record.bytes)?;
+            created.agent_data.agent_id = self.alias(created.agent_data.agent_id);
+            created.agent_data.transaction_id = self.tokens.uuid(created.agent_data.transaction_id);
+            for entry in &mut created.inventory_data {
+                entry.item_id = self.tokens.uuid(entry.item_id);
+                entry.folder_id = self.tokens.uuid(entry.folder_id);
+                entry.creator_id = self.tokens.uuid(entry.creator_id);
+                entry.owner_id = self.alias(entry.owner_id);
+                entry.group_id = self.tokens.uuid(entry.group_id);
+                entry.asset_id = self.tokens.uuid(entry.asset_id);
+                // A wall clock, not something the module decided.
+                entry.creation_date = 0;
+                // The pin's CRC over the block is a checksum of the ids above
+                // (LLClientView.cs:2908-2915, `Helpers.InventoryCRC`), so it
+                // moves whenever they do and says nothing the ids do not.
+                entry.crc = 0;
+                scan(&mut entry.name, &self.tokens);
+                scan(&mut entry.description, &self.tokens);
+            }
+            body(&created)
+        } else if packet.id == RemoveInventoryItem::ID {
+            let mut removed = decode_original::<RemoveInventoryItem>(packet, &record.bytes)?;
+            removed.agent_data.agent_id = self.alias(removed.agent_data.agent_id);
+            removed.agent_data.session_id = self.tokens.uuid(removed.agent_data.session_id);
+            for entry in &mut removed.inventory_data {
+                entry.item_id = self.tokens.uuid(entry.item_id);
+            }
+            body(&removed)
+        } else {
+            return Err(format!(
+                "packet {} is in the received set and has no reader",
+                number(packet.id)
+            ));
+        };
+        Ok(Some(self.publish(packet, body)))
+    }
+}
+
+/// The local id at the head of a terse block. A block too short to hold one
+/// reads as 0, which no run assigns.
+fn local_at(data: &[u8]) -> u32 {
+    if data.len() < LOCAL_AT {
+        return 0;
+    }
+    u32::from_le_bytes([data[0], data[1], data[2], data[3]])
+}
+
+fn body<M: Msg>(message: &M) -> Vec<u8> {
+    let mut writer = Writer::new();
+    message.encode_body(&mut writer);
+    writer.buf
+}
+
+/// Replace every registered uuid inside an opaque blob, in the wire's
+/// sixteen-byte form and in the hyphenated text form a name or a description
+/// carries. The tokens are the same width as the ids they replace, so a
+/// replacement cannot shift a length.
+fn scan(blob: &mut Vec<u8>, tokens: &Tokens) {
+    for (id, token) in &tokens.uuids {
+        replace_all(blob, id.as_bytes(), token.as_bytes());
+        let text = id.hyphenated().to_string();
+        let token = token.hyphenated().to_string();
+        replace_all(blob, text.as_bytes(), token.as_bytes());
+    }
+}
+
+fn replace_all(blob: &mut Vec<u8>, from: &[u8], to: &[u8]) {
+    if from.is_empty() || from.len() != to.len() {
+        return;
+    }
+    let mut at = 0;
+    while let Some(found) = find(blob, at, from) {
+        blob.splice(found..found + from.len(), to.iter().copied());
+        at = found + to.len();
+    }
+}
+
+fn find(blob: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if blob.len() < needle.len() || from > blob.len() - needle.len() {
+        return None;
+    }
+    (from..=blob.len() - needle.len())
+        .find(|&at| &blob[at..at + needle.len()] == needle)
+}
+
+fn select(udp: &[Record]) -> Result<(Value, String), String> {
+    for record in udp.iter().filter(|record| record.kind == Kind::UdpOut) {
+        let Ok(packet) = parse_packet(&record.bytes) else {
+            continue;
+        };
+        if FORBIDDEN.contains(&packet.id) {
+            return Err(format!(
+                "the run produced an object update {} packet, which the harness's region turns \
+                 the viewer object cache off for; this comparison does not read one",
+                number(packet.id)
+            ));
+        }
+    }
+    let owner: Uuid = crate::live::ESTATE_OWNER
+        .parse()
+        .map_err(|_| "invalid harness owner".to_string())?;
+    let mut walk = Walk {
+        tokens: Tokens::default(),
+        owner,
+    };
+    walk.avatar_locals(udp)?;
+    let mut sent = Vec::new();
+    let mut sent_ids = Vec::new();
+    // One list per received type, in capture order inside the type. The pin
+    // schedules a 267 against a 16 within one step at a few milliseconds'
+    // difference — two runs of this scenario at the pin put the same two
+    // packets 15 ms apart in opposite orders — so where two types interleave is
+    // not a fact about either server. The order inside one type is.
+    let mut received: BTreeMap<u32, Vec<Value>> = BTreeMap::new();
+    let mut started = false;
+    for record in udp {
+        walk.tokens.room()?;
+        let Ok(packet) = parse_packet(&record.bytes) else {
+            continue;
+        };
+        if packet.resent() {
+            continue;
+        }
+        match record.kind {
+            Kind::UdpIn if SENT.contains(&packet.id) => {
+                sent.push(walk.sent(&packet, record)?.value());
+                sent_ids.push(number(packet.id));
+                started = true;
+            }
+            // The run puts its objects away with a DeRezObject per prim, and
+            // what follows that is cleanup rather than the module's business.
+            // Closing the window here also keeps the capture's tail, which is
+            // where the two runs above differed, out of the comparison.
+            Kind::UdpIn if started && packet.id == CLEANUP => break,
+            Kind::UdpOut if started && RECEIVED.contains(&packet.id) => {
+                if let Some(published) = walk.received(&packet, record)? {
+                    received
+                        .entry(published.r#type)
+                        .or_default()
+                        .push(published.value());
+                }
+            }
+            _ => {}
+        }
+    }
+    let expected = SENT.iter().map(|id| number(*id)).collect::<Vec<u32>>();
+    if sent_ids != expected {
+        return Err(format!(
+            "the run sent {} of the module's six packets, {:?}, not the {:?} the scenario drives",
+            sent_ids.len(),
+            sent_ids,
+            expected
+        ));
+    }
+    let mut counts: BTreeMap<String, usize> = SENT
+        .iter()
+        .chain(RECEIVED.iter())
+        .map(|id| (number(*id).to_string(), 0))
+        .collect();
+    for id in sent_ids.iter() {
+        if let Some(hit) = counts.get_mut(&id.to_string()) {
+            *hit += 1;
+        }
+    }
+    let mut behind = 0;
+    for (r#type, entries) in &received {
+        behind += entries.len();
+        if let Some(hit) = counts.get_mut(&r#type.to_string()) {
+            *hit += entries.len();
+        }
+    }
+    let document = json!({
+        "sent": sent,
+        "received": received,
+        "counts": counts,
+    });
+    Ok((
+        document,
+        format!(
+            "{} inbound packet(s) of the module's six and {} object-update packet(s) behind them",
+            sent.len(),
+            behind
+        ),
+    ))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use ferroan_capture::write_capture;
+    use ferroan_protocol::build_packet;
+    use ferroan_protocol::msgs::{
+        agent_alert_message, clear_follow_cam_properties, de_rez_object,
+        detach_attachment_into_inv, improved_terse_object_update, kill_object, object_attach,
+        object_detach, object_drop, object_update, remove_inventory_item,
+        rez_multiple_attachments_from_inv, rez_single_attachment_from_inv,
+        update_create_inventory_item,
+    };
+
+    use super::*;
+
+    /// The harness account. [`select`] reads it from `crate::live::ESTATE_OWNER`,
+    /// so a synthetic run has to carry the same one for the aliasing to bite.
+    fn owner() -> Uuid {
+        Uuid::parse_str(crate::live::ESTATE_OWNER).expect("the harness owner parses")
+    }
+
+    /// Every id a synthetic run carries. Each varies with the seed, so two seeds
+    /// are two runs of the same scenario and not one run written twice. None is
+    /// nil except the group id: [`Tokens::uuid`] leaves a nil id alone, and a nil
+    /// field would be the one place two runs could agree without being tokenised.
+    struct Ids {
+        owner: Uuid,
+        session: Uuid,
+        item: Uuid,
+        second_item: Uuid,
+        object: Uuid,
+        second_object: Uuid,
+        folder: Uuid,
+        asset: Uuid,
+        transaction: Uuid,
+        sound: Uuid,
+        compound: Uuid,
+        local: u32,
+        second_local: u32,
+        parent: u32,
+        avatar: u32,
+        other: u32,
+        handle: u64,
+        dilation: u16,
+        crc: u32,
+        inventory_crc: u32,
+        creation: i32,
+    }
+
+    fn ids(seed: u128) -> Ids {
+        let uuid = |salt: u128| Uuid::from_u128((salt << 120) | (seed << 64) | salt);
+        Ids {
+            owner: owner(),
+            session: uuid(1),
+            item: uuid(2),
+            second_item: uuid(3),
+            object: uuid(4),
+            second_object: uuid(5),
+            folder: uuid(6),
+            asset: uuid(7),
+            transaction: uuid(8),
+            sound: uuid(9),
+            compound: uuid(10),
+            local: 0x4000_0000 | seed as u32,
+            second_local: 0x4100_0000 | seed as u32,
+            parent: 0x4200_0000 | seed as u32,
+            avatar: 0x4300_0000 | seed as u32,
+            // A local id no avatar block ever carried, so only the block's p_code
+            // reads it as the avatar's.
+            other: 0x4400_0000 | seed as u32,
+            handle: (1_u64 << 50) | seed as u64,
+            dilation: u16::MAX - seed as u16,
+            crc: 0x8000_0000 | seed as u32,
+            inventory_crc: 0x4000_0000 | seed as u32,
+            creation: 1_798_316_356_i32 ^ seed as i32,
+        }
+    }
+
+    /// What a test changes about a run. Each of the first four is a difference
+    /// the comparison has to see; the last two are things a run may do that it
+    /// is blind to by design.
+    #[derive(Clone, Copy)]
+    struct Knobs {
+        /// The attachment point of the 112, which the module decides.
+        point: u8,
+        /// Leave out one of the two blocks the 396 step rezzes.
+        lose: bool,
+        /// Clear one bit of the permission mask a 267 grants.
+        permission: bool,
+        /// Retransmit a datagram the region already sent.
+        resent: bool,
+        /// Carry the avatar's own blocks inside the window.
+        avatar: bool,
+        /// Send only five of the module's six packets, as a run that died before
+        /// the last step does.
+        short: bool,
+    }
+
+    impl Default for Knobs {
+        fn default() -> Self {
+            Self {
+                // `AttachmentPoint.LeftHand`, where the scenario wears the first
+                // copy (`tools/bot/src/scenario/attach.rs` 68).
+                point: 5,
+                lose: false,
+                permission: false,
+                resent: false,
+                avatar: false,
+                short: false,
+            }
+        }
+    }
+
+    /// A synthetic capture, framed the way the harness frames one.
+    struct Tape {
+        records: Vec<Record>,
+        sequence: u32,
+        time: u64,
+        acks: bool,
+    }
+
+    impl Tape {
+        fn new(seed: u128) -> Tape {
+            Tape {
+                records: Vec::new(),
+                sequence: 1,
+                time: 1_000,
+                // Even seeds carry an appended ack and odd ones do not: the header
+                // bits a published datagram drops, so the two documents have to
+                // agree whatever the run carried.
+                acks: seed % 2 == 0,
+            }
+        }
+
+        fn add(&mut self, kind: Kind, message: &impl Msg, resent: bool) {
+            let acks = if self.acks { vec![self.sequence] } else { Vec::new() };
+            let mut bytes = Vec::new();
+            build_packet(message, self.sequence, true, resent, &acks, &mut bytes);
+            self.records.push(Record {
+                kind,
+                time_ms: self.time,
+                bytes,
+            });
+            self.sequence += 1;
+            self.time += 13;
+        }
+
+        /// One datagram the bot sends and the region receives.
+        fn send(&mut self, message: &impl Msg) {
+            self.add(Kind::UdpIn, message, false);
+        }
+
+        /// One datagram the region sends and the bot receives.
+        fn recv(&mut self, message: &impl Msg) {
+            self.add(Kind::UdpOut, message, false);
+        }
+
+        /// The same datagram again, flagged as a retransmission.
+        fn again(&mut self, message: &impl Msg) {
+            self.add(Kind::UdpOut, message, true);
+        }
+    }
+
+    /// One prim block, in the shape the pin's terse block has. The item uuid
+    /// rides in `name_value` **as text**, which is why [`scan`] replaces every id
+    /// in both its binary and its hyphenated form.
+    fn prim(ids: &Ids, local: u32, full: Uuid, state: u8) -> object_update::ObjectData {
+        object_update::ObjectData {
+            id: local,
+            state,
+            full_id: full,
+            crc: ids.crc,
+            p_code: 9,
+            parent_id: ids.parent,
+            owner_id: ids.owner,
+            sound: ids.sound,
+            name_value: format!("AttachItemID STRING RW SV {}\0", ids.item).into_bytes(),
+            ..Default::default()
+        }
+    }
+
+    fn update(ids: &Ids, blocks: Vec<object_update::ObjectData>) -> ObjectUpdate {
+        ObjectUpdate {
+            region_data: object_update::RegionData {
+                region_handle: ids.handle,
+                time_dilation: ids.dilation,
+            },
+            object_data: blocks,
+            omitted_trailing_blocks: 0,
+        }
+    }
+
+    fn clear_camera(object: Uuid) -> ClearFollowCamProperties {
+        ClearFollowCamProperties {
+            object_data: clear_follow_cam_properties::ObjectData { object_id: object },
+        }
+    }
+
+    fn kill(local: u32) -> KillObject {
+        KillObject {
+            object_data: vec![kill_object::ObjectData { id: local }],
+            omitted_trailing_blocks: 0,
+        }
+    }
+
+    /// The inventory item a 267 tells the viewer about. `permission` clears one
+    /// bit of the mask the region grants.
+    fn granted(ids: &Ids, item: Uuid, name: &[u8], knobs: Knobs) -> UpdateCreateInventoryItem {
+        let mut owner_mask = 0x01ff_ffff_u32;
+        if knobs.permission {
+            owner_mask &= !0x0000_0008;
+        }
+        UpdateCreateInventoryItem {
+            agent_data: update_create_inventory_item::AgentData {
+                agent_id: ids.owner,
+                sim_approved: false,
+                transaction_id: ids.transaction,
+            },
+            inventory_data: vec![update_create_inventory_item::InventoryData {
+                item_id: item,
+                folder_id: ids.folder,
+                callback_id: 0,
+                creator_id: ids.owner,
+                owner_id: ids.owner,
+                group_id: Uuid::nil(),
+                base_mask: 0x01ff_ffff,
+                owner_mask,
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 0,
+                group_owned: false,
+                asset_id: ids.asset,
+                type_: 7,
+                inv_type: 7,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+                name: name.to_vec(),
+                description: Vec::new(),
+                creation_date: ids.creation,
+                crc: ids.inventory_crc,
+            }],
+            omitted_trailing_blocks: 0,
+        }
+    }
+
+    fn removed(ids: &Ids, item: Uuid) -> RemoveInventoryItem {
+        RemoveInventoryItem {
+            agent_data: remove_inventory_item::AgentData {
+                agent_id: ids.owner,
+                session_id: ids.session,
+            },
+            inventory_data: vec![remove_inventory_item::InventoryData { item_id: item }],
+            omitted_trailing_blocks: 0,
+        }
+    }
+
+    /// The window: the module's six outbound packets and the inbound ones behind
+    /// them, in the order and the spacing the C# run at the pin sent them.
+    fn window(tape: &mut Tape, knobs: Knobs, ids: &Ids) {
+        if knobs.avatar {
+            // The login's own avatar arrival, ahead of the first module packet.
+            tape.recv(&update(
+                ids,
+                vec![object_update::ObjectData {
+                    id: ids.avatar,
+                    p_code: PCODE_AVATAR,
+                    ..Default::default()
+                }],
+            ));
+        }
+        // 395: wear the first copy.
+        tape.send(&RezSingleAttachmentFromInv {
+            agent_data: rez_single_attachment_from_inv::AgentData {
+                agent_id: ids.owner,
+                session_id: ids.session,
+            },
+            object_data: rez_single_attachment_from_inv::ObjectData {
+                item_id: ids.item,
+                owner_id: ids.owner,
+                attachment_pt: 5,
+                item_flags: 0x20,
+                group_mask: 0x01ff_ffff,
+                everyone_mask: 0x01ff_ffff,
+                next_owner_mask: 0,
+                name: b"box one".to_vec(),
+                description: Vec::new(),
+            },
+        });
+        tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x50)]));
+
+        // 113: detach to the ground. The region clears the camera properties,
+        // kills what came off and tells the viewer about the new inventory item.
+        tape.send(&ObjectDetach {
+            agent_data: object_detach::AgentData {
+                agent_id: ids.owner,
+                session_id: ids.session,
+            },
+            object_data: vec![object_detach::ObjectData {
+                object_local_id: ids.local,
+            }],
+            omitted_trailing_blocks: 0,
+        });
+        tape.recv(&clear_camera(ids.object));
+        tape.recv(&kill(ids.local));
+        tape.recv(&kill(ids.second_local));
+        tape.recv(&granted(ids, ids.item, b"box one", knobs));
+
+        // 396: wear one and several from the inventory. The pin sends both
+        // blocks in one datagram; `lose` leaves out the second, which is one
+        // missing object.
+        tape.send(&RezMultipleAttachmentsFromInv {
+            agent_data: rez_multiple_attachments_from_inv::AgentData {
+                agent_id: ids.owner,
+                session_id: ids.session,
+            },
+            header_data: rez_multiple_attachments_from_inv::HeaderData {
+                compound_msg_id: ids.compound,
+                total_objects: 2,
+                first_detach_all: false,
+            },
+            object_data: vec![
+                rez_multiple_attachments_from_inv::ObjectData {
+                    item_id: ids.item,
+                    owner_id: ids.owner,
+                    attachment_pt: 5,
+                    item_flags: 0x20,
+                    group_mask: 0x01ff_ffff,
+                    everyone_mask: 0x01ff_ffff,
+                    next_owner_mask: 0,
+                    name: b"box one".to_vec(),
+                    description: Vec::new(),
+                },
+                rez_multiple_attachments_from_inv::ObjectData {
+                    item_id: ids.second_item,
+                    owner_id: ids.owner,
+                    attachment_pt: 1,
+                    item_flags: 0x20,
+                    group_mask: 0x01ff_ffff,
+                    everyone_mask: 0x01ff_ffff,
+                    next_owner_mask: 0,
+                    name: b"box two".to_vec(),
+                    description: Vec::new(),
+                },
+            ],
+            omitted_trailing_blocks: 0,
+        });
+        let mut blocks = vec![
+            prim(ids, ids.local, ids.object, 0x50),
+            prim(ids, ids.second_local, ids.second_object, 0x50),
+        ];
+        if knobs.lose {
+            blocks.pop();
+        }
+        tape.recv(&update(ids, blocks));
+
+        // 397: detach to the inventory.
+        tape.send(&DetachAttachmentIntoInv {
+            object_data: detach_attachment_into_inv::ObjectData {
+                agent_id: ids.owner,
+                item_id: ids.second_item,
+            },
+        });
+        tape.recv(&clear_camera(ids.second_object));
+        tape.recv(&kill(ids.second_local));
+        tape.recv(&granted(ids, ids.second_item, b"box two", knobs));
+        tape.recv(&kill(ids.local));
+        tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x50)]));
+
+        // 114: drop.
+        tape.send(&ObjectDrop {
+            agent_data: object_drop::AgentData {
+                agent_id: ids.owner,
+                session_id: ids.session,
+            },
+            object_data: vec![object_drop::ObjectData {
+                object_local_id: ids.second_local,
+            }],
+            omitted_trailing_blocks: 0,
+        });
+        tape.recv(&clear_camera(ids.second_object));
+        tape.recv(&removed(ids, ids.second_item));
+        tape.recv(&update(ids, vec![prim(ids, ids.second_local, ids.second_object, 0x00)]));
+
+        // 112: wear one from the ground, at the point this comparison publishes.
+        // A run that died before this step sends five, not six, and `select`
+        // refuses it rather than comparing half a scenario.
+        if !knobs.short {
+        tape.send(&ObjectAttach {
+            agent_data: object_attach::AgentData {
+                agent_id: ids.owner,
+                session_id: ids.session,
+                attachment_point: knobs.point,
+            },
+            object_data: vec![object_attach::ObjectData {
+                object_local_id: ids.local,
+                rotation: Default::default(),
+            }],
+            omitted_trailing_blocks: 0,
+        });
+        tape.recv(&granted(ids, ids.item, b"box one", knobs));
+        tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x60)]));
+        }
+
+        if knobs.resent {
+            tape.again(&update(ids, vec![prim(ids, ids.local, ids.object, 0x50)]));
+        }
+        if knobs.avatar {
+            // One block whose p_code says avatar and whose local id no earlier
+            // block carried, and one carrying a registered avatar's local id
+            // under a prim p_code. `Walk::avatar_locals` reads the first and the
+            // window's one rule reads both, so a run carrying them produces the
+            // document of a run carrying neither.
+            tape.recv(&update(
+                ids,
+                vec![
+                    object_update::ObjectData {
+                        id: ids.other,
+                        p_code: PCODE_AVATAR,
+                        ..Default::default()
+                    },
+                    object_update::ObjectData {
+                        id: ids.avatar,
+                        p_code: 9,
+                        ..Default::default()
+                    },
+                ],
+            ));
+            // The avatar's terse block, which carries no p_code at all: only the
+            // id the packet above registered reads it as the avatar's. Its list
+            // empties, so the packet goes with it and `counts["15"]` stays 0.
+            tape.recv(&ImprovedTerseObjectUpdate {
+                region_data: improved_terse_object_update::RegionData {
+                    region_handle: ids.handle,
+                    time_dilation: ids.dilation,
+                },
+                object_data: vec![improved_terse_object_update::ObjectData {
+                    data: ids.avatar.to_le_bytes().to_vec(),
+                    texture_entry: Vec::new(),
+                }],
+                omitted_trailing_blocks: 0,
+            });
+        }
+    }
+
+    /// The datagrams the scenario sends to put its objects away. The first one
+    /// closes the window.
+    fn cleanup(tape: &mut Tape, ids: &Ids) {
+        for _ in 0..2 {
+            tape.send(&DeRezObject {
+                agent_data: de_rez_object::AgentData {
+                    agent_id: ids.owner,
+                    session_id: ids.session,
+                },
+                agent_block: de_rez_object::AgentBlock {
+                    group_id: Uuid::nil(),
+                    destination: 0,
+                    destination_id: Uuid::nil(),
+                    transaction_id: ids.transaction,
+                    packet_count: 1,
+                    packet_number: 0,
+                },
+                object_data: vec![de_rez_object::ObjectData {
+                    object_local_id: ids.local,
+                }],
+                omitted_trailing_blocks: 0,
+            });
+        }
+    }
+
+    fn tape(knobs: Knobs, seed: u128) -> Vec<Record> {
+        let ids = ids(seed);
+        let mut tape = Tape::new(seed);
+        window(&mut tape, knobs, &ids);
+        cleanup(&mut tape, &ids);
+        tape.records
+    }
+
+    /// A tape with `extra` spliced in inside the window, for the two packet
+    /// types the C# recording at the pin never produced but the comparator reads.
+    fn with_extra(seed: u128, extra: impl FnOnce(&mut Tape, &Ids)) -> Vec<Record> {
+        let ids = ids(seed);
+        let mut tape = Tape::new(seed);
+        window(&mut tape, Knobs::default(), &ids);
+        extra(&mut tape, &ids);
+        cleanup(&mut tape, &ids);
+        tape.records
+    }
+
+    fn document(knobs: Knobs, seed: u128) -> Value {
+        select(&tape(knobs, seed))
+            .expect("a synthetic run is one this comparator reads")
+            .0
+    }
+
+    fn pretty(knobs: Knobs, seed: u128) -> String {
+        serde_json::to_string_pretty(&document(knobs, seed)).expect("a document prints")
+    }
+
+    /// The brief's green: a C# run against a second C# run. Every id, the region
+    /// handle, the time dilation, the two CRCs, the creation date, the sequence
+    /// numbers, the times and — on the even seed — the appended acks differ
+    /// between the two tapes, and the document is one document.
+    #[test]
+    fn two_runs_of_the_scenario_produce_one_document() {
+        assert_ne!(
+            tape(Knobs::default(), 1),
+            tape(Knobs::default(), 2),
+            "the two synthetic runs are not the same bytes"
+        );
+        assert_eq!(
+            pretty(Knobs::default(), 1),
+            pretty(Knobs::default(), 2),
+            "two runs of the same scenario must compare green"
+        );
+    }
+
+    /// The brief's first red: one changed point.
+    #[test]
+    fn a_changed_attachment_point_is_a_difference() {
+        let worn = pretty(Knobs::default(), 1);
+        let moved = pretty(Knobs {
+            point: 6,
+            ..Knobs::default()
+        }, 1);
+        assert_ne!(worn, moved);
+        let where_ = first_difference(&worn, &moved);
+        assert!(
+            where_.contains("the first difference is at line"),
+            "{where_}"
+        );
+    }
+
+    /// The brief's second red: one missing object.
+    #[test]
+    fn a_missing_object_is_a_difference() {
+        let both = pretty(Knobs::default(), 1);
+        let one = pretty(
+            Knobs {
+                lose: true,
+                ..Knobs::default()
+            },
+            1,
+        );
+        assert_ne!(both, one);
+        let where_ = first_difference(&both, &one);
+        assert!(
+            where_.contains("the first difference is at line"),
+            "{where_}"
+        );
+    }
+
+    /// The brief's third red: one changed permission.
+    #[test]
+    fn a_changed_permission_is_a_difference() {
+        let granted_all = pretty(Knobs::default(), 1);
+        let refused = pretty(
+            Knobs {
+                permission: true,
+                ..Knobs::default()
+            },
+            1,
+        );
+        assert_ne!(granted_all, refused);
+        let where_ = first_difference(&granted_all, &refused);
+        assert!(
+            where_.contains("the first difference is at line"),
+            "{where_}"
+        );
+    }
+
+    /// The window closes at the first DeRezObject. What the scenario sends to put
+    /// its objects away is cleanup, and the module packets behind it belong to the
+    /// put away rather than to the run being compared. The sequence numbers of the
+    /// second tape restart and nothing reads them.
+    #[test]
+    fn a_module_packet_behind_the_put_away_is_not_compared() {
+        let ids = ids(1);
+        let mut behind = Tape::new(1);
+        behind.recv(&update(&ids, vec![prim(&ids, ids.local, ids.object, 0x50)]));
+        let mut records = tape(Knobs::default(), 1);
+        records.extend(behind.records);
+        assert_eq!(
+            select(&records).expect("a synthetic run reads").0,
+            document(Knobs::default(), 1),
+            "the packet behind the put away is cleanup, not the module"
+        );
+    }
+
+    /// A run that died before its last step is not a run of the scenario, and is
+    /// refused rather than compared: the put-away still happens after a failure
+    /// in the middle, so the capture ends like a complete one and only the
+    /// missing outbound packet gives it away.
+    #[test]
+    fn a_run_that_stopped_short_is_refused() {
+        let error = select(&tape(
+            Knobs {
+                short: true,
+                ..Knobs::default()
+            },
+            1,
+        ))
+        .expect_err("five of the module's six packets is not the scenario");
+        assert!(
+            error.contains("the run sent 5 of the module's six packets"),
+            "{error}"
+        );
+        assert!(error.contains("not the [395, 113, 396, 397, 114, 112]"), "{error}");
+    }
+
+    /// A retransmission is the same datagram twice on the wire, not a second
+    /// packet of the module, so skipping it leaves the document alone.
+    #[test]
+    fn a_retransmitted_datagram_is_not_a_packet_of_the_module() {
+        assert_ne!(
+            tape(Knobs::default(), 1),
+            tape(
+                Knobs {
+                    resent: true,
+                    ..Knobs::default()
+                },
+                1
+            ),
+            "the tape carries the retransmission"
+        );
+        assert_eq!(
+            pretty(Knobs::default(), 1),
+            pretty(
+                Knobs {
+                    resent: true,
+                    ..Knobs::default()
+                },
+                1
+            ),
+            "a retransmission is skipped, not compared"
+        );
+    }
+
+    /// The avatar's own blocks are the viewer's business, not the module's, so a
+    /// run carrying them produces the document of a run that does not. The knob
+    /// carries three: a full block whose `PCode.Avatar` registers an id no
+    /// earlier block carried, a full block carrying that registered id under a
+    /// prim p_code, and a terse block carrying it, where no p_code reaches. All
+    /// three go by the one rule, so a test that dropped it would go red on the
+    /// first and the last and stay green on the middle.
+    #[test]
+    fn the_avatars_own_blocks_leave_no_trace() {
+        assert_ne!(
+            tape(Knobs::default(), 1),
+            tape(
+                Knobs {
+                    avatar: true,
+                    ..Knobs::default()
+                },
+                1
+            ),
+            "the tape carries the avatar's blocks"
+        );
+        assert_eq!(
+            pretty(Knobs::default(), 1),
+            pretty(
+                Knobs {
+                    avatar: true,
+                    ..Knobs::default()
+                },
+                1
+            ),
+            "the avatar's own blocks are left out"
+        );
+    }
+
+    /// A run that produced one of the two the harness's region cannot produce is
+    /// refused rather than compared without it, and the refusal names the packet.
+    #[test]
+    fn a_compressed_or_cached_object_update_is_refused() {
+        for (number, records) in [
+            (
+                13,
+                with_extra(1, |tape, _| {
+                    tape.recv(&ObjectUpdateCompressed::default());
+                }),
+            ),
+            (
+                14,
+                with_extra(1, |tape, _| {
+                    tape.recv(&ObjectUpdateCached::default());
+                }),
+            ),
+        ] {
+            let error = select(&records).expect_err("a 13 or a 14 is refused, not compared");
+            assert!(
+                error.contains(&format!("object update {number} packet")),
+                "{error}"
+            );
+        }
+        // The same tape without one reads, so the refusal is about the packet
+        // and not about the tape.
+        assert!(select(&tape(Knobs::default(), 1)).is_ok());
+    }
+
+    /// The two packet types the C# recording at the pin never produced, so the
+    /// only evidence their readers work is a synthetic run: an alert and a terse
+    /// object update, both inside the window, with their ids tokenised.
+    #[test]
+    fn an_alert_and_a_terse_update_are_published_with_their_ids_tokenised() {
+        fn extra(tape: &mut Tape, ids: &Ids) {
+            tape.recv(&AgentAlertMessage {
+                agent_data: agent_alert_message::AgentData { agent_id: ids.owner },
+                alert_data: agent_alert_message::AlertData {
+                    modal: false,
+                    message: format!("{} refused", ids.item).into_bytes(),
+                },
+            });
+            tape.recv(&ImprovedTerseObjectUpdate {
+                region_data: improved_terse_object_update::RegionData {
+                    region_handle: ids.handle,
+                    time_dilation: ids.dilation,
+                },
+                object_data: vec![improved_terse_object_update::ObjectData {
+                    data: {
+                        let mut data = ids.local.to_le_bytes().to_vec();
+                        data.extend_from_slice(ids.item.as_bytes());
+                        data
+                    },
+                    texture_entry: Vec::new(),
+                }],
+                omitted_trailing_blocks: 0,
+            });
+        }
+        let first = select(&with_extra(1, extra)).expect("a synthetic run reads").0;
+        let second = select(&with_extra(2, extra)).expect("a synthetic run reads").0;
+        assert_eq!(
+            serde_json::to_string_pretty(&first).expect("prints"),
+            serde_json::to_string_pretty(&second).expect("prints"),
+            "the two runs must compare green"
+        );
+        assert_eq!(first["counts"]["135"], json!(1));
+        assert_eq!(first["counts"]["15"], json!(1));
+        let ids = ids(1);
+        // Both bodies are short enough to be published as literals, so the
+        // masking can be read: the account stands in for the owner, and neither
+        // run's own item id nor its own local id survives.
+        let alert = first["received"]["135"][0]["body"]
+            .as_str()
+            .expect("a short body is a literal");
+        assert!(alert.contains(&hex(ACCOUNT.as_bytes())), "{alert}");
+        assert!(
+            !alert.contains(&hex(ids.item.as_bytes()))
+                && !alert.contains(&hex(ids.item.hyphenated().to_string().as_bytes())),
+            "{alert}"
+        );
+        let terse = first["received"]["15"][0]["body"]
+            .as_str()
+            .expect("a short body is a literal");
+        // The region handle is masked to zero and the time dilation to its
+        // maximum, so the body opens with the two masked fields.
+        assert!(terse.starts_with("0000000000000000ffff"), "{terse}");
+        assert!(
+            !terse.contains(&hex(ids.local.to_le_bytes().as_slice())),
+            "{terse}"
+        );
+        assert!(
+            !terse.contains(&hex(ids.item.as_bytes())),
+            "{terse}"
+        );
+    }
+
+    /// The Ferroan side of `extract` compares against the committed fixture and,
+    /// on a mismatch, writes this run's document beside the error. This holds the
+    /// report a real mismatch produces.
+    #[test]
+    fn a_ferroan_run_that_differs_reports_where_and_leaves_its_document() {
+        let dir = std::env::temp_dir().join(format!("ferroan-attach-{}", std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).expect("a scratch directory from an earlier run goes");
+        }
+        fs::create_dir_all(&dir).expect("a scratch directory");
+        let records = tape(
+            Knobs {
+                point: 6,
+                ..Knobs::default()
+            },
+            1,
+        );
+        fs::write(dir.join("capture-udp.cap"), write_capture(&records).expect("frames"))
+            .expect("the capture is on disk");
+        let error = extract(&dir, true).expect_err("the fixture is the C# one, not this run's");
+        fs::remove_dir_all(&dir).expect("the scratch directory goes");
+        assert!(
+            error.contains("the first difference is at line"),
+            "{error}"
+        );
+        assert!(error.contains("attach-ferroan.json"), "{error}");
+    }
+
+    /// The committed fixture is the C# recording at the pin and every Ferroan run
+    /// compares against it. This holds the shape the comparator writes into it,
+    /// so a hand edit that breaks one is caught without a live run.
+    #[test]
+    fn the_committed_fixture_holds_the_shape_the_comparator_writes() {
+        let stored: Value =
+            serde_json::from_str(include_str!("../../fixtures/attach/attach.json"))
+                .expect("the fixture is JSON");
+        let sent = stored["sent"].as_array().expect("sent is a list");
+        assert_eq!(sent.len(), SENT.len());
+        let types: Vec<u32> = sent
+            .iter()
+            .map(|entry| entry["type"].as_u64().expect("a type") as u32)
+            .collect();
+        assert_eq!(
+            types,
+            SENT.iter().map(|id| number(*id)).collect::<Vec<u32>>()
+        );
+        let received = stored["received"].as_object().expect("received is a map");
+
+        let mut entries: Vec<&Value> = sent.iter().collect();
+        for list in received.values() {
+            entries.extend(list.as_array().expect("a type holds a list"));
+        }
+        for entry in &entries {
+            assert!(entry.get("type").is_some(), "{entry}");
+            let flags = entry["flags"].as_u64().expect("flags") as u8;
+            assert_eq!(flags & !PUBLISHED, 0, "{entry} carries a header bit it drops");
+            let len = entry["len"].as_u64().expect("len") as usize;
+            match (entry.get("body"), entry.get("sha256")) {
+                (Some(body), None) => {
+                    let body = body.as_str().expect("a body is hex");
+                    assert!(body.len() % 2 == 0, "{entry}");
+                    assert_eq!(body.len() / 2, len, "{entry}");
+                    assert!(len <= LITERAL, "{entry} is published as a digest");
+                }
+                (None, Some(digest)) => {
+                    let digest = digest.as_str().expect("a digest is hex");
+                    assert_eq!(digest.len(), 64, "{entry}");
+                    assert!(len > LITERAL, "{entry} is published whole");
+                }
+                _ => panic!("{entry} carries neither or both of body and sha256"),
+            }
+        }
+
+        // The counts are the two lists, counted.
+        let counts = stored["counts"].as_object().expect("counts is a map");
+        let mut tallied: BTreeMap<String, usize> = BTreeMap::new();
+        for entry in sent {
+            *tallied.entry(entry["type"].to_string()).or_default() += 1;
+        }
+        for (r#type, list) in received {
+            *tallied.entry(r#type.clone()).or_default() +=
+                list.as_array().expect("a type holds a list").len();
+        }
+        for (key, value) in counts {
+            let expected = tallied.get(key).copied().unwrap_or(0);
+            assert_eq!(
+                value.as_u64().expect("a count") as usize,
+                expected,
+                "count {key} disagrees with the lists"
+            );
+        }
+        for id in SENT.iter().chain(RECEIVED.iter()) {
+            assert!(
+                counts.contains_key(&number(*id).to_string()),
+                "no count for packet {}",
+                number(*id)
+            );
+        }
+    }
+
+    /// The maps are keyed by the ids a datagram carries and not by its bytes,
+    /// so the capture's own cap does not size them and the bound is checked
+    /// against the inserter the window actually uses.
+    #[test]
+    fn the_token_maps_refuse_past_their_bound() {
+        let mut tokens = Tokens::default();
+        assert!(tokens.room().is_ok(), "a fresh walk has room");
+        let cap = u32::try_from(MAX_TOKENS).expect("the bound fits a u32");
+        for id in 1..=cap + 1 {
+            tokens.local(id);
+        }
+        let error = tokens.room().expect_err("past the bound the read is refused");
+        assert!(error.contains(ferroan_diag::LIVE_ATTACH_TOKENS), "{error}");
+        assert!(
+            error.contains(&(MAX_TOKENS + 1).to_string()),
+            "the refusal names the count it saw: {error}"
+        );
+    }
+}
