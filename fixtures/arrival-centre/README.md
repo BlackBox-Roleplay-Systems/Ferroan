@@ -5,10 +5,13 @@ Tranquillity Pin10 (`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) on the local
 test grid, with the Jolt physics module and the shipped step rate, so the region
 placed the avatar through `JoltScene.CreateAvatar` and reported the centre it
 created the character at. This is the capture Q829 owed:
-[the root-arrival fixture](../root-arrival/README.md) sits at
+[the root-arrival fixture](../root-arrival/README.md) then sat at
 `f67db54399c027fd74e5aefcb2193905b4dc1646` over a 24.9 m terrain cell, and
-neither it nor [the arrival fixture](../arrival/README.md) records an
-`ArrivalCentreZ` result.
+neither it nor [the arrival fixture](../arrival/README.md) recorded an
+`ArrivalCentreZ` result. Q833 regenerated root-arrival at this pin with both
+logins of one run, so the two files now agree on their `services` block and on
+their `online` block, and root-arrival additionally carries the second login's
+observation, `online_second`, which this file does not.
 
 ```sh
 cargo xtask live build

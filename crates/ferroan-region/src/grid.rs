@@ -1815,7 +1815,9 @@ mod tests {
             .set_last_position(
                 agent,
                 region,
-                [128., 128., f32::from_bits(0x41cf_ae15)],
+                // The fixture's own `Position`, whose f32 is `26.059999465942383`
+                // and whose shortest spelling is the `26.06` the form carries.
+                [128., 128., f32::from_bits(0x41d0_7ae1)],
                 [0.; 3],
             )
             .await

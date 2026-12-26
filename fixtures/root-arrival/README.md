@@ -1,13 +1,15 @@
 # Root-arrival service reporting
 
-These requests, replies and online observations were captured from Tranquillity
-`f67db54399c027fd74e5aefcb2193905b4dc1646` on the local test grid.
+These requests, replies and the two online observations were captured from
+Tranquillity Pin10 (`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) on the local
+test grid, with the Jolt physics module selected, so the region placed the
+avatar through `JoltScene.CreateAvatar` and reported the centre it created the
+character at. One run holds both logins.
 
 ```sh
 cargo xtask live build
-cargo xtask live run login grid
-cargo xtask live root-arrival-fixtures .scratch/live/grid
-cargo xtask live run login grid --region ferroan
+cargo xtask live --port-base <a free base> run login grid --physics jolt
+cargo xtask live root-arrival-fixtures <the run's grid capture directory>
 ```
 
 `PresenceDetector.DoOnMakeRootAgent` calls `ReportAgent(session, region)`.
@@ -15,27 +17,53 @@ cargo xtask live run login grid --region ferroan
 position, look)`; its connector does not transmit the unused session argument.
 Both run synchronously for this fresh login before
 `ScenePresence.CompleteMovement` sends `AgentMovementComplete`. The capture
-records Presence first (record 32), then GridUser (record 34). Form field order,
+records Presence first (record 36), then GridUser (record 38). Form field order,
 percent escaping, response status, content type and XML bytes are retained.
 The test agent/region and generated session UUIDs use the same placeholders as
-[the earlier region login fixtures](../region-login/README.md).
+[the earlier region login fixtures](../region-login/README.md). The two
+exchanges are the **first** login's: the relog appends another `setposition` to
+the live capture, and the extractor selects the first leg's out of it.
 
 The online probe queries Robust before logging out and while continuing to
 drive the bot's circuit. It requires the current user/session, Presence RegionID,
 GridUser Online/LastRegionID, and exact horizontal coordinates on the received
-arrival. On Pin8 the physics actor is already active when ActivityDetector
-samples the position. A physics tick before the viewer packet can change Z,
-including an upward ground correction.
-The C# login check allows less than one metre of vertical motion and compares
-all three stored coordinates exactly with the current circuit's captured
-`setposition` form once the proxy has drained. In the committed fixture both samples
-correspond to the C# form's `25.960001` (widened to `25.96000099182129`).
-Stored LookAt remains zero; the viewer arrival's fallback direction is distinct.
-The fixture extractor verifies the pinned C# channel marker and matching
-position/handle/look in the UDP capture. It rejects ambiguous HTTP pairings.
+arrival. A C# login run logs in twice, and the second login arrives at the row
+the first one's logout left, so the run holds two observations and the fixture
+carries both: `online` for the first and `online_second` for the second. Each
+leg is compared with its own and not with the other's, on all three axes, with
+no tolerance added. Two independent runs of the same scenario extracted this
+file byte for byte.
 
-Rust checks the same online state and compares the captured C# region,
-handle, XY and look values. Terrain-adjusted Z remains P2.0e. The Rust region's
-stored Z must exactly match its own arrival. The fixture form tests use the
-captured position to prove exact C# serialization. No passwords, live session identities
-or raw captures are committed. Firestorm remains pending.
+## What is read
+
+- `online.last_position` and `online.arrival_position`, both
+  `[128.0, 128.0, 26.059999465942383]` — the centre `ArrivalCentreZ`
+  (`JoltScene.cs` 1214-1221) gives over the generated island's 25.0 m cell at
+  (128, 128): terrain 25.0 + stand half 1.05 + feet offset 0.0 + the 0.01 lift.
+  The widened decimal is the f32 the region measured, not a literal Ferroan
+  derived, and it is the same number
+  [the arrival-centre fixture](../arrival-centre/README.md) records.
+- `online_second.last_position` and `online_second.arrival_position`, both
+  `[128.00010681152344, 128.00010681152344, 26.059995651245117]` — the second
+  login's centre. Its lateral coordinates are 7 ULP above `128.0` and its Z is
+  two ULP, 3.8e-6 m, below the first leg's: `TerrainHeightAt` blends the four
+  samples around the position rather than reading the cell the position falls
+  in, so a position a hair off a cell corner reads the blend and not the cell.
+  Both legs' look-at and handle equal the first leg's, and on both the stored
+  row equals that leg's own observed arrival.
+- `services.griduser-setposition` — the form the region posted, whose `Position`
+  carries the first centre as `26.06`, its f32 spelling.
+
+Stored LookAt remains zero; the viewer arrival's fallback direction is distinct.
+The fixture extractor verifies the pinned C# channel marker and, for each leg,
+matching position/handle/look in that leg's UDP capture; it rejects ambiguous
+HTTP pairings.
+
+Rust checks the same online state and compares the captured C# region, handle,
+look and — on a run that selected Jolt, the regime this capture was taken in —
+all three coordinates of the stored row. The HTTP form comparison in
+`xtask/src/grid_capture.rs` still retains every field and the exact field
+ordering while waiving Z, which is pending P2.0e and is a different row; the
+fixture form tests use the captured position to prove exact C# serialization.
+No passwords, live session identities or raw captures are committed. Firestorm
+remains pending.

@@ -2170,11 +2170,14 @@ mod tests {
             )
             .into_bytes(),
         };
-        let sent = [128.0, 128.0, 25.960001];
+        // The fixture's own `Position`, the Pin10 Jolt capture's `26.06`. The
+        // refused value is a centimetre below it, inside the vertical step the
+        // C# arm allows and far outside what an exact read of the form gives.
+        let sent = [128.0, 128.0, 26.06];
         let report = request(&form);
         assert!(verify_login_set_position(std::slice::from_ref(&report), sent).is_ok());
         assert!(
-            verify_login_set_position(std::slice::from_ref(&report), [128.0, 128.0, 25.96])
+            verify_login_set_position(std::slice::from_ref(&report), [128.0, 128.0, 26.05])
                 .is_err()
         );
         assert!(

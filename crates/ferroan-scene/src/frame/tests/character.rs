@@ -321,12 +321,15 @@ fn jolt_scene() -> Scene {
 /// (`JoltScene.cs` 1214-1221) returns `terrainZ + standHalf + feetOffset +
 /// 0.01f` when `TryComputeUnbury` refuses the asked Z, and over this cell that is
 /// terrain 25.0 + stand half 1.05 + feet offset 0.0 + the 0.01 lift, bits
-/// `41d07ae1`, which is what the capture measured as `26.059999465942383`. The
-/// older `fixtures/root-arrival/exchanges.json` records `25.96000099182129` over
-/// a 24.9 m cell at `f67db54399` — one ULP above what an f32 24.9 m cell gives,
-/// a difference in the terrain sample and not in the lift — and is why this test
-/// reads the newer capture. The arrival over a record the frame already holds has
-/// its own test, `an_arrival_over_a_seated_record_answers_the_centre`.
+/// `41d07ae1`, which is what the capture measured as `26.059999465942383`.
+/// `fixtures/root-arrival/exchanges.json` stood at `f67db54399` over a 24.9 m
+/// cell, one ULP above what an f32 24.9 m cell gives — a difference in the terrain
+/// sample and not in the lift — and is why this test reads the newer capture. Q833
+/// regenerated it at this pin with both logins of one run, so its first login now
+/// carries this same centre and its second, which arrives a hair off a cell
+/// corner, carries the blend a hair under this cell's height. The arrival over a
+/// record the frame already holds has its own test,
+/// `an_arrival_over_a_seated_record_answers_the_centre`.
 ///
 /// The region is a Jolt one (Q829): [`jolt_scene`] resolves the owner from an ini
 /// that says `physics = Jolt`, which is the region the pin's `ArrivalCentreZ`

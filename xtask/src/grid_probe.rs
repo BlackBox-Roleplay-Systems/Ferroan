@@ -1768,11 +1768,16 @@ mod tests {
         let Field::Str(position) = &form["Position"] else {
             panic!("fixture position");
         };
+        // The f32 the fixture's own form spells `26.06`, asserted against that
+        // form and not only written beside it: a regenerated capture which moves
+        // the position reddens here, and a transcription of it would pass.
+        let centre = [128.0, 128.0, f32::from_bits(0x41d0_7ae1)];
+        assert_eq!(vector(position), Some(centre), "the fixture's own position");
         let arrival = ferroan_bot::scenario::RootArrival {
             agent_id: uuid::Uuid::parse_str(AGENT).unwrap(),
             session_id: uuid::Uuid::from_u128(4),
             region_id: uuid::Uuid::parse_str(REGION).unwrap(),
-            position: [128.0, 128.0, f32::from_bits(0x41cf_ae15)],
+            position: centre,
             look_at: [0.99, 0.042, 0.0],
             region_handle: 1_099_511_628_032_000,
         };
@@ -1795,7 +1800,7 @@ mod tests {
             ("UserID", "wrong"),
             ("LastRegionID", "00000000-0000-0000-0000-000000000000"),
             ("Online", "False"),
-            ("LastPosition", "<128, 128, 25.96>"),
+            ("LastPosition", "<128, 128, 26.05>"),
             ("LastLookAt", "<0.99, 0.042, 0>"),
         ] {
             let mut stale = grid.clone();
@@ -1808,7 +1813,9 @@ mod tests {
             assert!(!online_matches(&grid, &wrong, &arrival, true));
         }
         // Delay the C# setposition request by 220 ms and physics moves the
-        // viewer to 26.023798 while GridUser correctly retains 25.960001.
+        // viewer to 26.023798 while GridUser correctly retains the fixture's
+        // 26.06: inside the pin's own vertical step, so the C# arm takes it and
+        // the Ferroan arm, which reports and sends one position, does not.
         let mut later = arrival;
         later.position[2] = 26.023798;
         assert!(online_matches(&grid, &presence, &later, false));
@@ -1827,6 +1834,32 @@ mod tests {
         assert_ne!(
             fixture["online"]["last_look_at"],
             fixture["online"]["arrival_look_at"]
+        );
+        // Q833: the fixture holds both logins of one C# run, and the two legs are
+        // not one observation written twice. The second arrives at the row the
+        // first one's logout left, so it differs from the first laterally and
+        // vertically while carrying the same look and the same handle. A fixture
+        // that repeated one block, or that held the same triple for both legs,
+        // would let a comparison of the second login against the first pass.
+        assert_eq!(
+            fixture["online_second"]["last_position"],
+            fixture["online_second"]["arrival_position"]
+        );
+        assert_ne!(
+            fixture["online"]["last_position"],
+            fixture["online_second"]["last_position"]
+        );
+        assert_eq!(
+            fixture["online"]["arrival_look_at"],
+            fixture["online_second"]["arrival_look_at"]
+        );
+        assert_eq!(
+            fixture["online"]["arrival_handle"],
+            fixture["online_second"]["arrival_handle"]
+        );
+        assert_eq!(
+            fixture["online"]["revision"],
+            fixture["online_second"]["revision"]
         );
     }
 
