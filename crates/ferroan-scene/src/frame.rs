@@ -394,6 +394,17 @@ mod scene_apparent_time;
 // the child by full path and the one clock helper it reads is `ferroan_scripting`'s,
 // imported there.
 mod scene_environment_calls;
+// Q463: the wind and cloud names' frame half, in its own file per the
+// row's busy-file rule, beside Q462's — the first row to read the scene's own
+// `WindModule` from a scene call, where Q570 built the module and the os rows
+// and the viewer packet read it. `frame.rs` carries the `mod` line and the two
+// dispatch arms below and adds no import: the module's and the cast helper's
+// types are reached from the child by full path. This row's other two names,
+// `llSetAgentEnvironment` and `llReplaceAgentEnvironment`, need the experience
+// permission leg of `CheckAgentEnvironmentCall`, which no seam on main carries
+// to a scene call; the child's header and docs/found/Q463.md record the reach
+// and the row that owns it.
+mod scene_wind_calls;
 // Q219b: the frame half of the OAR object load — the admission, the bounded
 // queue the region's reader feeds and one frame drains, and the placement each
 // event becomes. Its own file per this file's busy-file rule, and beside Q803's
@@ -4521,6 +4532,25 @@ pub(crate) enum Request {
     WindlightRefresh {
         spec: crate::light_share::RefreshSpec,
         reply: oneshot::Sender<crate::light_share::RefreshReport>,
+    },
+    /// Test-only. One weather volume created on the frame's own wind module,
+    /// the door Q463's recording replay needs and no LSL function in this tree
+    /// reaches: the pin's volume creators are the `osWindVolume*` OSSL family
+    /// (`OSSL_Api.cs` 1683-1790 at Pin10), which Ferroan has no binding for,
+    /// and the store behind `IWindModule.WindVolumes` is the other route
+    /// (`WindModule.cs` 634, `WindVolumeStore.cs` 55-80). The reply carries
+    /// the handle the store gave, so a refused spec answers its negative
+    /// `WindVolumeError` code and not a panic. The reply rides the plain
+    /// request channel and not a `oneshot`, as `Request::Wear`'s does: the
+    /// caller is a test on the main thread, which bounds the wait with
+    /// `recv_timeout` and a `oneshot::Receiver` cannot be awaited without a
+    /// runtime.
+    #[cfg(test)]
+    WindVolume {
+        spec: crate::wind_volumes::WindVolumeSpec,
+        creator: Uuid,
+        owner: Uuid,
+        reply: Sender<i32>,
     },
     /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
     /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
@@ -12935,6 +12965,18 @@ fn answer(
         }
         Request::WindlightRefresh { spec, reply } => {
             let _ = reply.send(scene.windlight_refresh(&spec));
+        }
+        #[cfg(test)]
+        Request::WindVolume {
+            spec,
+            creator,
+            owner,
+            reply,
+        } => {
+            // The store's own create, which the module hands out at
+            // `WindModule.cs` 634 and implements at `WindVolumeStore.cs`
+            // 55-80: the handle, or the negative code and nothing stored.
+            let _ = reply.send(scene.wind.wind_volumes().create(creator, owner, &spec));
         }
         Request::WorldMapModule { module, reply } => {
             scene.world_map = module;
@@ -22426,6 +22468,12 @@ impl Scene {
             SCENE_GET_ENVIRONMENT => self.scene_get_environment(call),
             SCENE_SET_ENVIRONMENT => self.scene_set_environment(call),
             SCENE_REPLACE_ENVIRONMENT => self.scene_replace_environment(call),
+            // Q463's two, in generated-id order after Q462's: the cloud answers
+            // the pin's constant and reads no scene state, and the wind takes
+            // the host's position plus the offset to the scene's own wind
+            // module and drops the vertical part the module may have added.
+            SCENE_CLOUD => self.scene_cloud(),
+            SCENE_WIND => self.scene_wind(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -37065,6 +37113,7 @@ mod tests {
     mod vehicle_replay;
     mod viewer_cache_fixture;
     mod viewer_time_replay;
+    mod wind_replay;
     mod xfer_wiring;
     use std::time::Duration;
 
