@@ -611,15 +611,19 @@ async fn the_forwarded_address_counts_only_when_has_proxy_is_set() {
 /// The LLSD login, `SetDefaultLLSDHandler(HandleLLSDLogin)` (113). This is
 /// the way in whose handler no header map is passed at all —
 /// `handle_llsd_login(request, remote)` — so its address is always the
-/// connection's own, and the test says so by carrying a forwarded address it
-/// must not count.
+/// connection's own, whatever `HasProxy` says.
 #[tokio::test]
 async fn the_llsd_login_counts_a_wrong_password_and_answers_the_pause() {
+    // `HasProxy` on, the mount that counts a forwarded address apart for the
+    // XML-RPC branch above. This way in reads no header, so the two requests
+    // below are one connection and one counter.
     let (mut serving, stores) = bench(true, false).await;
-    let header = [("x-forwarded-for", FORWARDED)];
     let body = llsd(&credentials("wrong"));
 
-    let first = serving.post("application/llsd+xml", &header, &body).await;
+    let first_header = [("x-forwarded-for", FORWARDED)];
+    let first = serving
+        .post("application/llsd+xml", &first_header, &body)
+        .await;
     assert_eq!(first.status, 200);
     assert_eq!(first.content_type, "application/llsd+xml");
     assert!(
@@ -629,7 +633,16 @@ async fn the_llsd_login_counts_a_wrong_password_and_answers_the_pause() {
     );
     assert_eq!(stores.authenticated(), 1);
 
-    let second = serving.post("application/llsd+xml", &header, &body).await;
+    // A second forwarded address over the same connection. The XML-RPC branch
+    // answers that stranger as a stranger on this same mount; here the
+    // classification address is the connection's own, so this is the same
+    // counter and the pause answers it before the password is read. A handler
+    // that read the header would count this one apart and answer `WRONG`
+    // again, which fails both assertions below.
+    let second_header = [("x-forwarded-for", FORWARDED_OTHER)];
+    let second = serving
+        .post("application/llsd+xml", &second_header, &body)
+        .await;
     assert_eq!(second.status, 200);
     assert!(second.body.contains(PAUSE), "the pause: {}", second.body);
     assert_eq!(stores.authenticated(), 1);
