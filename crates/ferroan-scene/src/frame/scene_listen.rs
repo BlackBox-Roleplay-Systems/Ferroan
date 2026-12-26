@@ -380,12 +380,15 @@ impl Scene {
     /// (`PhloxListenManager.cs` 511-521).
     ///
     /// An avatar the scene holds no presence for hears nothing and is heard
-    /// nowhere, the fail-closed side of a case the pin answers from the packet's
-    /// own position: the pin's line carries the position of the scene agent it
-    /// was raised for, and Ferroan's presence is that agent, so a line from one
-    /// the region has already removed is a line with no speaker — which the pin
-    /// refuses too, at `ChatModule.OnChatFromClient`'s null-sender arm
-    /// (170-174).
+    /// nowhere, and the pin splits that case the other way: its avatars are
+    /// refused once the seat is gone (`ChatModule.DeliverChatToAvatars`
+    /// 224-226 at Pin10), while its listens are served, because the line
+    /// already carries the position of the scene agent it was raised for
+    /// (`LLClientView.cs` 9078) and `DeliverChat` overwrites the speaker's
+    /// position only when a part or a presence resolves
+    /// (`PhloxListenManager.cs` 511-521). Ferroan's presence is that agent, so
+    /// a line from one the region has already removed is a line with no
+    /// speaker, and this side refuses it fail-closed.
     pub(super) fn deliver_viewer_chat(&mut self, chat: &ViewerChat) {
         let Some(position) = chat_position(&self.objects, &self.presences, chat.speaker) else {
             return;
@@ -512,9 +515,9 @@ struct ScriptThreadListenSink<'a> {
 impl ListenSink for ScriptThreadListenSink<'_> {
     fn post(&mut self, event: ListenEvent) {
         let Some(thread) = self.thread else {
-            // The pin's null scheduler answers before the queue
-            // (`PhloxExecutionScheduler.cs` 1846 at Pin10); a region whose
-            // script thread never started delivers to nobody.
+            // The pin's null scheduler answers false before the queue
+            // (`PhloxEngine.cs` 1779 at Pin10); a region whose script thread
+            // never started delivers to nobody.
             return;
         };
         // The event's key argument is the speaker's key as the manager

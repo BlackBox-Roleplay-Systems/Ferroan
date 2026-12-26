@@ -839,9 +839,10 @@ enum Command {
     /// the frame posts while the script thread sits inside a scene call whose
     /// answer the frame owes, so a wait for this command's admission would
     /// deadlock the call in flight (D6, D39). An item the thread does not hold
-    /// is dropped, as the pin's `PostScriptEvent` answers false and the
-    /// scheduler's caller ignores the answer (`PhloxExecutionScheduler.cs`
-    /// 1846-1868 at Pin10).
+    /// is dropped, as it is at the pin, whose `PostScriptEvent` hands the event
+    /// to the scheduler for whatever item it is given and whose queue then drops
+    /// an event for a script that is not there, counting the drop
+    /// (`PhloxExecutionScheduler.cs` 1748-1756 at Pin10).
     PostListen {
         item: Uuid,
         post: ListenPost,

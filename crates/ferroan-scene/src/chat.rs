@@ -88,7 +88,7 @@ pub struct ScriptChat {
     pub viewers: ChatViewers,
     /// `llRegionSayTo`'s destination key, nil for every other chat (Q365).
     /// `PhloxListenManager.DeliverChat` takes it as `destId`
-    /// (`LSLSystemAPI.cs` 1661-1662 at Pin10) and only a destination that
+    /// (`LSLSystemAPI.cs` 1662-1663 at Pin10) and only a destination that
     /// matches hears an addressed chat (`DestIdMatches` 589-596).
     pub destination: Uuid,
 }
