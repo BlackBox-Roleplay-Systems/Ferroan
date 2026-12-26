@@ -488,8 +488,7 @@ fn deliver_notes(
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .clone();
-                    let count =
-                        deliver_start_says(&frame, source.as_ref(), part_id, &says);
+                    let count = deliver_start_says(&frame, source.as_ref(), part_id, &says);
                     built.fetch_add(count, Ordering::AcqRel);
                 }
                 RegionNote::Fault(reason) => {
@@ -679,14 +678,7 @@ fn deliver_start_says(
         // into three. The lossy read only bounds a say the engine never
         // produced.
         let message = String::from_utf8_lossy(&say.message);
-        match deliver_script_say(
-            frame,
-            &audience,
-            &places,
-            part_id,
-            say.channel,
-            &message,
-        ) {
+        match deliver_script_say(frame, &audience, &places, part_id, say.channel, &message) {
             Ok(Some(_)) => built += 1,
             Ok(None) => {}
             Err(error) => {

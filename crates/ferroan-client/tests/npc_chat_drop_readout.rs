@@ -17,8 +17,8 @@
 //! measured through the region's own NPC door and not through
 //! `ferroan_client::deliver_npc_chat`, which now serves the viewers only.
 
-use ferroan_scene::npc::{NpcAppearance, NpcChatVerdict, NpcCreate};
 use ferroan_scene::TerrainFrame;
+use ferroan_scene::npc::{NpcAppearance, NpcChatVerdict, NpcCreate};
 use uuid::Uuid;
 
 /// The drop counter for one limit and action, read off `metrics()`.

@@ -1322,14 +1322,8 @@ mod tests {
             .run_script_with(lsl, true, move |said| {
                 let here = std::thread::current().id();
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet = deliver_script_say(
-                    &frame,
-                    &audience,
-                    &places,
-                    source,
-                    said.channel,
-                    message,
-                );
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
                 let skipped = deliver_script_say(
                     &frame,
                     &audience,
@@ -1411,14 +1405,8 @@ mod tests {
         let (_, ran_on) = worker
             .run_script_with(lsl, true, move |said| {
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet = deliver_script_say(
-                    &frame,
-                    &audience,
-                    &places,
-                    source,
-                    said.channel,
-                    message,
-                );
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
                 let _ = done_tx.send((std::thread::current().id(), packet));
             })
             .unwrap();
@@ -1486,12 +1474,8 @@ mod tests {
 
         // A non-zero, non-debug channel: no packet, no viewer.
         assert!(
-            deliver_object_chat(
-                &audience,
-                &here,
-                &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
-            )
-            .is_none()
+            deliver_object_chat(&audience, &here, &chat(ferroan_scripting::CHAT_SAY, 5, "s"),)
+                .is_none()
         );
         assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
         assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
@@ -2121,14 +2105,8 @@ mod tests {
         let (said, _) = worker
             .run_script_with(lsl, true, move |said| {
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet = deliver_script_say(
-                    &frame,
-                    &audience,
-                    &places,
-                    source,
-                    said.channel,
-                    message,
-                );
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
                 assert!(packet.unwrap().is_some());
             })
             .unwrap();
@@ -2515,7 +2493,10 @@ mod tests {
                     section.name, heard.listener
                 );
                 assert!(
-                    section.lines.iter().any(|line| line.channel == heard.channel),
+                    section
+                        .lines
+                        .iter()
+                        .any(|line| line.channel == heard.channel),
                     "the {} listener's heard row carries a channel the {} section never spoke",
                     heard.listener,
                     section.name
