@@ -2001,6 +2001,74 @@ impl Physics {
         })
     }
 
+    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
+    /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
+    /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
+    /// factor the body rewrites with a wake (`ApplyScriptGravity`,
+    /// 2018–2024). A refusal is the guard's own `physics.prim-finite` report
+    /// and note, not an error: the call arrived and the pin's setter would
+    /// have ignored it too.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_buoyancy(&self, local: u32, value: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_buoyancy(local, value);
+            Ok(())
+        })
+    }
+
+    /// The move-to-target writes (`JoltPrim.Targets.cs` 89–118's `PIDTarget`,
+    /// `PIDTau` and `PIDActive`) for one placed part, the Q466a scene route's
+    /// write: an active request stores the target and the tau on the drive
+    /// the region scene hosts and registers the prim for its Update-rate
+    /// walk; a stop clears `PIDActive` and leaves the remembered target and
+    /// tau. The finiteness guard is the drive's own — a refused request
+    /// reports `physics.prim-finite` and stores nothing, as the pin's setter
+    /// refusals do — so this seam answers nothing about it.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_move(
+        &self,
+        local: u32,
+        target: [f32; 3],
+        tau: f32,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_move(local, target, tau, active);
+            Ok(())
+        })
+    }
+
+    /// The hover writes (`JoltPrim.Targets.cs` 120–172's `PIDHoverHeight`,
+    /// `PIDHoverType`, `PIDHoverTau`, `PIDHoverRepel` and `PIDHoverActive`)
+    /// for one placed part, on the same standing as
+    /// [`Self::set_scene_prim_move`]'s: an active request stores the height
+    /// — clamped to ±4096, as the pin's setter does — the surface the water
+    /// flag picked, the tau and the repel flag, and registers the prim; the
+    /// zero height's and the stop's write clears `PIDHoverActive` and leaves
+    /// the remembered fields. The finiteness guard is the drive's own, as in
+    /// [`Self::set_scene_prim_move`].
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_hover(
+        &self,
+        local: u32,
+        height: f32,
+        hover_type: u8,
+        tau: f32,
+        repel: bool,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_hover(local, height, hover_type, tau, repel, active);
+            Ok(())
+        })
+    }
+
     /// `JoltPrim.Friction` (`JoltPrim.cs` 1382–1390) per entry: a part's
     /// local id and its friction. A non-finite value is refused and the
     /// stored one stays; a finite one clamps to 0..=255. Returns how many

@@ -464,6 +464,21 @@ pub enum AvatarPacket {
     /// `llClearCameraParams` and Q571d's ground detach both send it, and it
     /// keeps the position Q571d gave it.
     SetFollowCamProperties(Box<ferroan_protocol::msgs::SetFollowCamProperties>),
+    /// `EnvironmentModule.UpdateClientsSunTime`'s `client.SendViewerTime`
+    /// (Q569e, `EnvironmentModule.cs` 966 for the advanced form and 982 for
+    /// the legacy one): one viewer's sun phase, built by
+    /// [`crate::viewer_time::viewer_time_message`]. `LLClientView.SendViewerTime`
+    /// (`LLClientView.cs` 3350-3365) writes the six `TimeInfo` fields, the
+    /// three legacy constants and the two zero vectors, and sets
+    /// `Header.Reliable = false` (3362) and `Header.Zerocoded = true` (3363).
+    /// The template marks 150 `Trusted Unencoded`
+    /// (`message_template.msg` 3404), so `encode_payload` answers plain coding
+    /// and a reliable packet and the circuit's arm overrides both, as the
+    /// `InstantMessage` arm does for the pin's own hand-built header. The
+    /// pin's throttle category is `Task` (3364), which this circuit models, so
+    /// nothing deviates. The packet carries no `AgentData`, so there is no
+    /// session to stamp.
+    ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
