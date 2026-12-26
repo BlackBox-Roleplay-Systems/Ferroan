@@ -981,14 +981,16 @@ impl LLLoginService {
             // Q832: one wrong password. The pin's own line goes first and
             // unchanged; the gate writes its own line only when this failure
             // starts a pause, and that line names the address and the two
-            // names and never a password or its hash.
-            self.failure_limit
-                .failure(request.viewer_source, &request.first, &request.last);
+            // names and never a password or its hash. The gate call sits
+            // below the line because its warn is written inside `failure`
+            // and would precede the pin's from above it.
             tracing::info!(
                 "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: authentication failed",
                 request.first,
                 request.last
             );
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         };
         // Q832: the password was right, so this address and account's count
@@ -2016,9 +2018,9 @@ impl LLLoginService {
             || super::handlers::parse_pin_uuid(token.token.trim()).is_err()
         {
             // Q832: one wrong password, counted and logged by the gate as the
-            // admission's is.
-            self.failure_limit.failure(client_ip.ip(), first, last);
+            // admission's is, pin's line first.
             tracing::info!("[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed");
+            self.failure_limit.failure(client_ip.ip(), first, last);
             return refused();
         }
         // Q832: the password was right, so this address and account's count goes.
@@ -3099,6 +3101,20 @@ mod tests {
             "AuthenticationService",
             "PasswordAuthenticationService",
         );
+        super::super::startup::reads(&config).unwrap()
+    }
+
+    /// `startup()` with the limit at one, so the first wrong password starts
+    /// the pause and the gate writes its line.
+    fn pause_startup() -> Startup {
+        let mut config = Config::default();
+        config.set("LoginService", "UserAccountService", "UserAccountService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
+        config.set("LoginService", "LoginFailureLimit", "1");
         super::super::startup::reads(&config).unwrap()
     }
 
@@ -4492,6 +4508,90 @@ mod tests {
         assert_eq!(
             requests[0].as_str(),
             "[LLOGIN SERVICE]: Login request for Fixture Resident at last using viewer Unknown, channel Unknown, IP 192.0.2.10, Mac Unknown, Id0 Unknown "
+        );
+    }
+
+    /// The index of the first captured line that starts with `prefix`, or a
+    /// panic naming what was captured.
+    fn line_position(lines: &[String], prefix: &str) -> usize {
+        lines
+            .iter()
+            .position(|message| message.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no captured line starts with {prefix:?}: {lines:?}"))
+    }
+
+    /// D-Q832's order over a real admission: the pin's own failure line goes
+    /// first and unchanged, and the gate's pause line — written inside
+    /// `failure`, when this wrong password starts the pause — follows it. With
+    /// the gate call above the pin's line the two swap and this test is red.
+    #[tokio::test]
+    async fn the_wrong_password_logs_the_pins_line_before_the_gate_s_pause_line() {
+        let stores = mock(|m| {
+            m.token = Ok(AuthToken {
+                token: String::new(),
+                real_id: Uuid::nil(),
+            })
+        });
+        let login = LLLoginService::new(pause_startup(), stores, sender(), launch_recorder(), None);
+        let lines = Arc::new(StdMutex::new(Vec::new()));
+        let capture = ferroan_testkit::log_capture::set_default(LineStore(Arc::clone(&lines)));
+        let admission = login.admit(&login_request()).await;
+        drop(capture);
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::user_problem())
+        );
+        let logged: Vec<String> = lines.lock().unwrap().clone();
+        let pin = line_position(&logged, "[LLOGIN SERVICE]: Login failed for");
+        let gate = line_position(&logged, "[LOGIN FAILURE LIMIT]: pausing");
+        assert!(
+            pin < gate,
+            "the pin's line goes first, as D-Q832 records: {logged:?}"
+        );
+    }
+
+    /// The same order at `set_level`, whose gate counts and logs as the
+    /// admission's does: the pin's own line at 337 first, the gate's pause
+    /// line after it.
+    #[tokio::test]
+    async fn the_set_level_wrong_password_logs_the_pins_line_before_the_gate_s_pause_line() {
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: Uuid::nil(),
+                user_level: 200,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            });
+            m.token = Ok(AuthToken {
+                token: String::new(),
+                real_id: Uuid::nil(),
+            })
+        });
+        let mut config = pause_startup();
+        config.allow_remote_set_login_level = true;
+        let login = LLLoginService::new(config, stores, sender(), launch_recorder(), None);
+        let lines = Arc::new(StdMutex::new(Vec::new()));
+        let capture = ferroan_testkit::log_capture::set_default(LineStore(Arc::clone(&lines)));
+        let reply = login.set_level("F", "L", "p", 5, client_address()).await;
+        drop(capture);
+        assert_eq!(
+            reply,
+            XmlValue::struct_of(vec![(
+                "success".to_string(),
+                XmlValue::Text("false".to_string())
+            )])
+        );
+        let logged: Vec<String> = lines.lock().unwrap().clone();
+        let pin = line_position(
+            &logged,
+            "[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed",
+        );
+        let gate = line_position(&logged, "[LOGIN FAILURE LIMIT]: pausing");
+        assert!(
+            pin < gate,
+            "the pin's line goes first, as the admission's does: {logged:?}"
         );
     }
 
