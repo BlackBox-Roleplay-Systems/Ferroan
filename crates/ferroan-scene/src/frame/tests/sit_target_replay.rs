@@ -263,7 +263,13 @@ fn st_seat_agent(scene: &mut Scene, agent: Uuid, seat: Uuid) {
 /// `host_owner` — the two owners `llUnSit`'s parcel branch compares against
 /// the land.
 fn st_unsit_frame(seat_owner: Uuid, host_owner: Uuid) -> Scene {
-    let seat = st_group(vec![st_seat(root_uuid(), 1, ST_SEAT_AT, seat_owner)]);
+    st_unsit_frame_at(ST_SEAT_AT, seat_owner, host_owner)
+}
+
+/// The same frame with the seat's root standing at `seat_at`, for the cases
+/// that move or turn the seat after the sitter has boarded.
+fn st_unsit_frame_at(seat_at: [f32; 3], seat_owner: Uuid, host_owner: Uuid) -> Scene {
+    let seat = st_group(vec![st_seat(root_uuid(), 1, seat_at, seat_owner)]);
     let host = st_group(vec![st_part(
         foreign_uuid(),
         1,
@@ -271,6 +277,38 @@ fn st_unsit_frame(seat_owner: Uuid, host_owner: Uuid) -> Scene {
         host_owner,
     )]);
     st_frame(vec![seat, host])
+}
+
+/// The two parcels `llUnSit`'s land branch reads when the seat moves: the region
+/// split at x = 132 m, the stranger's to the west and the host's owner's to the
+/// east. The split falls on a four-metre cell edge — `ParcelMap::at_metres`
+/// truncates a point to a whole metre and indexes the 4 m cell — so a seat whose
+/// root stands at x = 128 m reads the stranger's parcel and one at x = 134 m
+/// reads the owner's. The estate stands nil, as the builder leaves it, so only
+/// the two owners can answer the branch.
+fn st_split_land() -> crate::parcels::ParcelMap {
+    crate::parcels::test_parcel_rects(&[
+        crate::parcels::ParcelRect {
+            min_x: 0,
+            min_y: 0,
+            max_x: 132,
+            max_y: 256,
+            owner: stranger_uuid(),
+            group: Uuid::nil(),
+            group_owned: false,
+            name: "The stranger's west".into(),
+        },
+        crate::parcels::ParcelRect {
+            min_x: 132,
+            min_y: 0,
+            max_x: 256,
+            max_y: 256,
+            owner: owner_uuid(),
+            group: Uuid::nil(),
+            group_owned: false,
+            name: "The owner's east".into(),
+        },
+    ])
 }
 
 /// The group power's land: one parcel covering the region, the stranger's by
@@ -955,6 +993,227 @@ fn ll_un_sit_stands_the_sitter_on_a_god() {
     assert!(
         !scene.sit_claims.contains_key(&root_uuid()),
         "the stand released the seat's claim"
+    );
+}
+
+/// `llUnSit`'s land branch reads `sp.AbsolutePosition` (4091-4092), and the
+/// seated getter behind it (`ScenePresence.cs` 812-819) recomposes that point
+/// from the seat's stored root position and rotation on every call. A seat the
+/// script has moved therefore stands or refuses on the parcel the sitter is on
+/// now: the root here walks 6 m east, from the stranger's west onto the owner's
+/// east, and the stand runs. The pose the sit wrote still holds the boarding
+/// point, so a handler reading that stands nobody — and this case with its
+/// mirror below rules that reading out in both directions.
+#[test]
+fn ll_un_sit_reads_the_parcel_the_seat_stands_on_after_it_moved() {
+    let mut scene = st_unsit_frame_at([128.0, 128.0, 25.0], stranger_uuid(), owner_uuid());
+    scene.parcels = Some(Arc::new(st_split_land()));
+    st_arrive(&mut scene, sitter_uuid(), [128.0, 128.0, 25.0]);
+    st_seat_agent(&mut scene, sitter_uuid(), root_uuid());
+
+    // `llSetPos` on the seat's own root: `SetPrimLocalPos` (7583-7600) through
+    // `UpdateGroupPosition`, a 6 m move inside the handler's 10 m cap.
+    assert_eq!(
+        st_send(
+            &mut scene,
+            &st_call(
+                SCENE_SET_POS,
+                root_uuid(),
+                &[],
+                &[],
+                &[[134.0, 128.0, 25.0]],
+                &[]
+            ),
+        ),
+        st_void(),
+        "llSetPos answers the pin's void"
+    );
+    assert_eq!(
+        scene
+            .objects
+            .sit_facts(root_uuid())
+            .expect("the seat's facts")
+            .group_absolute,
+        [134.0, 128.0, 25.0],
+        "the store the land point reads holds the seat's new root position"
+    );
+    assert!(
+        scene.presences[&sitter_uuid()].pose.position[0] < 132.0,
+        "the pose still holds the boarding point, which is not the land point"
+    );
+
+    let answer = st_send(
+        &mut scene,
+        &st_call(
+            SCENE_UN_SIT,
+            foreign_uuid(),
+            &[&sitter_uuid().to_string()],
+            &[],
+            &[],
+            &[],
+        ),
+    );
+    assert_eq!(
+        answer,
+        st_void(),
+        "llUnSit answers the void whether it stood or not"
+    );
+    assert!(
+        !scene.presences[&sitter_uuid()].body.is_sitting(),
+        "the sitter stands on the host's owner's parcel now, so the stand runs"
+    );
+    assert!(
+        !scene.sit_claims.contains_key(&root_uuid()),
+        "the stand released the seat's claim"
+    );
+}
+
+/// The mirror: the seat walks 6 m west, off the owner's east onto the stranger's
+/// west, and nobody stands. A handler reading the pose the sit wrote reads the
+/// boarding point on the owner's land and stands the sitter the pin leaves
+/// alone.
+#[test]
+fn ll_un_sit_refuses_when_the_seat_moves_off_the_host_owner_s_parcel() {
+    let mut scene = st_unsit_frame_at([134.0, 128.0, 25.0], stranger_uuid(), owner_uuid());
+    scene.parcels = Some(Arc::new(st_split_land()));
+    st_arrive(&mut scene, sitter_uuid(), [134.0, 128.0, 25.0]);
+    st_seat_agent(&mut scene, sitter_uuid(), root_uuid());
+    assert!(
+        scene.presences[&sitter_uuid()].pose.position[0] >= 132.0,
+        "the sitter boarded on the owner's east"
+    );
+
+    assert_eq!(
+        st_send(
+            &mut scene,
+            &st_call(
+                SCENE_SET_POS,
+                root_uuid(),
+                &[],
+                &[],
+                &[[128.0, 128.0, 25.0]],
+                &[]
+            ),
+        ),
+        st_void(),
+        "llSetPos answers the pin's void"
+    );
+    assert!(
+        scene.presences[&sitter_uuid()].pose.position[0] >= 132.0,
+        "the pose still holds the boarding point, on the owner's land"
+    );
+
+    let answer = st_send(
+        &mut scene,
+        &st_call(
+            SCENE_UN_SIT,
+            foreign_uuid(),
+            &[&sitter_uuid().to_string()],
+            &[],
+            &[],
+            &[],
+        ),
+    );
+    assert_eq!(
+        answer,
+        st_void(),
+        "a refusal is the pin's silence, so the answer is the void"
+    );
+    let avatar = scene.presences.get(&sitter_uuid()).expect("the sitter");
+    assert!(
+        avatar.body.is_sitting(),
+        "the sitter stands on the stranger's parcel now, so nobody stands"
+    );
+    assert!(
+        scene.sit_claims.contains_key(&root_uuid()),
+        "the seat keeps its claim"
+    );
+}
+
+/// The rotation term of the same getter: the seated point turns the seat offset
+/// by the root's *current* `RotationOffset` (812-819), so `llSetRot` on the
+/// seat's root carries the sitter across the split without the root moving at
+/// all. This seat's target stands 4 m east of the root, so the sitter boards on
+/// the owner's east, and a quarter turn about z puts the seat 4 m north of the
+/// root — x = 128 m, the stranger's west — so nobody stands.
+#[test]
+fn ll_un_sit_reads_the_turned_offset_after_the_root_turned() {
+    let mut seat = st_seat(root_uuid(), 1, [128.0, 128.0, 25.0], stranger_uuid());
+    seat.sit_target_position = [4.0, 0.0, 0.5];
+    let mut scene = st_frame(vec![
+        st_group(vec![seat]),
+        st_group(vec![st_part(
+            foreign_uuid(),
+            1,
+            [64.0, 64.0, 25.0],
+            owner_uuid(),
+        )]),
+    ]);
+    scene.parcels = Some(Arc::new(st_split_land()));
+    st_arrive(&mut scene, sitter_uuid(), [128.0, 128.0, 25.0]);
+    st_seat_agent(&mut scene, sitter_uuid(), root_uuid());
+    assert!(
+        scene.presences[&sitter_uuid()].pose.position[0] >= 132.0,
+        "the seat target stands 4 m east of the root, so the sitter boarded on \
+         the owner's east"
+    );
+
+    // `llSetRot` on the seat's own root: `UpdateGroupRotationR` (2006-2018),
+    // the quarter turn `NormalizedRot` (2028-2032) leaves unit.
+    assert_eq!(
+        st_send(
+            &mut scene,
+            &st_call(
+                SCENE_SET_ROT,
+                root_uuid(),
+                &[],
+                &[],
+                &[],
+                &[[0.0, 0.0, 0.70710678, 0.70710678]]
+            ),
+        ),
+        st_void(),
+        "llSetRot answers the pin's void"
+    );
+    assert_ne!(
+        scene
+            .objects
+            .sit_facts(root_uuid())
+            .expect("the seat's facts")
+            .root_rotation,
+        [0.0, 0.0, 0.0, 1.0],
+        "the root turned, and the store the land point reads holds the new \
+         rotation"
+    );
+    assert!(
+        scene.presences[&sitter_uuid()].pose.position[0] >= 132.0,
+        "the pose still holds the unturned boarding point"
+    );
+
+    let answer = st_send(
+        &mut scene,
+        &st_call(
+            SCENE_UN_SIT,
+            foreign_uuid(),
+            &[&sitter_uuid().to_string()],
+            &[],
+            &[],
+            &[],
+        ),
+    );
+    assert_eq!(
+        answer,
+        st_void(),
+        "a refusal is the pin's silence, so the answer is the void"
+    );
+    let avatar = scene.presences.get(&sitter_uuid()).expect("the sitter");
+    assert!(
+        avatar.body.is_sitting(),
+        "the turned seat stands on the stranger's west, so nobody stands"
+    );
+    assert!(
+        scene.sit_claims.contains_key(&root_uuid()),
+        "the seat keeps its claim"
     );
 }
 

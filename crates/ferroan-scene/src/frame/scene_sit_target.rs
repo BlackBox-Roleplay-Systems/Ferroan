@@ -150,7 +150,8 @@ impl Scene {
     /// host's group — or, failing that, when the host's owner holds parcel
     /// powers over the parcel the avatar sits on
     /// ([`Self::has_parcel_powers`], the pin's `HasParcelPowers` 11149-11164 at
-    /// the agent's `AbsolutePosition`). There is no owner case: the 4083 comment
+    /// the agent's `AbsolutePosition`, read live at 4091-4092 through
+    /// [`Self::seated_land_point`]). There is no owner case: the 4083 comment
     /// records that Halcyon and YEngine have none either, so a refusal is the
     /// pin's silence.
     ///
@@ -180,19 +181,18 @@ impl Scene {
         // id it refuses names no presence, which is the same silence the pin's
         // false answer gives, so the parsed id is read straight through.
         let target = crate::omv_uuid(text);
-        // The seat and the agent's position are read together, then the borrow
-        // drops before the stand: the pin's `ParentID` is the presence's own, so
-        // it is read across both pipelines — the viewer's `Avatar::seat` and the
-        // NPC door's `sitting_on()` — and `pose.position` is its
-        // `AbsolutePosition`, the point the land lookup reads.
+        // The seat and the door that stands it are read together, then the
+        // borrow drops before the stand: the pin's `ParentID` is the presence's
+        // own, so it is read across both pipelines — the viewer's `Avatar::seat`
+        // and the NPC door's `sitting_on()`.
         let seated = self.presences.get(&target).and_then(|avatar| {
             let viewer = avatar.seat.as_ref();
             let seat_root = viewer
                 .map(|seat| seat.root_local)
                 .or_else(|| avatar.body.sitting_on().map(|seat| seat.group_local_id))?;
-            Some((viewer.is_some(), seat_root, avatar.pose.position))
+            Some((viewer.is_some(), seat_root))
         });
-        let Some((viewer, seat_group, position)) = seated else {
+        let Some((viewer, seat_group)) = seated else {
             return gone;
         };
         let Some(host_facts) = self.objects.describe(host) else {
@@ -203,7 +203,11 @@ impl Scene {
             // object, and the owner is no exception (4082).
             true
         } else {
-            self.has_parcel_powers(host_facts.owner_id, position)
+            // 4091-4092: `sp.AbsolutePosition`, the point the land lookup reads,
+            // recomposed from the seat's store on this call and not taken from
+            // the pose the sit wrote ([`Self::seated_land_point`]).
+            self.seated_land_point(target)
+                .is_some_and(|point| self.has_parcel_powers(host_facts.owner_id, point))
         };
         if stand {
             // The door the seat came from: each releases its own record, and the
@@ -317,6 +321,36 @@ impl Scene {
     /// [`crate::frame::scene_identity_getters`] answers for a null host.
     fn zero_key() -> Vec<u8> {
         Uuid::nil().to_string().into_bytes()
+    }
+
+    /// The land point `llUnSit`'s parcel test reads: `sp.AbsolutePosition`
+    /// (`LSLSystemAPI.cs` 4091-4092), the seated getter at `ScenePresence.cs`
+    /// 786-822 — the seat group's root position plus the seat offset turned by
+    /// the root's rotation, recomposed from the store on every call, so a seat
+    /// that has moved (`llSetPos`), been turned (`llSetRot`) or been carried by
+    /// a vehicle moves the point with it. The sit doors write that getter into
+    /// the pose (`frame.rs`'s `seat_avatar` and `physics_sit.rs`), and nothing
+    /// writes it again while the avatar sits — the seated body takes no movement
+    /// — so the pose is the boarding point and not this.
+    ///
+    /// A seat the store no longer holds answers `m_pos`, the offset itself
+    /// (822's fall-through), which while seated is the seat offset unrotated:
+    /// the pin's own answer for a `ParentPart` it cannot resolve, and not the
+    /// last world snapshot.
+    ///
+    /// `None` is a presence with no seat, which [`Scene::scene_un_sit`] has
+    /// already refused at 4080's `ParentID == 0`; it answers no stand rather
+    /// than guessing a point for a land lookup the pin never reaches.
+    fn seated_land_point(&self, agent: Uuid) -> Option<[f32; 3]> {
+        let (part, offset) = self.seated_stand_seat(agent)?;
+        let Some(facts) = self.objects.sit_facts(part) else {
+            return Some(offset);
+        };
+        Some(crate::sit::seated_world_position_terms(
+            facts.group_absolute,
+            facts.root_rotation,
+            offset,
+        ))
     }
 
     /// The pin's `HasParcelPowers(m_host.OwnerID, GetLandObject(pos), null)`
