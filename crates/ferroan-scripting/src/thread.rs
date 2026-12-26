@@ -7094,6 +7094,7 @@ fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
 /// missing-module returns; a thread the region frame did not wire registers
 /// neither damage body nor the transfer body, and a script calling one
 /// faults with the lane's own message.
+#[allow(clippy::too_many_arguments)]
 fn seat_service_bodies(
     lane: &mut Lane,
     item: Uuid,
