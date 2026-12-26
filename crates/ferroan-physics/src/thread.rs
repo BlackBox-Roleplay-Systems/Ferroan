@@ -1646,11 +1646,13 @@ impl Physics {
     /// (Q153c). This door is the same pass posted as its own request: a
     /// blocking round trip, and the one a caller that is not the frame thread
     /// uses. Every caller of this and of `scene_character_states` inside this
-    /// crate is inside `mod tests` in `crates/ferroan-physics/src/native.rs`;
-    /// the scene side is `crates/ferroan-scene/src/frame/character.rs`, which
-    /// puts a walking avatar on a Jolt character only when the region's ini
-    /// says `[Startup] physics = Jolt` and leaves every other region on the
-    /// walking stand-in (D38, removed by P3.76).
+    /// crate is inside `mod tests` in `crates/ferroan-physics/src/native.rs`,
+    /// and the one caller outside it is Q468's push replay, which reads a
+    /// state from a test in `crates/ferroan-scene` to measure a delivered
+    /// push; the scene side is `crates/ferroan-scene/src/frame/character.rs`,
+    /// which puts a walking avatar on a Jolt character only when the region's
+    /// ini says `[Startup] physics = Jolt` and leaves every other region on
+    /// the walking stand-in (D38, removed by P3.76).
     pub fn scene_character_drain(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
         self.with_scene(|scene| scene.drain_characters())
     }
@@ -1658,15 +1660,18 @@ impl Physics {
     /// `SetCharacterCarry` (3989-3997): the velocity an avatar arrived with,
     /// which `StepCharacter` fades to its controls' intent (4213-4214 on the
     /// ground, 4153-4159 in flight). `JoltCharacter.SetMomentum`
-    /// (`JoltCharacter.cs` 378-389) is the pin's one caller. A non-finite
+    /// (`JoltCharacter.cs` 378-382) is the pin's one caller. A non-finite
     /// velocity is counted and refused, as the pin's non-finite guard counts
     /// it; the stored carry stays.
     ///
-    /// Ferroan has no caller yet, and Q153c (P3.15c) left it that way when it
-    /// wired the character to the production frame: the pin's caller is the
-    /// actor's `SetMomentum`, which Ferroan has not ported, and Ferroan's own
-    /// arrival zeroes the pose's velocity (`arrive_at_rest`) before its owner
-    /// creates the character, so an arrival carries no momentum to set.
+    /// Q511b (P4.G14.1b) gave this its first caller: the frame's local-teleport
+    /// arm, which writes the call's clamped velocity to a placed character's
+    /// carry as the pin's `PhysicsActor?.SetMomentum` (1995) does. Q153c (P3.15c)
+    /// left it without one when it wired the character to the production frame,
+    /// because the pin's caller is the actor's `SetMomentum`, which Ferroan had
+    /// not ported, and Ferroan's own arrival zeroes the pose's velocity
+    /// (`arrive_at_rest`) before its owner creates the character, so an arrival
+    /// carries no momentum to set.
     pub fn set_scene_character_carry(
         &self,
         handle: u32,
@@ -1678,14 +1683,10 @@ impl Physics {
     /// `AddCharacterImpulse` (3968-3987): a push as a velocity change, spent
     /// against the avatar's push allowance and folded into its next step by
     /// `ApplyPushes` (4031). `JoltCharacter.AddForce` (`JoltCharacter.cs`
-    /// 466-472) is the pin's caller, dividing the force by the avatar's mass
-    /// first. A non-finite change is counted and refused; a zero-length one and
+    /// 477-482) is the pin's caller, dividing the force by the avatar's mass
+    /// first; [`Self::add_scene_character_force`] is that division on this
+    /// side. A non-finite change is counted and refused; a zero-length one and
     /// no allowance left are no-ops, as they are there.
-    ///
-    /// Ferroan has no caller yet: the pin's caller is `JoltCharacter.AddForce`,
-    /// reached from the push and script paths Ferroan has not ported. Q153c
-    /// (P3.15c) wired the character to the production frame and left this one
-    /// alone.
     pub fn add_scene_character_impulse(
         &self,
         handle: u32,
@@ -1734,6 +1735,35 @@ impl Physics {
         tau: f32,
     ) -> Result<(), NativeError> {
         self.with_scene(move |scene| scene.set_character_hover(handle, request, tau))
+    }
+
+    /// `AddForce` (`JoltCharacter.cs` 477-482): a push as a force —
+    /// `llPushObject` on this avatar, or an attachment's `llApplyImpulse` on
+    /// its wearer (`ScenePresence.PushForce`, `ScenePresence.cs`
+    /// 6298-6301) — divided by the avatar's mass before it reaches
+    /// [`Self::add_scene_character_impulse`], as the pin does. The
+    /// `pushforce` parameter is ignored in the pin's body and here; Second
+    /// Life ignores the angular part on an avatar and its attachments, so the
+    /// pin's inert `AddAngularForce` (483) has no counterpart. A non-finite
+    /// force is counted and refused, as the pin's `NonFiniteGuard` (479)
+    /// counts it; a zero or negative mass, which the descriptor may carry, is
+    /// a no-op as the pin's `_mass > 0f` (480) leaves it; an unknown handle is
+    /// a no-op as its `_character.IsValid` arm is.
+    ///
+    /// Q468 (P4.G8.5) is the caller: the frame's `llPushObject` handler
+    /// (`crates/ferroan-scene/src/frame/scene_push.rs`) reaches an avatar's
+    /// handle through the scene's character seat map, `Scene::characters`, which
+    /// Q153c (P3.15c) writes for a walking avatar under `[Startup] physics =
+    /// Jolt` and which a seated or non-stepping presence leaves empty. The
+    /// handler reads the placed seat as the pin's `PhysicsActor` and refuses a
+    /// presence with none, as the pin refuses a null actor at `LSLSystemAPI.cs`
+    /// 6605, so a region the stand-in owns pushes nothing.
+    pub fn add_scene_character_force(
+        &self,
+        handle: u32,
+        force: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.add_character_force(handle, force))
     }
 
     /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the
@@ -1856,7 +1886,14 @@ impl Physics {
     /// what `SetCharacterCarry` (3989-3997) stored through this rather than
     /// deriving 3995 inside the test, the way [`Self::scene_character_desired`]
     /// does for Q574's guard recording.
-    #[cfg(test)]
+    ///
+    /// Q511b (P4.G14.1b) gave [`Self::set_scene_character_carry`] its first
+    /// caller, the frame's local-teleport arm, and that arm's witness is in
+    /// `crates/ferroan-scene` - so this read-out is gated on the crate's
+    /// `test-support` feature as well as on `cfg(test)`, and `ferroan-scene`
+    /// enables it through its dev-dependency. An ordinary library consumer
+    /// still cannot reach it.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn scene_character_carry(&self, handle: u32) -> Result<Option<[f32; 3]>, NativeError> {
         self.with_scene(move |scene| Ok(scene.read_character_carry(handle)))
     }
