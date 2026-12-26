@@ -103,9 +103,12 @@ use crate::viewer_environment::ViewerEnvironment;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnvironmentCapsParcel {
     /// `GetLandObject(parcelid)` (477): the parcel the query's local id names.
-    /// The pin's `-1` — what an absent, empty or unparseable `parcelid` leaves
-    /// (451, 456, and `Int32.TryParse`'s `out` on failure) — is
-    /// [`Self::Region`], which reaches no land object at all.
+    /// The pin's `-1` — what a query that does not hold `parcelid` leaves, 451's
+    /// initialiser surviving because 454's `ContainsKey` is false — is
+    /// [`Self::Region`], which reaches no land object at all. A key the query
+    /// does hold is 456's `TryParse`, whose `out` is written `0` on failure, so
+    /// an empty, whitespace, overflowing or unparseable value names local parcel
+    /// 0 and takes [`Self::Id`] instead.
     Id(i32),
     /// `GetLandObject(sp.AbsolutePosition.X, sp.AbsolutePosition.Y)` (696):
     /// the parcel under the asking viewer, which the frame reads off the

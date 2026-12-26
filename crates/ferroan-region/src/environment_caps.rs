@@ -142,8 +142,11 @@ const SECTION: &str = "ClientStack.LindenCaps";
 const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 
 /// `DeleteExtEnvironmentSettings` 414 and `GetExtEnvironmentSettings` 451
-/// initialiser: the `parcelid` an absent, empty or unparseable query value
-/// leaves, and the value that takes the region arm at 424 and 471.
+/// initialiser: the `-1` a query that does not hold `parcelid` leaves, and the
+/// value that takes the region arm at 424 and 471. A key the query does hold is
+/// [`parcelid`]'s and not this: an empty, whitespace, overflowing or
+/// unparseable value leaves the `0` the pin's `TryParse` writes its `out` with
+/// at 420 and 456, and stays on the parcel arm at local id 0.
 const REGION_PARCEL: i32 = -1;
 
 /// The two names `EnvironmentModule.OnRegisterCaps` 352-369 registers, and
@@ -938,8 +941,10 @@ fn internal(error: impl std::fmt::Display, what: &'static str) -> CapAnswer {
     status(StatusCode::INTERNAL_SERVER_ERROR, Vec::new())
 }
 
-/// 451-458 and 414-422: the query's `parcelid`, and the `-1` an absent or empty
-/// one leaves.
+/// 451-458 and 414-422: the query's `parcelid`. Only a key the query does not
+/// hold leaves the initialiser's `-1`; one it does hold is parsed here, and text
+/// that is not a signed 32-bit integer leaves the `0` the pin's `TryParse`
+/// writes its `out` with at 420 and 456.
 fn parcelid(exchange: &CapExchange) -> i32 {
     if exchange.query.is_empty() {
         return REGION_PARCEL;
@@ -948,11 +953,11 @@ fn parcelid(exchange: &CapExchange) -> i32 {
         // The pin's `Query` dictionary is built by its own HTTP layer and never
         // fails, so this is Ferroan's bound on the query text rather than a
         // state the pin has. The key is then unread, and an unread key reads as
-        // the absent one at 455.
+        // the absent one at 454.
         tracing::warn!("the environment cap's query would not parse");
         return REGION_PARCEL;
     };
-    // 455: `Query.ContainsKey("parcelid")`. The pin's `Query` is a
+    // 454: `Query.ContainsKey("parcelid")`. The pin's `Query` is a
     // `Hashtable` (`IOSHttpRequest.cs` 49), so a key it does not hold reads as
     // absent and `parcelid` keeps the initialiser's `-1`. `ferroan_http`'s
     // parser collects a `name[]` term into a `Field::List` under the bare name,
@@ -964,7 +969,7 @@ fn parcelid(exchange: &CapExchange) -> i32 {
     let Some(ferroan_http::Field::Str(text)) = query.get("parcelid") else {
         return REGION_PARCEL;
     };
-    // 457: `Int32.TryParse(..., out parcelid)`. The `out` is written on failure,
+    // 456: `Int32.TryParse(..., out parcelid)`. The `out` is written on failure,
     // so text that is not a signed 32-bit integer leaves `0` and not the `-1`
     // the initialiser at 451 set: a garbage `parcelid` names local parcel `0`
     // and the handler stays in the parcel arm. The parse is
@@ -1049,9 +1054,10 @@ fn wrong_format(name: &str) -> String {
 /// `Count > 0` and both `ContainsKey` tests cannot fail the way
 /// [`parcelid`]'s `parse_query_string` can here; an unparseable query reads as
 /// no keys at all, which takes the region arm exactly as an absent `parcelid`
-/// does at 455. [`parcelid`] is not reused because the two disagree on a
-/// garbage value: the delete's 457 lets a failed `TryParse` write `0` and stay
-/// in the parcel arm, and this setter's 528 and 536 refuse it and `goto Error`,
+/// does at 454. [`parcelid`] is not reused because the two disagree on a
+/// garbage value: the delete's 420 and the get's 456 let a failed `TryParse`
+/// write `0` and stay in the parcel arm, and this setter's 528 and 536 refuse
+/// it and `goto Error`,
 /// so the same `?parcelid=zz` deletes parcel `0` and refuses to write anything.
 fn ext_query(exchange: &CapExchange) -> EnvironmentCapsQuery {
     if exchange.query.is_empty() {

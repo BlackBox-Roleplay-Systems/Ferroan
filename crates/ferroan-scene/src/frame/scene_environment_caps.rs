@@ -460,9 +460,11 @@ impl Scene {
         // parcel's group member holding the power (1143-1144) and an
         // administrator (1149-1150).
         //
-        // The gate runs before 576's read here and after it at the pin, which no
-        // observable answer distinguishes: 573-574 leave `VEnv` unread either way
-        // and 576 is a field read of a parcel already resolved at 564.
+        // The port asks the gate of the parcel 564 resolved before it reads
+        // 576's cell, which is the pin's own order — 571 gates and 576 reads — so
+        // there is no reordering here for an observable answer to distinguish.
+        // 573-574 leave `VEnv` unread either way, and 576 is a field read of a
+        // parcel already resolved at 564.
         if !self.parcel_power(
             agent,
             &map,
