@@ -3154,9 +3154,14 @@ async fn stage_shutdown(
 
 #[cfg(test)]
 mod tests {
-    use super::{end_of_stop, wait_for_an_end};
+    use super::{EmailStartup, RegionConfig, end_of_stop, start_email, wait_for_an_end};
+    use ferroan_region::email::SendRequest;
     use ferroan_region::region_restart::RegionEnd;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::time::Duration;
     use tokio::sync::watch;
+    use uuid::Uuid;
 
     /// A shutdown task that has run to completion, so its arm of the nested
     /// select is ready when the select is entered and the pick below is the
@@ -3458,6 +3463,203 @@ mod tests {
             closure.contains("AuthClient::new(&config.authentication_server_uri)"),
             "`auth` is not built from `[AuthenticationService] AuthenticationServerURI`, \
              so the client posts somewhere the configuration does not name"
+        );
+    }
+
+    /// Answers the one host these cases configure, so the gate's DNS half needs no
+    /// resolver on the host — the shape `config.rs`'s own fixture uses.
+    struct LoopbackDns;
+
+    impl ferroan_services::grid::DnsResolver for LoopbackDns {
+        fn lookup<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move {
+                if host.eq_ignore_ascii_case("127.0.0.1") {
+                    Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+                } else {
+                    Ok(None)
+                }
+            })
+        }
+    }
+
+    /// One region over the shipped defaults with an `[SMTP]` section the caller
+    /// chooses. The shape is the one `config.rs`'s and `currency.rs`'s own tests
+    /// build.
+    fn smtp_region_config(smtp: &str) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Startup]\nemailmodule = DefaultEmailModule\n{smtp}"
+        ))
+        .expect("the fixture ini parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture regions parse");
+        RegionConfig::from_configs(&server, &regions).expect("the region config builds")
+    }
+
+    /// The read [`RegionConfig::from_configs`] leaves pending, settled the way
+    /// `stage_config` settles it before this module's own stage runs.
+    async fn settled(mut config: RegionConfig) -> RegionConfig {
+        ferroan_region::config::settle_email_host(&mut config.email, &config.server, &LoopbackDns)
+            .await;
+        config
+    }
+
+    /// Q370b: the `[SMTP]` read builds the region's email module and its one
+    /// transport worker, and a read that left the module off builds neither.
+    ///
+    /// The mail goes to a receiver on 127.0.0.1 inside this test and the address
+    /// is under `example.com`, as every mail check in this repository is, so no
+    /// test here sends to a real mail server. What the connection witnesses is the
+    /// chain `stage_environment` installs and no other test in the crate walks:
+    /// ini to read, read to module, module to queue, queue to the transport task,
+    /// and that task to the host and port the configuration named. The door's own
+    /// answers are `service_door.rs`'s; what was missing is that this stage calls
+    /// the read at all and puts what comes back on the services.
+    #[tokio::test]
+    async fn the_smtp_read_builds_the_module_and_a_live_worker_or_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let (arrived, reached) = tokio::sync::oneshot::channel::<bool>();
+        let acceptor = tokio::spawn(async move {
+            // Accept and close at once. The witness is that the worker opened the
+            // connection the read configured; a greeting would only make it wait.
+            let opened = listener.accept().await.is_ok();
+            let _ = arrived.send(opened);
+        });
+
+        let on = settled(smtp_region_config(&format!(
+            "[SMTP]\nenabled = true\nenableEmailToSMTP = true\n\
+             SMTP_SERVER_HOSTNAME = 127.0.0.1\nSMTP_SERVER_PORT = {port}\n\
+             SMTP_SERVER_FROM = sender@example.com\n"
+        )))
+        .await;
+        assert!(
+            on.email.config.enabled,
+            "the read left the module off, so nothing below witnesses the install"
+        );
+        let now = ferroan_region::service_door::region_clock();
+        let EmailStartup { module, egress } =
+            start_email(&on, &now).expect("an enabled [SMTP] section installs the module");
+        assert!(
+            !egress.task.is_finished(),
+            "the section built the module but its transport worker was not running"
+        );
+        // What `stage_environment` does with it: the door holds the module, so a
+        // script's `RequestModuleInterface<IEmailModule>()` finds one.
+        let services = ferroan_region::service_door::RegionServices::new()
+            .with_email(Arc::clone(&module), now.clone());
+        assert!(
+            services.has_email(),
+            "the module `start_email` built never reached the services"
+        );
+
+        let answer = module
+            .lock()
+            .expect("the module's own lock")
+            .send(SendRequest {
+                object_id: Uuid::nil(),
+                owner_id: Uuid::nil(),
+                address: "receiver@example.com",
+                subject: "hello",
+                body: "world",
+                name: "Prim",
+                position: "128, 64, 100",
+                region: "Ferroan Test",
+                present: true,
+                now: 1000.0,
+                unix_time: 0,
+                local: &BTreeSet::new(),
+            });
+        assert_eq!(
+            answer,
+            Ok("smtp"),
+            "the module refused a mail the read configured it to send"
+        );
+
+        let opened = tokio::time::timeout(Duration::from_secs(20), reached)
+            .await
+            .expect("the worker never opened the connection the read configured")
+            .expect("the receiver ended without answering");
+        assert!(opened, "the connection the worker opened failed");
+
+        // The two things `EmailEgress::drop` does, in the order it does them, and
+        // the worker gone for both. A worker that outlived the region would be one
+        // transport task per region past its close.
+        egress.shutdown.notify_waiters();
+        egress.task.abort();
+        for _ in 0..1000 {
+            if egress.task.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            egress.task.is_finished(),
+            "the notify and abort did not end the worker"
+        );
+        acceptor.abort();
+        drop(egress);
+
+        // A read that left the module off builds nothing, which is the pin's
+        // `AddRegion` returning before it claims the interface slot
+        // (`EmailModule.cs` 216-219).
+        let no_section = settled(smtp_region_config("[SMTP]\nenabled = false\n")).await;
+        assert!(
+            start_email(&no_section, &now).is_none(),
+            "a section whose `enabled` is false installed a module"
+        );
+        let unresolvable = settled(smtp_region_config(
+            "[SMTP]\nenabled = true\nSMTP_SERVER_HOSTNAME = no.such.host.invalid.test\n",
+        ))
+        .await;
+        assert!(
+            !unresolvable.email.config.enabled,
+            "a hostname nothing resolved left the module on"
+        );
+        assert!(
+            start_email(&unresolvable, &now).is_none(),
+            "a read the DNS gate refused installed a module"
+        );
+
+        // `enableEmailToSMTP = false` is not one of them: the pin's else branch at
+        // 184-188 runs before 190 and `m_Enabled` is set at 213 either way, so the
+        // module is installed and holds no SMTP transport. The keys 163-182 would
+        // have read are carried at values that throw, which is what
+        // `smtp-disabled-with-post-gate-keys` records.
+        let smtp_off = settled(smtp_region_config(
+            "[SMTP]\nenabled = true\nenableEmailToSMTP = false\n\
+             SMTP_SERVER_HOSTNAME = 127.0.0.1\nSMTP_SERVER_PORT = abc\n\
+             SMTP_SERVER_FROM = not an address\nSMTP_VerifyCertChain = false\n",
+        ))
+        .await;
+        assert!(
+            smtp_off.email.config.enabled && !smtp_off.email.config.smtp,
+            "enableEmailToSMTP false did not leave the module on with SMTP off"
+        );
+        assert!(
+            start_email(&smtp_off, &now).is_some(),
+            "a region with SMTP turned off installed no module, which is the \
+             pin's `m_Enabled` at 213 running outside the SMTP branch"
+        );
+        assert_eq!(
+            smtp_off.email.ssl_policy_mask,
+            // `~SslPolicyErrors.None`, the mask 186 stores and the one
+            // `config.rs`'s `POLICY_ALL_MASK` names.
+            Some(-1),
+            "the section-off path replaced the mask 186 stores"
         );
     }
 }

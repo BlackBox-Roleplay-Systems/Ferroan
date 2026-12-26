@@ -476,9 +476,9 @@ fn observed_commands(capture: &Capture) -> Vec<String> {
 struct Run {
     /// What `SendEmail` answered.
     answer: Result<&'static str, Bound>,
-    /// The transport's own view of its queue, taken before the send. It carries
-    /// the settings' `Debug`, which is where a derived one would put the
-    /// password.
+    /// The transport's own view of its queue, taken after the send and before any
+    /// await — see [`replay`]. It carries the settings' `Debug`, which is where a
+    /// derived one would put the password.
     egress: String,
     capture: Option<Capture>,
     /// Held so the module, and the queue's sender with it, outlives the send.
@@ -492,7 +492,10 @@ async fn replay(case: &Value) -> Run {
         .expect("a loopback port");
     let port = listener.local_addr().expect("the bound port").port();
     let (egress, rx) = Egress::new(settings_of(case, port));
-    let egress_view = format!("{egress:?}");
+    // A clone, because the module takes the original below and the view is read
+    // after the send. `Egress` is `Clone` over the same counters, so what the
+    // clone prints is the queue this case's send left.
+    let probe = egress.clone();
     let shutdown = Arc::new(Notify::new());
     let mut module = EmailModule::with_egress(config_of(case), egress)
         .expect("the recorded settings enable the module");
@@ -501,6 +504,11 @@ async fn replay(case: &Value) -> Run {
         .expect("the module holds a transport");
     let local = BTreeSet::new();
     let answer = module.send(request_of(case, &local));
+    // No `await` between the send and this line, so the worker spawned above has
+    // not been polled once and what this reads is what the send left and not what
+    // the transport has since drained. That is the whole claim the two refused
+    // cases make: nothing was queued for an address the module turned away.
+    let egress_view = format!("{probe:?}");
     // A case that sends waits for the connection; one that refuses must show that
     // none was opened, which is a much shorter wait and a stronger claim.
     let waiting = if matches!(answer, Ok("smtp")) {
@@ -530,6 +538,16 @@ fn assert_sent<'a>(case: &Value, run: &'a Run) -> &'a Capture {
     assert!(
         !run.egress.contains(PASSWORD),
         "{id}: the transport's Debug output carries the configured password"
+    );
+    // The same view read from the other side: a case that sends left one mail on
+    // the queue when the send returned. Together with the `queued: 0` the two
+    // refused cases assert, this pins the view to the state after the send, so a
+    // view taken before it reads 0 here and reddens this line.
+    assert!(
+        run.egress.contains("queued: 1"),
+        "{id}: the mail the send put on the queue was not there when it returned — \
+         {egress}",
+        egress = run.egress
     );
     let capture = run
         .capture
