@@ -531,7 +531,7 @@ fn dto_count(rest: &[&str], key: &str, line: &str) -> usize {
 fn dto_hex_decode(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     assert!(
-        bytes.len() % 2 == 0,
+        bytes.len().is_multiple_of(2),
         "the hex in the recording has a half byte"
     );
     bytes
@@ -744,10 +744,13 @@ fn dto_takes(log: &DtoSays, from: usize) -> Vec<(i32, Vec<u8>)> {
     log[from..].to_vec()
 }
 
+/// One recorded log line: the channel and the message's bytes.
+type DtoLine = (i32, Vec<u8>);
+
 /// The log split the way the pin's harness splits it: the channel-0 says the
 /// recording carries, the debug-channel shouts the pin's run never made, and
 /// any other channel a failure by name.
-fn dto_split(what: &str, log: &[(i32, Vec<u8>)]) -> (Vec<(i32, Vec<u8>)>, Vec<(i32, Vec<u8>)>) {
+fn dto_split(what: &str, log: &[DtoLine]) -> (Vec<DtoLine>, Vec<DtoLine>) {
     let mut plain = Vec::new();
     let mut shouts = Vec::new();
     for (channel, message) in log {
