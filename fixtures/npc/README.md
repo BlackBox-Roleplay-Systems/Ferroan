@@ -219,11 +219,13 @@ beside the bound it replaced.
 `BotManager`'s five doors — `BotChat` (1411–1447), `SendInstantMessageForBot`
 (1449–1467), `SitBotOnObject` (1470–1477), `StandBotUp` (1479–1486) and
 `BotTouchObject` (1488–1493) — over the Q634 doubles, extended with a doubled
-`NPCAvatar` that records the three grab calls the pin's touch raises and a
-settable touch answer, a doubled `ScenePresence` that records the sit, the
-stand and the touch it receives, and a doubled `Scene` whose object-part list a
-scenario can read. Every stage records the four gate flags first — the session's
-record, the module's, the scene's presence and whether the id is a bot at all —
+`NPCAvatar` that records the parts the pinned `NPCModule.Touch` handed it at
+388, each with the answer the double gave, behind a settable touch answer, a
+doubled `ScenePresence` that records the sit and the stand it receives — the
+module hands a touch to the avatar and never to the presence, 388 against 338
+and 373 — and a doubled `Scene` whose object-part list a scenario can read.
+Every stage records the four gate flags first — the session's record, the
+module's, the scene's presence and whether the id is a bot at all —
 because a port that reached the body without the gate, or the gate without the
 body, shows there and nowhere else; then the chat keys (the channel, the kind,
 the text and its byte length), the twelve instant-message fields, the five call
