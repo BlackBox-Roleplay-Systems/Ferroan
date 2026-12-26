@@ -308,9 +308,10 @@ pub use ferroan_scripting::{
 };
 pub use frame::{
     BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
-    CrossAttachment, DeleteRights, GrabSurface, HopReturn, Leaving, LocalTeleport, MovedAway,
-    OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
-    OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence, PresenceRow, Seat,
+    CrossAttachment, DeleteRights, GrabSurface, HeightmapInstall, HeightmapInstallRefusal,
+    HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
+    OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
+    ParcelSender, Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink,
     landed_z, object_chat_packet,
 };
