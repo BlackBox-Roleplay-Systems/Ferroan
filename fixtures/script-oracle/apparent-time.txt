@@ -1,0 +1,202 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section no-module
+engine InWorldz.Phlox
+ossl (shipped)
+module none
+region-day-length none
+region-day-offset none
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470001
+said 0 6265666f7265
+said 0 74202b30
+said 0 7274202b30
+said 0 747332342030303a30303a3030
+said 0 7473313220303a30303a303020414d
+said 0 74736e65672030303a30303a3030
+said 0 72747332342030303a30303a3030
+said 0 727473313220303a30303a303020414d
+said 0 7274736e65672030303a30303a3030
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section switch-off
+engine InWorldz.Phlox
+ossl AllowOSFunctions = false
+module installed
+region-day-length 2147483647
+region-environment-is-the-scene-object true
+frozen-target 0.5
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470002
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303534373030303220656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+queue 0
+clock t 1798255885.3527503 1798255885.8797154 target 0.5 day-offset -724514062
+section zero-day-length
+engine InWorldz.Phlox
+ossl (shipped)
+module installed
+region-day-length 0
+region-day-offset 0
+region-environment-is-the-scene-object true
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470003
+said 0 6265666f7265
+said 0 74202b3131303539323030702d37
+said 0 7274202b3131303539323030702d37
+said 0 747332342032343a30303a3030
+said 0 747331322031323a30303a303020504d
+said 0 74736e65672032343a30303a3030
+said 0 72747332342032343a30303a3030
+said 0 72747331322031323a30303a303020504d
+said 0 7274736e65672032343a30303a3030
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section parcel-ignored
+engine InWorldz.Phlox
+ossl (shipped)
+module installed
+region-day-length 2147483647
+parcel-day-length 2147483647
+region-environment-is-the-scene-object true
+frozen-target 0.5
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470004
+parcel-fraction 0.25
+said 0 6265666f7265
+said 0 74202b3131303539323030702d38
+said 0 7274202b3131303539323030702d38
+said 0 747332342031323a30303a3030
+said 0 747331322031323a30303a303020504d
+said 0 74736e65672031323a30303a3030
+said 0 72747332342031323a30303a3030
+said 0 72747331322031323a30303a303020504d
+said 0 7274736e65672031323a30303a3030
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798255886.6053305 1798255887.338876 target 0.5 day-offset -724514063 parcel-day-offset -1261384975
+section clock-midnight
+engine InWorldz.Phlox
+ossl (shipped)
+module installed
+region-day-length 2147483647
+region-environment-is-the-scene-object true
+midnight-reach negative-remainder-clamped-to-zero
+midnight-before-midnight-seconds 300
+frozen-target 0
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470005
+said 0 6265666f7265
+said 0 74202b30
+said 0 7274202b30
+said 0 747332342030303a30303a3030
+said 0 7473313220303a30303a303020414d
+said 0 74736e65672030303a30303a3030
+said 0 72747332342030303a30303a3030
+said 0 727473313220303a30303a303020414d
+said 0 7274736e65672030303a30303a3030
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798255887.3433409 1798255888.031508 target 0 day-offset -1798256187
+section clock-before-noon
+engine InWorldz.Phlox
+ossl (shipped)
+module installed
+region-day-length 2147483647
+region-environment-is-the-scene-object true
+frozen-target 0.479
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470006
+said 0 6265666f7265
+said 0 74202b3130353934373134702d38
+said 0 7274202b3130353934373134702d38
+said 0 747332342031313a32393a3435
+said 0 747331322031313a32393a343520414d
+said 0 74736e65672031313a32393a3435
+said 0 72747332342031313a32393a3435
+said 0 72747331322031313a32393a343520414d
+said 0 7274736e65672031313a32393a3435
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798255888.036212 1798255888.6807933 target 0.479 day-offset -769611217
+section clock-noon
+engine InWorldz.Phlox
+ossl (shipped)
+module installed
+region-day-length 2147483647
+region-environment-is-the-scene-object true
+frozen-target 0.5
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470007
+said 0 6265666f7265
+said 0 74202b3131303539323030702d38
+said 0 7274202b3131303539323030702d38
+said 0 747332342031323a30303a3030
+said 0 747331322031323a30303a303020504d
+said 0 74736e65672031323a30303a3030
+said 0 72747332342031323a30303a3030
+said 0 72747331322031323a30303a303020504d
+said 0 7274736e65672031323a30303a3030
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798255888.685526 1798255889.3285 target 0.5 day-offset -724514065
+section clock-afternoon
+engine InWorldz.Phlox
+ossl (shipped)
+module installed
+region-day-length 2147483647
+region-environment-is-the-scene-object true
+frozen-target 0.75
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470008
+said 0 6265666f7265
+said 0 74202b3136353838383030702d38
+said 0 7274202b3136353838383030702d38
+said 0 747332342031383a30303a3030
+said 0 7473313220363a30303a303020504d
+said 0 74736e65672031383a30303a3030
+said 0 72747332342031383a30303a3030
+said 0 727473313220363a30303a303020504d
+said 0 7274736e65672031383a30303a3030
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798255889.333006 1798255889.994743 target 0.75 day-offset -187643154
+section clock-just-under-a-minute
+engine InWorldz.Phlox
+ossl (shipped)
+module installed
+region-day-length 2147483647
+region-environment-is-the-scene-object true
+frozen-target 0.49999997
+script 40054012daa71c3fa47a4b267773e90caac586af44bc8ad3afa5420f2fd25ff6
+asset 00000000-0000-0000-0000-000005470009
+said 0 6265666f7265
+said 0 74202b3131303539313939702d38
+said 0 7274202b3131303539313939702d38
+said 0 747332342031313a35393a3539
+said 0 747331322031313a35393a353920414d
+said 0 74736e65672031313a35393a3539
+said 0 72747332342031313a35393a3539
+said 0 72747331322031313a35393a353920414d
+said 0 7274736e65672031313a35393a3539
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798255890.000187 1798255890.8154285 target 0.49999997 day-offset -724514130
