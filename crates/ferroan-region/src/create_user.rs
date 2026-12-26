@@ -78,7 +78,7 @@ const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
 /// The three service URLs the fresh account carries, empty (`CreateUser`
 /// 2576–2579), which `ToKeyValuePairs` (189–194) concatenates as the pin does:
 /// each key, `*`, its value (empty, never null here) and `;`.
-const SERVICE_URLS: &str = "HomeURI*;InventoryServerURI*;AssetServerURI;";
+const SERVICE_URLS: &str = "HomeURI*;InventoryServerURI*;AssetServerURI*;";
 
 /// `XmlRpcCreateUserMethod` (1165–1230), with the `CreateUser` helper (2561–
 /// 2629) inlined behind it. `members` is the request struct the auth already
