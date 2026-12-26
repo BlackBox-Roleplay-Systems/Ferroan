@@ -100,7 +100,8 @@ impl Scene {
     }
 
     /// The pin's `TriggerOnAttach` (743) counterpart, called from
-    /// `attach_object_internal`'s tail once the seat landed: the event walks
+    /// `attach_object_internal`'s tail once the seat landed on the
+    /// `resumeScripts` false arm, the pin's own `else`: the event walks
     /// to every LSLText item of the prim over the posted-event channel, the
     /// walk Q450c's `object_rez` runs in `offer_object_rez` (`frame.rs`
     /// 21973-22012) and the pin's `DrainPrimLane` walk (2036-2044) runs behind
