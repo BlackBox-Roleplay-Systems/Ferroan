@@ -1272,9 +1272,22 @@ fn a_region_with_no_terrain_channel_answers_the_module_alert_and_decodes_nothing
         scene.terrain_upload.is_none(),
         "the place is freed at 1737-1739 before the module test"
     );
+    // The held receiver is `Some` from the scene's construction and only a
+    // test that means to drain takes it, so `is_some()` over it is true
+    // whether or not the completion queued a job and witnesses nothing.
+    // The queue itself is the witness: 1746's `else` returns before the
+    // hand-off to the worker, so nothing is in it.
+    let held = scene
+        ._terrain_decode_hold
+        .as_mut()
+        .expect("the hand-built scene holds the decode queue");
     assert!(
-        scene._terrain_decode_hold.is_some(),
-        "nothing was handed to the decode queue, so the queue is still held"
+        matches!(
+            held.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "1746's `else` returns before the hand-off, so the file was \
+         never handed to the decode queue and nothing is decoded"
     );
 }
 
