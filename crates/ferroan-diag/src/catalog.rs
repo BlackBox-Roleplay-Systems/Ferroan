@@ -1974,12 +1974,13 @@ pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 /// address and account, one per address over every account
 /// (`crates/ferroan-services/src/login/failure_limit.rs`). The pin has no such
 /// table at all: `LLLoginServiceInConnector.cs` at Pin10 reads the four DoS
-/// keys and leaves `XmlRpcBasicDOSProtector`'s registration commented out
-/// (106–110), and the protector it would have built holds two unbounded
-/// dictionaries cleared by a timer (`BasicDosProtector.cs`). Ferroan bounds
-/// both tables, expires their entries by time, and when one is full evicts the
-/// weakest entry — fewest failures first — so a flood of invented names does not
-/// push out the entry of a real attacker; the drop is reported under this id.
+/// keys (93–99) and leaves `XmlRpcBasicDOSProtector`'s registration commented
+/// out (108–110), and the protector it would have built holds two unbounded
+/// dictionaries cleared by a timer (`BasicDOSProtector.cs` 42–45, 57–93).
+/// Ferroan bounds both tables, expires their entries by time, and when one is
+/// full evicts the weakest entry — fewest failures first — so a flood of
+/// invented names does not push out the entry of a real attacker; the drop is
+/// reported under this id.
 /// [D-Q832](../../../docs/decisions/D-Q832-login-failure-limit.md).
 pub const LOGIN_FAILURE_KEYS: &str = "login.failure-keys";
 

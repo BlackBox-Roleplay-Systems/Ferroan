@@ -262,8 +262,8 @@ pub struct Startup {
     /// Q832's four `[LoginService]` keys, and the one field here that is not
     /// the pin's own read. The pin reads `DOSAllowXForwardedForHeader`,
     /// `DOSRequestTimeFrameMS`, `DOSMaxRequestsInTimeFrame` and
-    /// `DOSForgiveClientAfterMS` (80–99) and drops them, because
-    /// `XmlRpcBasicDOSProtector`'s registration is commented out (106–110);
+    /// `DOSForgiveClientAfterMS` (93–99) and drops them, because
+    /// `XmlRpcBasicDOSProtector`'s registration is commented out (108–110);
     /// those four keys keep their meaning and are not read here. What this
     /// field holds is the limit the maintainer decided on 25 December 2026 that
     /// Ferroan shall run in their place.

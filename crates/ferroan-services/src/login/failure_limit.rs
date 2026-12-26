@@ -7,11 +7,11 @@
 //! The pin reads the four DoS keys and leaves the protector that would use
 //! them switched off.
 //! `Source/OpenSim.Server.Handlers/Login/LLLoginServiceInConnector.cs` at
-//! Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` reads `HasProxy` (78) and
+//! Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` reads `HasProxy` (90) and
 //! then `DOSAllowXForwardedForHeader`, `DOSRequestTimeFrameMS`,
-//! `DOSMaxRequestsInTimeFrame` and `DOSForgiveClientAfterMS` (80–99), builds a
+//! `DOSMaxRequestsInTimeFrame` and `DOSForgiveClientAfterMS` (93–99), builds a
 //! `BasicDosProtectorOptions` out of them and hands it to
-//! `XmlRpcBasicDOSProtector` — whose registration at 106–110 is commented out.
+//! `XmlRpcBasicDOSProtector` — whose registration at 108–110 is commented out.
 //! So the keys are read, type-checked and dropped: a C# grid answering a
 //! thousand wrong passwords a second from one address does nothing about it.
 //! The maintainer decided on 25 December 2026 that Ferroan shall answer it, and
@@ -21,21 +21,24 @@
 //! What the pin's own protector would have done is not what this does, and the
 //! two differ on every axis the keys leave open:
 //!
-//! - `BasicDosProtector.cs` counts **requests** — `_tempBlocked[client]` is
-//!   bumped before the handler runs — and keys them by the address string
-//!   alone (`XmlRpcBasicDOSProtector.cs`, `GetClientString`). This counts
-//!   **wrong passwords** and keys them per address *and* per account, so a
-//!   family sharing one address does not lock each other out, and no account is
-//!   locked on its own, so nobody can lock another person out by guessing their
-//!   name from a machine that is not theirs.
-//! - Its `_tempBlocked` and `_deeperInspection` dictionaries are unbounded and
-//!   a `_forgetTimer` clears them on a schedule. These two tables are bounded
-//!   and expire by time (`login.failure-keys`).
-//! - `GetClientString` takes `request.Params[3]` **raw and unparsed** when
-//!   `AllowXForwardedFor` is set, so any caller can name any address and be
-//!   counted as it. The forwarded address counts here only when `HasProxy` is
-//!   true — the flag the connector already reads — and an IPv6 address is
-//!   narrowed to its /64, so rotating inside one prefix buys nothing.
+//! - `Source/OpenSim.Framework/BasicDOSProtector.cs` counts **requests** —
+//!   `_tempBlocked[clientstring]` (43, 153) is bumped before the handler runs
+//!   (`XmlRpcBasicDOSProtector.cs` 57 against 58) — and keys them by the
+//!   address string alone (`XmlRpcBasicDOSProtector.cs` 66–80,
+//!   `GetClientString`). This counts **wrong passwords** and keys them per
+//!   address *and* per account, so a family sharing one address does not lock
+//!   each other out, and no account is locked on its own, so nobody can lock
+//!   another person out by guessing their name from a machine that is not
+//!   theirs.
+//! - Its `_tempBlocked` and `_deeperInspection` dictionaries (42–43) are
+//!   unbounded and a `_forgetTimer` (45, 57–93) clears them on a schedule.
+//!   These two tables are bounded and expire by time (`login.failure-keys`).
+//! - `GetClientString` takes `request.Params[3]` **raw and unparsed** (71–73)
+//!   when `AllowXForwardedFor` is set (69), so any caller can name any address
+//!   and be counted as it. The forwarded address counts here only when
+//!   `HasProxy` is true — the flag the connector already reads (90) — and an
+//!   IPv6 address is narrowed to its /64, so rotating inside one prefix buys
+//!   nothing.
 //!
 //! The inert keys keep their meaning and nothing here reads them: they count
 //! requests, and reusing them for failures would change what an operator's
