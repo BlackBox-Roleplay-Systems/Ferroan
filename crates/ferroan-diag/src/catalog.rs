@@ -144,6 +144,19 @@ pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home
 /// `Util.FireAndForget`'s thread, so Ferroan's circuit runs it off its own
 /// loop and the seat queue's bound does not bound it either.
 pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name-reads";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen landmark reads in flight (Q482e). The same
+/// argument as the name reads one step further along the pin's path:
+/// `EntityTransferModule.RequestTeleportLandmark` runs
+/// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` synchronously
+/// (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`), and its caller is
+/// the viewer's own packet thread — the module subscribes the method to
+/// `OnTeleportLandmarkRequest` (539) and `HandleTeleportLandmarkRequest`
+/// invokes it (`LLClientView.cs` 10754) — so only that one viewer's packets
+/// can be reading at once. Ferroan's seat decouples the frame's push from the
+/// loop's drain, so the seat queue's bound does not bound a drained read
+/// either.
+pub const CLIENT_SERVER_TELEPORT_LANDMARK_READS: &str = "client.server-teleport-landmark-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";

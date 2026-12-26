@@ -18243,19 +18243,18 @@ fn field_height_at(field: &[f32], m: usize, x: f32, y: f32) -> f32 {
         return 0.0;
     }
     // C# clamps to `m - 1.001f`, so the truncated coordinate keeps both
-    // neighbour samples of the bilinear inside the edge.
-    let limit = m as f32 - 1.001;
-    let x = x.clamp(0.0, limit);
-    let y = y.clamp(0.0, limit);
-    let x0 = x as usize;
-    let y0 = y as usize;
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
+    // neighbour samples of the bilinear inside the edge. The guard above is
+    // Ferroan's and not the pin's: C# would carry a NaN coordinate through the
+    // clamp and the cast and blend a NaN, which this read answers with 0
+    // instead, because a hover step has no `ArrivalCentreZ` behind it to refuse
+    // one.
+    let (x0, fx) = crate::terrain::clamp_and_split(x, m);
+    let (y0, fy) = crate::terrain::clamp_and_split(y, m);
     let h00 = field[y0 * m + x0];
     let h10 = field[y0 * m + x0 + 1];
     let h01 = field[(y0 + 1) * m + x0];
     let h11 = field[(y0 + 1) * m + x0 + 1];
-    h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
+    crate::terrain::blend(h00, h10, h01, h11, fx, fy)
 }
 impl Drop for FlagWorld {
     fn drop(&mut self) {
