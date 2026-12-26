@@ -48,6 +48,40 @@ pub(super) fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_sc
     }
 }
 
+/// The hop's attachments as the frame's own type (Q571i): the pin's `Unpack`
+/// (`ChildAgentDataUpdate.cs` 900–905) reads the same four keys back, and the
+/// frame's crossing receiver lands the groups they name.
+pub(super) fn cross_attachments(
+    attachments: Vec<ferroan_client::CrossAttachment>,
+) -> Vec<ferroan_scene::CrossAttachment> {
+    attachments
+        .into_iter()
+        .map(|entry| ferroan_scene::CrossAttachment {
+            sog: entry.sog,
+            extra: entry.extra,
+            modified: entry.modified,
+            state: entry.state,
+        })
+        .collect()
+}
+
+/// The frame's answered attachments as the circuit's type: the departing
+/// region's worn groups ride the `Departure` reply out to the hop
+/// (`CopyAttachments` 315–345 at the pin).
+pub(super) fn departure_attachments(
+    attachments: Vec<ferroan_scene::CrossAttachment>,
+) -> Vec<ferroan_client::CrossAttachment> {
+    attachments
+        .into_iter()
+        .map(|entry| ferroan_client::CrossAttachment {
+            sog: entry.sog,
+            extra: entry.extra,
+            modified: entry.modified,
+            state: entry.state,
+        })
+        .collect()
+}
+
 pub(super) fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
     ferroan_scene::RezRequest {
         group: added.group,
@@ -149,6 +183,10 @@ pub(super) fn scene_call_with_address(
                         always_run: pose.always_run,
                         animations: scene_animations(pose.animations),
                     },
+                    // `Unpack` (892–908) read the four keys back at the PUT;
+                    // the frame's receiver lands them once the pose is stored
+                    // (Q571i).
+                    attachments: cross_attachments(pose.attachments),
                 },
             ),
             |stored| Ok(pose_reply(stored)),
@@ -203,6 +241,7 @@ pub(super) fn scene_call_with_address(
                 ferroan_client::SceneDeparture {
                     flying: false,
                     pose: ferroan_client::HopPose::default(),
+                    attachments: Vec::new(),
                 },
                 |departure| ferroan_client::SceneDeparture {
                     flying: departure.flying,
@@ -213,6 +252,9 @@ pub(super) fn scene_call_with_address(
                         body_rotation: departure.body_rotation,
                         animations: agent_animations(departure.animations),
                     },
+                    // `CopyAttachments` 315–345: what the departing frame
+                    // wore answers here and rides out as `attach_objects`.
+                    attachments: departure_attachments(departure.attachments),
                 },
             );
             Ok(SceneReply::Departure(departure))

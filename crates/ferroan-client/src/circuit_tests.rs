@@ -1087,6 +1087,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
+                attachments: Vec::new(),
             })),
             SceneCall::Arrive(pose, _) => {
                 let position = *poses.entry(agent).or_insert(pose.position);
@@ -3744,6 +3745,7 @@ async fn a_source_hop_takes_flight_and_pose_from_the_scene_departure() {
                         ..crate::AgentAnimations::standing()
                     },
                 },
+                attachments: Vec::new(),
             }))
             .into(),
             _ => Err(crate::circuit::SceneRefused).into(),
@@ -3771,6 +3773,66 @@ async fn a_source_hop_takes_flight_and_pose_from_the_scene_departure() {
         // And its animator, for `CopyTo`.
         assert_eq!(pose.animations.motion_state, 1);
     }
+}
+
+/// Q571i's departure leg: the scene's Departure answer's worn dress rides
+/// `begin_hop_for`'s hop request verbatim — the pin's `CopyAttachments`
+/// (`AttachmentsModule.cs` 315) is what fills `SceneDeparture.attachments`,
+/// and the destination's receiver lands it (347).
+#[tokio::test]
+async fn the_departure_attachments_ride_the_source_hop() {
+    let attachments = vec![
+        crate::CrossAttachment {
+            sog: "<SceneObjectGroup><SceneObject uuid=\"571f0000-0000-4000-8000-0000000000a1\" /></SceneObjectGroup>".to_string(),
+            extra: "<ExtraFromItemID>571f0000-0000-4000-8000-0000000000b1</ExtraFromItemID>".to_string(),
+            modified: false,
+            state: String::new(),
+        },
+        crate::CrossAttachment {
+            sog: "<SceneObjectGroup />".to_string(),
+            extra: "<ExtraFromItemID />".to_string(),
+            modified: true,
+            state: "a peer's script state".to_string(),
+        },
+    ];
+    let seen = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&seen);
+    let hop = crate::source_hop::SourceHop::new(move |request, _out| {
+        *capture.lock().unwrap() = Some(request.attachments);
+        Box::pin(async {})
+    });
+    let expect = identity(Uuid::from_u128(1));
+    let config = ArrivalConfig {
+        teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+        source_hop: Some(hop),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    let worn = attachments.clone();
+    state.login_scene = Some(Arc::new(move |_agent, call| match call {
+        SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
+            flying: false,
+            pose: crate::source_hop::HopPose::default(),
+            attachments: worn.clone(),
+        }))
+        .into(),
+        _ => Err(crate::circuit::SceneRefused).into(),
+    }));
+    let io = FakeIo::default();
+    let foreign = teleport_request(expect, 256, [10.0, 10.0, 30.0], 2);
+    handle_packet(&mut state, &io, &expect, &foreign).await;
+    for _ in 0..50 {
+        if seen.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        seen.lock().unwrap().clone().unwrap(),
+        attachments,
+        "the scene's worn dress rides the hop request verbatim"
+    );
 }
 
 // ---- Q482c: the server-initiated teleport, the seat door ----
@@ -4582,6 +4644,7 @@ async fn a_return_forwards_the_whole_agent_data_to_the_scene() {
             motion_state: 1,
             ..crate::AgentAnimations::standing()
         },
+        attachments: Vec::new(),
     };
     state
         .finish_return(expect.agent_id, pose.clone())
