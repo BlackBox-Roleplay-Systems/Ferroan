@@ -184,7 +184,9 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         ferroan_region::region_stop::STOP_BOUND,
     )));
     let mut environment_store_drive = None;
-    let (mut region_write_drive, mut estate_write_drive) = stage_estate(
+    let mut estate_fanout_drive = None;
+    let mut estate_fanout_jobs = None;
+    let (mut region_write_drive, mut estate_write_drive, estate_connector) = stage_estate(
         &config,
         &mut simulation,
         &terrain,
@@ -197,6 +199,8 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         region_info_inbox,
         region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
+        &mut estate_fanout_jobs,
     )
     .await?;
     let (
@@ -221,6 +225,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         metrics_listener,
         remote_admin_listener,
         &teleport_hub,
+        estate_connector.clone(),
     )
     .await?;
     // Q675: the region's one map upload worker. It draws the tile from a
@@ -252,6 +257,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
         &mut estate_write_drive,
         &mut give_drive,
         &mut remote_load_drive,
@@ -280,6 +286,8 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut shutdown,
         &mut http,
         estate_handler,
+        estate_connector,
+        estate_fanout_jobs,
         restart,
         end,
     )
@@ -305,6 +313,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_fanout_drive,
         &mut estate_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
@@ -675,16 +684,22 @@ async fn stage_listeners(
         frame: terrain.clone(),
         stop: Arc::clone(stop_slot),
     };
-    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
-    // through its scene, so all three are the configuration's own reads:
-    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
-    // (RegionInfo.cs 703, whose shipped default is the zero id) and
-    // `[GridUserService] GridUserServerURI`, the last behind the client the
-    // region already builds for startup registration below.
+    // The services the remote-admin user bodies post to: the two the P5.76a1
+    // body reads (Q694a) and the authentication service P5.76a2 adds (Q694b).
+    // The pin reaches all of them through its scene, so every one is the
+    // configuration's own read: `[UserAccountService] UserAccountServerURI`,
+    // `[RegionInfo] ScopeID` (RegionInfo.cs 703, whose shipped default is the
+    // zero id), `[GridUserService] GridUserServerURI` — the last behind the
+    // client the region already builds for startup registration below — and
+    // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
+    // pin's scene holding no authentication module and so carries no client.
     let admin_services = || ferroan_region::remote_admin::AdminServices {
         accounts_uri: config.user_account_server_uri.clone(),
         scope_id: config.scope_id,
         grid_user: GridUserClient::new(&config.grid_user_server_uri),
+        auth: (!config.authentication_server_uri.is_empty()).then(|| {
+            ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
+        }),
     };
     // The two `[Startup]` keys `XmlRpcRestartMethod` reads at 272 and 341
     // (Q692). The pin reads both from `m_configSource` at the moment of the
@@ -1739,8 +1754,12 @@ async fn stage_workers(
 
 /// The estate rows and the frame's installs: the parcel
 /// administrator, the region values, the region-info model, the
-/// terrain row, the handshake builder, the write worker, the
-/// environment worker and the water height.
+/// terrain row, the handshake builder, the estate connector (Q725), the
+/// write worker, the environment worker, the estate fan-out worker (Q719)
+/// and the water height. The fan-out worker needs no frame — the verdict
+/// carries everything it walks — so it starts from the store this
+/// stage already reads, and hands its drive and queue back through
+/// the two out-parameters for `serve` to carry on.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_estate(
@@ -1756,10 +1775,13 @@ async fn stage_estate(
     region_info_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     mut region_write_drive: Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_jobs: &mut Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
 ) -> Result<
     (
         Option<tokio::task::JoinHandle<()>>,
         Option<ferroan_region::estate_write::EstateWriter>,
+        Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
     ),
     RunError,
 > {
@@ -1779,6 +1801,38 @@ async fn stage_estate(
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!("ferroan-region: estate tables were not read: {error}");
+                }
+            }
+            // The fan-out worker's own pool (Q719): the estate access above is
+            // the frame's install and not a pool the walk can hold, so this
+            // opens the store the way `build_create_context` does for the
+            // create row — a second connection, held for the process. The
+            // worker needs no frame: the verdict carries everything it walks,
+            // so it starts here, before the frame's installs, and no job can
+            // be admitted until the circuits serve after every stage below.
+            // Without a pool the queue stays `None` and a delta with the
+            // do-other-estates bits changes this estate alone.
+            match ferroan_scene::open_create_pool(connection, kind).await {
+                Ok(Some(pool)) => {
+                    let (jobs, inbox) = mpsc::channel(ferroan_region::estate_fanout::FANOUT_QUEUE);
+                    *estate_fanout_drive = Some(
+                        ferroan_region::estate_fanout::spawn_fanout_worker(pool, inbox),
+                    );
+                    *estate_fanout_jobs = Some(jobs);
+                }
+                Ok(None) => {
+                    tracing::warn!(
+                        "ferroan-region: the configured estate store is a SQLite file \
+                         that is not on disk ({connection}); estate deltas with the \
+                         do-other-estates bits will change only this estate"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate store was not opened for the fan-out \
+                         worker: {error}; estate deltas with the do-other-estates bits \
+                         will change only this estate"
+                    );
                 }
             }
         }
@@ -1859,6 +1913,13 @@ async fn stage_estate(
     // answers 501 and serves no write, as the listener does not serve until
     // after this.
     estate_change_info_caps.bind_gate(simulation.staff_gate());
+    // The estate connector (Q725), built inside the frame guard below and
+    // returned for `serve` to hand the `/estate` route and the circuit
+    // dispatch. `None` is the module off or the token unset: the pin's
+    // `Initialise` returns at 74–77 before it builds the connector at 88,
+    // so its `EstateModule` is connector-less there, and every leg stays
+    // inert (docs/found/Q725.md).
+    let mut estate_connector = None;
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -1965,6 +2026,18 @@ async fn stage_estate(
                 );
             }
         }
+        // The estate connector (Q725), built here and not earlier: its seed
+        // reads the covenant off the live model, so it waits on the install
+        // above, and its worker's first trigger already has a connector to
+        // carry because the write worker below starts after this. The cap's
+        // binding joins the gate's at the same point, so a (260)
+        // `estatechangeinfo` that lands before the listener serves still posts.
+        estate_connector =
+            ferroan_region::estate_connector::EstateConnector::build(config, Arc::clone(frame))
+                .await;
+        if let Some(connector) = &estate_connector {
+            estate_change_info_caps.bind_connector(Arc::clone(connector));
+        }
         // The region's write worker (Q616, Q621): the DispatchRegionInfo cap,
         // the (260) setregioninfo method and the two (260) terrain methods
         // queue here, and the worker owns the model move, the stored row and
@@ -1987,6 +2060,7 @@ async fn stage_estate(
                         settings,
                         config.object_store.clone(),
                         config.id,
+                        estate_connector.clone(),
                     ),
                 );
             }
@@ -1999,6 +2073,7 @@ async fn stage_estate(
                     region_info_inbox,
                     config.object_store.clone(),
                     config.id,
+                    estate_connector.clone(),
                 ));
             }
         }
@@ -2079,9 +2154,30 @@ async fn stage_estate(
                     tracing::warn!("ferroan-region: the telehub object was not installed: {error}");
                 }
             }
+            // The spawn points the telehub floater's reply turns into world
+            // directions (Q743). `SendTelehubInfo` (2424-2427) reads
+            // `RegionInfo.RegionSettings.l_SpawnPoints` and passes each row
+            // through `SpawnPoint.GetLocation`, so a region that restarted with
+            // a stored list answers the same points it answered before. The row
+            // reader cut the list at `region.spawn-points` and kept the first
+            // that many in row order (`settings.rs` 110-111), which is the order
+            // `spawnpoint remove` addresses, so the install keeps that order and
+            // the two requests above install the object and its list together.
+            match frame.set_telehub_spawn_points(settings.spawn_points.clone()) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the spawn points were not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: the spawn points were not installed: {error}");
+                }
+            }
         }
     }
-    Ok((region_write_drive, estate_write_drive))
+    Ok((region_write_drive, estate_write_drive, estate_connector))
 }
 
 /// The status and console mounts, the currency attach, the estate
@@ -2106,6 +2202,11 @@ async fn stage_http(
         axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr>,
     )>,
     teleport_hub: &ServerTeleportHub,
+    // The estate connector (Q725) the `/estate` route's handler holds for its
+    // two receive-side legs. `serve` clones it here and moves the original to
+    // `stage_circuits`, so the route and the (260) `estatechangeinfo`
+    // completion post through the one connector and the one queue.
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -2207,9 +2308,16 @@ async fn stage_http(
     // carries the handler beside the router: the circuit dispatch's
     // `instantmessage` raise delivers through the same instance the route
     // reads, and `None` is the module off, its event without a subscriber
-    // (Q664).
-    let (mut app, estate_handler) =
-        ferroan_region::estate::attach(app, &config, terrain.as_ref(), &teleport_hub);
+    // (Q664). The connector rides along (Q725): the handler holds it for the
+    // known-covenant record and the estate message's post, and `None` leaves
+    // both legs inert.
+    let (mut app, estate_handler) = ferroan_region::estate::attach(
+        app,
+        &config,
+        terrain.as_ref(),
+        &teleport_hub,
+        estate_connector,
+    );
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
@@ -2284,6 +2392,7 @@ async fn stage_register(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2413,6 +2522,13 @@ async fn stage_register(
         // wrote — the one window, which the pin has none of, in which the
         // module and the row can disagree.
         if let Some(task) = environment_store_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // An estate fan-out walk in flight dies here with its worker (Q719):
+        // an estate's read or write is abandoned, the queued jobs' pending
+        // verdicts drop, and the owner's other estates keep the rows they had.
+        if let Some(task) = estate_fanout_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -2605,6 +2721,11 @@ async fn stage_circuits(
     shutdown: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    // The estate connector (Q725) the (260) `estatechangeinfo` completion
+    // posts through. `serve` moves it here after cloning it for `stage_http`,
+    // so the route and the cap share the one connector and the one queue.
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
     restart: tokio::sync::watch::Receiver<bool>,
     end: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(Result<(), RunError>, Option<Arc<TerrainFrame>>, bool), RunError> {
@@ -2623,6 +2744,8 @@ async fn stage_circuits(
         region_info_jobs.clone(),
         caps.clone(),
         estate_handler,
+        estate_connector,
+        estate_fanout,
     ));
     let mut circuits_consumed = false;
     let mut restart_requested = false;
@@ -2749,6 +2872,7 @@ async fn stage_shutdown(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_fanout_drive: &mut Option<tokio::task::JoinHandle<()>>,
     estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2865,6 +2989,16 @@ async fn stage_shutdown(
     // the row behind it is the store's to write and this is the one window,
     // which the pin has no, in which the two can disagree.
     if let Some(task) = environment_store_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The estate fan-out worker goes with it (Q719): a walk in flight — an
+    // estate's read or write — is abandoned the way the environment worker's
+    // is, and the queued jobs' pending verdicts drop, which the frame's arms
+    // answer with nothing. The pin has no shutdown walk either: its delta
+    // worker dies with the process mid-batch, and the estates the flush had
+    // not reached stay as they were.
+    if let Some(task) = estate_fanout_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -3224,6 +3358,68 @@ mod tests {
             RegionEnd::ShutDown,
             "a start that took no request answered as if one had, so the binary \
              runs the region a second time over a stop nobody asked to repeat"
+        );
+    }
+
+    /// Q694b: `stage_listeners`' `admin_services` closure hands the
+    /// authentication client over, and carries none when the configured key is
+    /// empty.
+    ///
+    /// A source-structure witness, in the shape `main.rs`'s
+    /// `serve_hands_the_loaded_frame_to_the_remote_admin` uses for the same
+    /// reason: the closure is a local of a stage that takes thirty arguments and
+    /// binds the region's listeners, so neither it nor `serve` is reachable from
+    /// this crate's tests. `crates/ferroan-region/src/authentication.rs` builds
+    /// its own client from a literal and replays the recording against that, so
+    /// every one of those tests stays green with this closure replaced by
+    /// `auth: None` — and a region shipping without a client answers the pin's
+    /// `no authentication module loaded` (`RemoteAdminPlugin.cs` 1560-1565) from
+    /// every body P5.76a3 and P5.76a5 write over it, with no test the less able
+    /// to see it. The mutation this reddens is the closure's own.
+    ///
+    /// The two needles are read off the closure's own text and not off the whole
+    /// stage, and each carries the field's name so a comment naming the key
+    /// cannot satisfy either: the first is the guard attached to the field, the
+    /// second the client built from that key. Each is killed by a mutation the
+    /// other survives — `auth: None` reddens the first and leaves the second's
+    /// text gone with it, and a client built from another key reddens only the
+    /// second.
+    #[test]
+    fn stage_listeners_hands_the_authentication_client_over() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        let at = stage
+            .find("let admin_services = ||")
+            .expect("the stage builds the admin services");
+        let end = stage[at..]
+            .find("};\n")
+            .map(|offset| at + offset + 3)
+            .expect("the closure's close");
+        // Whitespace-insensitive, as `main.rs`'s frame witness is: the two
+        // assertions below are substrings of one squashed run, so a reflow of
+        // the closure cannot move either.
+        let closure: String = stage[at..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            closure.contains("auth:(!config.authentication_server_uri.is_empty())"),
+            "`admin_services` does not guard `auth` on the configured key being \
+             empty, so either the region ships no authentication client whatever \
+             the ini says or a region with no key gets one posting to a relative \
+             address — `new Uri` refuses it before any socket is opened, the face \
+             `fixtures/remote-admin/user-exists.json`'s empty-URI case records — \
+             instead of the pin's no-module answer"
+        );
+        assert!(
+            closure.contains("AuthClient::new(&config.authentication_server_uri)"),
+            "`auth` is not built from `[AuthenticationService] AuthenticationServerURI`, \
+             so the client posts somewhere the configuration does not name"
         );
     }
 }

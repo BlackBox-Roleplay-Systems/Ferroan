@@ -396,6 +396,15 @@ pub use oar_objects::{
     OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
     OarObjectState, OarObjectsRefusal,
 };
+// Q221: the frame half of an OAR load's parcels — the install behind
+// `oar_parcels_install` and the bounded store drain its adds need. Its own file
+// per this file's busy-file rule, and beside Q219b's because the two are the
+// two halves of one archive load. `frame.rs` carries the `mod` line, the
+// re-export below, the `oar_parcels` field on `Scene`, the `OarParcelsInstall`
+// variant and its arm, and the one tick call site, and adds no import: the
+// module reaches this file's through `use super::*`.
+mod oar_parcels;
+pub use oar_parcels::OarParcelApplied;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -584,6 +593,12 @@ mod scene_object_animation;
 // (Q795c). The port of the pin's `Scene.ObjectOwner` body and of its deed gate
 // is `object_owner`.
 mod scene_object_owner;
+// Q532's health row: the six `os*` health and damage calls of P4.G18.3, whose
+// bodies and two helpers live in their own module. New methods of this row land
+// there and not in this file, which is busy; the declaration above and the
+// dispatch arms below are the only edits it carries, as Q474's and Q533's rows
+// set.
+mod scene_ossl_health;
 mod scene_position;
 // Q503's own module, not a Q795 move, for the same reason `scene_camera_constants`
 // below is: the row adds no banner group to this file, so the face, material and
@@ -638,6 +653,13 @@ mod scene_move_hover_buoyancy;
 // module, not a Q795 move: this file carries only the declaration and the
 // dispatch arm below, the shape Q483's and Q480a's rows set.
 mod scene_push;
+// Q743's telehub row (P5.22): the five `HandleOnEstateManageTelehub` commands
+// and the `TelehubInfo` reply. New methods of this row land there and not in
+// this file, which is busy; the declaration, the two `Request` variants and
+// their arms, the two install methods and their call sites are the whole of its
+// edit here, as Q466's and Q483's rows did. The types and the two spawn-point
+// conversions are `crate::telehub`.
+mod scene_telehub;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2598,6 +2620,16 @@ pub(crate) enum Request {
         allow: Option<bool>,
         reply: oneshot::Sender<bool>,
     },
+    /// Where an arriving avatar's character is created (Q829): the arrival
+    /// centre over the map the frame holds now, answered to the region so the
+    /// `GridUser` row it writes at the arrival carries the centre and not the
+    /// seat `terrain_login` lifted to. The pin creates the actor in
+    /// `JoltScene.CreateAvatar` and `ActivityDetector` samples
+    /// `AbsolutePosition` after it, so the two agree on all three axes.
+    ArrivalCentre {
+        position: [f32; 3],
+        reply: oneshot::Sender<[f32; 3]>,
+    },
     /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
     /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
     /// live `LandData`, so an arrival after a parcel edit must see the edited
@@ -2622,6 +2654,15 @@ pub(crate) enum Request {
         agent: Uuid,
         link: ViewerLink,
         reply: oneshot::Sender<u32>,
+    },
+    /// `AttachmentsModule.RezAttachments`'s gates (399–544) for one arrival,
+    /// with `ScenePresence.IsRealLogin` (1694–1697) in front of them (Q571e1).
+    /// The walk's own fetch is 495's `GetMultipleItems`, which is the region's:
+    /// the frame thread does no I/O (D39), so the answer is the plan and the
+    /// region runs the loop over it.
+    AttachmentWalk {
+        agent: Uuid,
+        reply: oneshot::Sender<crate::attachments::AttachmentWalk>,
     },
     /// The installed module's active state, read back after
     /// [`Request::AttachmentsConfig`] (Q571b): the region's console
@@ -2891,11 +2932,13 @@ pub(crate) enum Request {
     /// manager list. The region decides — the gates, the owner drop and the
     /// manager list are `StaffGate`'s (`EstateManagementModule.cs` 816–817,
     /// 927–933, 1202–1262) — and this carries the decision to the viewer and
-    /// the mirror.
+    /// the mirror. The reply carries the verdict (Q719): the gate's fan-out
+    /// facts and the six branch flags, with this estate's id, owner and
+    /// stamp, for the region's fan-out worker.
     EstateAccessDelta {
         agent: Uuid,
         send: crate::estate::EstateDeltaSend,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<crate::estate::EstateDeltaVerdict>,
     },
     /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
     /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
@@ -3356,6 +3399,17 @@ pub(crate) enum Request {
         job: crate::oar::OarObjectsJob,
         reply: oneshot::Sender<Result<(), OarObjectsRefusal>>,
     },
+    /// A resolved OAR parcel load handed to the frame thread to install
+    /// (Q221). The archive was read and resolved off it, by
+    /// `crate::parcels::load_parcels`, and this is the pin's `Clear` and
+    /// `TriggerIncomingLandDataFromStorage` over that answer: the map swap, the
+    /// removals and the stores the two events queue, and the viewer sends.
+    /// `reply` carries what the install did; the stores reach the database over
+    /// the following frames and are not part of it.
+    OarParcelsInstall {
+        load: crate::parcels::ParcelLoad,
+        reply: oneshot::Sender<OarParcelApplied>,
+    },
     /// One typed object chat line (Q364): the caller blocks on `reply`, and
     /// the frame thread resolves the part, applies the API cut and returns the
     /// computed chat. A missing part is `None`, the pin's `HostSimChat`
@@ -3684,6 +3738,17 @@ pub(crate) enum Request {
         caller: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// `AvatarAppearance.RemoveAttachment(point, item)`
+    /// (`AvatarAppearance.cs` 747–768) as one row of an arrival walk's
+    /// appearance (Q571e1): `RezAttachments` 505 and 511 lift the row of an
+    /// item the fetch did not answer or answered with another owner. The answer
+    /// is whether a record left, which both call sites drop.
+    RemoveStoredAttachment {
+        agent: Uuid,
+        point: i32,
+        item: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// The array the region's stats reporter last published, for the
     /// scene-call replay test (Q459). Test-only: the publish closure writes
     /// the real one, and a replay installs the recording's own array instead
@@ -3729,6 +3794,28 @@ pub(crate) enum Request {
         bot: Uuid,
         owner: Uuid,
         reply: oneshot::Sender<bool>,
+    },
+    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800) for the
+    /// packet 395 carries (Q571e1): the module's gate, its debug line, the
+    /// already-worn test over the appearance and the `0x80` append split, all
+    /// before the internal (1279–1382) builds the `RezObject` at 1303. The
+    /// answer is that request or nothing, and the region posts it to the rez
+    /// worker, which is the module that does the I/O at the pin.
+    RezAttachmentFromInv {
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+        reply: oneshot::Sender<Option<inventory_rez::RezObjectRequest>>,
+    },
+    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816) for
+    /// the packet 396 carries (Q571e1): one slot per item in the packet's order,
+    /// each the answer of [`Request::RezAttachmentFromInv`] inside the `foreach`
+    /// at 811–814, and 815's save queue raised on the frame thread. An
+    /// unregistered module answers no slots at all, as 802's return does.
+    RezAttachmentsFromInv {
+        agent: Uuid,
+        items: Vec<(Uuid, u8)>,
+        reply: oneshot::Sender<Vec<Option<inventory_rez::RezObjectRequest>>>,
     },
     /// Rez from the agent's inventory once the worker has the item and the
     /// asset. The reply is whether the item is consumed, and the `on_rez`
@@ -4202,6 +4289,16 @@ pub(crate) enum Request {
         run: bool,
         reply: oneshot::Sender<()>,
     },
+    /// One (260) `telehub` command (Q743), which
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs` 1573-1616)
+    /// runs on the command word and answers with `SendTelehubInfo` at
+    /// 2413-2443. The answer carries the two columns a `Save()` would persist
+    /// and the region's write worker stores them, or the refusal that made the
+    /// pin's own handler store nothing.
+    Telehub {
+        input: crate::telehub::TelehubInput,
+        reply: oneshot::Sender<crate::telehub::TelehubOutcome>,
+    },
     /// `RegionInfo.RegionSettings.TelehubObject`, which the set-home chain's
     /// group arm reads: `ClientOnSetHome` (`LandManagementModule.cs`
     /// 2659-2660) resolves the uuid to a group and 2673 tests whether that
@@ -4209,6 +4306,13 @@ pub(crate) enum Request {
     /// region with no telehub answers no group allow.
     TelehubObject {
         uuid: Uuid,
+        reply: oneshot::Sender<()>,
+    },
+    /// `RegionInfo.RegionSettings.l_SpawnPoints` (Q743), installed at startup
+    /// beside [`Request::TelehubObject`] and read by the telehub reply, which
+    /// turns each row into a world direction at `SendTelehubInfo` 2424-2427.
+    TelehubSpawnPoints {
+        spawn_points: Vec<crate::settings::SpawnPoint>,
         reply: oneshot::Sender<()>,
     },
     Teleport {
@@ -6010,16 +6114,19 @@ impl TerrainFrame {
     /// carrying the changed list. The region has already decided — the
     /// gates, the owner drop and the manager list are the pin's
     /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and the
-    /// reply answers once the frame thread has queued both. The pin's
-    /// `remote_client.IsActive` skip (911–912) has no Ferroan arm: the
-    /// circuit posts while its viewer is seated, and [`TerrainFrame::send`]
-    /// drops a packet for a viewer that has gone, as the pin's
-    /// `OutPacket` to a closed client does nothing observable.
+    /// reply answers once the frame thread has queued both, carrying the
+    /// verdict (Q719) the region's fan-out worker applies to the owner's
+    /// other estates: the gate's facts, the branches' six flags, and this
+    /// estate's id, owner and stamp, which the pin reads at request time
+    /// (922–923, 938). The pin's `remote_client.IsActive` skip (911–912) has
+    /// no Ferroan arm: the circuit posts while its viewer is seated, and
+    /// [`TerrainFrame::send`] drops a packet for a viewer that has gone, as
+    /// the pin's `OutPacket` to a closed client does nothing observable.
     pub fn estate_access_delta(
         &self,
         agent: Uuid,
         send: crate::estate::EstateDeltaSend,
-    ) -> Result<Pending<()>, TerrainError> {
+    ) -> Result<Pending<crate::estate::EstateDeltaVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateAccessDelta { agent, send, reply })?;
         Ok(answer)
@@ -7749,6 +7856,26 @@ impl TerrainFrame {
         }
         let (reply, answer) = pending();
         self.request(Request::Height { x, y, reply })?;
+        Ok(answer)
+    }
+
+    /// The centre the frame creates an arriving character at (Q829): over the
+    /// integer terrain cell the character door reads and not the interpolated
+    /// [`Self::ground`] height, the arithmetic `work_for` runs for the
+    /// descriptor it posts. An error when the region has no map, as
+    /// [`Self::ground`] is.
+    ///
+    /// A region the stand-in owns is answered the pose it asked about and not a
+    /// centre, because the pin applies `ArrivalCentreZ` only inside the Jolt
+    /// module's `CreateAvatar` (`JoltScene.cs` 1164-1221 at Pin10) and every
+    /// other backend takes the position as given. The region needs no branch on
+    /// the owner: it asks, and the answer is the number its record keeps.
+    pub fn arrival_centre(&self, position: [f32; 3]) -> Result<Pending<[f32; 3]>, TerrainError> {
+        if !self.has_map {
+            return Err(TerrainError::NoMap);
+        }
+        let (reply, answer) = pending();
+        self.request(Request::ArrivalCentre { position, reply })?;
         Ok(answer)
     }
 
@@ -10228,6 +10355,17 @@ fn answer(
             }
             let _ = reply.send(scene.allow_land_resell);
         }
+        Request::ArrivalCentre { position, reply } => {
+            // Q829: the owner decides, through the one function both doors read.
+            // A region the stand-in owns answers the pose it was asked about,
+            // which is the seat `terrain_login` lifted to and the number its
+            // record keeps, so the row, the packet and the step are one number.
+            let _ = reply.send(character::arrival_centre_lifted(
+                scene.pose_owner,
+                map,
+                position,
+            ));
+        }
         Request::ArrivalOverlay {
             agent,
             position,
@@ -10292,7 +10430,31 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
-            let pose = avatar.pose;
+            let mut pose = avatar.pose;
+            // The answer is `AbsolutePosition`: the pin logs it while
+            // `PhysicsActor` is still null and so logs `StartPos`, hands that
+            // to `MakeRootAgent`, and then re-reads it for
+            // `MoveAgentIntoRegion`, by which time the getter has written
+            // `m_pos = PhysicsActor.Position` and returned it
+            // (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so
+            // on a region whose character is Jolt's the packet carries the
+            // centre `CreateAvatar` spawns the actor at, which is the number the
+            // create loop derives from the pose the frame keeps. A region that
+            // seats the avatar before it serves the login holds that seat here,
+            // and the packet has to carry the centre or the wire and `GridUser`
+            // report two numbers (Q829). The record keeps its own pose and the
+            // next drain writes the actor onto it, as the getter writes the
+            // actor onto `m_pos` at that same re-read.
+            //
+            // The gate is the pose owner and not the heightmap, and it is the
+            // same one the region's own ask goes through: `ArrivalCentreZ` has
+            // one production caller, inside the Jolt module's `CreateAvatar`, so
+            // a region the stand-in owns answers the seat its record keeps and
+            // the packet, the row and the step stay one number. Lifting on the
+            // map alone put the centre in this packet while chat read the seat
+            // out of the record, which is what the merge queue's chat leg
+            // refused.
+            pose.position = character::arrival_centre_lifted(scene.pose_owner, map, pose.position);
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);
@@ -10323,6 +10485,12 @@ fn answer(
                 },
             );
             let _ = reply.send(local_id);
+        }
+        Request::AttachmentWalk { agent, reply } => {
+            // `AttachmentsModule.RezAttachments`'s gates (399–544) with
+            // `ScenePresence.IsRealLogin` (1694–1697) in front (Q571e1). The
+            // fetch at 495 is the region's, so the answer is the plan.
+            let _ = reply.send(scene.rez_attachments(agent));
         }
         Request::AttachmentsActive { reply } => {
             // The registration equals the gate's verdict after installation
@@ -10657,6 +10825,17 @@ fn answer(
             let mut alerts = Vec::new();
             let mut queued = false;
             let mut groups_queued = false;
+            // The fan-out flags (Q719): each branch answers whether its add
+            // and remove ran past the refusals the pin places before its
+            // `doOtherEstates` loop (972–984, 997–1006, 1027–1038,
+            // 1049–1058, 1097–1121, 1179–1188), and the verdict below reduces
+            // the six for the region's fan-out worker.
+            let mut access_add = false;
+            let mut access_remove = false;
+            let mut group_add = false;
+            let mut group_remove = false;
+            let mut ban_add = false;
+            let mut ban_remove = false;
             // Q723: the pin's `changed` dictionary, which is what makes the
             // flush store at 871. It is a different flag from the three reply
             // dictionaries above — a delta carrying bit 1024 changes the lists
@@ -10670,12 +10849,16 @@ fn answer(
                 let sends = scene.estate_access_list_delta(access);
                 alerts.extend(sends.alerts);
                 queued |= sends.queued;
+                access_add = sends.ran_add;
+                access_remove = sends.ran_remove;
                 estate_changed |= sends.changed;
             }
             if let Some(groups) = &send.groups {
                 let sends = scene.estate_group_delta(groups);
                 alerts.extend(sends.alerts);
                 groups_queued |= sends.queued;
+                group_add = sends.ran_add;
+                group_remove = sends.ran_remove;
                 estate_changed |= sends.changed;
             }
             let bans = send
@@ -10685,6 +10868,8 @@ fn answer(
             if let Some(bans) = &bans {
                 alerts.extend(bans.alerts.iter().cloned());
                 queued |= bans.queued;
+                ban_add = bans.ran_add;
+                ban_remove = bans.ran_remove;
                 estate_changed |= bans.changed;
             }
             for text in &alerts {
@@ -10754,6 +10939,27 @@ fn answer(
                     scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
+            // The verdict (Q719): the pin reads this estate's id, owner and
+            // stamp at request time (922–923, 938, 1114) and walks the owner's
+            // other estates from the store, so the worker re-reads nothing the
+            // frame holds. The estate reads come from the live model after the
+            // branches ran — the pin's precede its loops but follow nothing the
+            // loops write (942–956 reads ids and owners, never the lists the
+            // branches change), and the stamp is this delta's one wall-clock
+            // reading through the frame's seam (Q510), the pin reading its own
+            // clock per row (1114, 1130).
+            let verdict = crate::estate::EstateDeltaVerdict {
+                fan_out: send.fan_out,
+                access_add,
+                access_remove,
+                group_add,
+                group_remove,
+                ban_add,
+                ban_remove,
+                estate_id: scene.region_info.estate.estate_id,
+                owner: scene.region_info.estate.owner,
+                now: unix_seconds(scene.wall_now()),
+            };
             // Q723: the flush's store (871), as an admission onto the region's
             // estate writer. It is here and not where the pin puts it — before
             // the three list sends — because the row is built from the live
@@ -10764,7 +10970,7 @@ fn answer(
             if estate_changed {
                 scene.admit_estate_write();
             }
-            let _ = reply.send(());
+            let _ = reply.send(verdict);
         }
         Request::EstateAlert { message, reply } => {
             let _ = reply.send(scene.estate_alert(&message));
@@ -11157,6 +11363,13 @@ fn answer(
             // reader's queue and the answer goes back with it, so the frame
             // never waits on the walk and never reads an archive (Q219b).
             scene.oar_objects_admit(job, reply);
+        }
+        Request::OarParcelsInstall { load, reply } => {
+            // `LandChannel.Clear` and `TriggerIncomingLandDataFromStorage` over
+            // a load the region already resolved (Q221). The archive is not
+            // read here: `load_parcels` did that off this thread, and what is
+            // left is the swap, the two queues and the sends.
+            scene.oar_parcels_install(load, reply);
         }
         Request::ObjectChat {
             source,
@@ -11599,6 +11812,19 @@ fn answer(
             let answer = scene.remove_bot(bot, caller);
             let _ = reply.send(answer);
         }
+        Request::RemoveStoredAttachment {
+            agent,
+            point,
+            item,
+            reply,
+        } => {
+            // `RezAttachments` 505 and 511's `RemoveAttachment`
+            // (`AvatarAppearance.cs` 747–768), the lift an arrival walk raises
+            // for an item its fetch did not answer or answered with another
+            // owner (Q571e1). The worn group is not touched: neither row has
+            // one.
+            let _ = reply.send(scene.remove_stored_attachment(agent, point, item));
+        }
         #[cfg(test)]
         Request::ReportedStats { values, reply } => {
             crate::sim_stats::lock(&scene.script_clock.stats).set_last_reported(values);
@@ -11619,6 +11845,29 @@ fn answer(
             // lift the navigation door's move reads.
             let answer = scene.resume_bot_movement(bot, owner, map);
             let _ = reply.send(answer);
+        }
+        Request::RezAttachmentFromInv {
+            agent,
+            item_id,
+            point,
+            reply,
+        } => {
+            // `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800)
+            // and the `RezObject` its internal builds at 1303 (Q571e1). The
+            // region posts the answer to the rez worker, which is the module
+            // that does the I/O at the pin.
+            let _ =
+                reply.send(scene.client_on_rez_single_attachment_from_inv(agent, item_id, point));
+        }
+        Request::RezAttachmentsFromInv {
+            agent,
+            items,
+            reply,
+        } => {
+            // `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816)
+            // (Q571e1): one slot per item, and 815's save queue on the frame
+            // thread behind them.
+            let _ = reply.send(scene.client_on_rez_multiple_attachments_from_inv(agent, &items));
         }
         Request::RezInventory { agent, rez, reply } => {
             let answer = scene.rez_inventory(agent, *rez);
@@ -12194,11 +12443,32 @@ fn answer(
             }
             let _ = reply.send(());
         }
+        Request::Telehub { input, reply } => {
+            // Q743. The region's write worker runs one command per job, after
+            // the `CanIssueEstateCommand` gate and the queue send, so this arm
+            // is the frame's whole half of `HandleOnEstateManageTelehub`
+            // (1573-1616): the switch and the reply. A viewer whose circuit is
+            // gone gets the packet nothing, as `Scene::send` drops it.
+            let outcome = scene.telehub_command(input);
+            let _ = reply.send(outcome);
+        }
         Request::TelehubObject { uuid, reply } => {
             // The region installs the stored row's telehub before logins, as it
             // does the water height. What reads it back is the set-home
             // handler, which freezes `telehub_here` from it.
             scene.telehub_object = uuid;
+            let _ = reply.send(());
+        }
+        Request::TelehubSpawnPoints {
+            spawn_points,
+            reply,
+        } => {
+            // Q743. The region installs the stored row's spawn points at
+            // startup, beside the telehub object above, as it does the water
+            // height. What reads them back is the telehub reply, which turns
+            // each row into a world direction (`SendTelehubInfo` 2424-2427) and
+            // the set-home group arm, which reads the object they belong to.
+            scene.spawn_points = spawn_points;
             let _ = reply.send(());
         }
         Request::Teleport {
@@ -22291,6 +22561,25 @@ impl Scene {
             // script runs on and the pin defers both off the script thread.
             SCENE_SET_DAMAGE => self.scene_set_damage(call),
             SCENE_GET_HEALTH => self.scene_get_health(call),
+            // Q532's six health calls (P4.G18.3): the two readers `osGetHealth`
+            // and `osGetHealRate`, the two that set a value or a rate,
+            // `osSetHealth` and `osSetHealRate`, and the two that move health by
+            // an amount, `osCauseDamage` and `osCauseHealing`. All six bodies are
+            // `frame/scene_ossl_health.rs`, this row's own module, and no body of
+            // one lives here; the damage `osCauseDamage` raises and the fall
+            // `osSetHealth` raises both go through Q474's
+            // `Scene::raise_damage_worn`, the one split of `ScenePresence.cs`
+            // 5815-5855 that row left, and `osCauseHealing` stores with no door
+            // at all. Each opens with the pin's own `OsslCheck` level — `None`
+            // for the two readers, `High` for the four that change something —
+            // which `scene_ossl_check` resolves against the calling part's owner
+            // and item.
+            SCENE_OS_CAUSE_DAMAGE => self.scene_os_cause_damage(call),
+            SCENE_OS_CAUSE_HEALING => self.scene_os_cause_healing(call),
+            SCENE_OS_GET_HEALTH => self.scene_os_get_health(call),
+            SCENE_OS_GET_HEAL_RATE => self.scene_os_get_heal_rate(call),
+            SCENE_OS_SET_HEALTH => self.scene_os_set_health(call),
+            SCENE_OS_SET_HEAL_RATE => self.scene_os_set_heal_rate(call),
             // Q490's six prim media bindings (P4.G10.4): the set, the get and
             // the clear on the script's own part and on one link. The bodies
             // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
@@ -35294,7 +35583,8 @@ impl Scene {
     }
 
     /// `ScenePresence.GetAttachmentsCount` (5873) for the presence `agent`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Q571e1 gives it the caller the pin has at `AttachmentsModule.cs` 410, so
+    /// the no-caller gate is gone.
     fn attachments_count(&self, agent: Uuid) -> usize {
         self.presences
             .get(&agent)
@@ -36601,11 +36891,18 @@ mod tests {
     // shadow `frame::oar_objects` inside this one, and the two hand-built
     // scenes below name its driver and its wires by that path.
     mod oar_objects_replay;
+    mod oar_parcels_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod object_owners_replay;
     mod object_rez_replay;
     mod onrez_replay;
+    // Q532's health row's own tests: the six `os*` health and damage calls'
+    // refusals and bounds. The name is the row's and not the fixture's, which
+    // the replay module beside it carries, as `health_damage` and
+    // `damage_health_replay` set.
+    mod ossl_health;
+    mod ossl_health_replay;
     mod ossl_info_replay;
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
@@ -36639,6 +36936,7 @@ mod tests {
     mod stored_arrival;
     mod sun_moon_day_replay;
     mod targets_replay;
+    mod telehub_replay;
     mod teleports;
     mod teleports_replay;
     mod terrain_download;
@@ -36806,6 +37104,7 @@ mod tests {
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -36886,6 +37185,7 @@ mod tests {
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
             land_queue: crate::persist::LandQueue::default(),
+            oar_parcels: std::collections::VecDeque::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -59443,7 +59743,8 @@ mod tests {
                 // no agent id either: its six `TimeInfo` fields are the phase,
                 // the two legacy constants and the two zero vectors, and the
                 // viewer-time tests read the phase off the feed directly.
-                | AvatarPacket::ViewerTime(_) => None,
+                | AvatarPacket::ViewerTime(_)
+                | AvatarPacket::TelehubInfo(_) => None,
             })
             .collect()
     }
@@ -60215,6 +60516,7 @@ mod tests {
         let manager = Uuid::from_u128(2);
         let added = Uuid::from_u128(10);
         let send = crate::estate::EstateDeltaSend {
+            fan_out: None,
             groups: None,
             alert: Some("Estate Managers list is full".to_owned()),
             access: None,
@@ -60287,6 +60589,7 @@ mod tests {
         // (the stats report, the coarse minimap) share the feed, so the
         // answer is read by variant, the way `packet_kinds` reads it.
         let send = crate::estate::EstateDeltaSend {
+            fan_out: None,
             groups: None,
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
             access: None,
@@ -61419,6 +61722,7 @@ mod tests {
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
             telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -61499,6 +61803,7 @@ mod tests {
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
             land_queue: crate::persist::LandQueue::default(),
+            oar_parcels: std::collections::VecDeque::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
