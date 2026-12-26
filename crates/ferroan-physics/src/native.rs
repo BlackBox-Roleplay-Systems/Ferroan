@@ -30475,6 +30475,268 @@ mod tests {
         );
     }
 
+    /// A push state as its bits, so a test compares it exactly. `add_character_force`
+    /// divides and `add_character_impulse` scales to unit length and spends the
+    /// allowance, so every figure the four tests below assert is an exact float
+    /// and a difference of one ulp is the failure — which is why this file
+    /// compares bits rather than floats throughout.
+    fn push_bits(state: ([f32; 3], f32)) -> ([u32; 3], u32) {
+        (state.0.map(f32::to_bits), state.1.to_bits())
+    }
+
+    /// Q468's `add_character_force` — the seam `llPushObject` delivers through,
+    /// and the port of `JoltCharacter.AddForce` (477-482, Pin10) — on each of
+    /// the four arms its own doc names: the division at 481, the non-finite
+    /// count at 479, the `_character.IsValid` arm at 480 and the `_mass > 0f`
+    /// form of that same line. The scene's replay drives only the first, over an
+    /// avatar the frame holds, and the counter the second moves is the one
+    /// `docs/found/Q468.md` names as where a non-finite push leaves its mark.
+    ///
+    /// The first arm: 160 N over the shipping 80 kg avatar banks 2 m/s, and the
+    /// same 160 N over a 40 kg one banks 4. Two masses and two answers is the
+    /// division proved — a seam that forwarded the force undisdivided would
+    /// answer 160 twice, and one that divided by a constant would answer the
+    /// same value twice.
+    #[test]
+    fn the_force_is_divided_by_the_mass_the_record_carries() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let heavy = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let mut light_desc = contact_avatar([70.0, 64.0, 26.05], 8, false);
+            light_desc.mass = 40.0;
+            let light = scene
+                .add_character(&light_desc)
+                .expect("the lighter character");
+
+            let rejected = scene.rejected_non_finite();
+            let allowance = scene
+                .read_character_push_state(heavy)
+                .expect("the heavy avatar")
+                .1;
+
+            scene
+                .add_character_force(heavy, [160.0, 0.0, 0.0])
+                .expect("the push over 80 kg");
+            scene
+                .add_character_force(light, [160.0, 0.0, 0.0])
+                .expect("the push over 40 kg");
+
+            let (heavy_push, heavy_left) = scene
+                .read_character_push_state(heavy)
+                .expect("the heavy avatar");
+            let (light_push, light_left) = scene
+                .read_character_push_state(light)
+                .expect("the lighter avatar");
+            // An axis-aligned ask scales to unit length and spends its whole
+            // size, so both bankings are exact.
+            assert_eq!(
+                heavy_push.map(f32::to_bits),
+                [2.0f32, 0.0, 0.0].map(f32::to_bits),
+                "the 80 kg avatar did not bank 160/80 = 2 m/s"
+            );
+            assert_eq!(
+                light_push.map(f32::to_bits),
+                [4.0f32, 0.0, 0.0].map(f32::to_bits),
+                "the 40 kg avatar did not bank 160/40 = 4 m/s"
+            );
+            assert_eq!(
+                heavy_left.to_bits(),
+                (allowance - 2.0).to_bits(),
+                "the heavy avatar's allowance did not spend the 2 it banked"
+            );
+            assert_eq!(
+                light_left.to_bits(),
+                (allowance - 4.0).to_bits(),
+                "the lighter avatar's allowance did not spend the 4 it banked"
+            );
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected,
+                "a finite push moved the non-finite counter"
+            );
+            Ok(())
+        });
+    }
+
+    /// The second arm: a non-finite force is counted and refused before the
+    /// handle lookup, as the pin's `NonFiniteGuard` (479) precedes its
+    /// `IsValid` arm (480). Each ask is refused with the bound the pin's guard
+    /// raises, each counts exactly once, and the record keeps its state — a
+    /// refusal that banked a push would leave the allowance spent. The four
+    /// asks put the non-finite component in each of the three slots and in a
+    /// mixed vector, so `iter().all()` is proved and not just the first
+    /// component's test.
+    #[test]
+    fn a_non_finite_force_is_refused_and_counted_once() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let rejected = scene.rejected_non_finite();
+            let before = scene.read_character_push_state(handle).expect("the avatar");
+            let asks = [
+                [f32::NAN, 0.0, 0.0],
+                [0.0, f32::INFINITY, 0.0],
+                [0.0, 0.0, f32::NEG_INFINITY],
+                [1.0, f32::NAN, 2.0],
+            ];
+            for ask in asks {
+                let err = scene
+                    .add_character_force(handle, ask)
+                    .expect_err("a non-finite push was accepted");
+                assert!(
+                    matches!(err, NativeError::Bounds),
+                    "the refusal of {ask:?} was {err:?}, not the bound the pin's guard raises"
+                );
+            }
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected + asks.len() as u64,
+                "the refusals did not count one each"
+            );
+            let after = scene.read_character_push_state(handle).expect("the avatar");
+            assert_eq!(
+                push_bits(after),
+                push_bits(before),
+                "a refused push left a mark on the record"
+            );
+            Ok(())
+        });
+    }
+
+    /// The third and fourth arms, both of which push nothing and move no
+    /// counter: a handle the scene does not hold, as the pin's `_character.IsValid`
+    /// arm leaves it, and a record whose mass is not positive, as `!(mass > 0f)`
+    /// leaves a zero and a negative alike. Each answers `Ok`, as the pin's `void`
+    /// does. The control at the end is what makes the three answers worth
+    /// reading: without it a seam that never pushes at all would pass here too.
+    #[test]
+    fn a_push_with_nothing_to_push_is_a_no_op() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let mut zero_desc = contact_avatar([70.0, 64.0, 26.05], 8, false);
+            zero_desc.mass = 0.0;
+            let zero_mass = scene
+                .add_character(&zero_desc)
+                .expect("the zero-mass character");
+            let mut negative_desc = contact_avatar([76.0, 64.0, 26.05], 9, false);
+            negative_desc.mass = -1.0;
+            let negative_mass = scene
+                .add_character(&negative_desc)
+                .expect("the negative-mass character");
+
+            let rejected = scene.rejected_non_finite();
+            let held = [
+                ("the 80 kg avatar", handle),
+                ("the zero-mass character", zero_mass),
+                ("the negative-mass character", negative_mass),
+            ];
+            let before = held.map(|(name, handle)| {
+                (
+                    name,
+                    handle,
+                    scene
+                        .read_character_push_state(handle)
+                        .expect("a held avatar"),
+                )
+            });
+
+            // The unknown handle, and the two records whose descriptor mass is
+            // not positive. The 80 kg avatar is not asked: it is the record the
+            // no-ops must leave alone, and the control at the end is the one
+            // that pushes it. The handles here are 0x1000000 apart, so 9999 is
+            // a handle no scene holds.
+            for ask in [9999u32, zero_mass, negative_mass] {
+                scene
+                    .add_character_force(ask, [160.0, 0.0, 0.0])
+                    .expect("a no-op push answered an error");
+            }
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected,
+                "a no-op push counted a refusal"
+            );
+            for (name, handle, was) in before {
+                let now = scene
+                    .read_character_push_state(handle)
+                    .expect("a held avatar");
+                assert_eq!(
+                    push_bits(now),
+                    push_bits(was),
+                    "{name} at handle {handle} moved on a no-op push"
+                );
+            }
+            // The control: the same 160 N over the 80 kg avatar does bank, so
+            // the three answers above are the guard's and not a seam that is
+            // inert.
+            scene
+                .add_character_force(handle, [160.0, 0.0, 0.0])
+                .expect("the control push");
+            assert_eq!(
+                scene
+                    .read_character_push_state(handle)
+                    .expect("the avatar")
+                    .0
+                    .map(f32::to_bits),
+                [2.0f32, 0.0, 0.0].map(f32::to_bits),
+                "the control push did not bank"
+            );
+            Ok(())
+        });
+    }
+
+    /// The division's own overflow: a force finite in itself whose quotient over
+    /// the mass is beyond a float. `add_character_force`'s guard passes it — the
+    /// force is finite — divides at 481, and hands the infinity to
+    /// `add_character_impulse`, whose guard (3975) counts it. So the counter
+    /// moves by exactly one and moves it in the callee, which is the split the
+    /// doc on `add_character_force` names and no test carried: `f32::MAX` over
+    /// 0.5 is past the largest finite float, and the mass is an ordinary one, so
+    /// nothing here asks Jolt for a character it would refuse.
+    #[test]
+    fn a_quotient_beyond_a_float_is_counted_by_the_impulse_guard() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let mut desc = contact_avatar([64.0, 64.0, 26.05], 7, false);
+            desc.mass = 0.5;
+            let handle = scene
+                .add_character(&desc)
+                .expect("the half-kilogram character");
+            let rejected = scene.rejected_non_finite();
+            let before = scene.read_character_push_state(handle).expect("the avatar");
+
+            let err = scene
+                .add_character_force(handle, [f32::MAX, 0.0, 0.0])
+                .expect_err("the divided push was accepted");
+            assert!(
+                matches!(err, NativeError::Bounds),
+                "the refusal was {err:?}, not the bound the impulse guard raises"
+            );
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected + 1,
+                "the quotient's infinity was not counted where the pin counts it"
+            );
+            let after = scene.read_character_push_state(handle).expect("the avatar");
+            assert_eq!(
+                push_bits(after),
+                push_bits(before),
+                "the refused push left a mark on the record"
+            );
+            Ok(())
+        });
+    }
+
     /// The wants record's lifecycle on both ends C# keeps: `AddBody`
     /// creates the record with the descriptor's flag and `RemoveBody`
     /// removes it (`JoltPhysicsBackend.cs` 2157, 2168 and 2241, Pin9), so
@@ -36399,7 +36661,7 @@ mod tests {
         /// beat, in ScenePresence's request units. `None` keeps the channel's
         /// own intent for the whole run.
         /// Q149 (P3.14c): the push the scenario's Input applies, as
-        /// `JoltCharacter.AddForce` receives it (`JoltCharacter.cs` 466-472) —
+        /// `JoltCharacter.AddForce` receives it (`JoltCharacter.cs` 477-482) —
         /// the driver divides it by the descriptor's own mass, which is what
         /// the backend does (`AddCharacterImpulse`, 3968-3987). `from` is the
         /// scenario's `ReleaseAt` in seconds and `until` the last second it
@@ -36434,7 +36696,7 @@ mod tests {
     }
 
     /// What one push channel hands `JoltCharacter.AddForce`
-    /// (`JoltCharacter.cs` 466-472), which divides it by the avatar's mass and
+    /// (`JoltCharacter.cs` 477-482), which divides it by the avatar's mass and
     /// gives the backend `AddCharacterImpulse`
     /// (`JoltPhysicsBackend.cs` 3968-3987).
     #[derive(Clone, Copy)]
@@ -36442,7 +36704,7 @@ mod tests {
         /// The speed the harness multiplies its actor's mass by before it asks
         /// (`PushAvatarSpeed * r.Actor.Mass`, `Harness.cs` 786 and 1275), so the
         /// driver hands the backend that product and `JoltCharacter.AddForce`
-        /// (470) divides by the actor's own mass. The two steps are not the
+        /// (481) divides by the actor's own mass. The two steps are not the
         /// same float as the speed: at this descriptor's 1.9549219608306885 kg
         /// `6.0 * mass / mass` is 6.000000476837158, one bit above 6.0, and the
         /// launch step's asked velocity carries that bit.
@@ -36878,7 +37140,7 @@ mod tests {
                 // The harness's Input asks on `r.Now = k * r.Dt` before each
                 // heartbeat (Harness.cs 1908-1916), and `AddForce` reaches the
                 // actor as an impulse the backend divides by the avatar's mass
-                // (`JoltCharacter.cs` 466-472, `JoltPhysicsBackend.cs`
+                // (`JoltCharacter.cs` 477-482, `JoltPhysicsBackend.cs`
                 // 3968-3987). The descriptor carries that mass.
                 let now = (beat as f64) * (1.0 / HEARTBEAT_HZ);
                 let asking = now >= push.from && push.until.is_none_or(|until| now < until);

@@ -252,6 +252,16 @@ pub struct RegionConfig {
     pub implicit_gods: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
+    /// `[AuthenticationService] AuthenticationServerURI`, the section and key
+    /// `AuthenticationServicesConnector.Initialise` reads (61-81) and the one
+    /// `GridCommon.ini.example` 176-180 ships pointed at
+    /// `${Const|PrivURL}:${Const|PrivatePort}` — the grid's private port, never
+    /// the public login port. Empty skips the authentication client rather than
+    /// refusing the start, which is what a standalone region gets: its
+    /// `Standalone.ini` 63-64 names `LocalServiceModule` here and no URI, and
+    /// line 11 names the local connector, so the remote module never runs.
+    /// P5.76a2, Q694b.
+    pub authentication_server_uri: String,
     /// This grid's gatekeeper, which tells a GridUser visitor's name from a
     /// resident's for `UUIDNameRequest`.
     pub grid_home: crate::names::GridHome,
@@ -281,6 +291,30 @@ pub struct RegionConfig {
     /// A value other than true or false stops startup. The region passes
     /// this to the frame (`TerrainFrame::set_fly_slow`) before logins.
     pub fly_slow: bool,
+    /// `[Startup] InworldRestartShutsDown` (Q692): whether an in-world restart
+    /// ends the process instead of rebuilding the region.
+    /// `RemoteAdminPlugin.cs` 274 reads it to make `XmlRpcRestartMethod` restart
+    /// every scene rather than the one the request names, and
+    /// `Scene.RestartNow` (`Scene.cs` 1503–1505) reads the same key to run the
+    /// console's `shutdown` command instead of `Close()` and `Restart()`, so the
+    /// two agree: with the key set, "restart this region" means the process
+    /// ends. `RestartModule.Initialise` (65) reads it a third time as
+    /// `m_rebootAll`. The shipped `RegionServerDefaults.ini` 185 carries
+    /// `false`. A value other than true or false stops startup, as
+    /// [`boolean`] makes it.
+    pub restart_shuts_down: bool,
+    /// `[Startup] SkipDelayOnEmptyRegion` (Q692): whether a restart with no
+    /// avatar in the region waits out its countdown.
+    /// `XmlRpcRestartMethod` 341–373 reads it to count the region's root avatars
+    /// and set the delay to zero when it finds none, and
+    /// `RestartModule.Initialise` (64) reads the same key as
+    /// `m_shortCircuitDelays`, which `OnTimer` (248–255) puts to work again at
+    /// every rung of the countdown. `ScheduleRestart` 134–141 short-circuits on
+    /// a region holding no presences at all and reads no key, so the pin carries
+    /// three readings of one condition. The row's range is the plugin's, so the
+    /// plugin's is the one ported; the module's two are
+    /// [docs/found/Q692.md](../../../docs/found/Q692.md)'s.
+    pub skip_delay_on_empty_region: bool,
     /// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
     /// AllowGodFunctions`, else false: the script engine's god-function
     /// switch, which `llSetObjectPermMask` gates on before the
@@ -925,6 +959,15 @@ impl RegionConfig {
         );
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
+        // The pin's base connector throws on a missing section or on an absent
+        // or empty URI (AuthenticationServicesConnector.cs 63-68 and 73-77),
+        // and the module that loads it answers only the first itself: it logs
+        // at 69 and returns at 70 with m_Enabled still false
+        // (RemoteAuthenticationServiceConnector.cs 66-71), and delegates the
+        // second at 75, where the base throws. Ferroan refuses neither, reading
+        // the key through optional_uri like the region's other service URIs.
+        let authentication_server_uri =
+            optional_uri(server, "AuthenticationService", "AuthenticationServerURI")?;
         let grid_home = crate::names::GridHome::from_config(server, &server_uri);
         let mut handshake = HandshakeConfig::for_region(id);
         handshake.sim_name = name.to_owned();
@@ -968,6 +1011,7 @@ impl RegionConfig {
             automatic_gods,
             implicit_gods,
             user_account_server_uri,
+            authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
@@ -983,6 +1027,8 @@ impl RegionConfig {
             environment_settings_cap: environment_settings_cap(server),
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
+            restart_shuts_down: boolean(server, "Startup", "InworldRestartShutsDown")?,
+            skip_delay_on_empty_region: boolean(server, "Startup", "SkipDelayOnEmptyRegion")?,
             allow_god_functions: allow_god_functions(server)?,
             legacy_sit_offsets: boolean_or(server, "Startup", "LegacySitOffsets", true)?,
             backup: backup_policy(server)?,

@@ -240,6 +240,21 @@ public static class Program
             "#   write `sendGroups` unconditionally, so a `bits=` carrying 1024 with a",
             "#   group bit still answers with the code-2 list, where the access rows' 1028",
             "#   and 1032 answer with `lists=[]`.",
+            "# fan-out rows (Q719): bits 1 and 2 are the do-other-estates modifiers —",
+            "#   tested together at 920, carried by no arm of their own — so each row",
+            "#   pairs one of them with the allow-add arm (4) and seeds the owner's other",
+            "#   estates into the walk (939, 945-949). `estates=none|two|three|full|mixed`",
+            "#   names the seeds: `none` nothing past this estate the walk skips",
+            "#   (942-943), `two` and `three` ids 1, 2 and 1, 2, 3 the owner holds, `full`",
+            "#   id 1 at the 500-id access cap the walk skips silently (978-979) beside id",
+            "#   2 under it, `mixed` id 1 the case's manager is seeded into and id 2 the",
+            "#   manager is not — the pair the item's proof reads. A result's `stored=[…]`",
+            "#   carries every estate the flush changed, this estate's included, in id",
+            "#   order: `estate=<id>` is the key `changed` carries (982 for the walk's, 988",
+            "#   for this estate's) and the four lists are the flush's StoreEstateSettings",
+            "#   (871) columns, the ban stamp excluded as the access and ban rows exclude",
+            "#   it. The this estate's own cap (961) gates the whole fan-out, so a row that",
+            "#   fills it stores this estate's alert and walks nothing.",
         };
         World enforce, bypass, nomodule, god, gridgod, presence;
         try
@@ -272,6 +287,7 @@ public static class Program
         AccessDeltaCases(cases, enforce, bypass, nomodule);
         GridGodAccessCases(cases, gridgod);
         GroupDeltaCases(cases, enforce, bypass, nomodule);
+        FanOutCases(cases, enforce);
 
         string text = string.Join("\n", cases) + "\n";
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -336,6 +352,17 @@ public static class Program
         // as it was, so the group rows read a list of their own and no access
         // or ban row gains a word.
         public List<string> StoredGroups { get; } = new();
+        // The per-estate stored rows of the fan-out cases (Q719), kept apart
+        // from the three above on the same reason: a fan-out case's flush
+        // stores every estate the walk changed, this estate's included, and no
+        // Q617-Q620 row sets bits 1 or 2, so no row those items wrote gains a
+        // word.
+        public List<string> StoredEstates { get; } = new();
+        // The owner's other estates the walk answers from (Q719): the id to the
+        // EstateSettings the pin's LoadEstateSettings (949) returns for it. The
+        // walk dereferences what it loads (951) with no null test, so no case
+        // seeds an absent id.
+        public Dictionary<int, EstateSettings> OtherEstates { get; } = new();
 
         readonly FieldInfo mIsRunning;
         readonly FieldInfo runningDeltaExec;
@@ -360,9 +387,23 @@ public static class Program
                             $"bans={BanListText(((EstateSettings)args[0]).EstateBans)} " +
                             $"users={AccessListText(((EstateSettings)args[0]).EstateAccess)}");
                         StoredGroups.Add($"groups={AccessListText(((EstateSettings)args[0]).EstateGroups)}");
+                        StoredEstates.Add(FanOutStoreText((EstateSettings)args[0]));
                         return null;
                     case "GetEstatesByOwner":
-                        return new List<int>();
+                        // The walk (939) asks for the owner's estates and skips
+                        // this one by id (942-943), so the answer carries this
+                        // estate's id beside the seeds; an empty seed answers the
+                        // walk nothing past the skip, the shape every Q617-Q620
+                        // row ran under.
+                        return new List<int> { (int)Scene.RegionInfo.EstateSettings.EstateID }
+                            .Concat(OtherEstates.Keys).ToList();
+                    case "LoadEstateSettings":
+                        // 945-949: the walk loads what `changed` does not hold.
+                        // An id that is not seeded answers null and the pin
+                        // dereferences it at 951, so no case seeds an absent id.
+                        return OtherEstates.TryGetValue((int)args[0], out EstateSettings seeded)
+                            ? seeded
+                            : null;
                     default:
                         return DefaultValue(method);
                 }
@@ -604,6 +645,70 @@ public static class Program
             return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
                    $"stored=[{string.Join("|", StoredGroups)}] " +
                    $"groups={AccessListText(estate.EstateGroups)}";
+        }
+
+        /// One fan-out case (Q719): the this estate reset to the seeded shape the
+        /// allow branch reads, the owner's other estates seeded into the walk,
+        /// every recording cleared, the outer gate and the handler run, and the
+        /// result read after the flush finished. The row's `stored=[…]` carries
+        /// every estate the flush changed — this estate's and each walked
+        /// estate's — in id order, so the two-estate comparison the item's
+        /// evidence asks for is one row, and `users=` is the this estate's live
+        /// access list after the flush.
+        public string RunFanOutDelta(string name, UUID actor, int bits, UUID user,
+            UUID[] seedAccess, (int Id, UUID Owner, UUID[] Managers, UUID[] Access, bool Full)[] estates)
+        {
+            var estate = Scene.RegionInfo.EstateSettings;
+            estate.EstateOwner = OwnerId;
+            estate.EstateManagers = new[] { ManagerId };
+            estate.EstateBans = new EstateBan[0];
+            estate.EstateAccess = seedAccess;
+            estate.EstateGroups = new UUID[0];
+            estate.DenyAnonymous = false;
+            estate.DenyMinors = false;
+            estate.DoDenyAnonymous = true;
+            estate.DoDenyMinors = true;
+            OtherEstates.Clear();
+            foreach ((int id, UUID owner, UUID[] managers, UUID[] access, bool full) in estates)
+            {
+                OtherEstates[id] = new EstateSettings
+                {
+                    EstateID = (uint)id,
+                    EstateOwner = owner,
+                    EstateManagers = managers,
+                    EstateAccess = full ? SeedAccess("500") : access,
+                    EstateGroups = new UUID[0],
+                    EstateBans = new EstateBan[0],
+                    DenyAnonymous = false,
+                    DenyMinors = false,
+                };
+            }
+            Alerts.Clear();
+            Lists.Clear();
+            Stored.Clear();
+            StoredLists.Clear();
+            StoredGroups.Clear();
+            StoredEstates.Clear();
+
+            if (!Scene.Permissions.CanIssueEstateCommand(actor, false))
+                return "gate=false";
+
+            var client = Client(actor);
+            handler.Invoke(Estate, new object[] { client, InvoiceId, bits, user });
+            WaitDelta(name);
+
+            // The flush stores changed.Values, whose order is the pin's
+            // dictionary's and not a behaviour; the row reads the estates in id
+            // order so the comparison is the rows themselves and not their
+            // place among them.
+            var stored = StoredEstates
+                .OrderBy(line => int.Parse(
+                    line.Substring("estate=".Length, line.IndexOf(' ') - "estate=".Length),
+                    CultureInfo.InvariantCulture))
+                .ToList();
+            return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
+                   $"stored=[{string.Join("|", stored)}] " +
+                   $"users={AccessListText(estate.EstateAccess)}";
         }
 
         /// The send-home leg's reading beside the ban result (Q618): the
@@ -1323,6 +1428,35 @@ public static class Program
         }
     }
 
+    /// The fan-out cases (Q719): the do-other-estates bits (1 and 2, tested
+    /// together at 920 and carried by no arm of their own) beside the allow-add
+    /// arm, the owner's other estates seeded into the walk, and the flush's
+    /// stored rows for every estate the walk changed. The carrier is the allow
+    /// add (4) — the same add, cap and ban-row removal the Q619 rows run for
+    /// this estate — because the fan-out loops sit inside each arm and the bits
+    /// change none of them. `estates=` names the seeds the walk answers; a row's
+    /// `stored=[…]` carries each changed estate's row in id order.
+    static void FanOutCases(List<string> cases, World enforce)
+    {
+        (string Name, string Actor, int Bits, string User, string SeedAccess, string Estates)[] table =
+        {
+            ("both-bits-clear", "owner", 4, "added", "none", "two"),
+            ("bit-one-alone", "owner", 5, "added", "none", "two"),
+            ("bit-two-alone", "owner", 6, "added", "none", "two"),
+            ("one-estate-owner", "owner", 5, "added", "none", "none"),
+            ("several-estates", "owner", 5, "added", "none", "three"),
+            ("one-estates-full", "owner", 5, "added", "none", "full"),
+            ("manager-of-one-estates", "manager", 5, "added", "none", "mixed"),
+        };
+        foreach ((string name, string actor, int bits, string user, string seedAccess,
+            string estates) in table)
+        {
+            cases.Add(FanOutRow("enforce", name, actor, bits, user, seedAccess, estates,
+                enforce.RunFanOutDelta(name, Actor(actor), bits, Target(user),
+                    SeedAccess(seedAccess), FanOutEstates(estates))));
+        }
+    }
+
     /// The send-home leg on real presences (Q618), in the enforcing world's
     /// scene: the target added through the pin's own login harness
     /// (`SceneHelpers.AddScenePresence`, the root-agent form) and banned.
@@ -1582,6 +1716,67 @@ public static class Program
         string result) =>
         $"group {world} {name} actor={actor} bits={bits} user={user} " +
         $"seed_groups={seedGroups} -> {result}";
+
+    /// One fan-out row (Q719): the world and case names, the carrier arm's bits
+    /// and target, the this estate's access seed, the word naming the owner's
+    /// other estates the walk answers, and the result the flush left.
+    static string FanOutRow(
+        string world,
+        string name,
+        string actor,
+        int bits,
+        string user,
+        string seedAccess,
+        string estates,
+        string result) =>
+        $"fanout {world} {name} actor={actor} bits={bits} user={user} " +
+        $"seed_access={seedAccess} estates={estates} -> {result}";
+
+    /// One estate's stored row for the fan-out cases (Q719): the estate's own id
+    /// — the key `changed` carries (982 for the walk's, 988 for this estate's) —
+    /// beside the four lists the flush's StoreEstateSettings (871) writes. The
+    /// ban stamp is the wall clock (1114 for the walk's row, 1130 for this
+    /// estate's) and no recording pins it, so BanListText excludes it here as it
+    /// does for the access and ban rows.
+    static string FanOutStoreText(EstateSettings estate) =>
+        $"estate={estate.EstateID} " +
+        $"users={AccessListText(estate.EstateAccess)} " +
+        $"groups={AccessListText(estate.EstateGroups)} " +
+        $"bans={BanListText(estate.EstateBans)} " +
+        $"managers={IdList(estate.EstateManagers)}";
+
+    /// The owner's other estates a fan-out case seeds (Q719): `none` nothing
+    /// past the this estate the walk skips (942-943), `two` and `three` that many
+    /// estates the owner holds (ids 1 and 2, and 1, 2 and 3), `full` one estate
+    /// at the 500-id access cap the walk skips silently (978-979) beside one
+    /// under it, and `mixed` one estate the case's manager is seeded into and one
+    /// the manager is not — the pair the item's proof reads.
+    static (int, UUID, UUID[], UUID[], bool)[] FanOutEstates(string word) => word switch
+    {
+        "none" => Array.Empty<(int, UUID, UUID[], UUID[], bool)>(),
+        "two" => new (int, UUID, UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], false),
+            (2, OwnerId, new[] { ManagerId }, new UUID[0], false),
+        },
+        "three" => new (int, UUID, UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], false),
+            (2, OwnerId, new[] { ManagerId }, new UUID[0], false),
+            (3, OwnerId, new[] { ManagerId }, new UUID[0], false),
+        },
+        "full" => new (int, UUID, UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], true),
+            (2, OwnerId, new[] { ManagerId }, new UUID[0], false),
+        },
+        "mixed" => new (int, UUID, UUID[], UUID[], bool)[]
+        {
+            (1, OwnerId, new[] { ManagerId }, new UUID[0], false),
+            (2, OwnerId, new[] { StrangerId }, new UUID[0], false),
+        },
+        _ => throw new InvalidOperationException($"estate-delta: unknown fan-out seed {word}"),
+    };
 
     static string IdList(UUID[] ids) => string.Join(",", ids.Select(id => id.ToString()));
 
