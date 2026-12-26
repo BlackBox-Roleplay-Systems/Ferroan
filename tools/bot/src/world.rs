@@ -457,6 +457,110 @@ pub fn terse_position(data: &[u8]) -> Option<(u32, bool, Vec3)> {
     Some((local_id, avatar, position))
 }
 
+/// One avatar block's collision plane and position, from either shape (Q830).
+///
+/// The two shapes put the plane at different offsets and carry different ids, so
+/// a reader that wants the bytes has to be told which it holds. `full` says
+/// which; `full_id` is nil for a terse block, which carries no full id.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AvatarPlane {
+    /// The block's local id.
+    pub local_id: u32,
+    /// A full block's `FullID`, and `Uuid::nil()` for a terse one.
+    pub full_id: Uuid,
+    /// The 16 collision-plane bytes exactly as the block carried them, with
+    /// nothing normalised: a region that has not computed a plane sends
+    /// `Vector4.UnitW`, and that is part of what the sample witnesses.
+    pub plane: [u8; 16],
+    /// The block's position, Z included.
+    pub position: Vec3,
+    /// Whether a full `ObjectUpdate` carried it.
+    pub full: bool,
+}
+
+/// Every avatar block in one packet, full or terse, as [`AvatarPlane`].
+///
+/// The other two readers hand back what a scenario asserts on - a position, a
+/// scale - and drop the bytes. The comparator's whole question is the bytes, so
+/// this one keeps them and nothing else.
+pub fn avatar_planes(packet: &IncomingPacket) -> Vec<AvatarPlane> {
+    if packet.id == ObjectUpdate::ID {
+        let Ok(update) = packet.decode::<ObjectUpdate>() else {
+            return Vec::new();
+        };
+        return update
+            .object_data
+            .iter()
+            .filter_map(|block| {
+                if block.p_code != PCODE_AVATAR {
+                    return None;
+                }
+                let plane = plane_in_object_data(&block.object_data)?;
+                let position = position_in_object_data(&block.object_data)?;
+                Some(AvatarPlane {
+                    local_id: block.id,
+                    full_id: block.full_id,
+                    plane,
+                    position,
+                    full: true,
+                })
+            })
+            .collect();
+    }
+    if packet.id == ImprovedTerseObjectUpdate::ID {
+        let Ok(update) = packet.decode::<ImprovedTerseObjectUpdate>() else {
+            return Vec::new();
+        };
+        return update
+            .object_data
+            .iter()
+            .filter_map(|block| {
+                let (local_id, avatar, position) = terse_position(&block.data)?;
+                if !avatar {
+                    return None;
+                }
+                let plane = terse_plane(&block.data)?;
+                Some(AvatarPlane {
+                    local_id,
+                    full_id: Uuid::nil(),
+                    plane,
+                    position,
+                    full: false,
+                })
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+/// The 16 collision-plane bytes of a full avatar block, exactly as they came.
+///
+/// The plane heads the 76-byte block and the position follows it at 16
+/// (`LLClientView.cs` 7429 and `position_in_object_data`'s own offset table at
+/// Pin10 `7dbaf74dd6`). No other block length carries one, so the length is the
+/// whole test and a 48-byte prim block answers `None` rather than a plane read
+/// out of somebody's scale.
+pub fn plane_in_object_data(data: &[u8]) -> Option<[u8; 16]> {
+    if data.len() != 76 {
+        return None;
+    }
+    Some(data[0..16].try_into().ok()?)
+}
+
+/// The 16 collision-plane bytes of a terse avatar block, exactly as they came.
+///
+/// `CreateAvatartImprovedTerseBlock` (`LLClientView.cs` 7283 at Pin10
+/// `7dbaf74dd6`) writes the block size, then the local id, the state, the avatar
+/// flag, the plane and then the position; the size byte is the packet's own and
+/// the decoder drops it, which is why [`terse_position`] reads the flag at 5 and
+/// the plane sits between the flag and the position.
+pub fn terse_plane(data: &[u8]) -> Option<[u8; 16]> {
+    if data.len() < 22 || data[5] == 0 {
+        return None;
+    }
+    Some(data[6..22].try_into().ok()?)
+}
+
 pub fn is_j2c(bytes: &[u8]) -> bool {
     bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0x4f
 }
@@ -621,5 +725,111 @@ mod tests {
         assert!(forward.y > 0.9);
         assert!(forward.x.abs() < 0.1);
         assert_eq!(horizontal_forward(Quat::IDENTITY), Vec3::X);
+    }
+
+    /// The C# home region's own UDP, as `fixtures/avatars/README.md` records
+    /// it. The plane bytes are read off this rather than off a buffer built
+    /// here, because sixteen bytes from the wrong offset are still sixteen
+    /// bytes and would still look like evidence.
+    const AVATARS_CAPTURE: &[u8] = include_bytes!("../../../fixtures/avatars/avatars.cap");
+
+    /// `Vector4.UnitW`: the plane a region writes when it has not computed one.
+    const UNIT_W: [u8; 16] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f,
+    ];
+
+    fn captured_packets() -> impl Iterator<Item = IncomingPacket> {
+        ferroan_capture::read_capture(AVATARS_CAPTURE)
+            .unwrap()
+            .into_iter()
+            .filter(|record| record.kind == ferroan_capture::Kind::UdpOut)
+            .map(|record| ferroan_protocol::parse_packet(&record.bytes).unwrap())
+    }
+
+    /// Q830: `avatar_planes` reads the collision plane out of both block shapes
+    /// on the real wire, and tells the shapes apart by what they carry.
+    #[test]
+    fn avatar_planes_reads_both_block_shapes_off_the_real_wire() {
+        let mut full: Vec<AvatarPlane> = Vec::new();
+        let mut terse: Vec<AvatarPlane> = Vec::new();
+        for packet in captured_packets() {
+            for plane in avatar_planes(&packet) {
+                if plane.full {
+                    full.push(plane);
+                } else {
+                    terse.push(plane);
+                }
+            }
+        }
+        assert!(!full.is_empty(), "the capture holds no full avatar block");
+        assert!(!terse.is_empty(), "the capture holds no terse avatar block");
+        assert!(
+            full.iter().all(|plane| plane.full_id != Uuid::nil()),
+            "a full block with no FullID is not the region's own"
+        );
+        assert!(
+            terse.iter().all(|plane| plane.full_id == Uuid::nil()),
+            "a terse block carries no FullID, so none was invented for it"
+        );
+        assert!(
+            full.iter()
+                .any(|plane| terse.iter().any(|other| other.local_id == plane.local_id)),
+            "no local id appears in both shapes, so the two readers disagree \
+             about which avatar is which"
+        );
+        // The README: "Once physics has landed an avatar, C# writes its
+        // collision plane into later full updates." An arrival update precedes
+        // that, and sends `Vector4.UnitW` - which is the witness this item is
+        // about, so it has to survive the read unchanged.
+        assert!(
+            full.iter().any(|plane| plane.plane == UNIT_W),
+            "no full block carries the un-computed plane an arrival update sends"
+        );
+    }
+
+    /// Q830: the full-block plane is the head of a 76-byte block and nothing
+    /// else. A 48-byte prim block's head is a position, so a reader with the
+    /// length gate off would report a prim's position as an avatar's plane.
+    #[test]
+    fn the_full_block_plane_is_the_head_of_a_76_byte_block_and_nothing_else() {
+        let mut avatar = vec![0u8; 76];
+        avatar[0..16].copy_from_slice(&UNIT_W);
+        avatar.splice(16..28, vec3_bytes(Vec3::new(1.5, 2.5, 3.5)));
+        assert_eq!(plane_in_object_data(&avatar), Some(UNIT_W));
+        assert_eq!(
+            position_in_object_data(&avatar),
+            Some(Vec3::new(1.5, 2.5, 3.5)),
+            "the plane and the position are read from the same block"
+        );
+        for len in [0, 15, 16, 48, 60, 75, 77] {
+            assert_eq!(
+                plane_in_object_data(&vec![0u8; len]),
+                None,
+                "a {len}-byte block carries no avatar plane"
+            );
+        }
+    }
+
+    /// Q830: the terse-block plane sits between the avatar flag and the
+    /// position, and a block whose flag is clear is a prim and has none.
+    #[test]
+    fn the_terse_block_plane_sits_between_the_flag_and_the_position() {
+        let marker = [0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
+        let mut data = vec![0u8; 6 + 16 + 12];
+        data[0..4].copy_from_slice(&7u32.to_le_bytes());
+        data[5] = 1;
+        data[6..22].copy_from_slice(&marker);
+        data[22..34].copy_from_slice(&vec3_bytes(Vec3::new(4.0, 5.0, 6.0)));
+        assert_eq!(terse_plane(&data), Some(marker));
+        let (local_id, avatar, position) = terse_position(&data).unwrap();
+        assert_eq!((local_id, avatar), (7, true));
+        assert_eq!(position, Vec3::new(4.0, 5.0, 6.0));
+        // The flag is what tells a prim block from an avatar block, and the 16
+        // bytes at the same offset in a prim block are somebody else's data.
+        data[5] = 0;
+        assert_eq!(terse_plane(&data), None);
+        // A block too short to hold flag and plane has none, however it reads.
+        assert_eq!(terse_plane(&[0u8; 21]), None);
+        assert_eq!(terse_plane(&[]), None);
     }
 }

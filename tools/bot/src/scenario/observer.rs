@@ -12,6 +12,7 @@ use ferroan_protocol::msgs::{
 use ferroan_protocol::{IncomingPacket, Msg};
 use glam::Vec3;
 use std::future::Future;
+use std::time::Instant;
 use uuid::Uuid;
 
 pub(super) struct ObserverSession {
@@ -49,6 +50,17 @@ impl ObserverSession {
     pub(super) async fn step(&mut self) -> Result<(), String> {
         self.session.drive(STEP).await.map_err(|e| e.to_string())?;
         self.seen.note(&mut self.session, self.peer)
+    }
+
+    /// Q830: keep a sample of the peer's pose for the comparator's file.
+    ///
+    /// Armed rather than always on, because the samples are bounded and a long
+    /// scenario's terse updates would reach the bound and report a limit hit
+    /// that means nothing. [`super::physics_course`] arms it; every other
+    /// scenario leaves [`ObservedAvatar::pose_samples`] at `None` and pays no
+    /// second decode for a packet.
+    pub(super) fn sample_poses(&mut self) {
+        self.seen.pose_samples = Some(PoseSamples::new());
     }
 
     /// Keep acknowledging traffic and recording the peer while it logs in or out.
@@ -127,6 +139,79 @@ pub(super) struct ObservedAvatar {
     pub(super) own_cells: Vec<(u8, u8)>,
     /// The first malformed minimap update.
     coarse_error: Option<String>,
+    /// Q830: the peer's pose, sampled while a scenario asks for samples. `None`
+    /// on every scenario but `physics-course`; see
+    /// [`ObserverSession::sample_poses`].
+    pub(super) pose_samples: Option<PoseSamples>,
+}
+
+/// One sample of the peer's pose, as the region broadcast it (Q830).
+///
+/// Three fields and nothing else, because three are what the comparator reads:
+/// the position with Z, the 16 collision-plane bytes exactly as the block
+/// carried them, and when the sample was taken. The bytes are not normalised,
+/// filtered or rounded on the way out - a region that has not computed a plane
+/// sends `Vector4.UnitW` (`LLClientView.cs` 7283 at Pin10 `7dbaf74dd6`), and
+/// that pattern of sixteen zero bytes and a final `0x80` *is* part of what
+/// witnesses who owns the pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PoseSample {
+    /// Milliseconds since [`ObserverSession::sample_poses`] armed the sampler,
+    /// so a sample lines up with the input script that moved the peer rather
+    /// than with a wall clock two runs cannot share.
+    pub(super) at_ms: u64,
+    /// The peer's position in that block, Z included.
+    pub(super) position: Vec3,
+    /// The block's collision-plane bytes as they came.
+    pub(super) plane: [u8; 16],
+}
+
+/// The samples one observing circuit keeps, bounded by
+/// [`ferroan_diag::BOT_POSE_SAMPLES`].
+#[derive(Debug)]
+pub(super) struct PoseSamples {
+    /// When the sampler was armed. Every `at_ms` counts from here.
+    armed: Instant,
+    entries: Vec<PoseSample>,
+    /// Samples refused after the bound was reached. Counted and reported once
+    /// through `ferroan_diag`, and written into the file's trailer: the bound
+    /// is soft, so a run that reaches it still writes what arrived.
+    dropped: u64,
+}
+
+/// The bound, in samples. Far above what the course's walk reaches and far
+/// below what an unbounded list would, so the readout means something.
+pub(super) const POSE_SAMPLE_LIMIT: u64 = 4096;
+
+impl PoseSamples {
+    fn new() -> Self {
+        Self {
+            armed: Instant::now(),
+            entries: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    fn take(&mut self, position: Vec3, plane: [u8; 16]) {
+        if self.entries.len() >= POSE_SAMPLE_LIMIT as usize {
+            self.dropped = self.dropped.saturating_add(1);
+            if self.dropped == 1 {
+                ferroan_diag::drop_bound(
+                    ferroan_diag::BOT_POSE_SAMPLES,
+                    ferroan_diag::Kind::Soft,
+                    POSE_SAMPLE_LIMIT,
+                    POSE_SAMPLE_LIMIT + 1,
+                    "bot",
+                );
+            }
+            return;
+        }
+        self.entries.push(PoseSample {
+            at_ms: u64::try_from(self.armed.elapsed().as_millis()).unwrap_or(u64::MAX),
+            position,
+            plane,
+        });
+    }
 }
 
 impl ObservedAvatar {
@@ -141,7 +226,36 @@ impl ObservedAvatar {
         Ok(())
     }
 
+    /// Q830: sample the peer's pose out of every avatar block this packet
+    /// carries.
+    ///
+    /// Separate from the two loops in [`Self::record`] rather than folded into
+    /// them, because those loops report *failures* - a full update after a
+    /// kill, a local id that changed - and a sample is not a failure. A block
+    /// belonging to nobody this circuit knows, or carrying no plane, is skipped
+    /// in silence. The peer is matched the way `record` matches it: a full
+    /// block by its `FullID`, a terse one by the local id a full update
+    /// established, because a terse block carries no `FullID` at all.
+    fn note_poses(&mut self, packet: &IncomingPacket, other: Uuid) {
+        let Some(samples) = self.pose_samples.as_mut() else {
+            return;
+        };
+        for block in world::avatar_planes(packet) {
+            let peer = if block.full {
+                block.full_id == other
+            } else {
+                Some(block.local_id) == self.local_id
+            };
+            if peer {
+                samples.take(block.position, block.plane);
+            }
+        }
+    }
+
     fn record(&mut self, packet: &IncomingPacket, me: Uuid, other: Uuid) -> Result<(), String> {
+        if self.pose_samples.is_some() {
+            self.note_poses(packet, other);
+        }
         if let Some(trace) = &mut self.prim_arrival {
             trace.note(packet)?;
         }
@@ -358,6 +472,15 @@ impl ObservedAvatar {
             ));
         }
         Ok(())
+    }
+
+    /// Q830: the samples this circuit kept, and how many it refused past the
+    /// bound. Takes them, so the scenario writes the file once and the sampler
+    /// is not left filling a list the run has finished with.
+    pub(super) fn take_pose_samples(&mut self) -> Option<(Vec<PoseSample>, u64)> {
+        self.pose_samples
+            .take()
+            .map(|samples| (samples.entries, samples.dropped))
     }
 }
 
@@ -587,5 +710,98 @@ mod tests {
         assert!(remember(&mut entries, HISTORY).is_err());
         assert_eq!(entries.len(), HISTORY);
         assert_eq!(entries[0], 0);
+    }
+
+    /// Q830: only the armed circuit samples, it samples the peer and not the
+    /// observer, and it hands the samples over once. The capture is the C#
+    /// region's own wire, so the bytes under test are the ones a viewer really
+    /// received.
+    #[test]
+    fn the_armed_observer_samples_the_peer_and_the_unarmed_one_samples_nothing() {
+        let full = captured_packets()
+            .find(|p| {
+                p.id == ObjectUpdate::ID && world::objects_in(p).iter().any(|b| b.full_id == WALKER)
+            })
+            .unwrap();
+        let terse = captured_packets()
+            .find(|p| {
+                world::avatar_planes(p)
+                    .iter()
+                    .any(|b| !b.full && b.local_id == WALKER_LOCAL)
+            })
+            .unwrap();
+
+        let mut unarmed = ObservedAvatar::default();
+        unarmed.record(&full, OWNER, WALKER).unwrap();
+        unarmed.record(&terse, OWNER, WALKER).unwrap();
+        assert!(
+            unarmed.take_pose_samples().is_none(),
+            "a circuit that never armed the sampler keeps no samples, so no \
+             other scenario reaches the bound by accident"
+        );
+
+        let mut armed = ObservedAvatar::default();
+        armed.pose_samples = Some(PoseSamples::new());
+        armed.record(&full, OWNER, WALKER).unwrap();
+        armed.record(&terse, OWNER, WALKER).unwrap();
+        let (samples, dropped) = armed
+            .take_pose_samples()
+            .expect("the armed circuit sampled");
+        assert_eq!(dropped, 0);
+        assert!(
+            !samples.is_empty(),
+            "the C# region's avatar blocks carried no plane to sample"
+        );
+        assert!(
+            armed.take_pose_samples().is_none(),
+            "the samples are taken once, so the file is written from one list"
+        );
+
+        // The same terse block, renamed. The capture interleaves both circuits,
+        // so a block for an avatar this circuit does not know as its peer is a
+        // real case and not a hypothetical one.
+        const STRANGER: u32 = 4242;
+        let mut stranger = terse.decode::<ImprovedTerseObjectUpdate>().unwrap();
+        for block in &mut stranger.object_data {
+            block.data[0..4].copy_from_slice(&STRANGER.to_le_bytes());
+        }
+        let mut bytes = Vec::new();
+        build_packet(&stranger, 1, false, false, &[], &mut bytes);
+        let mut nobody = ObservedAvatar::default();
+        nobody.pose_samples = Some(PoseSamples::new());
+        nobody
+            .record(&parse_packet(&bytes).unwrap(), OWNER, WALKER)
+            .unwrap();
+        assert_eq!(
+            nobody.take_pose_samples().expect("armed").0.len(),
+            0,
+            "a block for local id {STRANGER} is not the peer's pose"
+        );
+    }
+
+    /// Q830: the sampler stops at its bound and counts what it refused. A list
+    /// that grew without limit would be a leak in a test tool, and one that
+    /// grew silently would hide the fact from the file the comparator reads.
+    #[test]
+    fn the_pose_sampler_stops_at_its_bound_and_counts_what_it_refused() {
+        let mut samples = PoseSamples::new();
+        for index in 0..=POSE_SAMPLE_LIMIT {
+            samples.take(Vec3::ZERO, [(index % 251) as u8; 16]);
+        }
+        assert_eq!(
+            samples.entries.len(),
+            POSE_SAMPLE_LIMIT as usize,
+            "the bound kept more samples than it allows"
+        );
+        assert_eq!(
+            samples.dropped, 1,
+            "exactly one sample was offered past the bound"
+        );
+        assert_eq!(samples.entries[0].plane[0], 0);
+        assert_eq!(
+            samples.entries[POSE_SAMPLE_LIMIT as usize - 1].plane[0],
+            ((POSE_SAMPLE_LIMIT - 1) % 251) as u8,
+            "the samples kept are the ones offered, in order, and not a later set"
+        );
     }
 }
