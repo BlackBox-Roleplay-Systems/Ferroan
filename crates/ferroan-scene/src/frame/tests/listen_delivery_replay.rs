@@ -43,13 +43,14 @@
 //! and not from a map a caller hand-builds.
 //!
 //! The module's fourth run is the region say, which this file carries no row of:
-//! its replay drives all eleven of the file's chat rows through `object_chat`
-//! with `CHAT_SAY`, and the pin's region-say rows are the other recording's. A
-//! real script on the file's own `Other` speaker speaks one line with
-//! `llRegionSay` on a channel the file's own `heard` rows name, so the frame's
-//! region-say arm — the one that answers with an audience and no destination,
-//! and whose chat half Q365 already witnesses at the sink — is witnessed reaching
-//! the one store and posting through it, and not only the store behind it.
+//! its replay drives ten of the file's `chat` rows through `object_chat` with
+//! `CHAT_SAY` and the file's own script speaks the eleventh, and the pin's
+//! region-say rows are the other recording's. A real script on the file's own
+//! `Other` speaker speaks one line with `llRegionSay` on a channel the file's
+//! own `listen` rows name, so the frame's region-say arm — the one that answers
+//! with an audience and no destination, and whose chat half Q365 already
+//! witnesses at the sink — is witnessed reaching the one store and posting
+//! through it, and not only the store behind it.
 //!
 //! The chain the run reproduces is the pin's own and in its order:
 //! `PhloxListenManager.DeliverChat` 485-583 at Pin10 `7dbaf74dd6` — the exact
@@ -932,7 +933,7 @@ fn an_addressed_line_reaches_the_listen_whose_host_is_the_destination() {
 /// green. This run is the one that reddens.
 ///
 /// The speaker is the file's own `Other` prim and the channel one of the
-/// channels its `heard` rows name, so neither is invented here. A region chat
+/// channels its `listen` rows name, so neither is invented here. A region chat
 /// reaches the whole region — the pin gives it positive infinity
 /// (`PhloxListenManager.cs` 506-507 at Pin10) and the manager answers it with no
 /// distance test — so the distance is not what this run turns on. What it turns
@@ -946,15 +947,18 @@ fn a_region_say_reaches_the_listen_through_the_frames_own_arm() {
     let listener = &recording.listener;
     let speaking = listens_speaker(&recording, "Other");
 
-    // A channel the file's own `heard` rows name and 0 is not, because
-    // `llRegionSay` refuses 0 as a `ShoutError` before it builds any line, and a
-    // run on a refused channel would pass by hearing nothing.
+    // A channel the file's own `listen` rows name and 0 is not, because
+    // `llRegionSay` refuses 0 as a `ShoutError` before it builds any line, and
+    // the frame answers that refusal with a shout and no chat: a run on 0 would
+    // fail on the refusal and witness nothing of the arm.
     let channel = recording
         .heard
         .iter()
         .map(|row| row.channel)
         .find(|heard| *heard != 0)
-        .expect("every channel the file's heard rows name is 0, and the run needs one that is not");
+        .expect(
+            "every channel the file's listen rows name is 0, and the run needs one that is not",
+        );
 
     let frame = listens_frame(
         &listens_ini(&recording),
