@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+//
+// osForceDropAttachmentAt (Q512, P4.G14.2): a vector and a rotation, no
+// answer. The pin declares it at `Source/InWorldz.Phlox/Glue/ISystemAPI.cs`
+// 607 (`void osForceDropAttachmentAt(Vector3 pos, Quaternion rot)`) and runs
+// the body at `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 13037-13044 at Pin10
+// 7dbaf74dd6:
+//
+//     OsslCheck(TlHigh, "osForceDropAttachmentAt");
+//     if (m_host?.ParentGroup == null || !m_host.ParentGroup.IsAttachment) return;
+//     IAttachmentsModule attachMod = World?.RequestModuleInterface<IAttachmentsModule>();
+//     ScenePresence sp = World?.GetScenePresence(m_host.ParentGroup.OwnerID);
+//     if (attachMod != null && sp != null)
+//         attachMod.DetachSingleAttachmentToGround(sp, m_host.ParentGroup.LocalId, pos, rot);
+//
+// It is `osForceDropAttachment` with a place and an orientation instead of the
+// wearer-relative offset, and the same three things carry over: no permission
+// is read, the presence is the part's owner and not the wearer, and an object
+// the owner does not wear reaches the door's `so.AttachedAvatar != sp.UUID`
+// refusal (`AttachmentsModule.cs` 839) and changes nothing.
+//
+// The two arguments are absolute. The positioned form (`AttachmentsModule.cs`
+// 826-903) writes them straight onto the rezzed group — `AbsolutePosition` at
+// 869 and `UpdateGroupRotationR(absoluteRot)` at 875, which the pin runs only
+// when the rotation is not `Quaternion.Identity` — so the object lands where
+// the script said and holds the orientation it said, with no offset arithmetic
+// and no wearer pose in it. The handler rides Q571d's
+// `detach_single_attachment_to_ground_at` door with both arguments as they
+// crossed, and writes no second way to detach. The vector takes the block's
+// first vector slot and the rotation its first rotation slot, each inside the
+// block's three-vector and two-rotation caps that the marker's `vr` is within.
+//
+// The marker takes the generated master-switch test in front, as every `ossl`
+// scene marker does; the `High` threat test and the shipped
+// `Allow_osForceDropAttachmentAt` estate-token refusal ride with the handler.
+//
+// A fragment of the shim's one translation unit, not a standalone source: the
+// generated ferroan_bindings.inc includes it at the register_pure and
+// register_scene site in executor.cpp, where FerroanSceneArgs, scene_vector,
+// scene_rotation, scene_invoke and the FERROAN_SCENE_* enum sit above.
+// build.rs scans this directory and generates the enum, the registration and
+// the Rust dispatch from the marker below, so no shared file lists this
+// binding.
+
+// ferroan-binding id=51203 name=FORCE_DROP_ATTACHMENT_AT args=vr result=void lsl=osForceDropAttachmentAt cfn=os_force_drop_attachment_at tables=ossl scene=write
+
+int os_force_drop_attachment_at(lua_State *L) {
+    FerroanSceneArgs args{};
+    scene_vector(L, 1, args, 0);
+    scene_rotation(L, 2, args, 0);
+    return scene_invoke(L, FERROAN_SCENE_FORCE_DROP_ATTACHMENT_AT, args);
+}

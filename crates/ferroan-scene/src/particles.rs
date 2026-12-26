@@ -629,7 +629,7 @@ fn limit_scale_for_byte_encoding(value: f32) -> f32 {
 /// `GetLSLIntegerItem` (LSLList.cs 414-435): an int element is itself, a
 /// float goes through [`float_to_integer`], a text or key element through
 /// [`cast_to_int`], and every other element answers 0. (The pin's index
-/// guard has no counterpart here: both callers read slots that exist. Q506's
+/// guard has no counterpart here: every caller reads slots that exist. Q506's
 /// rules loop reads paired slots only; Q490's `llSetPrimMediaParams` and
 /// `llGetPrimMediaParams` read the code at every index and its value inside
 /// the arm that takes one, and neither can reach a slot past the list.)
@@ -637,7 +637,10 @@ fn limit_scale_for_byte_encoding(value: f32) -> f32 {
 /// (`frame/scene_prim_media.rs`) reads the same accessor: a second copy of the
 /// culture-independent parse would be a second behaviour to keep in step with
 /// this one, and the two would answer a script differently (Q558's reason for
-/// making `iw_match_string` public).
+/// making `iw_match_string` public). Q512's `osGetNumberOfAttachments`
+/// (`frame/scene_os_attach.rs`) reads a third: its points list is walked entry
+/// by entry, so every slot it reads exists and the index guard stays
+/// counterpartless here too.
 pub(crate) fn get_lsl_integer_item(value: &ListValue) -> i32 {
     match value {
         ListValue::Int(int) => *int,

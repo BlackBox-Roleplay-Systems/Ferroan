@@ -513,6 +513,15 @@ mod scene_attachment_save;
 // adds is in `scene_attachments.rs`; the detach's inventory form is Q571h's
 // module above, landed by this merge for the row's call.
 mod scene_script_attach;
+// Q512's (P4.G14.2) own module, not a Q795 move: the row adds no banner group
+// to this file, so the seven `os` attachment bodies it delivers live in their
+// own `impl Scene` from the start, and this file carries only the declaration
+// and the dispatch arms below. The attach rides Q571c's door, the detach to
+// inventory Q571h's and the two ground drops Q571d's; the row writes no second
+// attach path. The two `osForceAttach...FromInventory` names are not here and
+// have no binding: the prim-to-avatar inventory move their bodies need has no
+// counterpart, and `docs/found/Q512.md` names the gap.
+mod scene_os_attach;
 // Q484a's own module, not a Q795 move and not a Q495 extension: the three
 // names the frame can answer — `llKey2Name`, `llGetUsername` and
 // `llGetDisplayName` — read the frame's own name facts, so their bodies live
@@ -22385,6 +22394,19 @@ impl Scene {
             SCENE_GET_ATTACHED_LIST_FILTERED_LIST => {
                 self.scene_get_attached_list_filtered_list(call)
             }
+            // Q512's seven `os` attachment calls, in their own module
+            // `scene_os_attach`: the force attach over Q571c's door, the force
+            // detach over Q571h's, the four ground drops over Q571d's and the
+            // count over the presence-side registry. Each body runs the pin's
+            // own levelled `OsslCheck` through `scene_ossl_check`, so no
+            // `scene_gated` wrapper is needed and the arms carry no gate.
+            SCENE_DROP_ATTACHMENT => self.scene_drop_attachment(call),
+            SCENE_DROP_ATTACHMENT_AT => self.scene_drop_attachment_at(call),
+            SCENE_FORCE_ATTACH_TO_AVATAR => self.scene_force_attach_to_avatar(call),
+            SCENE_FORCE_DETACH_FROM_AVATAR => self.scene_force_detach_from_avatar(call),
+            SCENE_FORCE_DROP_ATTACHMENT => self.scene_force_drop_attachment(call),
+            SCENE_FORCE_DROP_ATTACHMENT_AT => self.scene_force_drop_attachment_at(call),
+            SCENE_GET_NUMBER_OF_ATTACHMENTS => self.scene_get_number_of_attachments(call),
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
