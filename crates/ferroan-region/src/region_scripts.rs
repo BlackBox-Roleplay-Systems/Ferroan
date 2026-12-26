@@ -1590,6 +1590,18 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The drain's three bounds, in the shape `listens_notes` gives in
+    /// `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`: how
+    /// long to wait for the first note, the quiet window after each note, and
+    /// the whole drain's bound so a run that posts nothing fails with what it
+    /// did get instead of hanging. The window is the bound and not a count,
+    /// because one delivery can make more than one note. These waits are
+    /// shorter than that file's, which serves eleven chats and a burst, because
+    /// this run posts one note.
+    const NOTE_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    const NOTE_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+    const NOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
     /// Q836: the whisper inside a listener's range reaches it, through the
     /// region's own chain and not a hand-built map. The listener is a real
     /// script on the frame's region start, so its `llListen` registers in the
@@ -1755,11 +1767,23 @@ mod tests {
         // inside the range reaches the registration and the posted event says
         // back. The frame answered `Stopped` or `MissingAsset` above would have
         // panicked, so a silence here is a delivery that never happened.
+        //
+        // The drain ends on the quiet window and not on a timeout that has to
+        // expire: a bare `recv_timeout` loop cannot leave before a full timeout
+        // of silence, so every run would cost the whole wait and read its pass
+        // off the clock rather than off the settle window that follows the note.
         let mut heard = Vec::new();
-        while let Ok(note) = nrx.recv_timeout(std::time::Duration::from_secs(20)) {
+        let until = std::time::Instant::now() + NOTE_DEADLINE;
+        let mut wait = NOTE_FIRST_WAIT;
+        while std::time::Instant::now() < until {
+            let note = match nrx.recv_timeout(wait) {
+                Ok(note) => note,
+                Err(_) => break,
+            };
             if let RegionNote::Says(says) = note {
                 heard.extend(says);
             }
+            wait = NOTE_QUIET;
         }
         assert_eq!(
             heard.len(),
