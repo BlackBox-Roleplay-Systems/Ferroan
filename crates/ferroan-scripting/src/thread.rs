@@ -9815,6 +9815,168 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The reset from outside a drive releases the park a lane call holds
+    /// (Q850). [`a_lane_call_parks_the_script`] parks a script and releases the
+    /// call with no reset in between, and the lane's own test does the same at
+    /// the lane; this holds a park across [`ScriptThread::region_reset`], which
+    /// destroys the frame the call was made in. Both halves of the release are
+    /// witnessed: the lane's park goes with `Lane::unpark`, and the engine's own
+    /// record of the park goes with the reset (`run_session_reset` in
+    /// `executor.cpp`), without which the next drive reports a park no instance
+    /// holds, the call cannot be taken and the session closes on a fault instead
+    /// of running its fresh `state_entry`.
+    ///
+    /// The call is made from `touch_start` and not from `state_entry`, so the
+    /// reset's fresh `state_entry` does not park a second call of its own: the
+    /// park this row is about is the one the destroyed handler holds. The
+    /// readings are the lane's and the session's — `parked` 1 before the reset
+    /// and 0 after, the session still held and no longer parked, the fresh
+    /// `state_entry` run, and the answer the worker posts afterwards counted
+    /// stale with no sweep post and no late drop, which is what `Lane`'s guard
+    /// does for a return whose script is no longer parked in the call the return
+    /// names. A reset that ran only the scheduler's half leaves the lane's park
+    /// standing; one that ran only the lane's half loses the session on the park
+    /// the engine still claims.
+    #[test]
+    fn a_reset_from_outside_releases_a_parked_lane_call() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        // The clock is held at one reading, as the recording harness holds its
+        // own: the reset's fresh `state_entry` is pumped by hand below and the
+        // lane's service deadline, 35 s out, cannot answer the call first.
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        let (sink, notes) = channel_sink();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The body holds the call until the test releases it, and a failed
+        // assert above unwinds while it still spins, so the guard releases it
+        // first: declared after `thread`, it drops before `ScriptThread`'s drop
+        // joins the lane workers.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llRequestSimulatorData",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                            email: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"entered\");\
+            }\
+            touch_start(integer n) {\
+                llSay(0, \"ask\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let item = item(102);
+        let start = thread
+            .region_start(
+                item,
+                asset(102),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(!start.lane_parked, "the start made no lane call");
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The touch parks the script in the call. `region_post` answers after
+        // the drive has run, so the park is there when it returns.
+        thread.region_post(item, RegionEvent::TouchStart).unwrap();
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stats = thread.lane_stats().unwrap();
+        assert_eq!(stats.parked, 1, "the touch did not park the script");
+        assert_eq!(stats.outstanding, 1, "the lane holds no call to park in");
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"ask")]);
+        // The reset from outside a drive, on a session the lane owns.
+        assert!(
+            thread.region_reset(item).unwrap(),
+            "the thread did not hold the session to reset"
+        );
+        assert_eq!(
+            thread.lane_stats().unwrap().parked,
+            0,
+            "the reset left the lane's park standing"
+        );
+        // The session is still held and no longer parked: the reset destroyed
+        // the frame the call was made in, and a park the engine's record still
+        // claimed would close the session on a call nothing can take.
+        let state = thread.region_state(item).unwrap();
+        assert_eq!(
+            state.map(|held_state| held_state.lane_parked),
+            Some(false),
+            "the reset left the session's own park standing, or lost the session"
+        );
+        // The pump runs the fresh `state_entry` the reset posted, as the pin's
+        // `ResetNow` puts the script back on the run queue (890-898).
+        let report = thread.set_region_clock(Some(t0)).unwrap();
+        assert!(
+            !report.capped,
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
+        );
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The answer arrives after the reset and finds no park for itself, so
+        // the guard drops it and counts it, and the fresh instance runs nothing
+        // more of the destroyed handler.
+        released.store(true, Ordering::SeqCst);
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let stats = thread.lane_step().unwrap();
+            if stats.stale_returns_dropped == 1 {
+                assert_eq!(stats.sweep_posts, 0, "the deadline answered the call");
+                assert_eq!(
+                    stats.late_answer_dropped, 0,
+                    "the worker's answer was late, not the reset's doing"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "the late answer was not dropped as stale: {stats:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// A service call whose body never returns must not hold region shutdown
     /// (P4.21). The stop join waits [`LANE_JOIN_WAIT`] for the workers
     /// together, reports the ones still inside a body on `script.lane-join` and

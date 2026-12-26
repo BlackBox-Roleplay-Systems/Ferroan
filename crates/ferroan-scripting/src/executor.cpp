@@ -13385,6 +13385,21 @@ static bool run_session_reset(RegionSession &session, DriveOutcome &out, char *e
     // (Script.cpp loadDefaultState): no host sleep stands, and the
     // marker that stood for it does not either (Q630a).
     session.record.host_sleep = false;
+    // The reset takes a parked lane call with it (Q850): `Script::reset()`
+    // above dropped the live instance and with it the suspended frame the
+    // call was made in, so the park flag describes a continuation no
+    // instance holds. The pin's `ResetNow` (PhloxExecutionScheduler.cs
+    // 841-902) has no arm for a script waiting in a service call either:
+    // it resets (857), drops what was posted and not yet taken into the
+    // queue (874-885) and puts the script back on the run queue (890-898)
+    // without asking whether it was parked, the answer's own guard dropping
+    // it when it comes (`ProcessSyscallReturns` 3041-3050). Both fields are
+    // the host's bookkeeping of that park, so they go with the rest of the
+    // session's pending state. Only the route from outside a drive
+    // (`ferroan_executor_region_reset`) reaches a reset while one stands:
+    // the in-call route's drive is the call that parked it.
+    session.record.lane_parked = false;
+    session.record.lane_request = false;
     out.sleep = 0.0f;
     out.finished = false;
     return true;
