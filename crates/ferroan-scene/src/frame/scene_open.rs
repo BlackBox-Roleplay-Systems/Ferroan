@@ -496,6 +496,7 @@ impl TerrainFrame {
             _backup_hold: None,
             backup_stopped: false,
             land_queue: crate::persist::LandQueue::default(),
+            oar_parcels: std::collections::VecDeque::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,

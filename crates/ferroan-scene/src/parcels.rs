@@ -62,6 +62,7 @@ pub mod returning;
 pub mod set_home;
 pub(crate) mod vector_text;
 
+pub(crate) use oar::installed_oar;
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
 pub(crate) use owners::object_owners;
@@ -964,7 +965,14 @@ impl ParcelMap {
         let unclaimed = self.cells.iter().filter(|id| **id == 0).count();
         if unclaimed > 0 {
             let id = if self.parcels.len() == 1 {
-                // D80: the area and the final live cell map agree.
+                // D80: the area and the final live cell map agree. The pin's
+                // auto-extend branch (`LandManagementModule.cs` 1923-1945) grows
+                // the live grid and the stored bytes alike are left alone: 1944
+                // sets `LandObject.LandBitmap` and not `LandData.Bitmap`, and
+                // `ForceUpdateLandInfo`, the only thing that syncs the two
+                // (`LandObject.cs` 1188-1192), is not called on this branch. So
+                // the parcel it grows keeps the bitmap its row or its archive
+                // arrived with, and a store write returns those bytes (Q221).
                 self.parcels[0].area = (self.cells.len() * 16) as i32;
                 1
             } else {
@@ -975,7 +983,11 @@ impl ParcelMap {
                 // A generated parcel has no land row and so no stored bitmap;
                 // its store write answers [`Self::cells_bitmap`] instead of the
                 // writer's whole-region fallback, which would claim the cells
-                // the rows beside it own (Q224).
+                // the rows beside it own (Q224). The pin's auto-create branch
+                // (1953-1958) reaches the same bytes the other way:
+                // `SetLandBitmap` syncs `LandData.Bitmap` from the live grid
+                // (`LandObject.cs` 1342-1346) before `AddLandObject` fires the
+                // add that stores it.
                 self.parcels.push(parcel);
                 id
             };
@@ -1347,6 +1359,66 @@ pub fn test_parcel_rects(rects: &[ParcelRect]) -> ParcelMap {
         }
     }
     map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
+/// One `land` row a region held before a load met it, as a fixture records it:
+/// the `GlobalID`, `LocalID`, `Name`, `OwnerID` and `Bitmap` bytes
+/// `LoadParcels` reads for `LandChannel.AllParcels()`
+/// (`ArchiveReadRequest.cs` 905).
+#[cfg(test)]
+pub struct StoredRow {
+    /// `LandData.GlobalID`.
+    pub id: Uuid,
+    /// `LandData.LocalID`, the slot the land list holds the row in.
+    pub local_id: i32,
+    /// `LandData.Name`.
+    pub name: String,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// The `Bitmap` column bytes the row arrived with.
+    pub bitmap: Vec<u8>,
+}
+
+/// The fixture's rows as the `OarParcel`s `LoadParcels` takes for
+/// `LandChannel.AllParcels()` (905), in the order the land list holds them —
+/// the order `Clear` fires the removals in (891-895) and the order
+/// `AddLandObject` gave the local ids (746-828).
+#[cfg(test)]
+pub fn stored_parcels(rows: &[StoredRow]) -> Vec<OarParcel> {
+    rows.iter()
+        .map(|row| {
+            let mut data = Parcel::estate_land(row.owner, 0);
+            data.id = row.id;
+            data.local_id = row.local_id;
+            data.name = row.name.clone();
+            OarParcel {
+                data,
+                bitmap: row.bitmap.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The map those rows leave a region holding: the estate and then each row
+/// through [`ParcelMap::insert`], and nothing else. No `fill_unclaimed` runs,
+/// so a row that overlaps one already inserted is refused exactly as C#'s
+/// `AddLandObject` (769-793) refuses it and the seed's holes are the seed's;
+/// an empty `rows` gives the bare estate a load with no parcels to merge meets.
+/// A region started this way and then loaded is the region the pin's own leg
+/// records beside it (Q221).
+#[cfg(test)]
+pub fn seeded_region(size: [u32; 2], estate: Uuid, rows: &[StoredRow]) -> ParcelMap {
+    // INFALLIBLE: the sizes a fixture names are inside check_edge.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty(size).expect("region size");
+    map.set_estate(Some(estate), Vec::new(), false);
+    for parcel in stored_parcels(rows) {
+        map.insert(StoredParcel {
+            data: parcel.data,
+            bitmap: parcel.bitmap,
+        });
+    }
     map
 }
 

@@ -810,6 +810,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // finished inside this tick has its dirty marks collected by the next one
     // rather than waiting a frame longer than it has to.
     scene.oar_objects_tick();
+    // Q221: one frame's share of an OAR load's parcel stores. The pin's adds and
+    // their stores are one run on the console thread; Ferroan's parcel bound and
+    // its four-deep backup channel are not, so the rest of a large load's stores
+    // wait on `Scene::oar_parcels` and go out here a bounded number at a time.
+    // Before the backup and the flush for the same reason Q219b's is: a load
+    // that finished inside this tick reaches the database in this tick.
+    scene.oar_parcels_tick();
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }
