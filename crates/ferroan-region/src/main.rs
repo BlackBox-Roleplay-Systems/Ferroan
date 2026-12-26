@@ -2293,6 +2293,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::EstateCovenantReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateCovenantReply(packet));
                 }
+                // The frame already built the telehub reply from the installed
+                // telehub state and its spawn points (Q743). It carries no
+                // `AgentData`, so unlike `RegionInfo` above there is no session
+                // for the circuit to stamp.
+                ferroan_scene::AvatarPacket::TelehubInfo(packet) => {
+                    out.push(ferroan_client::AvatarPacket::TelehubInfo(packet));
+                }
                 // The frame already built the `setaccess` packet from the
                 // changed manager list (Q617); only the circuit's own
                 // session is missing, and `take_avatar_packets` stamps it.
@@ -12844,10 +12851,18 @@ mod tests {
             // as the pin's `RegionLoaded` (EstateModule.cs 117–127) leaves
             // it. The hub is the handler's teleport leg's, which no dispatch
             // path calls.
+            //
+            // The connector is `None` (Q725) and the fan-out queue is `None`
+            // (Q719): the harness runs no write worker, serves no `/estate`
+            // route and opens no estate store for the walk, so neither the
+            // covenant trigger nor the handler's two receive-side legs has a
+            // caller here, and the harness asserts the raise's delivery and
+            // the dispatch's routing rather than a post.
             let estate_handler = ferroan_region::estate::handler(
                 &config,
                 scene.as_ref(),
                 &ferroan_client::ServerTeleportHub::new(),
+                None,
             );
             let running = tokio::spawn(dispatch_circuits(
                 circuit,
@@ -12861,6 +12876,7 @@ mod tests {
                 region_writes,
                 caps.clone(),
                 estate_handler,
+                None,
                 None,
             ));
             let tasks = vec![

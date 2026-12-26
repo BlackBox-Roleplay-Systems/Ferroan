@@ -79,6 +79,13 @@ pub(super) async fn dispatch_circuits(
     // raise's event has no subscriber, exactly as the pin's
     // `EstateModule.RegionLoaded` leaves it unsubscribed.
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    // The estate connector (Q725) the (260) `estatechangeinfo` completion
+    // posts through — the pin's `TriggerEstateInfoChange` at
+    // `EstateManagementModule.cs` 2275: `None` is the module off, which the
+    // pin's `Initialise` leaves connector-less — its early return at 77
+    // precedes the build at 88 — or the token unset,
+    // which Ferroan does not post with (docs/found/Q725.md).
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
     // The estate fan-out queue (Q719): when the gate's send carries the
     // `doOtherEstates` facts, the frame's pending verdict joins it here and
     // the region's worker walks the owner's other estates. `None` is no
@@ -340,6 +347,25 @@ pub(super) async fn dispatch_circuits(
                     &estate_gate,
                     agent,
                     change,
+                    estate_connector.clone(),
+                );
+            }
+            // Q743: `telehub` (LLClientView.cs 11273-11288) joins the same
+            // routed calls, and the region's write queue like `estatechangeid`
+            // does. The gate is the pin's `CanIssueEstateCommand` at 11274,
+            // asked before either parameter is read, and a refusal is the
+            // case's silent `return` at 11288: no conversion, no event, no
+            // packet, no alert and no error. The word and `param1` are already
+            // converted at the circuit — `info ui` reads no second block, and a
+            // word that will not convert leaves `param1` at zero (11276-11284)
+            // — so a packet that arrives here has passed the pin's own
+            // conversions.
+            if let SceneCall::Telehub(message) = call {
+                return ferroan_region::telehub::estate_telehub(
+                    region_writes.clone(),
+                    &estate_gate,
+                    agent,
+                    message,
                 );
             }
             if let SceneCall::EstateAccessDelta(delta) = call {

@@ -67,8 +67,8 @@ pub use entity_feed::{
 };
 pub use estate_owner_message::{
     EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
-    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
-    TerrainTextureMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TelehubMessage,
+    TerrainHeightsMessage, TerrainTextureMessage,
 };
 pub use event_queue::{EventQueueError, windlight_refresh_event};
 pub use handshake::{HandshakeConfig, StoredHandshake};

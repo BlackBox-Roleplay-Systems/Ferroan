@@ -455,6 +455,26 @@ pub(super) struct Scene {
     /// until a stored row is installed, so a region with no telehub answers no
     /// group allow, as the pin's `IsNotZero` guard does.
     pub(super) telehub_object: Uuid,
+    /// `RegionInfo.RegionSettings.l_SpawnPoints` (Q743), the connected
+    /// telehub's spawn points, in the order the store returned them and the
+    /// order `spawnpoint remove` addresses. Each is a yaw, a pitch and a
+    /// distance relative to the telehub object, not a region coordinate
+    /// (`RegionSettings.cs` 32–55, 486–517), and `SendTelehubInfo` (2424–2427)
+    /// turns each into a world direction with `GetLocation(Vector3.Zero,
+    /// Quaternion.Identity)` before the packet carries it.
+    ///
+    /// Empty while [`Self::telehub_object`] is nil, which is the pin's state
+    /// after `Disconnect` (TelehubManager.cs 57–65) and before any `Connect`
+    /// (48–54): `Connect` clears the list first and then sets the object, so
+    /// the two fields are never half-applied by a command that ran. The region
+    /// installs the stored row's list once at startup, beside the object.
+    ///
+    /// The pin's `AddSpawnPoint` (495–498) has no cap; Ferroan bounds this list
+    /// at [`crate::settings::MAX_SPAWN_POINTS`] and reports
+    /// `region.spawn-points`, the id the store load and the settings writer
+    /// already bound, and refuses the add past it (docs/limits/
+    /// region.spawn-points.md).
+    pub(super) spawn_points: Vec<crate::settings::SpawnPoint>,
     /// `RegionInfo.RegionSettings.AllowLandResell`, which
     /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
     /// a stored row is installed: the pin's field initializer is true
@@ -770,6 +790,16 @@ pub(super) struct Scene {
     /// while the writer's channel is full, and whether its drop on a closed
     /// channel was already reported. The frame never runs the SQL (D39, Q74).
     pub(super) land_queue: crate::persist::LandQueue,
+    /// The local ids an OAR load installed and has not stored yet (Q221), each
+    /// beside the `GlobalID` it named when the load installed it, in install
+    /// order. [`crate::persist::MAX_PENDING_LAND_STORES`] bounds
+    /// [`Scene::land_queue`]'s pending list and a load can install more parcels
+    /// than that, so the stores go out a bounded number at a time from
+    /// `Scene::oar_parcels_tick` in the frame loop and the rest wait here. Empty
+    /// between loads, and the pair is what makes a slot a join renumbered
+    /// (`parcels/join.rs` 493) skip rather than store another parcel's row under
+    /// this one's key.
+    pub(super) oar_parcels: VecDeque<(i32, Uuid)>,
     /// `TerrainModule._modifyLock` (`TerrainModule.cs` 69 at Pin10, the same
     /// at the Pin8 this row cites). The pin's terrain check and tick handlers
     /// gate on `Monitor.TryEnter` (898, 951), as does the only other holder,
