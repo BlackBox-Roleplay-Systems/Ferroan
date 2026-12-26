@@ -187,7 +187,7 @@ static class Program
         }
         catch (Exception error)
         {
-            // Initialise catches everything itself (207-211); a throw from here
+            // Initialise catches everything itself (198-202); a throw from here
             // would be the harness's, not the module's, and must not pass.
             thrown = error.GetType().Name + ": " + error.Message;
         }
